@@ -54,6 +54,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null || { echo "::error::origin/$BASE_REF is not available"; exit 1; }
           # The PR that introduces the file has no base version to compare with.
           git cat-file -e "origin/$BASE_REF:.deslop-please.allow" 2>/dev/null || exit 0
           added=$(comm -13 <(git show "origin/$BASE_REF:.deslop-please.allow" | sort) <(sort .deslop-please.allow))
