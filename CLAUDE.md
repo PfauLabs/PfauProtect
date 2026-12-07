@@ -39,6 +39,7 @@ PPT_LANG=ru scripts/test-server.sh start                           # Russian liv
 - Existing findings are frozen in baselines (`config/detekt/baseline/`, `config/ktlint/baseline.xml`, `config/archunit/`) and baselines only shrink: new code passes with zero additions. The architecture test fails on stale entries too.
 - CI fails if any baseline file gets more entries than on the base branch; adding a new rule with existing violations needs the lead's OK and an admin merge.
 - Fix findings properly, don't game the rule (no renames or splits just to dodge a check). A touched function or file with baseline findings gets fixed, then drop the entries: `detektBaselineMain`/`detektBaselineTest`/`ktlintGenerateBaseline`, `./gradlew test --tests '*ArchitectureTest' -Parch.update=true`. Never run them to add entries.
+- CI also runs `deslop-please --lang kotlin --lang java --allow .deslop-please.allow`; findings not in `.deslop-please.allow` fail, and the file only shrinks (set diff against the base branch).
 - `@Suppress` only with a reason comment.
 
 ## Docs

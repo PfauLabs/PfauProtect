@@ -47,6 +47,24 @@ jobs:
             fi
           done
           exit $status
+      # The allow file may only shrink: a PR must not mute its own new findings.
+      # Entries carry no line numbers, so a set diff is the right guard (not a count).
+      - name: Allow file does not grow
+        if: github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # The PR that introduces the file has no base version to compare with.
+          git cat-file -e "origin/$BASE_REF:.deslop-please.allow" 2>/dev/null || exit 0
+          added=$(comm -13 <(git show "origin/$BASE_REF:.deslop-please.allow" | sort) <(sort .deslop-please.allow))
+          [ -z "$added" ] || { echo "::error::new entries in .deslop-please.allow: $added"; exit 1; }
+      - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: deslop-please
+          git: https://github.com/deterministic-machines/deslop-please
+          rev: 18337978d886e819c96e540740fe81cf1ec11c1f
+      - name: deslop-please (new findings only)
+        run: deslop-please --lang kotlin --lang java --allow .deslop-please.allow
       # Type-resolved detekt (plain `detekt` skips ForbiddenMethodCall); the architecture test runs inside `build`.
       - run: ./gradlew detektMain detektTest ktlintCheck
       - run: ./gradlew build
