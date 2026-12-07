@@ -1,0 +1,26 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+module-cycle pfauprotect.io.pfaumc.pfauprotect.api,pfauprotect.io.pfaumc.pfauprotect.command
+module-cycle pfauprotect.io.pfaumc.pfauprotect.attribution,pfauprotect.io.pfaumc.pfauprotect.capture,pfauprotect.io.pfaumc.pfauprotect.model,pfauprotect.io.pfaumc.pfauprotect.storage
+module-cycle pfauprotect.io.pfaumc.pfauprotect.capture.block,pfauprotect.io.pfaumc.pfauprotect.capture.item
+field-leak pfauprotect.io.pfaumc.pfauprotect.capture.block.Difference::rows
+field-leak pfauprotect.io.pfaumc.pfauprotect.rollback.Collected::entityRows
+field-leak pfauprotect.io.pfaumc.pfauprotect.rollback.Collected::rows
+field-leak pfauprotect.io.pfaumc.pfauprotect.rollback.Collected::unreadable
+field-leak pfauprotect.io.pfaumc.pfauprotect.storage.BlockLog::broken
+field-leak pfauprotect.io.pfaumc.pfauprotect.storage.RocksItemLog::payloads
+field-leak pfauprotect.io.pfaumc.pfauprotect.storage.RocksItemLog::registries
+field-leak pfauprotect.io.pfaumc.pfauprotect.storage.WriterProgress::written
+wide-directory src/main/kotlin/io/pfaumc/pfauprotect/
+wide-directory src/test/kotlin/io/pfaumc/pfauprotect/
+long-file src/main/kotlin/io/pfaumc/pfauprotect/capture/block/BlockDestruction.kt
+long-file src/main/kotlin/io/pfaumc/pfauprotect/command/Lookup.kt
+time-in-test pfauprotect.io.pfaumc.pfauprotect.BothPlanes::now
+time-in-test pfauprotect.io.pfaumc.pfauprotect.capture.block.BlockDestructionTest::settled
+time-in-test pfauprotect.io.pfaumc.pfauprotect.command.LookupReadTest::`a span leaves out what came after its near end`
+time-in-test pfauprotect.io.pfaumc.pfauprotect.storage.StorageTest::`a batch the disk refused is written whole once it can be, the forms it named first among it`
+time-in-test pfauprotect.io.pfaumc.pfauprotect.storage.WriterProgressTest::awaitTrue
+time-in-test pfauprotect.io.pfaumc.pfauprotect.tools.generate
+time-in-test pfauprotect.io.pfaumc.pfauprotect.tools.measure
+time-in-test pfauprotect.io.pfaumc.pfauprotect.tools.probe
+time-in-test pfauprotect.io.pfaumc.pfauprotect.tools.settle
