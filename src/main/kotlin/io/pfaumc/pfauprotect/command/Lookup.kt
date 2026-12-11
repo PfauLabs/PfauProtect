@@ -1211,6 +1211,14 @@ internal class Line(
 // broken in a minute are one act, and forty lines of it push everything else off the screen.
 private const val FOLD_MILLIS = 60_000L
 
+// A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours; at a minute's gap each one was a
+// line of its own, pages of them. A different line in between still ends the run.
+private const val MACHINE_FOLD_MILLIS = 3_600_000L
+// Lazy: Action's constants read this file's sets, so building it while the file loads would meet Action half made.
+private val MACHINE_CAUSES by lazy {
+    Action.HOPPER.causes + Action.DISPENSER.causes + Cause.DISPENSER_EJECT + Cause.CRAFTER_CONSUME + Cause.CRAFTER_EMIT
+}
+
 internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldest: Long) {
     val twins: MutableList<LedgerEntry> = ArrayList(first.twins)
 }
@@ -1219,7 +1227,7 @@ internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
     val out = ArrayList<Folded>()
     for (line in lines) {
         val run = out.lastOrNull()
-        if (!all && run != null && run.first.same == line.same && run.first.undone == line.undone && run.oldest - line.timestamp <= FOLD_MILLIS) {
+        if (!all && run != null && continues(run, line)) {
             run.rows++
             run.amount += line.amount
             run.oldest = line.timestamp
@@ -1229,6 +1237,11 @@ internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
         }
     }
     return out
+}
+
+private fun continues(run: Folded, line: Line): Boolean {
+    val window = if (line.cause in MACHINE_CAUSES) MACHINE_FOLD_MILLIS else FOLD_MILLIS
+    return run.first.same == line.same && run.first.undone == line.undone && run.oldest - line.timestamp <= window
 }
 
 /** What a lookup found, before it is drawn: its lines, whether the read saw them all, its heading, a word aside. */

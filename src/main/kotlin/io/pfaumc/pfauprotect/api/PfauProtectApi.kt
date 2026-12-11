@@ -115,7 +115,7 @@ data class HolderRef(
 /**
  * One line of a lookup. [action] is added, removed or changed; [cause] is the cause's code, the word config.yml
  * and the hover of a line use; [confidence] is fact, inferred (worked out), nearby (only stood near) or aggro (a
- * creeper went off at them). [repeats] is how many rows of the same thing within a minute the line stands for,
+ * creeper went off at them). [repeats] is how many rows of the same thing, a minute apart (an hour for machines), it stands for,
  * [event] the token `event:` takes to roll back that one row. A caller who may not read coordinates gets [place],
  * a token `at:` takes, in place of world, x, y and z (here, in [HolderRef] and in [ChatEntry]).
  */

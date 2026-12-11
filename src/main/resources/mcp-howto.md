@@ -14,7 +14,7 @@ moderator in the game applies it.
   - `nearby`: the actor only stood near when a mechanism fired. This is never proof on its own.
   - `aggro`: a creeper went off at that player, who did not light it. Marked `*` in the game. A creeper
     hole marked aggro is not that player's griefing.
-- `repeats` > 1: the row stands for that many rows of the same thing within a minute. Pass `all` to see each.
+- `repeats` > 1: the row stands for that many rows of the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser or crafter). Pass `all` to see each.
 - `rolled_back`: a rollback has already put the row back.
 - `complete` false: the read stopped before it saw everything, so an empty or short answer clears nobody.
   Narrow the radius or the time and ask again.

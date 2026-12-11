@@ -9,7 +9,6 @@
     <ID>ComplexCondition:EntityCapture.kt:EntityCapture$entity !is Hanging &amp;&amp; entity !is Minecart &amp;&amp; entity !is Boat &amp;&amp; entity !is EnderCrystal</ID>
     <ID>ComplexCondition:EntityCapture.kt:EntityCapture$striker == LIGHTNING || striker == owner || (owner == null &amp;&amp; victim.customName() == null)</ID>
     <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; hit != null &amp;&amp; first != null &amp;&amp; first.victim == hit.victim &amp;&amp; first.confidence == hit.confidence &amp;&amp; run.first.kind == line.kind &amp;&amp; run.first.player == line.player &amp;&amp; run.first.text == line.text &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
-    <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; run != null &amp;&amp; run.first.same == line.same &amp;&amp; run.first.undone == line.undone &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
     <ID>ComplexCondition:Lookup.kt:!crossing.containers &amp;&amp; (other is Container || other is PlayerEnder || other is MenuSlot)</ID>
     <ID>ComplexCondition:Lookup.kt:RowFilter$!(kind || caused(cause)) || amount != null || event != null &amp;&amp; eventId != event</ID>
     <ID>ComplexCondition:Lookup.kt:RowFilter$actions != null &amp;&amp; !(rollback &amp;&amp; shape) &amp;&amp; actions.none { group -&gt; group.all(seen.acts) }</ID>

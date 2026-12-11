@@ -1,7 +1,7 @@
 package io.pfaumc.pfauprotect.command
+import com.mojang.brigadier.StringReader
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.context.StringRange
-import com.mojang.brigadier.StringReader
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
 import io.pfaumc.pfauprotect.Place
@@ -43,7 +43,10 @@ class LookupTest {
         assertTrue(rollback.containsAll(listOf("user:", "time:", "radius:", "action:", "include:", "exclude:")), "$rollback")
         assertTrue(rollback.none { it in answerOnly || it.startsWith("#") }, "$rollback")
         // The chat log has no place, no items and no rows of the planes to count.
-        assertEquals(setOf("user:", "time:", "filter:", "action:", "exclude:", "page:", "#all"), offered(LookupArgument(chat = true)).toSet())
+        assertEquals(
+            setOf("user:", "time:", "filter:", "action:", "exclude:", "page:", "#all"),
+            offered(LookupArgument(chat = true)).toSet(),
+        )
     }
 
     // As CoreProtect's list does: a key once said, under any spelling, leaves the list; a list of names stays,
@@ -172,7 +175,8 @@ class LookupTest {
         val global = ChatLine(0, ChatKind.CHAT_GLOBAL, alice, "selling diamonds")
         val local = ChatLine(0, ChatKind.CHAT_LOCAL, alice, "hi")
         val old = ChatLine(0, ChatKind.CHAT, alice, "hello")
-        fun keeps(words: String) = chatFilter(parseLookupQuery(words, chat = true), mapOf("Alice" to alice)::get).let { f -> listOf(global, local, old).filter(f) }
+        fun keeps(words: String) =
+            chatFilter(parseLookupQuery(words, chat = true), mapOf("Alice" to alice)::get).let { f -> listOf(global, local, old).filter(f) }
         assertEquals(listOf(global), keeps("a:global"))
         assertEquals(listOf(local), keeps("a:local"))
         assertEquals(listOf(global, local), keeps("a:global,local"))
@@ -330,8 +334,12 @@ class LookupTest {
     fun `hits fold by attacker, victim and weapon, and a hit back breaks the run`() {
         fun hit(at: Long, by: UUID, on: UUID) = ChatLine(at, ChatKind.HIT, by, "minecraft:iron_sword", hit = Hit(on, 2f, Confidence.FACT))
         val lines = listOf(
-            hit(40_000, alice, bob), hit(30_000, alice, bob), hit(20_000, alice, bob),
-            hit(15_000, bob, alice), ChatLine(12_000, ChatKind.CHAT, alice, "stop"), hit(10_000, alice, bob),
+            hit(40_000, alice, bob),
+            hit(30_000, alice, bob),
+            hit(20_000, alice, bob),
+            hit(15_000, bob, alice),
+            ChatLine(12_000, ChatKind.CHAT, alice, "stop"),
+            hit(10_000, alice, bob),
         )
         val runs = chatRuns(lines, all = false)
         assertEquals(listOf(3, 1, 1, 1), runs.map { it.rows })
@@ -424,12 +432,38 @@ class LookupTest {
     @Test
     fun `runs fold gap by gap and keep undone rows apart`() {
         fun line(secondsAgo: Long, amount: Int, undone: Boolean = false) = Line(
-            1_000_000L - secondsAgo * 1000, Cause.BLK_PLAYER_BREAK, null, "break stone", amount, undone, null,
+            1_000_000L - secondsAgo * 1000,
+            Cause.BLK_PLAYER_BREAK,
+            null,
+            "break stone",
+            amount,
+            undone,
+            null,
         ) { _, _, _, _ -> Component.empty() }
         val lines = listOf(line(0, 64), line(30, 32), line(70, 1), line(131, 5), line(161, 7, undone = true), line(191, 2), line(221, 3))
         assertEquals(listOf(3, 1, 1, 2), folded(lines, all = false).map { it.rows })
         assertEquals(listOf(97, 5, 7, 5), folded(lines, all = false).map { it.amount })
         assertEquals(List(lines.size) { 1 }, folded(lines, all = true).map { it.rows })
+    }
+
+    // A farm's hopper pushes the same item every minute or two for hours: one line while nothing else comes between.
+    @Test
+    fun `a machine's run folds across gaps of up to an hour`() {
+        fun line(minutesAgo: Long, cause: Cause, same: String) = Line(
+            10_000_000L - minutesAgo * 60_000,
+            cause,
+            null,
+            same,
+            1,
+            false,
+            null,
+        ) { _, _, _, _ -> Component.empty() }
+        val hopper = listOf(0L, 2, 50, 111, 112).map { line(it, Cause.HOPPER_PUSH, "push iron") }
+        assertEquals(listOf(3, 2), folded(hopper, all = false).map { it.rows })
+        val broken = listOf("push iron", "push gold", "push iron").mapIndexed { i, same -> line(i.toLong(), Cause.HOPPER_PUSH, same) }
+        assertEquals(listOf(1, 1, 1), folded(broken, all = false).map { it.rows })
+        val player = listOf(0L, 2).map { line(it, Cause.BLK_PLAYER_BREAK, "break stone") }
+        assertEquals(listOf(1, 1), folded(player, all = false).map { it.rows })
     }
 
     @Test
@@ -457,7 +491,6 @@ class LookupTest {
         val asked = parseLookupQuery(command.removePrefix("/pp chat "))
         assertEquals(query.copy(page = 3, words = asked.words), asked)
     }
-
 
     @Test
     fun `a part parses and the page button keeps it`() {
@@ -537,22 +570,23 @@ class LookupTest {
     }
 
     @Test
-    fun `with the setting on a page button carries a token even for a reader of coordinates, and none where it cannot be made`() = withTokens { world ->
-        val before = Settings.hideCoordinates
-        Settings.hideCoordinates = true
-        try {
-            val query = parseLookupQuery("at:100,64,-200")
-            assertFalse(query.hide)
-            val command = query.pageCommand(LookupTarget(world, 100, 64, -200, ""), 2)!!
-            assertEquals(Place(world, 100, 64, -200), Places.decode(command.substringAfter("at:").substringBefore(' ')))
-            assertFalse(command.contains("100"))
-            // y out of the packed range: no token, so no button rather than one that reads where the reader stands.
-            val unknown = query.pageCommand(LookupTarget(world, 100, 100_000, -200, ""), 2)
-            assertNull(unknown)
-        } finally {
-            Settings.hideCoordinates = before
+    fun `with the setting on a page button carries a token even for a reader of coordinates, and none where it cannot be made`() =
+        withTokens { world ->
+            val before = Settings.hideCoordinates
+            Settings.hideCoordinates = true
+            try {
+                val query = parseLookupQuery("at:100,64,-200")
+                assertFalse(query.hide)
+                val command = query.pageCommand(LookupTarget(world, 100, 64, -200, ""), 2)!!
+                assertEquals(Place(world, 100, 64, -200), Places.decode(command.substringAfter("at:").substringBefore(' ')))
+                assertFalse(command.contains("100"))
+                // y out of the packed range: no token, so no button rather than one that reads where the reader stands.
+                val unknown = query.pageCommand(LookupTarget(world, 100, 100_000, -200, ""), 2)
+                assertNull(unknown)
+            } finally {
+                Settings.hideCoordinates = before
+            }
         }
-    }
 
     @Test
     fun `an event in another world than the command's is pinned by a token, one in the same world is not`() = withTokens { world ->
