@@ -184,7 +184,7 @@ waits while the live writers hold a tenth of their backlog limit and stops below
   (`2h-1h`) whose ends are durations or moments (`14:00`, `03.11`, `03.11_14:00`, in the system zone; a date
   alone is its whole day). Moments are kept as epoch millis (`fromMillis`/`untilMillis`) so the page buttons
   keep the same window while `asOf` moves. `page:` pages through the answer, `at:x,y,z` pins the place (the page buttons add it). Runs of
-  the same thing within a minute fold into one `×N` line; `#all` shows each. `action:steal`, `amount:`,
+  the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser or crafter), fold into one `×N` line; `#all` shows each. `action:steal`, `amount:`,
   `rolledback:`, `#count`/`#sum` narrow it. Pages are cut by folded runs, so a page is only as good as the lines
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.
