@@ -108,6 +108,22 @@ class TransformTest {
         assertEquals(moves, withoutForeignEnds(moves, anvil))
     }
 
+    // Prod 2026-12-11: three players in one double chest; each one's pass wrote the others' slot-to-slot
+    // moves again with no actor, and the close-time check then booked the drift as inventory_load.
+    @Test
+    fun `another player's move between two slots of a shared chest is not written again`() {
+        val left = { slot: Int -> Container(world, -7, 64, 3, slot) }
+        val right = { slot: Int -> Container(world, -6, 64, 3, slot) }
+        val moves = listOf(
+            move(left(4), right(6), "glass_bottle", 1, Cause.CONTAINER_ADD),
+            move(right(6), cursor, "glass_bottle", 1, Cause.CONTAINER_REMOVE),
+            // The recipe book rearranging the player's own grid, with no click in between.
+            move(grid(1), grid(3), "cobblestone", 1, Cause.RECIPE_BOOK_FILL),
+        )
+
+        assertEquals(listOf(moves[1], moves[2]), withoutForeignEnds(moves, null))
+    }
+
     // A movement that happened for its own reasons in the same tick keeps that reason and its own row.
     @Test
     fun `a movement with both ends named is left out of the transformation`() {

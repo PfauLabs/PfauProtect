@@ -1,46 +1,42 @@
 package io.pfaumc.pfauprotect.capture.item
+import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
+import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.spotOf
+import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
-import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
-import java.util.concurrent.TimeUnit
-import io.pfaumc.pfauprotect.storage.EncodedItem
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
-import io.pfaumc.pfauprotect.model.ownHolders
 import io.pfaumc.pfauprotect.model.EntitySlot
-import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.nmsView
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.MenuSlot
 import io.pfaumc.pfauprotect.model.Nested
-import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
-import io.pfaumc.pfauprotect.storage.Registries
-import io.pfaumc.pfauprotect.storage.RegistryNamespace
-import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.capture.block.spotOf
-import io.pfaumc.pfauprotect.capture.block.toWorldBlock
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.logging.Level
+import io.pfaumc.pfauprotect.model.ownHolders
+import io.pfaumc.pfauprotect.storage.EncodedItem
+import io.pfaumc.pfauprotect.storage.FormKey
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.PlacedForms
+import io.pfaumc.pfauprotect.storage.Registries
+import io.pfaumc.pfauprotect.storage.RegistryNamespace
+import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.entity.BlockEntity
-import net.minecraft.world.entity.player.Inventory as NmsInventory
 import org.bukkit.Bukkit
+import org.bukkit.Keyed
 import org.bukkit.Material
 import org.bukkit.block.Block
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
@@ -72,7 +68,6 @@ import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.event.world.LootGenerateEvent
-import org.bukkit.Keyed
 import org.bukkit.inventory.AnvilInventory
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.CartographyInventory
@@ -89,6 +84,11 @@ import org.bukkit.inventory.SmithingInventory
 import org.bukkit.inventory.SmithingTrimRecipe
 import org.bukkit.inventory.StonecutterInventory
 import org.bukkit.plugin.Plugin
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.logging.Level
+import net.minecraft.world.entity.player.Inventory as NmsInventory
 import org.bukkit.block.Container as ContainerBlock
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -127,13 +127,12 @@ internal fun comparable(before: Snapshot, after: Snapshot): Pair<Snapshot, Snaps
 
 // Naming changes the item where it lies, so it is written as that: the unnamed form out of the slot and
 // the named one into it, as one mutation.
-internal fun namingRows(after: Snapshot, timestamp: Long): List<List<Transfer>> =
-    after.named.mapNotNull { (holder, naming) ->
-        val stack = after.stacks[holder] ?: return@mapNotNull null
-        fun row(from: Holder, to: Holder, key: ItemKey) =
-            Transfer(Cause.CONTAINER_NAMED, from, to, key, stack.count, timestamp, kind = Kind.MUTATE)
-        listOf(row(holder, Void, naming.unnamed), row(Void, holder, stack.key))
-    }
+internal fun namingRows(after: Snapshot, timestamp: Long): List<List<Transfer>> = after.named.mapNotNull { (holder, naming) ->
+    val stack = after.stacks[holder] ?: return@mapNotNull null
+    fun row(from: Holder, to: Holder, key: ItemKey) =
+        Transfer(Cause.CONTAINER_NAMED, from, to, key, stack.count, timestamp, kind = Kind.MUTATE)
+    listOf(row(holder, Void, naming.unnamed), row(Void, holder, stack.key))
+}
 
 // What a container held when it got its name without having been in view empty: a new line of reference
 // (no `before`), or a box that came into the slot already full (given, picked up, filled before anything
@@ -290,7 +289,9 @@ internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? {
     val atEntity = if (entity != null && level != null) {
         val at = entity.blockPos
         Container(level.world.uid, at.x, at.y, at.z, 0)
-    } else null
+    } else {
+        null
+    }
     // Only the position is wanted, and a snapshot holder would copy the whole block state.
     val holder = if (atEntity == null) inventory.getHolder(false) else null
     val container = atEntity ?: (holder as? BlockInventoryHolder)?.block?.let { containerAt(it, 0) }
@@ -315,8 +316,7 @@ private fun containerAt(inventory: Inventory): Container? {
     return Container(world.uid, location.blockX, location.blockY, location.blockZ, 0)
 }
 
-internal fun containerAt(block: Block, slot: Int) =
-    Container(block.world.uid, block.x, block.y, block.z, slot)
+internal fun containerAt(block: Block, slot: Int) = Container(block.world.uid, block.x, block.y, block.z, slot)
 
 internal fun positionOf(block: Block) = WorldBlock(block.world.uid, block.x, block.y, block.z)
 
@@ -377,12 +377,19 @@ internal fun shiftOf(top: Inventory): Shift? = when (top) {
 // A block or an entity that is not the player changes its own slots: a furnace smelts, a stand brews,
 // a hopper fills the chest that is open, another player takes from it. Each of those is written by its
 // own listener, and the pass that saw the window change would write it a second time, as a movement out
-// of nowhere, and put the container's balance out by exactly that much. Only a transformation is the
-// player's own business on such a slot, and it is the one case that names a shift.
+// of nowhere, and put the container's balance out by exactly that much. Another player rearranging the
+// chest both have open shows up here as a movement between two of its slots, written once more with no
+// actor: the player's own rearranging never does, since a pass runs before every click and each click
+// goes through the cursor or their slots. Only block containers: a crafting table's grid is an
+// EntitySlot of the player, and the recipe book rearranges it with no click. Only a transformation is
+// the player's own business on such a slot, and it is the one case that names a shift.
+// ponytail: a server plugin that cancels a click and sorts the chest itself loses its rows here (the
+// close-time check then books the drift); none runs on vanilla. Tell viewers apart if one ever does.
 internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?): List<Move> {
     if (shift != null) return moves
     return moves.filterNot { move ->
-        (move.from == Void && isForeign(move.to)) || (move.to == Void && isForeign(move.from))
+        (move.from == Void && isForeign(move.to)) || (move.to == Void && isForeign(move.from)) ||
+            (move.from is Container && move.to is Container)
     }
 }
 
@@ -413,7 +420,11 @@ internal fun transactions(moves: List<Move>, shift: Shift?): List<List<Move>> {
     // Both sides together name the station and both of its reasons, so they are FACT. A lone side stays
     // INFERRED: a creative craft that consumes nothing has nothing to corroborate it. Left INFERRED, every
     // ordinary craft would count as unexplained.
-    if (transformed.isNotEmpty()) rest += if (transformed.size > 1) transformed.map { it.copy(confidence = Confidence.FACT) } else transformed
+    if (transformed.size > 1) {
+        rest += transformed.map { it.copy(confidence = Confidence.FACT) }
+    } else if (transformed.isNotEmpty()) {
+        rest += transformed
+    }
     return rest
 }
 
@@ -426,11 +437,7 @@ private const val RECONCILE_DELAY_SECONDS = 2L
  * are written as one: left alone, the ledger would go on placing the item in a slot that never held
  * it. What is left over on either side came from nowhere or went nowhere.
  */
-internal fun loadDifferences(
-    live: Map<Holder, Map<FormKey, Int>>,
-    booked: Map<Holder, Map<FormKey, Int>>,
-    at: Long,
-): List<Transfer> {
+internal fun loadDifferences(live: Map<Holder, Map<FormKey, Int>>, booked: Map<Holder, Map<FormKey, Int>>, at: Long): List<Transfer> {
     fun ArrayDeque<Pair<Holder, Int>>.spend(qty: Int) {
         val (holder, left) = removeFirst()
         if (left > qty) addFirst(holder to left - qty)
@@ -482,8 +489,7 @@ internal fun transferOf(move: Move, timestamp: Long, kind: Kind): Transfer = Tra
 // Nothing named this end. The cause says so rather than borrowing the name of a click that never
 // happened: a gain nobody explained is an item that turned up, a loss one that went. A transformation
 // renames these ends afterwards; everything left under these two is what the capture could not see.
-internal fun unexplainedCause(edge: Edge): Cause =
-    if (edge.from == Void) Cause.DIRECT_NEW_ITEM else Cause.ITEM_VANISHED
+internal fun unexplainedCause(edge: Edge): Cause = if (edge.from == Void) Cause.DIRECT_NEW_ITEM else Cause.ITEM_VANISHED
 
 internal fun causeOf(edge: Edge): Cause = when {
     edge.to is Nested -> Cause.BUNDLE_INSERT
@@ -530,9 +536,11 @@ class ContainerCaptureListener(
     private class Baseline(val view: InventoryView, val seen: Snapshot)
 
     private val baselines = ConcurrentHashMap<UUID, Baseline>()
+
     // Names asked this run whether any row was ever filed under them; see `backfill`.
     private val asked = ConcurrentHashMap.newKeySet<UUID>()
     private val intents = PlayerIntents()
+
     // The container slot a drop key was just pressed over: the drop event the same click fires next no
     // longer knows where its item came from. Kept for that one event, and never past the next pass.
     private val droppingFrom = ConcurrentHashMap<UUID, Holder>()
@@ -666,17 +674,19 @@ class ContainerCaptureListener(
             val qty = minOf(left, found.count)
             if (qty <= 0) continue
             pending[found.key] = left - qty
-            sink(listOf(
-                Transfer(
-                    cause = Cause.LOOT_GENERATE,
-                    from = Void,
-                    to = containerAt(block, slot),
-                    key = found.key,
-                    qty = qty,
-                    timestamp = timestamp,
-                    actor = actor,
-                )
-            ))
+            sink(
+                listOf(
+                    Transfer(
+                        cause = Cause.LOOT_GENERATE,
+                        from = Void,
+                        to = containerAt(block, slot),
+                        key = found.key,
+                        qty = qty,
+                        timestamp = timestamp,
+                        actor = actor,
+                    ),
+                ),
+            )
         }
     }
 
@@ -713,7 +723,7 @@ class ContainerCaptureListener(
                 form = form,
                 qty = 1,
                 holder = handSlot(event.player, event.hand),
-            )
+            ),
         )
     }
 
@@ -765,7 +775,9 @@ class ContainerCaptureListener(
         val clicked = event.clickedInventory
         val from = if (dropped && clicked != null && clicked !is PlayerInventory) {
             topHolders(player, clicked)?.invoke(event.slot)?.takeIf { it is Container || it is EntitySlot && it.uuid != player.uniqueId }
-        } else null
+        } else {
+            null
+        }
         if (from != null) droppingFrom[player.uniqueId] = from else droppingFrom.remove(player.uniqueId)
         val cause = clickCause(event)
         if (cause == null) scheduleRecompute(player) else intend(player, Intent(cause))
@@ -848,8 +860,8 @@ class ContainerCaptureListener(
                         qty = encoded.count,
                         timestamp = System.currentTimeMillis(),
                         spot = player.location.toWorldBlock(),
-                    )
-                )
+                    ),
+                ),
             )
             return
         }
@@ -872,7 +884,7 @@ class ContainerCaptureListener(
                 actor = player.uniqueId,
                 spot = at,
                 holder = slot,
-            )
+            ),
         )
     }
 
@@ -955,16 +967,18 @@ class ContainerCaptureListener(
             val timestamp = System.currentTimeMillis()
             for (slot in slots) {
                 if (slot.left <= 0 || !slot.vanishing) continue
-                sink(listOf(
-                    Transfer(
-                        cause = Cause.DEATH_DESTROY_VANISHING,
-                        from = slot.holder,
-                        to = Void,
-                        key = slot.key,
-                        qty = slot.left,
-                        timestamp = timestamp,
-                    )
-                ))
+                sink(
+                    listOf(
+                        Transfer(
+                            cause = Cause.DEATH_DESTROY_VANISHING,
+                            from = slot.holder,
+                            to = Void,
+                            key = slot.key,
+                            qty = slot.left,
+                            timestamp = timestamp,
+                        ),
+                    ),
+                )
                 written += Intent(
                     cause = Cause.DEATH_DESTROY_VANISHING,
                     form = slot.key.form,
@@ -1071,15 +1085,18 @@ class ContainerCaptureListener(
             InventoryAction.COLLECT_TO_CURSOR -> Cause.COLLECT_ALL
             InventoryAction.SWAP_WITH_CURSOR -> Cause.CURSOR_SWAP
             InventoryAction.DROP_ALL_CURSOR, InventoryAction.DROP_ONE_CURSOR,
-            InventoryAction.DROP_ALL_SLOT, InventoryAction.DROP_ONE_SLOT -> Cause.DROP_FROM_MENU
+            InventoryAction.DROP_ALL_SLOT, InventoryAction.DROP_ONE_SLOT,
+            -> Cause.DROP_FROM_MENU
 
             InventoryAction.MOVE_TO_OTHER_INVENTORY -> ownSlot(event, Cause.QUICK_MOVE)
 
             InventoryAction.PLACE_ALL, InventoryAction.PLACE_ONE,
-            InventoryAction.PLACE_SOME -> ownSlot(event, Cause.CURSOR_PLACE)
+            InventoryAction.PLACE_SOME,
+            -> ownSlot(event, Cause.CURSOR_PLACE)
 
             InventoryAction.PICKUP_ALL, InventoryAction.PICKUP_HALF,
-            InventoryAction.PICKUP_ONE, InventoryAction.PICKUP_SOME -> ownSlot(event, Cause.CURSOR_TAKE)
+            InventoryAction.PICKUP_ONE, InventoryAction.PICKUP_SOME,
+            -> ownSlot(event, Cause.CURSOR_TAKE)
 
             else -> null
         }
@@ -1088,14 +1105,14 @@ class ContainerCaptureListener(
     // Reaching into a container is a container movement before it is anything else, and the holders
     // already say which way it went. Naming the cursor there would empty that class of its causes
     // without adding a fact, so these labels are only worth leaving on the player's own slots.
-    private fun ownSlot(event: InventoryClickEvent, cause: Cause) =
-        if (event.clickedInventory is PlayerInventory) cause else null
+    private fun ownSlot(event: InventoryClickEvent, cause: Cause) = if (event.clickedInventory is PlayerInventory) cause else null
 
     // A swap dresses the player in one piece and undresses them of another in the same click; the
     // piece being put on is the one the click was for.
     private fun armorCause(action: InventoryAction) = when (action) {
         InventoryAction.PLACE_ALL, InventoryAction.PLACE_ONE, InventoryAction.PLACE_SOME,
-        InventoryAction.SWAP_WITH_CURSOR, InventoryAction.HOTBAR_SWAP -> Cause.EQUIP_ARMOR
+        InventoryAction.SWAP_WITH_CURSOR, InventoryAction.HOTBAR_SWAP,
+        -> Cause.EQUIP_ARMOR
 
         else -> Cause.UNEQUIP_ARMOR
     }
@@ -1110,8 +1127,7 @@ class ContainerCaptureListener(
 
     // `cursor` stands in for what the player holds on the cursor, for the one event that changes it
     // before it is raised.
-    internal fun recompute(player: Player, cursor: BukkitItemStack? = null) =
-        Metrics.recomputes.startTimer().use { pass(player, cursor) }
+    internal fun recompute(player: Player, cursor: BukkitItemStack? = null) = Metrics.recomputes.startTimer().use { pass(player, cursor) }
 
     private fun pass(player: Player, cursor: BukkitItemStack?) {
         // A drop the click promised and nothing delivered, cancelled by another plugin, names no later drop.

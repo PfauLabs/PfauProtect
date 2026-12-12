@@ -659,7 +659,6 @@
     <ID>MaxLineLength:Confiscation.kt:moves += HandMove(player, false, listOf(followed(ledger, player, form, qty, fromTs, pileRows)), entries.map { marks.getValue(it.first) })</ID>
     <ID>MaxLineLength:Confiscation.kt:owed += if (out.counterparty == Void) listOf(Owed(Vanished(lead.uuid), formId, n)) else trace(out.counterparty, formId, n, rowsOf, hops + 1, spent)</ID>
     <ID>MaxLineLength:Confiscation.kt:return ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0)).filter { it.itemFormId == formId &amp;&amp; it.qty &lt; 0 &amp;&amp; it.counterparty in undone }.sumOf { -it.qty }</ID>
-    <ID>MaxLineLength:ContainerCapture.kt:if (transformed.isNotEmpty()) rest += if (transformed.size &gt; 1) transformed.map { it.copy(confidence = Confidence.FACT) } else transformed</ID>
     <ID>MaxLineLength:Contents.kt:val</ID>
     <ID>MaxLineLength:Contents.kt:val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))</ID>
     <ID>MaxLineLength:CopperGolems.kt:internal</ID>
