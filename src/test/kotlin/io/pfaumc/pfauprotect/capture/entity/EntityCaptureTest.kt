@@ -82,9 +82,12 @@ class EntityCaptureTest : BothPlanes() {
     }
     private val summoned = EntityOrigins()
 
+    private var clock = now
+
     private fun capture(spawns: Spawns = Spawns()) = EntityCapture(
         logs, spawns.origins, Attribution(shared.registries, logs), summoned,
         later = { _, task -> tasks += task }, laterOn = { _, task, _ -> tasks += task }, offThread = { tasks += it },
+        clock = { clock },
     )
 
     private fun cow(x: Double, health: Float, name: String?, ticks: Int, resting: Boolean = false, touched: Boolean = false): ByteArray {
@@ -309,6 +312,10 @@ class EntityCaptureTest : BothPlanes() {
 
         capture.onFrameHit(EntityDamageByEntityEvent(spit, frame, DamageCause.PROJECTILE, stub(DamageSource::class.java), 1.0))
         (frame.handle as HoldingFrame).holds = null
+        // The slot's debit is booked before the frame is read again: the row is dated by the reading before the hit,
+        // or a rollback reading the slots from the row's moment misses the debit.
+        val hit = clock
+        clock += 50
         runTasks()
         log.drain()
 
@@ -316,6 +323,7 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(EntityKind.CHANGED, row.kind)
         assertEquals(frame.uniqueId, row.uuid)
         assertNull(row.actor)
+        assertEquals(hit, row.timestamp)
         assertEquals("minecraft:filled_map", nbtOf(shared.payload(row.payloadBefore!!)!!).getCompoundOrEmpty("Item").getStringOr("id", ""))
 
         // A player's own shot raises the frame change event, which writes the row on them.

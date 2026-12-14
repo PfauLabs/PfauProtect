@@ -271,6 +271,8 @@ class EntityCapture(
     private val offThread: (() -> Unit) -> Unit,
     // Where a player's hit on another goes: the chat log, beside what the two said.
     private val hits: (ChatLine) -> Unit = {},
+    // What a hand's reading is dated by.
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : Listener {
     private val seen = ConcurrentHashMap<UUID, Long>()
     private val seenSwept = AtomicLong()
@@ -333,7 +335,7 @@ class EntityCapture(
         }
         // Dated when it was read, not a tick on: what the slots booked in between belongs after it, and a rollback
         // undoing it reads the slots from this moment.
-        val read = System.currentTimeMillis()
+        val read = clock()
         val block = entity.location.block
         laterOn(entity, {
             done()
