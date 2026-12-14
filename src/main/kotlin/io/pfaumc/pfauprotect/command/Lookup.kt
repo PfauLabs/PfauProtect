@@ -77,6 +77,7 @@ import org.bukkit.Location
 import org.bukkit.Material
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.server.MinecraftServer
+import net.minecraft.world.item.Items
 import org.bukkit.NamespacedKey
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.block.Block
@@ -2670,8 +2671,10 @@ class Lookups(
         val out = Component.text().color(Ui.THING).append(Ui.item(key))
         stack?.get(DataComponents.CUSTOM_NAME)?.string?.let { out.append(Ui.text(" \"$it\"")) }
         out.append(times(amount))
-        // A box or a bundle is kept without what it held, which its rows hold apart: whole, it would read as empty.
-        val holds = stack != null && (stack.has(DataComponents.CONTAINER) || stack.has(DataComponents.BUNDLE_CONTENTS))
+        // A box or a bundle is kept without what it held, which its rows hold apart: whole, it would read as empty. A pot
+        // has the same component by default and never carries anything in it: broken, it spills what it held.
+        val boxed = stack != null && stack.has(DataComponents.CONTAINER) && !stack.`is`(Items.DECORATED_POT)
+        val holds = boxed || stack?.has(DataComponents.BUNDLE_CONTENTS) == true
         val fits = whole && !holds && (form?.size ?: 0) <= WHOLE_HOVER_BYTES
         val full = stack?.takeIf { fits }?.let { runCatching { CraftItemStack.asBukkitCopy(it).asHoverEvent() }.getOrNull() }
         return out.build().hoverEvent(full ?: runCatching { HoverEvent.showItem(Key.key(key), shown) }.getOrNull())
