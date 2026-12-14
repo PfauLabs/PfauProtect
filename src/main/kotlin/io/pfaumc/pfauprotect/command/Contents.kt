@@ -41,6 +41,7 @@ private val SHAPES = mapOf(
     "minecraft:dispenser" to (3 to 9), "minecraft:dropper" to (3 to 9), "minecraft:crafter" to (3 to 9),
     "minecraft:furnace" to (3 to 3), "minecraft:blast_furnace" to (3 to 3), "minecraft:smoker" to (3 to 3),
     "minecraft:campfire" to (4 to 4), "minecraft:chiseled_bookshelf" to (3 to 6), "minecraft:shelf" to (3 to 3),
+    "minecraft:decorated_pot" to (1 to 1),
 )
 
 // Every wood's chest boat is an entity type of its own, all of them a chest.
@@ -48,7 +49,7 @@ private fun shapeOf(id: String) = SHAPES[id] ?: CHEST.takeIf { id.endsWith("_che
 
 /** Whether a payload holds any item worth a window: an emptied chest is still a payload, with nothing in it. */
 internal fun holdsItems(bytes: ByteArray): Boolean =
-    runCatching { nbtOf(bytes).getListOrEmpty("Items").isNotEmpty() }.getOrDefault(false)
+    runCatching { nbtOf(bytes).let { it.getListOrEmpty("Items").isNotEmpty() || holdsPotItem(it) } }.getOrDefault(false)
 
 /**
  * The slots of a payload, null when it holds nothing. Read the way the game loads a container, so a slot
@@ -56,10 +57,11 @@ internal fun holdsItems(bytes: ByteArray): Boolean =
  */
 internal fun contentsOf(bytes: ByteArray, registries: HolderLookup.Provider): Stored? {
     val tag = runCatching { nbtOf(bytes) }.getOrNull() ?: return null
-    val items = TagValueInput.create(ProblemReporter.DISCARDING, registries, tag)
-        .listOrEmpty("Items", ItemStackWithSlot.CODEC)
+    val input = TagValueInput.create(ProblemReporter.DISCARDING, registries, tag)
+    val items = input.listOrEmpty("Items", ItemStackWithSlot.CODEC)
         .filter { !it.stack().isEmpty }
         .associate { it.slot() to it.stack() }
+        .ifEmpty { potItem(tag, input) }
     if (items.isEmpty()) return null
     val id = tag.getStringOr("id", "")
     // A donkey's chest, whose size goes with its strength, or anything not in the table: rows of nine, as
