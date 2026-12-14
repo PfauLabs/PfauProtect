@@ -2106,10 +2106,10 @@ class Lookups(
         target: LookupTarget,
         pages: Boolean = true,
     ) {
-        // A page about a place gives its coordinates in the heading, apart, in their own colour and the way there.
-        // One read world-wide, or an entity's story around where it stands, only names its world; a player's hands
-        // are read in every world and name none.
-        val place = if (query.global || query.players.isNotEmpty() || !pages) {
+        // A page about a place gives its coordinates in the heading, apart, in their own colour and the way there; an
+        // entity's story, where it stands now. One read world-wide only names its world; a player's hands are read in
+        // every world and name none.
+        val place = if (query.global || query.players.isNotEmpty()) {
             null
         } else {
             Ui.coordinates(target.world, target.x, target.y, target.z, query.teleports, query.hide)

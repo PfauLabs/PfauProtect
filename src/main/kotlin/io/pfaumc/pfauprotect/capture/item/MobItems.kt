@@ -252,7 +252,8 @@ class MobItemListener(
     fun onFrameHit(event: EntityDamageEvent) {
         val frame = event.entity as? ItemFrame ?: return
         if (frame.isFixed) return
-        val actor = ((event as? EntityDamageByEntityEvent)?.damager as? Player)?.uniqueId
+        // An arrow knocks the item out for whoever shot it, as the frame's own row says.
+        val actor = ((event as? EntityDamageByEntityEvent)?.damager?.let(::firedBy) as? Player)?.uniqueId
         expectOut(frame, listOf(0), Cause.CONTAINER_REMOVE, actor)
     }
 
