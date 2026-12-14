@@ -1072,8 +1072,8 @@ class PfauProtectPlugin : JavaPlugin() {
                 Ui.text(
                     tr(
                         // One line of the action bar; README tells the rest (a spectator's right click takes both).
-                        "Inspector on: left – the block, right – contents or the place in front",
-                        "Инспектор включён: ЛКМ – блок, ПКМ – содержимое или место перед гранью",
+                        "Inspector on: left – the block, right – contents, a clickable block or the place in front",
+                        "Инспектор включён: ЛКМ – блок, ПКМ – содержимое, блок с действием или место перед гранью",
                     ),
                     Ui.GAINED,
                 )
