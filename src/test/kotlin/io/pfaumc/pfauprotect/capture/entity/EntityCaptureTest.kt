@@ -309,6 +309,10 @@ class EntityCaptureTest : BothPlanes() {
 
         capture.onFrameHit(EntityDamageByEntityEvent(spit, frame, DamageCause.PROJECTILE, stub(DamageSource::class.java), 1.0))
         (frame.handle as HoldingFrame).holds = null
+        // The slot's debit is booked in between; the row has to be no younger, or a rollback reading the slots from
+        // the row's moment misses it.
+        val booked = System.currentTimeMillis()
+        Thread.sleep(5)
         runTasks()
         log.drain()
 
@@ -316,6 +320,7 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(EntityKind.CHANGED, row.kind)
         assertEquals(frame.uniqueId, row.uuid)
         assertNull(row.actor)
+        assertTrue(row.timestamp <= booked)
         assertEquals("minecraft:filled_map", nbtOf(shared.payload(row.payloadBefore!!)!!).getCompoundOrEmpty("Item").getStringOr("id", ""))
 
         // A player's own shot raises the frame change event, which writes the row on them.

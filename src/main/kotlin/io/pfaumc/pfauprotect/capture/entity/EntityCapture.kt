@@ -315,27 +315,32 @@ class EntityCapture(
         val damager = (event as? EntityDamageByEntityEvent)?.damager
         if (damager?.let(::firedBy) is Player) return
         // Not culpritOf: the frame's last damage is still the hit before this one until every listener has run.
-        handled(frame, damager?.let { byEntity(it, Cause.ENTITY_CHANGED).by })
+        // Not one reading with a player's either: a hand putting an item in within the same tick is a row of its own.
+        handled(frame, damager?.let { byEntity(it, Cause.ENTITY_CHANGED).by }, once = false)
     }
 
     private fun handled(entity: Entity, player: Player) = handled(entity, player.witnessed())
 
-    private fun handled(entity: Entity, by: Attributed?) {
+    private fun handled(entity: Entity, by: Attributed?, once: Boolean = true) {
         if (entity is Player) return
         touch(entity)
         val log = logs.get(entity.world.uid) ?: return
-        if (!handling.add(entity.uniqueId)) return
+        if (once && !handling.add(entity.uniqueId)) return
+        val done = { if (once) handling.remove(entity.uniqueId) }
         val before = snapshotOf(entity) ?: run {
-            handling.remove(entity.uniqueId)
+            done()
             return
         }
+        // Dated when it was read, not a tick on: what the slots booked in between belongs after it, and a rollback
+        // undoing it reads the slots from this moment.
+        val read = System.currentTimeMillis()
         val block = entity.location.block
         laterOn(entity, {
-            handling.remove(entity.uniqueId)
+            done()
             // The wool a pair of shears cut off: changed back, the sheep has it again, and the pile has to
             // be taken back from whoever picked it up.
-            changedSince(log, entity, block, before, by) { origins.droppedFor(entity.uniqueId) }
-        }) { handling.remove(entity.uniqueId) }
+            changedSince(log, entity, block, before, by, read) { origins.droppedFor(entity.uniqueId) }
+        }) { done() }
     }
 
     /**
