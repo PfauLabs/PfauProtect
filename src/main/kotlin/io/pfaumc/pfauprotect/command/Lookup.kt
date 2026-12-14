@@ -127,7 +127,7 @@ private const val VANILLA_NAMESPACE = "minecraft"
 
 private const val POT = "minecraft:decorated_pot"
 
-// The largest item form whose whole stack goes into a line's hover; a full shulker box of books is many times this.
+// The largest item form whose whole stack goes into a line's hover; a book of many written pages is many times this.
 private const val WHOLE_HOVER_BYTES = 2048
 
 // Every filter but time and position is applied after the read, so the scan has to bring back more
@@ -2082,8 +2082,9 @@ class Lookups(
             val who = whoOf(entry)
             val same = "i ${entry.cause} $who ${entry.itemFormId} ${entry.qty > 0} ${slotless(entry.holder)} ${slotless(entry.counterparty)}"
             val places = listOfNotNull(entry.holder.block, entry.counterparty.block, entry.spot)
-            Line(entry.timestamp, entry.cause, who, same, abs(entry.qty), entry.ref in given, null, places, entry) { amount, _, hide, _ ->
-                draw(entry, who, amount, hide)
+            val undone = entry.ref in given
+            Line(entry.timestamp, entry.cause, who, same, abs(entry.qty), undone, null, places, entry) { amount, rows, hide, _ ->
+                draw(entry, who, amount, hide, folded = rows > 1)
             }
         }
     }
@@ -2469,7 +2470,7 @@ class Lookups(
         else -> tr("~ changed", "~ изменено")
     }
 
-    private fun draw(entry: LedgerEntry, who: UUID?, amount: Int, hide: Boolean): Component {
+    private fun draw(entry: LedgerEntry, who: UUID?, amount: Int, hide: Boolean, folded: Boolean): Component {
         val gained = entry.qty > 0
         // Both halves of a mutation face the Void, so without this they read as an item destroyed and
         // an unrelated item created at the same instant, which is the very thing they exist to deny.
@@ -2486,7 +2487,8 @@ class Lookups(
         }
         val act = act(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)
         val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()
-        return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, item(entry.itemFormId, amount, whole = !hide), flow)
+        val thing = item(entry.itemFormId, amount, whole = !hide && !folded, entry.damage)
+        return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, thing, flow)
     }
 
     /** [to] is set only when a block turned into another one, rather than appearing, going or changing state. */
@@ -2655,19 +2657,22 @@ class Lookups(
     /** Type plus custom name: a named shulker box and a bare one are otherwise the same row. */
     /**
      * An item's name and amount, its hover the whole stack when [whole], so the game draws what tells one from another:
-     * a pot's patterns, a book's enchantments. Not for a reader coordinates are hidden from (a lodestone compass carries
-     * its lodestone's), nor for a stack too big for a chat line (a shulker box of written books).
+     * a pot's patterns, a book's enchantments, a tool's wear ([damage], kept apart from the form). Not for a reader
+     * coordinates are hidden from (a lodestone compass carries its lodestone's), nor for a folded line, whose rows may be
+     * worn differently, nor for a stack too big for a chat line (a written book of many pages).
      */
-    private fun item(itemFormId: Long, amount: Int, whole: Boolean): Component {
+    private fun item(itemFormId: Long, amount: Int, whole: Boolean, damage: Int? = null): Component {
         val key = itemKey(ledger, itemFormId) ?: return Ui.text("item form $itemFormId", Ui.THING)
         val shown = amount.coerceIn(1, 99)
         val form = ledger.form(itemFormId)
         // A form that will not decode still names its type, which is worth more than an error.
-        val stack = form?.let { runCatching { codec.decode(it, shown, null) }.getOrNull() }
+        val stack = form?.let { runCatching { codec.decode(it, shown, damage) }.getOrNull() }
         val out = Component.text().color(Ui.THING).append(Ui.item(key))
         stack?.get(DataComponents.CUSTOM_NAME)?.string?.let { out.append(Ui.text(" \"$it\"")) }
         out.append(times(amount))
-        val fits = whole && (form?.size ?: 0) <= WHOLE_HOVER_BYTES
+        // A box or a bundle is kept without what it held, which its rows hold apart: whole, it would read as empty.
+        val holds = stack != null && (stack.has(DataComponents.CONTAINER) || stack.has(DataComponents.BUNDLE_CONTENTS))
+        val fits = whole && !holds && (form?.size ?: 0) <= WHOLE_HOVER_BYTES
         val full = stack?.takeIf { fits }?.let { runCatching { CraftItemStack.asBukkitCopy(it).asHoverEvent() }.getOrNull() }
         return out.build().hoverEvent(full ?: runCatching { HoverEvent.showItem(Key.key(key), shown) }.getOrNull())
     }
