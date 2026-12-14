@@ -2,23 +2,40 @@ package io.pfaumc.pfauprotect.command
 
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.capture.block.payloadOf
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.ItemStackTemplate
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity
+import net.minecraft.world.level.block.entity.PotDecorations
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import java.util.Optional
 
 @ExtendWith(Vanilla::class)
 class ContentsTest {
 
     private fun payload(id: String, vararg slots: Pair<Int, String>): ByteArray {
         val items = ListTag()
-        for ((slot, item) in slots) items.add(CompoundTag().apply { putByte("Slot", slot.toByte()); putString("id", item); putInt("count", 5) })
+        for ((slot, item) in slots) {
+            items.add(
+                CompoundTag().apply {
+                    putByte("Slot", slot.toByte())
+                    putString("id", item)
+                    putInt("count", 5)
+                },
+            )
+        }
         return bytesOf(CompoundTag().apply { putString("id", id); if (slots.isNotEmpty()) put("Items", items) })
     }
 
@@ -59,5 +76,47 @@ class ContentsTest {
         // Drawn by code, its particles are planks; a stair's faces are planks too.
         assertNull(ItemSprites.of("minecraft:chest"))
         assertNull(ItemSprites.of("minecraft:oak_stairs"))
+    }
+
+    // As the game saves a pot: patterns on three faces, a plain brick back, and one stack inside.
+    private fun pot(): ByteArray {
+        fun face(item: Item) = Optional.of(ItemStackTemplate(item))
+        val pot = DecoratedPotBlockEntity(BlockPos.ZERO, Blocks.DECORATED_POT.defaultBlockState())
+        // Back, left, right, front.
+        pot.decorations = PotDecorations(
+            face(Items.BRICK),
+            face(Items.ARMS_UP_POTTERY_SHERD),
+            face(Items.SKULL_POTTERY_SHERD),
+            face(Items.HEART_POTTERY_SHERD),
+        )
+        pot.setTheItem(ItemStack(Items.DIAMOND, 7))
+        return payloadOf(pot, ServerRegistries.access)!!
+    }
+
+    @Test
+    fun `a pot shows its patterned faces by side and its one stack as a window of one slot`() {
+        val payload = pot()
+        assertEquals(
+            listOf(0 to "minecraft:heart_pottery_sherd", 1 to "minecraft:arms_up_pottery_sherd", 2 to "minecraft:skull_pottery_sherd"),
+            potFaces(payload) { ServerRegistries.access },
+        )
+        assertTrue(holdsItems(payload))
+        val contents = contentsOf(payload, ServerRegistries.access)!!
+        assertEquals(1 to 1, contents.columns to contents.cells)
+        assertEquals(Items.DIAMOND, contents.items.getValue(0).item)
+        assertEquals(7, contents.items.getValue(0).count)
+        assertNull(potFaces(payload("minecraft:chest", 0 to "minecraft:diamond")) { ServerRegistries.access })
+    }
+
+    @Test
+    fun `suspicious sand keeps its loot under the pot's key and is no container`() {
+        val sand = bytesOf(
+            CompoundTag().apply {
+                putString("id", "minecraft:brushable_block")
+                put("item", CompoundTag().apply { putString("id", "minecraft:diamond") })
+            },
+        )
+        assertFalse(holdsItems(sand))
+        assertNull(contentsOf(sand, ServerRegistries.access))
     }
 }

@@ -36,6 +36,7 @@ import io.pfaumc.pfauprotect.capture.entity.TRANSFORMED
 import io.pfaumc.pfauprotect.capture.block.connectedChestPos
 import io.pfaumc.pfauprotect.model.EntityKind
 import org.bukkit.craftbukkit.block.CraftBlock
+import org.bukkit.craftbukkit.inventory.CraftItemStack
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.model.BLOCK_CAUSES
 import io.pfaumc.pfauprotect.model.Cause
@@ -75,6 +76,7 @@ import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.server.MinecraftServer
 import org.bukkit.NamespacedKey
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.block.Block
@@ -122,6 +124,11 @@ private const val MAX_ENTITY_WALK = 100_000
 
 private const val GLOBAL_RADIUS = -1
 private const val VANILLA_NAMESPACE = "minecraft"
+
+private const val POT = "minecraft:decorated_pot"
+
+// The largest item form whose whole stack goes into a line's hover; a full shulker box of books is many times this.
+private const val WHOLE_HOVER_BYTES = 2048
 
 // Every filter but time and position is applied after the read, so the scan has to bring back more
 // rows than the caller asked for or filtering would eat into the requested count.
@@ -2479,7 +2486,7 @@ class Lookups(
         }
         val act = act(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)
         val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()
-        return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, item(entry.itemFormId, amount), flow)
+        return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, item(entry.itemFormId, amount, whole = !hide), flow)
     }
 
     /** [to] is set only when a block turned into another one, rather than appearing, going or changing state. */
@@ -2507,11 +2514,15 @@ class Lookups(
             tr("with contents", "с содержимым").takeIf { (row.payloadBefore != null || row.payloadAfter != null) && signOf(row) == null },
         )
         val pressed = if (row.cause == Cause.BLK_ENTITY_SWITCH) row.payloadAfter?.let(::pressedBy) else null
+        // A folded line stands for several pots, each with faces of its own.
+        val faces = if (rows == 1) potOf(row, change) else null
         val extra = when {
             pressed != null -> Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(pressed.first)).build()
+            faces != null -> Ui.text(tr("patterns: ${faces.size}", "узоры: ${faces.size}"), Ui.MUTED)
             else -> signOf(row)?.let { Ui.text(it, Ui.MUTED) }
         }
         val hover = Component.text().append(Ui.text(details.joinToString("\n")))
+        faces?.forEach { (side, key) -> hover.append(Component.newline()).append(Ui.text("${potSide(side)}: ")).append(Ui.item(key)) }
         // Of a folded line, the items of every change it stands for, added up.
         twinLines(twins).forEach { hover.append(Component.newline()).append(it) }
         return row(
@@ -2530,7 +2541,9 @@ class Lookups(
             .mapValues { (_, rows) -> maxOf(rows.filter { it.qty > 0 }.sumOf { it.qty }, rows.filter { it.qty < 0 }.sumOf { -it.qty }) }
             .entries.groupBy({ it.key.second to it.key.third }, { it.value }).mapValues { it.value.sum() }
         return listOf(Ui.text(tr("items:", "предметы:"), Ui.MUTED)) + amounts.map { (key, amount) ->
-            Component.text().append(Ui.text("  ")).append(verb(key.first).color(Ui.MUTED)).append(Ui.text(" ")).append(item(key.second, amount)).build()
+            // A hover inside a hover is never shown, so the line keeps the short one.
+            val thing = item(key.second, amount, whole = false)
+            Component.text().append(Ui.text("  ")).append(verb(key.first).color(Ui.MUTED)).append(Ui.text(" ")).append(thing).build()
         }
     }
 
@@ -2599,6 +2612,22 @@ class Lookups(
         }
     }
 
+    // A pot's patterns are what tells one pot from another once it is broken: the side it went as, or came as.
+    private fun potOf(row: BlockRow, change: BlockChange): List<Pair<Int, String>>? {
+        if (POT != change.from && POT != change.to) return null
+        // The pot that went, on a line of its going, as `opens` reads it.
+        val gone = change.sign == "-"
+        return (if (gone) listOf(row.payloadBefore, row.payloadAfter) else listOf(row.payloadAfter, row.payloadBefore)).filterNotNull()
+            .firstNotNullOfOrNull { id -> ledger.payload(id)?.let { potFaces(it) { MinecraftServer.getServer().registryAccess() } } }
+    }
+
+    private fun potSide(side: Int) = when (side) {
+        0 -> tr("front", "спереди")
+        1 -> tr("left", "слева")
+        2 -> tr("right", "справа")
+        else -> tr("back", "сзади")
+    }
+
     // What pressed a switch, and how far the player named on the row stood from it when that player
     // was only a witness: the payload of an entity switch row is that text and nothing else.
     private fun pressedBy(payloadId: Long): Pair<String, String?>? {
@@ -2624,12 +2653,23 @@ class Lookups(
         ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
 
     /** Type plus custom name: a named shulker box and a bare one are otherwise the same row. */
-    private fun item(itemFormId: Long, amount: Int): Component {
+    /**
+     * An item's name and amount, its hover the whole stack when [whole], so the game draws what tells one from another:
+     * a pot's patterns, a book's enchantments. Not for a reader coordinates are hidden from (a lodestone compass carries
+     * its lodestone's), nor for a stack too big for a chat line (a shulker box of written books).
+     */
+    private fun item(itemFormId: Long, amount: Int, whole: Boolean): Component {
         val key = itemKey(ledger, itemFormId) ?: return Ui.text("item form $itemFormId", Ui.THING)
+        val shown = amount.coerceIn(1, 99)
+        val form = ledger.form(itemFormId)
+        // A form that will not decode still names its type, which is worth more than an error.
+        val stack = form?.let { runCatching { codec.decode(it, shown, null) }.getOrNull() }
         val out = Component.text().color(Ui.THING).append(Ui.item(key))
-        customName(itemFormId)?.let { out.append(Ui.text(" \"$it\"")) }
+        stack?.get(DataComponents.CUSTOM_NAME)?.string?.let { out.append(Ui.text(" \"$it\"")) }
         out.append(times(amount))
-        return out.build().hoverEvent(runCatching { HoverEvent.showItem(Key.key(key), amount.coerceIn(1, 99)) }.getOrNull())
+        val fits = whole && (form?.size ?: 0) <= WHOLE_HOVER_BYTES
+        val full = stack?.takeIf { fits }?.let { runCatching { CraftItemStack.asBukkitCopy(it).asHoverEvent() }.getOrNull() }
+        return out.build().hoverEvent(full ?: runCatching { HoverEvent.showItem(Key.key(key), shown) }.getOrNull())
     }
 
     private fun customName(itemFormId: Long): String? {
