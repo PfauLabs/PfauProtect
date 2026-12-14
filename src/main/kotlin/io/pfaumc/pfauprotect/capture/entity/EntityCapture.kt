@@ -62,6 +62,7 @@ import org.bukkit.entity.EntityType
 import org.bukkit.entity.Hanging
 import io.papermc.paper.entity.Leashable
 import org.bukkit.entity.LeashHitch
+import org.bukkit.entity.ItemFrame
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Minecart
 import org.bukkit.entity.Player
@@ -127,6 +128,8 @@ private val BY_PLACE = setOf(
     DamageCause.CONTACT, DamageCause.HOT_FLOOR, DamageCause.WITHER, DamageCause.CAMPFIRE,
     DamageCause.FIRE, DamageCause.FIRE_TICK, DamageCause.LAVA,
 )
+
+private val BLASTS = setOf(DamageCause.BLOCK_EXPLOSION, DamageCause.ENTITY_EXPLOSION)
 
 // Buckets that pour out something other than a mob.
 private val NOT_A_MOB = setOf("water_bucket", "lava_bucket", "powder_snow_bucket", "milk_bucket", "bucket")
@@ -300,7 +303,24 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onStand(event: PlayerArmorStandManipulateEvent) = handled(event.rightClicked, event.player)
 
-    private fun handled(entity: Entity, player: Player) {
+    /**
+     * A frame's item knocked out by anything but a player or a player's shot: a mob's blow, a llama's spit. No
+     * frame change event comes for it, and without this row a rollback around the frame has nothing to put the
+     * item back from. A player's hit is [onFrame]'s; a blast takes the whole frame, and its break is the row.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onFrameHit(event: EntityDamageEvent) {
+        val frame = event.entity as? ItemFrame ?: return
+        if (frame.isFixed || frame.item.isEmpty || event.cause in BLASTS) return
+        val damager = (event as? EntityDamageByEntityEvent)?.damager
+        if (damager?.let(::firedBy) is Player) return
+        // Not culpritOf: the frame's last damage is still the hit before this one until every listener has run.
+        handled(frame, damager?.let { byEntity(it, Cause.ENTITY_CHANGED).by })
+    }
+
+    private fun handled(entity: Entity, player: Player) = handled(entity, player.witnessed())
+
+    private fun handled(entity: Entity, by: Attributed?) {
         if (entity is Player) return
         touch(entity)
         val log = logs.get(entity.world.uid) ?: return
@@ -314,7 +334,7 @@ class EntityCapture(
             handling.remove(entity.uniqueId)
             // The wool a pair of shears cut off: changed back, the sheep has it again, and the pile has to
             // be taken back from whoever picked it up.
-            changedSince(log, entity, block, before, player.witnessed()) { origins.droppedFor(entity.uniqueId) }
+            changedSince(log, entity, block, before, by) { origins.droppedFor(entity.uniqueId) }
         }) { handling.remove(entity.uniqueId) }
     }
 
@@ -362,7 +382,7 @@ class EntityCapture(
         entity: Entity,
         at: Block,
         before: ByteArray,
-        by: Attributed,
+        by: Attributed?,
         timestamp: Long = System.currentTimeMillis(),
         always: Boolean = false,
         drops: () -> List<UUID> = { emptyList() },
@@ -373,7 +393,7 @@ class EntityCapture(
         log.submit(
             EntityChange(
                 at.x, at.y, at.z, EntityKind.CHANGED, Cause.ENTITY_CHANGED, typeOf(entity), entity.uniqueId,
-                timestamp, by.confidence, by.culprit(), before = before, after = after, drops = drops(),
+                timestamp, by?.confidence ?: Confidence.FACT, by.culprit(), before = before, after = after, drops = drops(),
             )
         )
     }

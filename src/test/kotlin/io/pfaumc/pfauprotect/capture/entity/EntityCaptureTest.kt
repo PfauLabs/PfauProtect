@@ -44,6 +44,14 @@ import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Player
 import org.bukkit.entity.Wither
+import org.bukkit.entity.Arrow
+import org.bukkit.entity.Llama
+import org.bukkit.entity.LlamaSpit
+import org.bukkit.craftbukkit.entity.CraftItemFrame
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.ItemStack as NmsItemStack
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
@@ -287,6 +295,40 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(Confidence.INFERRED, row.confidence)
     }
 
+    // A llama's spit at a zombie went into a frame and knocked its map out, with no player anywhere: the frame as
+    // it was is still written, or a rollback around it has nothing to hang the map back from.
+    @Test
+    fun `a frame's item knocked out by a mob's shot is written as the frame was, on nobody`() {
+        val frame = framed(ground, "minecraft:filled_map")
+        val llama = stub(Llama::class.java, mapOf("getUniqueId" to UUID.randomUUID()))
+        val spit = stub(
+            LlamaSpit::class.java,
+            mapOf("getShooter" to llama, "getType" to EntityType.LLAMA_SPIT, "getUniqueId" to UUID.randomUUID()),
+        )
+        val capture = capture()
+
+        capture.onFrameHit(EntityDamageByEntityEvent(spit, frame, DamageCause.PROJECTILE, stub(DamageSource::class.java), 1.0))
+        (frame.handle as HoldingFrame).holds = null
+        runTasks()
+        log.drain()
+
+        val row = rowsHere().single()
+        assertEquals(EntityKind.CHANGED, row.kind)
+        assertEquals(frame.uniqueId, row.uuid)
+        assertNull(row.actor)
+        assertEquals("minecraft:filled_map", nbtOf(shared.payload(row.payloadBefore!!)!!).getCompoundOrEmpty("Item").getStringOr("id", ""))
+
+        // A player's own shot raises the frame change event, which writes the row on them.
+        val player = stub(Player::class.java, mapOf("getUniqueId" to alice))
+        val arrow = stub(
+            Arrow::class.java,
+            mapOf("getShooter" to player, "getType" to EntityType.ARROW, "getUniqueId" to UUID.randomUUID()),
+        )
+        val again = framed(ground, "minecraft:filled_map")
+        capture.onFrameHit(EntityDamageByEntityEvent(arrow, again, DamageCause.PROJECTILE, stub(DamageSource::class.java), 1.0))
+        assertTrue(tasks.isEmpty())
+    }
+
     // What a rollback brings the mob back from; its riders are entities of their own, named by UUID
     // alone, and so is what it sat in, for the rollback to seat them again.
     @Test
@@ -382,6 +424,51 @@ private class SavedFrame(type: NmsEntityType<out ItemFrame>, level: Level) : Ite
         output.putString("id", "minecraft:item_frame")
         return true
     }
+}
+
+// A frame whose saved NBT holds whatever [holds] names, for a test to take the item out between two readings.
+private class HoldingFrame(type: NmsEntityType<out ItemFrame>, level: Level) : ItemFrame(type, level) {
+    var holds: String? = null
+
+    override fun registryAccess(): RegistryAccess = ServerRegistries.access
+
+    override fun saveAsPassenger(
+        output: ValueOutput,
+        includeAll: Boolean,
+        includeNonSaveable: Boolean,
+        forceSerialization: Boolean,
+    ): Boolean {
+        output.putString("id", "minecraft:item_frame")
+        holds?.let { output.child("Item").putString("id", it) }
+        return true
+    }
+}
+
+private class Framed(server: CraftServer, handle: ItemFrame) : CraftItemFrame(server, handle) {
+    lateinit var id: UUID
+    lateinit var ground: World
+    lateinit var saved: HoldingFrame
+
+    override fun getHandle(): ItemFrame = saved
+    override fun getUniqueId(): UUID = id
+    override fun getWorld(): World = ground
+    override fun getLocation(): Location = Location(ground, 3.5, 64.0, 3.5)
+    override fun isValid(): Boolean = true
+    override fun isFixed(): Boolean = false
+    override fun getItem(): BukkitItemStack =
+        saved.holds?.let { CraftItemStack.asBukkitCopy(NmsItemStack(Items.FILLED_MAP)) } ?: BukkitItemStack.empty()
+    override fun getPersistentDataContainer() = CraftPersistentDataContainer(CraftPersistentDataTypeRegistry())
+}
+
+private fun framed(ground: World, holds: String): Framed {
+    val frame = shell(Framed::class.java, EntityType.ITEM_FRAME)
+    frame.id = UUID.randomUUID()
+    frame.ground = ground
+    frame.saved = (unsafe.allocateInstance(HoldingFrame::class.java) as HoldingFrame).also {
+        it.passengers = ImmutableList.of()
+        it.holds = holds
+    }
+    return frame
 }
 
 private class Hung(server: CraftServer, handle: HangingEntity) : CraftHanging(server, handle) {
