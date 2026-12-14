@@ -1,28 +1,30 @@
 package io.pfaumc.pfauprotect.command
+
+import io.papermc.paper.event.entity.EntityBreakByEntityEvent
+import io.pfaumc.pfauprotect.TARGET_RANGE
 import io.pfaumc.pfauprotect.attribution.typeOf
+import org.bukkit.FluidCollisionMode
+import org.bukkit.GameMode
+import org.bukkit.Material
+import org.bukkit.block.Block
+import org.bukkit.block.Container
+import org.bukkit.entity.ArmorStand
+import org.bukkit.entity.Entity
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
+import org.bukkit.entity.Projectile
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
-import org.bukkit.event.player.PlayerInteractEvent
-import org.bukkit.event.player.PlayerInteractEntityEvent
-import io.papermc.paper.event.entity.EntityBreakByEntityEvent
-import org.bukkit.event.hanging.HangingBreakByEntityEvent
-import org.bukkit.entity.Projectile
-import org.bukkit.event.vehicle.VehicleDamageEvent
-import org.bukkit.entity.LivingEntity
 import org.bukkit.event.entity.EntityDamageByEntityEvent
-import io.pfaumc.pfauprotect.TARGET_RANGE
-import org.bukkit.FluidCollisionMode
-import org.bukkit.GameMode
-import org.bukkit.util.RayTraceResult
-import org.bukkit.block.Container
-import org.bukkit.block.Sign
-import org.bukkit.entity.ArmorStand
-import org.bukkit.entity.Entity
+import org.bukkit.event.hanging.HangingBreakByEntityEvent
+import org.bukkit.event.player.PlayerInteractEntityEvent
+import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.vehicle.VehicleDamageEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.util.RayTraceResult
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
@@ -30,12 +32,15 @@ import java.util.concurrent.atomic.AtomicLong
 
 class Inspector(private val lookups: Lookups) : Listener {
     private val enabled = ConcurrentHashMap.newKeySet<UUID>()
+
     // What each player last asked about and when: a held click repeats, and each repeat was a whole answer.
     private val last = ConcurrentHashMap<UUID, Pair<Any, Long>>()
+
     // The place each player last clicked and the question asked of it, which /pp i page asks again at another page.
     // ponytail: the last click only; an arrow under an older answer is refused rather than paging another place, which
     // a hidden heading would not tell apart. Keep a few per player if clicking again gets in the way.
     private val shown = ConcurrentHashMap<UUID, Pair<LookupTarget, LookupQuery>>()
+
     // Names each click for its arrows. Started at random rather than at zero or the clock, so an arrow left in chat
     // from before a restart names no click of this run, whatever the clock did.
     private val clicks = AtomicLong(ThreadLocalRandom.current().nextLong(Long.MAX_VALUE / 2))
@@ -48,59 +53,16 @@ class Inspector(private val lookups: Lookups) : Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onInteract(event: PlayerInteractEvent) {
+        if (event.player.uniqueId !in enabled) return
+        val aim = clicked(event) ?: return
+        if (again(event.player, aim.first.location to aim.second.part)) return
         val player = event.player
-        if (player.uniqueId !in enabled) return
-        val action = event.action
-        val spectator = player.gameMode == GameMode.SPECTATOR
-        val left = when (action) {
-            Action.LEFT_CLICK_BLOCK -> true
-            Action.RIGHT_CLICK_BLOCK -> false
-            // Air actions only count in spectator mode: a survival swing at a mob fires LEFT_CLICK_AIR and would
-            // flood lookups, and a survival right click in air is eating.
-            Action.LEFT_CLICK_AIR -> if (spectator) true else return
-            Action.RIGHT_CLICK_AIR -> if (spectator) false else return
-            else -> return
-        }
-        val onBlock = action == Action.LEFT_CLICK_BLOCK || action == Action.RIGHT_CLICK_BLOCK
-        // A block click is ours even when the ray finds nothing: else the torch meant for inspection gets broken.
-        if (onBlock) event.isCancelled = true
-        // A right click reports once per hand; the off-hand pass would double every lookup.
-        if (!left && event.hand != EquipmentSlot.HAND) return
-        // Our own ray rather than the event's block: a spectator inside terrain gets the block that holds the
-        // eye from the vanilla one, and may produce only AIR actions at all.
-        val hit = sight(player) ?: return
-        val block = hit.hitBlock ?: return
-        val state = block.state
-        val kind = when (state) {
-            is Container -> HitKind.CONTAINER
-            is Sign -> HitKind.SIGN
-            else -> HitKind.OTHER
-        }
-        val choice = choose(left, spectator, kind)
-        val target = if (choice.inFront) block.getRelative(hit.hitBlockFace ?: return) else block
-        event.isCancelled = true
-        if (again(player, target.location to choice.part)) return
+        val (target, choice) = aim
         // The moment is pinned here, as the page buttons of a lookup pin it: rows written since would shift every page.
         val query = LookupQuery(part = choice.part, click = clicks.incrementAndGet(), asOf = System.currentTimeMillis())
         val asked = lookupTargetAt(target) to query
         shown[player.uniqueId] = asked
         lookups.run(player, asked.first, asked.second)
-    }
-
-    // A spectator sees through the block the camera is in, so the ray starts where it leaves that one block;
-    // the next solid block, a chest against the wall, is what they look at.
-    private fun sight(player: Player): RayTraceResult? {
-        val direction = player.eyeLocation.direction
-        val start = player.eyeLocation.clone()
-        var travelled = 0.0
-        val inside = start.block
-        if (!inside.isPassable) {
-            while (start.block == inside && travelled < TARGET_RANGE) {
-                start.add(direction.clone().multiply(STEP))
-                travelled += STEP
-            }
-        }
-        return player.world.rayTraceBlocks(start, direction, TARGET_RANGE - travelled, FluidCollisionMode.NEVER, false)
     }
 
     private fun again(player: Player, what: Any): Boolean {
@@ -175,10 +137,22 @@ class Inspector(private val lookups: Lookups) : Listener {
         last -= event.player.uniqueId
         shown -= event.player.uniqueId
     }
-
 }
 
 private const val REPEAT_MILLIS = 1_000L
+
+/**
+ * Which button an action is, left or right; null for one the inspector leaves alone. Air actions only count in
+ * spectator mode: a survival swing at a mob fires LEFT_CLICK_AIR and would flood lookups, and a survival right click in
+ * air is eating.
+ */
+private fun leftOf(action: Action, spectator: Boolean): Boolean? = when (action) {
+    Action.LEFT_CLICK_BLOCK -> true
+    Action.RIGHT_CLICK_BLOCK -> false
+    Action.LEFT_CLICK_AIR -> true.takeIf { spectator }
+    Action.RIGHT_CLICK_AIR -> false.takeIf { spectator }
+    else -> null
+}
 
 /**
  * Whether an inspector's hit on [entity] is a question rather than a blow: anything but a living mob or player, or a
@@ -188,7 +162,64 @@ internal fun spared(entity: Entity): Boolean = entity is ArmorStand || entity !i
 
 private const val STEP = 0.05
 
-enum class HitKind { CONTAINER, SIGN, OTHER }
+// The block an inspector's click asks about and what it asks, the click taken from the world on the way.
+private fun clicked(event: PlayerInteractEvent): Pair<Block, Choice>? {
+    val left = leftOf(event.action, event.player.gameMode == GameMode.SPECTATOR) ?: return null
+    // A block click is ours even when the ray finds nothing: else the torch meant for inspection gets broken.
+    if (event.clickedBlock != null) event.isCancelled = true
+    // A right click reports once per hand; the off-hand pass would double every lookup.
+    if (!left && event.hand != EquipmentSlot.HAND) return null
+    return aimed(event.player, left, event.player.gameMode == GameMode.SPECTATOR)?.also { event.isCancelled = true }
+}
+
+// Our own ray rather than the event's block: a spectator inside terrain gets the block that holds the eye from the
+// vanilla one, and may produce only AIR actions at all.
+private fun aimed(player: Player, left: Boolean, spectator: Boolean): Pair<Block, Choice>? {
+    val hit = sight(player)
+    val block = hit?.hitBlock ?: return null
+    val kind = when {
+        block.state is Container -> HitKind.CONTAINER
+        answersRightClick(block.type) -> HitKind.INTERACTABLE
+        else -> HitKind.OTHER
+    }
+    val choice = choose(left, spectator, kind)
+    val face = hit.hitBlockFace
+    val target = if (!choice.inFront) block else face?.let(block::getRelative)
+    return target?.let { it to choice }
+}
+
+// A spectator sees through the block the camera is in, so the ray starts where it leaves that one block;
+// the next solid block, a chest against the wall, is what they look at.
+private fun sight(player: Player): RayTraceResult? {
+    val direction = player.eyeLocation.direction
+    val start = player.eyeLocation.clone()
+    var travelled = 0.0
+    val inside = start.block
+    if (!inside.isPassable) {
+        while (start.block == inside && travelled < TARGET_RANGE) {
+            start.add(direction.clone().multiply(STEP))
+            travelled += STEP
+        }
+    }
+    return player.world.rayTraceBlocks(start, direction, TARGET_RANGE - travelled, FluidCollisionMode.NEVER, false)
+}
+
+/**
+ * A block a hand works by a right click and which is less than a full cube: a statue, a door, a lever, a sign. It is
+ * asked about itself, for the place in front of it holds none of that. A full cube is the ground and the walls too,
+ * where a right click asks about what stood on it, and the cube itself is a left click away: a crafting table or a
+ * note block keeps asking about the place in front.
+ *
+ * Paper calls its reading inexact, since it only sees whether the block's class takes a click at all: a pumpkin
+ * answers only shears, and is a full cube anyway.
+ */
+@Suppress("DEPRECATION") // isInteractable, deprecated as inexact: see above
+internal fun answersRightClick(type: Material): Boolean {
+    val block = type.asBlockType() ?: return false
+    return block.isInteractable && !block.isOccluding
+}
+
+enum class HitKind { CONTAINER, INTERACTABLE, OTHER }
 
 /** What a click asks about: the block hit or the place in front of its face, and which part of it. */
 data class Choice(val inFront: Boolean, val part: Part)
@@ -197,6 +228,6 @@ fun choose(left: Boolean, spectator: Boolean, kind: HitKind): Choice = when {
     left -> Choice(false, if (kind == HitKind.CONTAINER) Part.BLOCK else Part.ALL)
     spectator -> Choice(false, Part.ALL)
     kind == HitKind.CONTAINER -> Choice(false, Part.CONTENTS)
-    kind == HitKind.SIGN -> Choice(false, Part.ALL)
+    kind == HitKind.INTERACTABLE -> Choice(false, Part.ALL)
     else -> Choice(true, Part.ALL)
 }

@@ -46,7 +46,6 @@
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun importContainers</ID>
     <ID>CyclomaticComplexMethod:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>CyclomaticComplexMethod:Holders.kt:HolderListener$@EventHandler(priority = EventPriority.MONITOR) fun onBlockUse</ID>
-    <ID>CyclomaticComplexMethod:Inspector.kt:Inspector$@EventHandler(priority = EventPriority.LOWEST) fun onInteract</ID>
     <ID>CyclomaticComplexMethod:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
@@ -903,7 +902,6 @@
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun led</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun removed</ID>
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>
-    <ID>ReturnCount:Inspector.kt:Inspector$@EventHandler(priority = EventPriority.LOWEST) fun onInteract</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>ReturnCount:Lookup.kt:EventRef.Companion$fun parse: EventRef?</ID>
