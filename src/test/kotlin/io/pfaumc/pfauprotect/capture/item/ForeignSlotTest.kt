@@ -1,42 +1,44 @@
 package io.pfaumc.pfauprotect.capture.item
-import io.pfaumc.pfauprotect.worldStub
+import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.blockAt
+import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.captureListener
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
+import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEnder
-import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.stub
-import io.pfaumc.pfauprotect.Spawns
-import io.pfaumc.pfauprotect.ServerRegistries
-import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.storage.nmsView
-import net.minecraft.core.registries.Registries as VanillaRegistries
+import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.testCodec
+import io.pfaumc.pfauprotect.worldStub
+import net.kyori.adventure.text.Component
+import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.enchantment.Enchantments
 import org.bukkit.Location
+import org.bukkit.Material
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.damage.DamageSource
-import org.bukkit.event.entity.PlayerDeathEvent
-import net.minecraft.world.item.ItemStack as NmsItemStack
-import io.pfaumc.pfauprotect.model.Transfer
-import io.pfaumc.pfauprotect.testCodec
-import io.pfaumc.pfauprotect.Vanilla
-import org.junit.jupiter.api.extension.ExtendWith
-import org.bukkit.Material
 import org.bukkit.entity.Item
 import org.bukkit.entity.Player
-import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.entity.PlayerDeathEvent
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryAction
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
+import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryView
@@ -46,10 +48,13 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
 import java.util.UUID
+import net.minecraft.core.registries.Registries as VanillaRegistries
+import net.minecraft.world.item.ItemStack as NmsItemStack
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 // The pass that diffs a player's window, driven through the listener's own handlers with the window
@@ -69,7 +74,9 @@ class ForeignSlotTest {
 
     private val listener by lazy {
         captureListener(
-            codec, spawns.origins, written::add,
+            codec,
+            spawns.origins,
+            written::add,
             unspent = { intent, qty -> unspent += intent to qty },
             currentTick = { tick },
         )
@@ -93,6 +100,7 @@ class ForeignSlotTest {
                     ),
                 ),
                 "getItemOnCursor" to { _: Array<out Any?> -> cursor },
+                "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
                 "getLocation" to { _: Array<out Any?> -> Location(worldStub(world), 1.5, 2.0, 3.5) },
             ),
         )
@@ -202,6 +210,47 @@ class ForeignSlotTest {
         )
     }
 
+    // A box kept in the ender chest since before it was ever seen full gets its name as the window opens,
+    // and no reconciliation follows the ender chest's close: unless the change of form is written there,
+    // the ledger keeps the box without a name and every later reconcile reports a box lost and one found.
+    @Test
+    fun `a full box named as the ender chest opens is renamed in its slot`() {
+        val box = fullBox()
+        val unnamed = codec.encode(box).form
+        val ender = arrayOfNulls<BukkitItemStack>(27)
+        ender[2] = CraftItemStack.asBukkitMirror(box)
+        val (_, view) = seated(inventoryStub(ender, InventoryType.ENDER_CHEST, Inventory::class.java), InventoryType.ENDER_CHEST)
+        listener.onOpen(InventoryOpenEvent(view))
+
+        val owner = NestedItems.ownerOf(box)!!
+        val slot = PlayerEnder(player, 2)
+        val rows = written.flatten()
+        assertEquals(
+            listOf(listOf(slot, Void, 1), listOf(Void, slot, 1), listOf(Void, Nested(owner, 0), 4)),
+            rows.map { listOf(it.from, it.to, it.qty) },
+        )
+        assertTrue(rows.all { it.cause == Cause.CONTAINER_NAMED })
+        assertTrue(rows[0].form.contentEquals(unnamed) && rows[1].form.contentEquals(codec.encode(box).form))
+    }
+
+    // The join's reconciliation reads the slots after they were named and books the change itself; naming
+    // rows written here too would book the box twice whenever the reconciliation reads the ledger first.
+    @Test
+    fun `a full box named at the join is left to the join's reconciliation`() {
+        val box = fullBox()
+        own[0] = CraftItemStack.asBukkitMirror(box)
+        listener.onJoin(PlayerJoinEvent(atFurnace().first, Component.empty()))
+
+        assertEquals(
+            listOf(listOf(Void, Nested(NestedItems.ownerOf(box)!!, 0), 4)),
+            written.flatten().map { listOf(it.from, it.to, it.qty) },
+        )
+    }
+
+    private fun fullBox() = NmsItemStack(Items.SHULKER_BOX).apply {
+        set(DataComponents.CONTAINER, ItemContainerContents.fromItems(listOf(NmsItemStack(Items.DIAMOND, 4))))
+    }
+
     private fun furnaceOpen(): Player {
         val (clicker, view) = atFurnace()
         listener.onOpen(InventoryOpenEvent(view))
@@ -251,9 +300,11 @@ class ForeignSlotTest {
     fun `a death books each stack out of its own slot once and the pass adds nothing`() {
         own[0] = BukkitItemStack(Material.STONE, 64)
         own[1] = BukkitItemStack(Material.STONE, 64)
-        own[2] = CraftItemStack.asBukkitCopy(NmsItemStack(Items.DIAMOND_SWORD).apply {
-            enchant(ServerRegistries.access.lookupOrThrow(VanillaRegistries.ENCHANTMENT).getOrThrow(Enchantments.VANISHING_CURSE), 1)
-        })
+        own[2] = CraftItemStack.asBukkitCopy(
+            NmsItemStack(Items.DIAMOND_SWORD).apply {
+                enchant(ServerRegistries.access.lookupOrThrow(VanillaRegistries.ENCHANTMENT).getOrThrow(Enchantments.VANISHING_CURSE), 1)
+            },
+        )
         val clicker = furnaceOpen()
         val drops = mutableListOf(BukkitItemStack(Material.STONE, 64), BukkitItemStack(Material.STONE, 64))
 

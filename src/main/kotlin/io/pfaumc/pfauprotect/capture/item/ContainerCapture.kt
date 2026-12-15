@@ -560,7 +560,7 @@ class ContainerCaptureListener(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onJoin(event: PlayerJoinEvent) {
         val player = event.player
-        rebaseline(player)
+        rebaseline(player, naming = false)
         val live = ownSlots(player)
         val at = System.currentTimeMillis()
         if (!plugin.isEnabled) return
@@ -1179,12 +1179,16 @@ class ContainerCaptureListener(
         }
     }
 
-    private fun rebaseline(player: Player, view: InventoryView = player.openInventory) {
+    // A box first seen full gets its name in the snapshot, and the slot's change of form is written here: an ender
+    // chest is never reconciled after it closes, and its box would stay booked without a name for the whole session.
+    // Not at the join, whose reconciliation reads the slots after they were named and books the change itself.
+    private fun rebaseline(player: Player, view: InventoryView = player.openInventory, naming: Boolean = true) {
         val seen = snapshot(player, view)
         baselines[player.uniqueId] = Baseline(view, seen)
-        // The slot's own change of form is left to the reconciliations that follow a join and a container's close.
-        written(firstSightRows(null, seen, System.currentTimeMillis()))
-        backfill(seen, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        if (naming) for (rows in namingRows(seen, now)) sink(rows)
+        written(firstSightRows(null, seen, now))
+        backfill(seen, now)
     }
 
     /**
