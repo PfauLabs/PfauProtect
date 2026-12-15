@@ -210,7 +210,7 @@ class BlockDestructionTest : BothPlanes() {
 
         val report = assertPlanesAgree(settled)
         assertEquals(1, report.checked)
-        assertEquals(0, report.overdrawn)
+        assertTrue(report.overdrawn.isEmpty())
     }
 
     // Alice's bed with its foot at 4 64 4 and its head at 5 64 4, gone off from the head.
@@ -310,7 +310,7 @@ class BlockDestructionTest : BothPlanes() {
 
         val report = assertPlanesAgree(settled)
         assertEquals(3, report.checked)
-        assertEquals(0, report.overdrawn)
+        assertTrue(report.overdrawn.isEmpty())
         assertEquals(emptyList<String>(), shared.sweep(100).gaps)
     }
 

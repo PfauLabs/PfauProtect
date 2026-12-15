@@ -33,6 +33,10 @@ class TextsTest {
             val line = Texts.translate("  gap in world at $place: stone stands there, the item plane holds 1 confirmed and 2 inferred")
             assertEquals("  разрыв в world на $place: стоит stone, в плоскости предметов подтверждённых 1 и выведенных 2", line)
             assertTrue("в $place" in Texts.translate("rolled back stone at $place"))
+            assertEquals(
+                "  перерасход в world на $place: в плоскости предметов подтверждённых -1 и выведенных 0",
+                Texts.translate("  overdrawn in world at $place: the item plane holds -1 confirmed and 0 inferred"),
+            )
         }
         assertNotEquals("Unknown place.", Texts.translate("Unknown place."))
     }

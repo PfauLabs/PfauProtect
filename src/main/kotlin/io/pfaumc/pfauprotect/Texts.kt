@@ -174,6 +174,8 @@ object Texts {
         r("  \\.\\.\\. and (\\d+) more") to "  ... и ещё $1",
         r("Two planes: (\\d+) positions compared, (\\d+) gaps, (\\d+) overdrawn, (\\d+) the block plane never recorded, (\\d+) too recent to judge, (\\d+) unreadable\\.") to "Две плоскости: сравнено позиций $1, разрывов $2, перерасходов $3, не записано плоскостью блоков $4, слишком свежих $5, нечитаемых $6.",
         r("  gap in (\\S+) at ($PLACE): (\\S+) stands there, the item plane holds (-?\\d+) confirmed and (-?\\d+) inferred") to "  разрыв в $1 на $2: стоит $3, в плоскости предметов подтверждённых $4 и выведенных $5",
+        r("  overdrawn in (\\S+) at ($PLACE): the item plane holds (-?\\d+) confirmed and (-?\\d+) inferred") to
+            "  перерасход в $1 на $2: в плоскости предметов подтверждённых $3 и выведенных $4",
         r("  (\\d+) positions were touched too recently; 'verify recent' judges them too\\.") to "  позиций, тронутых слишком недавно: $1; их проверяет и 'verify recent'.",
         r("Anything held before the ledger was opened differs by exactly that much for ever; a difference that stays put is that constant rather than a leak\\.") to "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; неизменная разница — это она, а не утечка.",
         r("The ledger is not open\\.") to "Журнал не открыт.",

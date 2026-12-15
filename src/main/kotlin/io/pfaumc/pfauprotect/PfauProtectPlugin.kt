@@ -44,6 +44,7 @@ import io.pfaumc.pfauprotect.capture.item.ProjectileListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
+import io.pfaumc.pfauprotect.check.Overdraft
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.Reconciliation
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
@@ -331,6 +332,10 @@ private class Running(
 class PfauProtectPlugin : JavaPlugin() {
     private var running: Running? = null
 
+    // An overdrawn position shows up on every pass until new rows change its sums, so the periodic pass
+    // names each overdraft once a start: what it names after the first cycle is news.
+    private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
+
     override fun onEnable() {
         Debug.sink = logger::info
         saveDefaultConfig()
@@ -486,7 +491,9 @@ class PfauProtectPlugin : JavaPlugin() {
         }
         every(SWEEP_MINUTES) { Metrics.checks.labelValues("sweep").startTimer().use { logPass { checkLedger(ledger, 1, it) } } }
         every(PLANE_MINUTES) {
-            if (isEnabled) Metrics.checks.labelValues("planes").startTimer().use { logPass { checkPlanes(running.planes, 1, false, it) } }
+            if (isEnabled) {
+                Metrics.checks.labelValues("planes").startTimer().use { logPass { say -> checkPlanes(running.planes, 1, false, say) } }
+            }
         }
         every(RECONCILE_MINUTES) { reconcileEveryone() }
         every(1, TimeUnit.DAYS) { reportUncovered(uncovered) }
@@ -671,26 +678,38 @@ class PfauProtectPlugin : JavaPlugin() {
         val unrecorded = reports.sumOf { it.unrecorded }
         val settling = reports.sumOf { it.settling }
         val unreadable = reports.sumOf { it.unreadable }
-        val overdrawn = reports.sumOf { it.overdrawn }
+        val overdrawn = reports.flatMap { it.overdrawn }
         val gaps = reports.flatMap { it.gaps }
         val reachedEnd = reports.last().reachedEnd
         // Positions this build cannot read are not positions that agree, and overdrawn ones — the item
         // plane took items out of a position it was never told held any — are as much a hole as a gap.
-        val found = gaps.isNotEmpty() || unreadable > 0 || overdrawn > 0
+        val found = gaps.isNotEmpty() || unreadable > 0 || overdrawn.isNotEmpty()
         val whole = rounds > 1
         // A last page of nothing but positions too fresh to judge is still the end of the cycle; a
         // busy piston clock keeps its own positions fresh for ever, and staying quiet then read as a
         // cursor that never came round.
         if (!whole && !found && !(reachedEnd && (checked > 0 || unrecorded > 0 || settling > 0))) return false
         say(
-            "Two planes: $checked positions compared, ${gaps.size} gaps, $overdrawn overdrawn, " +
+            "Two planes: $checked positions compared, ${gaps.size} gaps, ${overdrawn.size} overdrawn, " +
                 "$unrecorded the block plane never recorded, $settling too recent to judge, " +
                 "$unreadable unreadable.",
         )
+        fun place(at: WorldBlock) = "${server.getWorld(at.world)?.name ?: at.world} at ${placeText(at.world, at.x, at.y, at.z, hide)}"
         sayGaps(gaps, say) { gap ->
-            val world = server.getWorld(gap.at.world)?.name ?: gap.at.world.toString()
-            "  gap in $world at ${placeText(gap.at.world, gap.at.x, gap.at.y, gap.at.z, hide)}: ${gap.standing} stands there, " +
+            "  gap in ${place(gap.at)}: ${gap.standing} stands there, " +
                 "the item plane holds ${gap.fact} confirmed and ${gap.inferred} inferred"
+        }
+        fun overdraft(it: Overdraft) =
+            "  overdrawn in ${place(it.at)}: the item plane holds ${it.fact} confirmed and ${it.inferred} inferred"
+        // A single round is the periodic pass, which names each position once rather than every pass.
+        if (whole) {
+            sayGaps(overdrawn, say, ::overdraft)
+        } else {
+            // A few a pass, so a start facing many still names every one without flooding the log.
+            for (fresh in overdrawn.filter { it !in overdraftsNamed }.take(SWEEP_GAPS_LOGGED)) {
+                overdraftsNamed += fresh
+                say(overdraft(fresh))
+            }
         }
         if (whole && settling > 0 && !judgeRecent) {
             say("  $settling positions were touched too recently; 'verify recent' judges them too.")
