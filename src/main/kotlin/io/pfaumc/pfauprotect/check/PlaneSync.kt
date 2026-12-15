@@ -3,12 +3,13 @@ package io.pfaumc.pfauprotect.check
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockPostings
-import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
-import io.pfaumc.pfauprotect.model.WorldBlock
+
 // The states that can stand in a position without an item ever having been made into one. A block row
 // stores a number standing for the whole state string, and the check has to be answerable against a
 // database at rest, where there is no server to ask what a state is, so this is a set of strings
@@ -47,6 +48,9 @@ data class PlaneGap(
     val inferred: Int,
 )
 
+// A position the item plane wrote off more than it was ever given, with what it holds there: below zero.
+data class Overdraft(val at: WorldBlock, val fact: Int, val inferred: Int)
+
 data class PlaneReport(
     val checked: Int,
     val settling: Int,
@@ -54,7 +58,7 @@ data class PlaneReport(
     // Positions the block plane holds no row for, such as everything placed before it existed: not a comparison.
     val unrecorded: Int,
     // Positions the item plane wrote off more than it was ever given: not a holding, so not compared.
-    val overdrawn: Int,
+    val overdrawn: List<Overdraft>,
     val gaps: List<PlaneGap>,
     val reachedEnd: Boolean,
 )
@@ -72,15 +76,21 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
     fun pass(limit: Int, now: Long): PlaneReport {
         val page = ledger.blockPostings(limit)
         val gaps = ArrayList<PlaneGap>()
-        val counts = page.positions.groupingBy { settle(it, now, gaps) }.eachCount()
+        val overdrawn = ArrayList<Overdraft>()
+        val counts = page.positions.groupingBy { settle(it, now, gaps, overdrawn) }.eachCount()
         fun count(outcome: Outcome) = counts[outcome] ?: 0
         return PlaneReport(
-            count(Outcome.CHECKED), count(Outcome.SETTLING), count(Outcome.UNREADABLE),
-            count(Outcome.UNRECORDED), count(Outcome.OVERDRAWN), gaps, page.reachedEnd,
+            count(Outcome.CHECKED),
+            count(Outcome.SETTLING),
+            count(Outcome.UNREADABLE),
+            count(Outcome.UNRECORDED),
+            overdrawn,
+            gaps,
+            page.reachedEnd,
         )
     }
 
-    private fun settle(position: BlockPostings, now: Long, gaps: MutableList<PlaneGap>): Outcome {
+    private fun settle(position: BlockPostings, now: Long, gaps: MutableList<PlaneGap>, overdrawn: MutableList<Overdraft>): Outcome {
         val at = position.at
         if (at == null || position.unreadable > 0) return Outcome.UNREADABLE
         val (facts, inferences) = position.entries.partition { it.confidence == Confidence.FACT }
@@ -92,9 +102,13 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         val log = blocks.get(at.world) ?: return Outcome.UNREADABLE
         // Below zero is the opposite fault, unless a block stood there before the block plane first saw the position.
         if (fact <= 0 && inferred <= 0) {
-            val first = log.oldestAt(at.x, at.y, at.z) ?: return Outcome.OVERDRAWN
-            val before = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, first.stateBefore) ?: return Outcome.UNREADABLE
-            return if (emptied(before)) Outcome.OVERDRAWN else Outcome.UNRECORDED
+            val first = log.oldestAt(at.x, at.y, at.z)
+            if (first != null) {
+                val before = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, first.stateBefore) ?: return Outcome.UNREADABLE
+                if (!emptied(before)) return Outcome.UNRECORDED
+            }
+            overdrawn += Overdraft(at, fact, inferred)
+            return Outcome.OVERDRAWN
         }
         val standing = log.standingAt(at.x, at.y, at.z)
         if (standing.torn) return Outcome.UNREADABLE

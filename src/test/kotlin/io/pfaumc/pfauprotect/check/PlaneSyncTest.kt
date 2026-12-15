@@ -95,7 +95,7 @@ class PlaneSyncTest : BothPlanes() {
 
         val report = assertPlanesAgree(now)
 
-        assertEquals(1, report.overdrawn)
+        assertEquals(Overdraft(WorldBlock(world, 9, 64, 9), -1, 0), report.overdrawn.single())
         assertEquals(0, report.checked)
         assertEquals(0, report.unrecorded)
     }
@@ -108,7 +108,7 @@ class PlaneSyncTest : BothPlanes() {
 
         val report = assertPlanesAgree(now)
 
-        assertEquals(0, report.overdrawn)
+        assertTrue(report.overdrawn.isEmpty())
         assertEquals(1, report.unrecorded)
     }
 
@@ -121,7 +121,7 @@ class PlaneSyncTest : BothPlanes() {
 
         val report = sync.pass(100, now)
 
-        assertEquals(0, report.overdrawn)
+        assertTrue(report.overdrawn.isEmpty())
         val gap = report.gaps.single()
         assertEquals(WorldBlock(world, 10, 64, 10), gap.at)
         assertEquals(1, gap.fact)
@@ -146,13 +146,13 @@ class PlaneSyncTest : BothPlanes() {
 
         val rest = assertPlanesAgree(now)
 
-        assertEquals(0, rest.overdrawn)
+        assertTrue(rest.overdrawn.isEmpty())
         assertEquals(1, rest.checked)
         assertTrue(rest.reachedEnd)
 
         val cycle = assertPlanesAgree(now)
 
-        assertEquals(0, cycle.overdrawn)
+        assertTrue(cycle.overdrawn.isEmpty())
         assertEquals(2, cycle.checked)
     }
 

@@ -852,7 +852,6 @@
     <ID>NoNameShadowing:MobInventories.kt:{ it &gt; 0 }</ID>
     <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin$text</ID>
     <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin${ checkLedger(ledger, 1, it) }</ID>
-    <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin${ checkPlanes(running.planes, 1, false, it) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ it.spot }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
