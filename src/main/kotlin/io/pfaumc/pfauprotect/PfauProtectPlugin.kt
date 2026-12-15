@@ -1513,8 +1513,9 @@ class PfauProtectPlugin : JavaPlugin() {
     // on many players at once. That shape only shows on the flow of live data, so the pass runs on
     // everyone and says nothing about the players who balance.
     //
-    // A difference is looked at once more a little later: one that is gone again was the two sides
-    // caught apart, one that stays is a hole, and the slots it sits in say which.
+    // A difference is looked at once more a little later, with the slots it sits in. One gone again is
+    // only absent from the new snapshot: that is the shape of the two sides caught apart, but something
+    // that took an item and put it back in between looks the same.
     private fun reconcileEveryone() {
         val reconciliation = running?.reconciliation ?: return
         if (!isEnabled) return

@@ -73,8 +73,8 @@ never rewritten after the fact.
 - Sweep: per-transaction invariant.
 - `PlaneSync`: item plane vs block plane, settled after `SETTLE_MILLIS`.
 - `Reconciliation`: live inventories vs ledger, the ledger read as of the moment the slots were. The periodic
-  pass logs each difference with the slots it sits in, and looks again 5 s later (`again: matches` = the two
-  sides were caught apart, not a hole).
+  pass logs each difference with the slots it sits in, and looks again 5 s later. `again: matches` only says the
+  new snapshot has no difference; it does not say why the first one had it, nor that capture has no gap.
 
 `/pp verify` and `/pp reconcile` run them on demand.
 
