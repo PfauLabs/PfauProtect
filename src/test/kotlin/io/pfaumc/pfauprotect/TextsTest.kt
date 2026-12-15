@@ -34,8 +34,8 @@ class TextsTest {
             assertEquals("  разрыв в world на $place: стоит stone, в плоскости предметов подтверждённых 1 и выведенных 2", line)
             assertTrue("в $place" in Texts.translate("rolled back stone at $place"))
             assertEquals(
-                "  перерасход в world на $place: в плоскости предметов подтверждённых -1 и выведенных 0",
-                Texts.translate("  overdrawn in world at $place: the item plane holds -1 confirmed and 0 inferred"),
+                "  перерасход в my world на $place: в плоскости предметов подтверждённых -1 и выведенных 0",
+                Texts.translate("  overdrawn in my world at $place: the item plane holds -1 confirmed and 0 inferred"),
             )
         }
         assertNotEquals("Unknown place.", Texts.translate("Unknown place."))
