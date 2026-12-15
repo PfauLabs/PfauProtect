@@ -463,9 +463,6 @@
         <error line="81" column="18" source="standard:multiline-if-else" />
         <error line="101" column="69" source="standard:function-signature" />
     </file>
-    <file name="src/main/kotlin/io/pfaumc/pfauprotect/check/Reconcile.kt">
-        <error line="40" column="40" source="standard:function-signature" />
-    </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/command/Contents.kt">
         <error line="3" column="1" source="standard:import-ordering" />
         <error line="99" column="1" source="standard:max-line-length" />

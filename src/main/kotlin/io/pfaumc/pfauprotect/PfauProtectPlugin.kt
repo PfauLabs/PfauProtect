@@ -48,7 +48,6 @@ import io.pfaumc.pfauprotect.check.Overdraft
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.Reconciliation
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
-import io.pfaumc.pfauprotect.check.heldForms
 import io.pfaumc.pfauprotect.command.ChatRun
 import io.pfaumc.pfauprotect.command.DIALOG_KEY
 import io.pfaumc.pfauprotect.command.Inspector
@@ -142,6 +141,9 @@ private const val HELD_WAIT_SECONDS = 2L
 private const val PLANE_POSTINGS = 2000
 private const val PLANE_MINUTES = 10L
 private const val RECONCILE_MINUTES = 30L
+
+// Long enough for anything caught halfway to have settled, short enough that the player is still about.
+private const val RECHECK_TICKS = 100L
 
 internal const val LOOKUP_PERMISSION = "pfauprotect.lookup"
 private const val INSPECT_PERMISSION = "pfauprotect.inspect"
@@ -1486,37 +1488,48 @@ class PfauProtectPlugin : JavaPlugin() {
 
     // The slots may only be read on the region that ticks the player, and RocksDB has no business
     // running out there, so the two halves of a reconciliation are two hops instead of one task.
-    private fun compare(player: Player, andThen: (List<Mismatch>) -> Unit) {
+    private fun compare(player: Player, delayTicks: Long = 1, andThen: (List<Mismatch>) -> Unit) {
         val running = this.running ?: return
-        player.scheduler.run(this, {
+        player.scheduler.runDelayed(this, {
             // The pass is the only writer for a player's own slots and it runs a tick behind the
             // events that ask for it, so the slots are read here against a ledger that has not been
             // told about the last thing the player did. Running the pass first is what makes the two
             // sides the same moment; without it every recent movement reads as a difference.
             running.capture.recompute(player)
-            val held = heldForms(player, running.codec)
+            val live = running.capture.ownSlots(player)
+            // ponytail: a pass of this player's later in this same millisecond still counts; a row sequence
+            // number in place of the clock if that ever shows.
+            val at = System.currentTimeMillis()
             server.asyncScheduler.runNow(this) {
                 // The writer runs on a thread of its own, and what it has not written yet is missing
                 // from the balance the comparison is about to read.
                 running.ledger.drain()
-                andThen(running.reconciliation.compare(player.uniqueId, held))
+                andThen(running.reconciliation.compare(player.uniqueId, live, at))
             }
-        }, null)
+        }, null, delayTicks)
     }
 
     // A hole in the capture gives itself away by being systematic: the same form, the same direction,
     // on many players at once. That shape only shows on the flow of live data, so the pass runs on
     // everyone and says nothing about the players who balance.
+    //
+    // A difference is looked at once more a little later: one that is gone again was the two sides
+    // caught apart, one that stays is a hole, and the slots it sits in say which.
     private fun reconcileEveryone() {
         val reconciliation = running?.reconciliation ?: return
         if (!isEnabled) return
+        fun describe(mismatches: List<Mismatch>) = mismatches.joinToString { mismatch ->
+            val slots = mismatch.slots.entries.joinToString(" ") { (holder, by) ->
+                "${holder::class.simpleName}:${holder.slot} ${signed(by)}"
+            }
+            "${reconciliation.name(mismatch.form)} ${signed(mismatch.difference)} [$slots]"
+        }
         for (player in server.onlinePlayers) {
             compare(player) { mismatches ->
-                if (mismatches.isNotEmpty()) {
-                    logger.info(
-                        "reconcile ${player.name}: " +
-                            mismatches.joinToString { "${reconciliation.name(it.form)} ${signed(it.difference)}" },
-                    )
+                if (mismatches.isEmpty()) return@compare
+                logger.info("reconcile ${player.name}: ${describe(mismatches)}")
+                compare(player, RECHECK_TICKS) { again ->
+                    logger.info("reconcile ${player.name} again: " + if (again.isEmpty()) "matches" else describe(again))
                 }
             }
         }
