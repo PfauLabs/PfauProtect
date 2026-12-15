@@ -2,14 +2,18 @@ package io.pfaumc.pfauprotect.capture.entity
 
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent
 import com.destroystokyo.paper.event.entity.EntityZapEvent
+import io.papermc.paper.entity.Leashable
+import io.papermc.paper.event.entity.EntityDamageItemEvent
+import io.papermc.paper.event.player.PlayerItemFrameChangeEvent
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
-import io.pfaumc.pfauprotect.attribution.witnessed
+import io.pfaumc.pfauprotect.attribution.BUILT
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.attribution.culprit
 import io.pfaumc.pfauprotect.attribution.inferred
 import io.pfaumc.pfauprotect.attribution.typeOf
+import io.pfaumc.pfauprotect.attribution.witnessed
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.aggroOf
@@ -19,7 +23,6 @@ import io.pfaumc.pfauprotect.capture.block.firedBy
 import io.pfaumc.pfauprotect.capture.block.litBy
 import io.pfaumc.pfauprotect.capture.item.positionOf
 import io.pfaumc.pfauprotect.capture.item.wornThrough
-import io.papermc.paper.event.entity.EntityDamageItemEvent
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
@@ -29,44 +32,37 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLine
-import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.storage.EntityChange
-import io.pfaumc.pfauprotect.attribution.BUILT
-import org.bukkit.block.Block
+import io.pfaumc.pfauprotect.storage.Hit
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtIo
+import net.minecraft.nbt.StringTag
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.level.storage.TagValueOutput
+import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.NamespacedKey
+import org.bukkit.block.Block
 import org.bukkit.craftbukkit.damage.CraftDamageSource
-import org.bukkit.damage.DamageSource
-import org.bukkit.entity.FallingBlock
-import org.bukkit.entity.LightningStrike
-import org.bukkit.event.entity.EntityDamageEvent
-import org.bukkit.event.entity.EntityTransformEvent
-import org.bukkit.event.entity.EntityTransformEvent.TransformReason
-import org.bukkit.event.entity.PigZapEvent
-import org.bukkit.event.player.PlayerShearEntityEvent
-import org.bukkit.event.inventory.InventoryCloseEvent
-import org.bukkit.event.inventory.InventoryOpenEvent
-import org.bukkit.entity.AbstractVillager
-import org.bukkit.Bukkit
-import org.bukkit.entity.ZombieVillager
-import org.bukkit.persistence.PersistentDataType
 import org.bukkit.craftbukkit.entity.CraftEntity
+import org.bukkit.damage.DamageSource
+import org.bukkit.entity.AbstractVillager
 import org.bukkit.entity.Boat
 import org.bukkit.entity.EnderCrystal
 import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
+import org.bukkit.entity.FallingBlock
 import org.bukkit.entity.Hanging
-import io.papermc.paper.entity.Leashable
-import org.bukkit.entity.LeashHitch
 import org.bukkit.entity.ItemFrame
+import org.bukkit.entity.LeashHitch
+import org.bukkit.entity.LightningStrike
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Minecart
 import org.bukkit.entity.Player
 import org.bukkit.entity.Tameable
+import org.bukkit.entity.ZombieVillager
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -75,37 +71,41 @@ import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason
 import org.bukkit.event.entity.EntityCombustByBlockEvent
 import org.bukkit.event.entity.EntityDamageByBlockEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
+import org.bukkit.event.entity.EntityDamageEvent
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause
+import org.bukkit.event.entity.EntityDeathEvent
+import org.bukkit.event.entity.EntityMountEvent
 import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.event.entity.EntityResurrectEvent
+import org.bukkit.event.entity.EntityTransformEvent
+import org.bukkit.event.entity.EntityTransformEvent.TransformReason
+import org.bukkit.event.entity.EntityUnleashEvent
+import org.bukkit.event.entity.PigZapEvent
+import org.bukkit.event.entity.PlayerDeathEvent
+import org.bukkit.event.entity.PlayerLeashEntityEvent
+import org.bukkit.event.hanging.HangingBreakByEntityEvent
+import org.bukkit.event.hanging.HangingBreakEvent
 import org.bukkit.event.hanging.HangingPlaceEvent
+import org.bukkit.event.inventory.InventoryCloseEvent
+import org.bukkit.event.inventory.InventoryOpenEvent
+import org.bukkit.event.player.PlayerArmorStandManipulateEvent
 import org.bukkit.event.player.PlayerBucketEmptyEvent
 import org.bukkit.event.player.PlayerBucketEntityEvent
 import org.bukkit.event.player.PlayerInteractAtEntityEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
-import org.bukkit.event.entity.EntityUnleashEvent
-import org.bukkit.event.entity.PlayerLeashEntityEvent
+import org.bukkit.event.player.PlayerShearEntityEvent
 import org.bukkit.event.player.PlayerUnleashEntityEvent
-import org.bukkit.event.entity.EntityMountEvent
-import io.papermc.paper.event.player.PlayerItemFrameChangeEvent
-import org.bukkit.event.player.PlayerArmorStandManipulateEvent
-import net.minecraft.nbt.CompoundTag
-import net.minecraft.nbt.ListTag
-import net.minecraft.nbt.StringTag
-import net.minecraft.world.entity.player.Player as NmsPlayer
-import java.io.ByteArrayInputStream
-import java.io.DataInputStream
-import org.bukkit.event.entity.EntityDamageEvent.DamageCause
-import org.bukkit.event.entity.EntityDeathEvent
-import org.bukkit.event.entity.PlayerDeathEvent
-import org.bukkit.event.hanging.HangingBreakByEntityEvent
-import org.bukkit.event.hanging.HangingBreakEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
+import org.bukkit.persistence.PersistentDataType
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import net.minecraft.world.entity.Entity as NmsEntity
+import net.minecraft.world.entity.player.Player as NmsPlayer
 
 // A frame broken by a hit is seen by the break and then once more by its removal, and only the first
 // knows why. Long enough to cover the two, short enough to forget a uuid that will not come back.
@@ -135,8 +135,14 @@ private val BLASTS = setOf(DamageCause.BLOCK_EXPLOSION, DamageCause.ENTITY_EXPLO
 private val NOT_A_MOB = setOf("water_bucket", "lava_bucket", "powder_snow_bucket", "milk_bucket", "bucket")
 
 private val EXPLODING = setOf(
-    EntityType.TNT, EntityType.CREEPER, EntityType.END_CRYSTAL, EntityType.FIREBALL,
-    EntityType.SMALL_FIREBALL, EntityType.WITHER_SKULL, EntityType.WITHER, EntityType.TNT_MINECART,
+    EntityType.TNT,
+    EntityType.CREEPER,
+    EntityType.END_CRYSTAL,
+    EntityType.FIREBALL,
+    EntityType.SMALL_FIREBALL,
+    EntityType.WITHER_SKULL,
+    EntityType.WITHER,
+    EntityType.TNT_MINECART,
 )
 
 // The two ways of leaving the world that are an end: killed, and taken out. The rest are the entity
@@ -273,6 +279,8 @@ class EntityCapture(
     private val hits: (ChatLine) -> Unit = {},
     // What a hand's reading is dated by.
     private val clock: () -> Long = System::currentTimeMillis,
+    // Whether this region thread may read the entity's state.
+    private val owned: (Entity) -> Boolean = { Bukkit.isOwnedByCurrentRegion(it) },
 ) : Listener {
     private val seen = ConcurrentHashMap<UUID, Long>()
     private val seenSwept = AtomicLong()
@@ -372,7 +380,7 @@ class EntityCapture(
             EntityChange(
                 block.x, block.y, block.z, EntityKind.CHANGED, Cause.ENTITY_HURT, typeOf(victim), victim.uniqueId,
                 now, by.confidence, striker, before = before,
-            )
+            ),
         )
         // Only a written row stands for the next minute of blows.
         if (written) hurt[key] = now
@@ -401,7 +409,7 @@ class EntityCapture(
             EntityChange(
                 at.x, at.y, at.z, EntityKind.CHANGED, Cause.ENTITY_CHANGED, typeOf(entity), entity.uniqueId,
                 timestamp, by?.confidence ?: Confidence.FACT, by.culprit(), before = before, after = after, drops = drops(),
-            )
+            ),
         )
     }
 
@@ -507,7 +515,7 @@ class EntityCapture(
             EntityChange(
                 block.x, block.y, block.z, EntityKind.MOVED, Cause.ENTITY_UNTIED, typeOf(entity), entity.uniqueId,
                 confidence = by.confidence, actor = actor, before = before,
-            )
+            ),
         )
     }
 
@@ -522,7 +530,7 @@ class EntityCapture(
             EntityChange(
                 block.x, block.y, block.z, EntityKind.MOVED, Cause.ENTITY_LED, typeOf(entity), entity.uniqueId,
                 actor = player.uniqueId, before = before,
-            )
+            ),
         )
     }
 
@@ -632,8 +640,7 @@ class EntityCapture(
      * rollback of whoever took it lets it out where it swam; the bucket is the item plane's to take back.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onBucketed(event: PlayerBucketEntityEvent) =
-        removed(event.entity, Culprit(Cause.BUCKET_CAPTURE_MOB, event.player.witnessed()))
+    fun onBucketed(event: PlayerBucketEntityEvent) = removed(event.entity, Culprit(Cause.BUCKET_CAPTURE_MOB, event.player.witnessed()))
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onHangingBreak(event: HangingBreakEvent) {
@@ -701,7 +708,7 @@ class EntityCapture(
                     if (killer == null) Cause.PLAYER_DIED else culprit.cause, "minecraft:player", victim.uniqueId,
                     now, if (killer == null) Confidence.FACT else culprit.by?.confidence ?: Confidence.FACT, killer,
                     drops = origins.droppedFor(victim.uniqueId), death = death.first, via = death.second,
-                )
+                ),
             )
         }
     }
@@ -722,9 +729,11 @@ class EntityCapture(
     }
 
     // A blow by hand is dealt within reach, so the hand that dealt it is on this region as well.
-    private fun weaponOf(damager: Entity): String =
-        if (damager is Player) damager.inventory.itemInMainHand.type.takeUnless { it.isAir }?.key?.toString().orEmpty()
-        else typeOf(damager)
+    private fun weaponOf(damager: Entity): String = if (damager is Player) {
+        damager.inventory.itemInMainHand.type.takeUnless { it.isAir }?.key?.toString().orEmpty()
+    } else {
+        typeOf(damager)
+    }
 
     private fun hit(kind: ChatKind, victim: Player, weapon: String, attacker: UUID, by: Attributed, damage: Double) {
         val at = victim.location
@@ -732,7 +741,7 @@ class EntityCapture(
             ChatLine(
                 System.currentTimeMillis(), kind, attacker, weapon, at.world.name, at.blockX, at.blockY, at.blockZ,
                 Hit(victim.uniqueId, damage.toFloat(), by.confidence),
-            )
+            ),
         )
     }
 
@@ -768,7 +777,7 @@ class EntityCapture(
                 EntityChange(
                     block.x, block.y, block.z, EntityKind.TOTEM_POPPED, Cause.TOTEM_CONSUME, "minecraft:player", victim.uniqueId,
                     now, by.confidence, striker,
-                )
+                ),
             )
         }
     }
@@ -839,7 +848,7 @@ class EntityCapture(
             EntityChange(
                 block.x, block.y, block.z, EntityKind.CREATED, cause, typeOf(entity), entity.uniqueId,
                 confidence = by?.confidence ?: Confidence.FACT, actor = by.culprit(),
-            )
+            ),
         )
     }
 
@@ -870,7 +879,7 @@ class EntityCapture(
                         block.x, block.y, block.z, EntityKind.REMOVED, culprit.cause, type, uuid, now,
                         by?.confidence ?: Confidence.FACT, by.culprit(),
                         before = nbt, drops = drops, death = death.first, via = death.second,
-                    )
+                    ),
                 )
             }
             if (around.isEmpty()) return@later write(culprit.by)
@@ -951,10 +960,15 @@ class EntityCapture(
             source.directEntity?.takeIf { it !is Player }?.let(::typeOf)
 
     private fun byEntity(damager: Entity, own: Cause): Culprit {
-        val shooter = firedBy(damager)
+        // A player is named by the id alone, which Folia lets any thread read.
+        (damager as? Player)?.let { return Culprit(own, it.witnessed()) }
+        // The type is cached on the wrapper and safe to read from any thread.
         val exploded = damager.type in EXPLODING
         val cause = if (exploded) explosionCause(damager.type) else own
-        (damager as? Player)?.let { return Culprit(own, it.witnessed()) }
+        // A mob's last damage can name an arrow or a potion long gone, or one on another region: Folia
+        // throws on reading its state, and the event would lose its row. Such a blow names nobody.
+        if (!owned(damager)) return Culprit(cause, null)
+        val shooter = firedBy(damager)
         litBy(damager)?.let { return Culprit(cause, it.witnessed()) }
         // A bolt is whoever it answers to, the weather included; a block that fell on it, whoever made it fall.
         (damager as? LightningStrike)?.let { return Culprit(cause, boltBy(it, entities::summonerOf)) }
@@ -963,8 +977,9 @@ class EntityCapture(
             attribution.placerAt(positionOf(damager.location.block), BlockDestructionListener.TNT)?.let { return Culprit(cause, it) }
         }
         entities.summonerOf(shooter)?.let { return Culprit(cause, it) }
-        // A dog set on somebody's cow is its owner's doing, as far as anything can say.
-        ((shooter as? Tameable)?.owner as? Player)?.let { return Culprit(cause, Attributed(it.uniqueId)) }
+        // A dog set on somebody's cow is its owner's doing, as far as anything can say. The llama behind
+        // a spit may stand on another region, where its owner cannot be read.
+        ((shooter as? Tameable)?.takeIf(owned)?.owner as? Player)?.let { return Culprit(cause, Attributed(it.uniqueId)) }
         return Culprit(cause, aggroOf(damager))
     }
 }
