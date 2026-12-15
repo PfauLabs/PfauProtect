@@ -2479,13 +2479,6 @@
     <file name="src/test/kotlin/io/pfaumc/pfauprotect/capture/item/DisconnectDropTest.kt">
         <error line="3" column="1" source="standard:import-ordering" />
     </file>
-    <file name="src/test/kotlin/io/pfaumc/pfauprotect/capture/item/ForeignSlotTest.kt">
-        <error line="2" column="1" source="standard:import-ordering" />
-        <error line="72" column="20" source="standard:argument-list-wrapping" />
-        <error line="72" column="36" source="standard:argument-list-wrapping" />
-        <error line="254" column="46" source="standard:wrapping" />
-        <error line="256" column="9" source="standard:wrapping" />
-    </file>
     <file name="src/test/kotlin/io/pfaumc/pfauprotect/capture/item/IntentTest.kt">
         <error line="2" column="1" source="standard:import-ordering" />
         <error line="28" column="70" source="standard:function-signature" />
