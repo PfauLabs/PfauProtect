@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.capture.entity
 
+import com.google.common.collect.ImmutableList
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Settings
@@ -12,10 +13,10 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.capture.block.blockStub
 import io.pfaumc.pfauprotect.key
-import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.stub
@@ -26,6 +27,7 @@ import net.minecraft.nbt.ListTag
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.entity.decoration.HangingEntity
 import net.minecraft.world.entity.decoration.ItemFrame
+import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.storage.ValueOutput
@@ -36,30 +38,27 @@ import org.bukkit.block.BlockFace
 import org.bukkit.craftbukkit.CraftServer
 import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.craftbukkit.entity.CraftHanging
+import org.bukkit.craftbukkit.entity.CraftItemFrame
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
+import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry
 import org.bukkit.damage.DamageSource
+import org.bukkit.entity.Arrow
 import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
-import org.bukkit.entity.Player
-import org.bukkit.entity.Wither
-import org.bukkit.entity.Arrow
 import org.bukkit.entity.Llama
 import org.bukkit.entity.LlamaSpit
-import org.bukkit.craftbukkit.entity.CraftItemFrame
-import org.bukkit.craftbukkit.inventory.CraftItemStack
-import net.minecraft.world.item.Items
-import net.minecraft.world.item.ItemStack as NmsItemStack
-import org.bukkit.inventory.ItemStack as BukkitItemStack
+import org.bukkit.entity.Player
+import org.bukkit.entity.Wither
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
 import org.bukkit.event.entity.EntityDeathEvent
 import org.bukkit.event.entity.EntityResurrectEvent
-import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.event.entity.PlayerDeathEvent
 import org.bukkit.event.hanging.HangingBreakEvent
+import org.bukkit.inventory.EquipmentSlot
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -68,10 +67,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import sun.misc.Unsafe
 import java.util.UUID
-import com.google.common.collect.ImmutableList
 import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.entity.EntityType as NmsEntityType
 import net.minecraft.world.entity.LivingEntity as NmsLivingEntity
+import net.minecraft.world.item.ItemStack as NmsItemStack
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 @ExtendWith(Vanilla::class)
 class EntityCaptureTest : BothPlanes() {
@@ -84,10 +84,14 @@ class EntityCaptureTest : BothPlanes() {
 
     private var clock = now
 
+    // Entities a test puts on another region, where Folia forbids reading them.
+    private val elsewhere = HashSet<UUID>()
+
     private fun capture(spawns: Spawns = Spawns()) = EntityCapture(
         logs, spawns.origins, Attribution(shared.registries, logs), summoned,
         later = { _, task -> tasks += task }, laterOn = { _, task, _ -> tasks += task }, offThread = { tasks += it },
         clock = { clock },
+        owned = { it.uniqueId !in elsewhere },
     )
 
     private fun cow(x: Double, health: Float, name: String?, ticks: Int, resting: Boolean = false, touched: Boolean = false): ByteArray {
@@ -95,7 +99,14 @@ class EntityCaptureTest : BothPlanes() {
         if (touched) tag.put("BukkitValues", CompoundTag().apply { putByte("pfauprotect:touched", 1) })
         tag.putBoolean("EatingHaystack", resting)
         tag.putBoolean("Sitting", resting)
-        tag.put("Pos", ListTag().apply { add(DoubleTag.valueOf(x)); add(DoubleTag.valueOf(64.0)); add(DoubleTag.valueOf(0.0)) })
+        tag.put(
+            "Pos",
+            ListTag().apply {
+                add(DoubleTag.valueOf(x))
+                add(DoubleTag.valueOf(64.0))
+                add(DoubleTag.valueOf(0.0))
+            },
+        )
         tag.putFloat("Health", health)
         tag.putInt("Spigot.ticksLived", ticks)
         if (name != null) tag.putString("CustomName", name)
@@ -126,7 +137,11 @@ class EntityCaptureTest : BothPlanes() {
         assertFalse(changedBetween(bytesOf(before), bytesOf(marked("pfauprotect:held_16", "coreprotect:pending_entity_identity"))))
         assertTrue(changedBetween(bytesOf(before), bytesOf(marked("coreprotect:pending_entity_identity"))))
 
-        val back = keepingOthersMarks(marked("pfauprotect:held_3", "coreprotect:old"), marked("pfauprotect:held_16", "coreprotect:pending_entity_identity"))
+        val back =
+            keepingOthersMarks(
+                marked("pfauprotect:held_3", "coreprotect:old"),
+                marked("pfauprotect:held_16", "coreprotect:pending_entity_identity"),
+            )
         assertEquals(setOf("pfauprotect:held_3", "coreprotect:pending_entity_identity"), back.getCompoundOrEmpty("BukkitValues").keySet())
     }
 
@@ -163,12 +178,15 @@ class EntityCaptureTest : BothPlanes() {
     fun `a player killed by another is written with their drops and one killed by themselves has no actor`() {
         val spawns = Spawns()
         val capture = capture(spawns)
-        fun player(id: UUID, killer: Player? = null) = stub(Player::class.java, mapOf(
-            "getUniqueId" to id,
-            "getKiller" to killer,
-            "getWorld" to ground,
-            "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) },
-        ))
+        fun player(id: UUID, killer: Player? = null) = stub(
+            Player::class.java,
+            mapOf(
+                "getUniqueId" to id,
+                "getKiller" to killer,
+                "getWorld" to ground,
+                "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) },
+            ),
+        )
         fun die(victim: Player, dropping: () -> Unit = {}) {
             capture.onPlayerDeath(PlayerDeathEvent(victim, stub(DamageSource::class.java), mutableListOf(), 0, null, false))
             dropping()
@@ -203,13 +221,16 @@ class EntityCaptureTest : BothPlanes() {
     @Test
     fun `a totem knocked out by another player is written on them`() {
         val capture = capture()
-        fun player(id: UUID, killer: Player? = null) = stub(Player::class.java, mapOf(
-            "getUniqueId" to id,
-            "getKiller" to killer,
-            "getLastDamageCause" to null,
-            "getWorld" to ground,
-            "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) },
-        ))
+        fun player(id: UUID, killer: Player? = null) = stub(
+            Player::class.java,
+            mapOf(
+                "getUniqueId" to id,
+                "getKiller" to killer,
+                "getLastDamageCause" to null,
+                "getWorld" to ground,
+                "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) },
+            ),
+        )
         fun pop(victim: Player) {
             capture.onResurrect(EntityResurrectEvent(victim, EquipmentSlot.OFF_HAND))
             runTasks()
@@ -227,12 +248,15 @@ class EntityCaptureTest : BothPlanes() {
     }
 
     private val ground by lazy {
-        stub(World::class.java, mapOf(
-            "getUID" to world,
-            "getName" to "world",
-            "getBlockAt" to { _: Array<out Any?> -> blockStub(world, 3, 64, 3, Blocks.AIR.defaultBlockState().asBlockData()) },
-            "getChunkAt" to { _: Array<out Any?> -> stub(Chunk::class.java, mapOf("getEntities" to emptyArray<Entity>())) },
-        ))
+        stub(
+            World::class.java,
+            mapOf(
+                "getUID" to world,
+                "getName" to "world",
+                "getBlockAt" to { _: Array<out Any?> -> blockStub(world, 3, 64, 3, Blocks.AIR.defaultBlockState().asBlockData()) },
+                "getChunkAt" to { _: Array<out Any?> -> stub(Chunk::class.java, mapOf("getEntities" to emptyArray<Entity>())) },
+            ),
+        )
     }
 
     private fun rowsHere() = log.entitiesAt(3, 64, 3, 0, Long.MAX_VALUE, 100).rows
@@ -254,7 +278,11 @@ class EntityCaptureTest : BothPlanes() {
     // journal knows her as a witness, and a witness is not who killed the mob.
     @Test
     fun `a mob killed by a change only witnessed around it names nobody`() {
-        log.submit(listOf(BlockChange(3, 83, 3, "minecraft:stone", "minecraft:air", Cause.BLK_PISTON_RETRACT, now, Confidence.NEARBY, actor = alice)))
+        log.submit(
+            listOf(
+                BlockChange(3, 83, 3, "minecraft:stone", "minecraft:air", Cause.BLK_PISTON_RETRACT, now, Confidence.NEARBY, actor = alice),
+            ),
+        )
         log.drain()
 
         val row = mobDies(::fall, fell = 20f)
@@ -278,13 +306,16 @@ class EntityCaptureTest : BothPlanes() {
         log.submit(listOf(BlockChange(3, 64, 2, "minecraft:stone", "minecraft:air", Cause.BLK_PLAYER_BREAK, now, actor = bob)))
         log.drain()
         val wall = blockStub(world, 3, 64, 2, Blocks.AIR.defaultBlockState().asBlockData())
-        val ground = stub(World::class.java, mapOf(
-            "getUID" to world,
-            "getName" to "world",
-            "getBlockAt" to { _: Array<out Any?> ->
-                blockStub(world, 3, 64, 3, Blocks.AIR.defaultBlockState().asBlockData(), mapOf(BlockFace.NORTH to wall))
-            },
-        ))
+        val ground = stub(
+            World::class.java,
+            mapOf(
+                "getUID" to world,
+                "getName" to "world",
+                "getBlockAt" to { _: Array<out Any?> ->
+                    blockStub(world, 3, 64, 3, Blocks.AIR.defaultBlockState().asBlockData(), mapOf(BlockFace.NORTH to wall))
+                },
+            ),
+        )
         val frame = hung(ground, BlockFace.NORTH)
 
         capture().onHangingBreak(HangingBreakEvent(frame, HangingBreakEvent.RemoveCause.PHYSICS))
@@ -354,7 +385,17 @@ class EntityCaptureTest : BothPlanes() {
         assertFalse(saved.contains("Passengers"))
         assertEquals(listOf(cow to cart, pig to cow), seatsOf(cow!!, saved))
         // Getting out of the cart is no change of the cow's own.
-        assertFalse(changedBetween(bytesOf(saved), bytesOf(saved.copy().apply { remove(VEHICLE); remove(RIDERS) })))
+        assertFalse(
+            changedBetween(
+                bytesOf(saved),
+                bytesOf(
+                    saved.copy().apply {
+                        remove(VEHICLE)
+                        remove(RIDERS)
+                    },
+                ),
+            ),
+        )
     }
 
     @Test
@@ -368,6 +409,37 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(Confidence.INFERRED, summoner.confidence)
         assertNull(diesOf(Confidence.NEARBY).actor)
     }
+
+    // Prod: a mob's last damage named an arrow already gone, Folia threw on reading its shooter and the
+    // mob's row was lost. The death is still written, on nobody.
+    @Test
+    fun `a mob whose last blow came from a shot gone off its region is written on nobody`() {
+        val arrow = offRegion(Arrow::class.java, "getType" to EntityType.ARROW, "getShooter" to folia)
+        val row = killedBy(arrow)
+        assertEquals(Cause.ENTITY_KILLED, row.cause)
+        assertNull(row.actor)
+
+        // A spit whose llama stands on another region: the llama's owner cannot be read there.
+        val llama = offRegion(Llama::class.java, "getOwner" to folia)
+        val spit = stub(
+            LlamaSpit::class.java,
+            mapOf("getShooter" to llama, "getType" to EntityType.LLAMA_SPIT, "getUniqueId" to UUID.randomUUID()),
+        )
+        assertNull(killedBy(spit).actor)
+
+        // A player who has walked off to another region is still named: their id is safe to read anywhere.
+        val player = stub(Player::class.java, mapOf("getUniqueId" to alice))
+        elsewhere += alice
+        assertEquals(alice, killedBy(player).actor)
+    }
+
+    private val folia = { _: Array<out Any?> -> throw IllegalStateException("Accessing entity state off owning region's thread") }
+
+    private fun <T : Entity> offRegion(type: Class<T>, vararg answers: Pair<String, Any?>): T =
+        stub(type, mapOf("getUniqueId" to UUID.randomUUID(), *answers)).also { elsewhere += it.uniqueId }
+
+    private fun killedBy(damager: Entity) =
+        mobDies({ EntityDamageByEntityEvent(damager, it, DamageCause.ENTITY_ATTACK, stub(DamageSource::class.java), 1.0) })
 
     @Test
     fun `a mob killed by a wither names whoever built the wither`() {
@@ -387,7 +459,12 @@ private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { is
 private class Saved(type: NmsEntityType<out ArmorStand>, level: Level) : ArmorStand(type, level) {
     override fun registryAccess(): RegistryAccess = ServerRegistries.access
 
-    override fun saveAsPassenger(output: ValueOutput, includeAll: Boolean, includeNonSaveable: Boolean, forceSerialization: Boolean): Boolean {
+    override fun saveAsPassenger(
+        output: ValueOutput,
+        includeAll: Boolean,
+        includeNonSaveable: Boolean,
+        forceSerialization: Boolean,
+    ): Boolean {
         output.putString("id", "minecraft:cow")
         output.child("Passengers").putString("id", "minecraft:pig")
         return true
@@ -428,7 +505,12 @@ private class Dying(server: CraftServer, handle: NmsLivingEntity) : CraftLivingE
 private class SavedFrame(type: NmsEntityType<out ItemFrame>, level: Level) : ItemFrame(type, level) {
     override fun registryAccess(): RegistryAccess = ServerRegistries.access
 
-    override fun saveAsPassenger(output: ValueOutput, includeAll: Boolean, includeNonSaveable: Boolean, forceSerialization: Boolean): Boolean {
+    override fun saveAsPassenger(
+        output: ValueOutput,
+        includeAll: Boolean,
+        includeNonSaveable: Boolean,
+        forceSerialization: Boolean,
+    ): Boolean {
         output.putString("id", "minecraft:item_frame")
         return true
     }
