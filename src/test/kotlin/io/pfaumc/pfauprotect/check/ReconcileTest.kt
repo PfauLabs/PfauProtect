@@ -36,7 +36,8 @@ class ReconcileTest : OneLedger() {
         log.submit(Transfer(cause, from, to, form, damage, qty, clock++))
     }
 
-    private fun held(vararg forms: Pair<ByteArray, Int>) = forms.associate { FormKey(it.first) to it.second }
+    private fun held(vararg forms: Pair<ByteArray, Int>, slot: Holder = PlayerInv(alice, 0)) =
+        mapOf<Holder, Map<FormKey, Int>>(slot to forms.associate { FormKey(it.first) to it.second })
 
     @Test
     fun `a session of only covered paths reconciles to nothing`() {
@@ -112,5 +113,28 @@ class ReconcileTest : OneLedger() {
         log.drain()
 
         assertEquals(emptyList<Mismatch>(), reconcile.compare(alice, held(stone to 3)))
+    }
+
+    // The player goes on playing while the ledger is reached: a stack taken out of a chest just after the
+    // slots were read is a row about a later state, and counted it reads as that many missing.
+    @Test
+    fun `a row written after the slots were read is not counted`() {
+        move(Cause.PICKUP, ItemEntityRef(UUID.randomUUID()), PlayerInv(alice, 0), stone, 1)
+        val read = clock
+        move(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 3), stone, 12)
+        log.drain()
+
+        assertEquals(emptyList<Mismatch>(), reconcile.compare(alice, held(stone to 1), upTo = read - 1))
+    }
+
+    @Test
+    fun `a difference names the slots it sits in`() {
+        move(Cause.PICKUP, ItemEntityRef(UUID.randomUUID()), PlayerEquip(alice, 38), pickaxe, 1)
+        log.drain()
+
+        val live = held(pickaxe to 1, slot = PlayerInv(alice, 5)) + held(bread to 1, slot = PlayerEquip(alice, 38))
+        val found = reconcile.compare(alice, live)
+        assertEquals(mapOf<Holder, Int>(PlayerEquip(alice, 38) to 1), found.single { it.form.contentEquals(bread) }.slots)
+        assertEquals(emptyList<Mismatch>(), found.filter { it.form.contentEquals(pickaxe) })
     }
 }

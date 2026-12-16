@@ -598,7 +598,7 @@ class ContainerCaptureListener(
     }
 
     // Every slot the ledger files under the player's own name, ender chest included, by form.
-    private fun ownSlots(player: Player): Map<Holder, Map<FormKey, Int>> {
+    internal fun ownSlots(player: Player): Map<Holder, Map<FormKey, Int>> {
         val slots = HashMap<Holder, HashMap<FormKey, Int>>()
         val inventory = player.inventory
         val holders = playerHolders(player.uniqueId, inventory)
