@@ -57,7 +57,7 @@ jobs:
           git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null || { echo "::error::origin/$BASE_REF is not available"; exit 1; }
           # The PR that introduces the file has no base version to compare with.
           git cat-file -e "origin/$BASE_REF:kotachi-baseline.json" 2>/dev/null || exit 0
-          fingerprints() { grep -o '"fingerprint": *"[^"]*"' | sort -u; }
+          fingerprints() { jq -r '.findings[].fingerprint' | sort -u; }
           added=$(comm -13 <(git show "origin/$BASE_REF:kotachi-baseline.json" | fingerprints) <(fingerprints < kotachi-baseline.json))
           [ -z "$added" ] || { echo "::error file=kotachi-baseline.json::new entries in kotachi-baseline.json: $added"; exit 1; }
       # Type-resolved detekt (plain `detekt` skips ForbiddenMethodCall); the architecture test runs inside `build`.
