@@ -43,6 +43,15 @@ tasks.check { dependsOn("detektMain", "detektTest") }
 ktlint {
     baseline.set(layout.projectDirectory.file("config/ktlint/baseline.xml"))
 }
+// kotachi (settings plugin) hangs kotachiCheck on `check`; its `kotachi { }` block has no baseline setting.
+// kotachi refuses --baseline together with --write-baseline, so the baseline steps aside while it is rewritten.
+tasks.named<io.github.onemorelint.kotachi.gradle.KotachiCheck>("kotachiCheck") {
+    baseline = provider { "kotachi-baseline.json".takeUnless { writeBaseline.isPresent } }
+}
+// kotachi's model only lists files, it does not build them. Without the mapped server jar (paperweight's setup)
+// kotachi sees no Minecraft classes; without the generated plugin.yml it misses the plugin's main class, the root
+// everything else is reached from.
+tasks.named("kotachiModel") { dependsOn("paperweightUserdevSetup", "generateBukkitPluginDescription") }
 
 repositories {
     mavenCentral()

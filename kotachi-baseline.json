@@ -1,0 +1,150 @@
+{
+    "version": 1,
+    "findings": [
+        {
+            "fingerprint": "d11598480c30589e94bcddd33b56d7d3",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/PfauProtectPlugin.kt"
+        },
+        {
+            "fingerprint": "838f15d0c09ee47a2b9a5048dfc93e5b",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/capture/block/BlockDestruction.kt"
+        },
+        {
+            "fingerprint": "d8b57b70743eff6f4e16cbea19959803",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/capture/item/ContainerCapture.kt"
+        },
+        {
+            "fingerprint": "b6fea757a1d61dcff5297bc739f100c9",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/command/Lookup.kt"
+        },
+        {
+            "fingerprint": "312281fdafc60824e51a513013a2d9ff",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/rollback/Confiscation.kt"
+        },
+        {
+            "fingerprint": "b90373c31e8126dfb425251ee88b6adb",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/rollback/Rollbacks.kt"
+        },
+        {
+            "fingerprint": "4dcabd0f200864f3c5984adc2780fcf2",
+            "rule": "long-file",
+            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/storage/Storage.kt"
+        },
+        {
+            "fingerprint": "747021ae5763f11e7bfca84f457bf2d1",
+            "rule": "overwide-contract",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.capture.block.placedInFront(kotlin.collections.List<io.pfaumc.pfauprotect.capture.block.SlotChange>,kotlin.String,kotlin.String,org.bukkit.Material?,org.bukkit.Material)#placesAs"
+        },
+        {
+            "fingerprint": "8c5f2c2a7c6380e154fa33a4434ff79f",
+            "rule": "overwide-contract",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.capture.block.spilled(org.bukkit.block.BlockState?)#state"
+        },
+        {
+            "fingerprint": "2b7b4cc44b9582d59f8987b6e71a3919",
+            "rule": "overwide-contract",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.call(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?,kotlin.Boolean)#access"
+        },
+        {
+            "fingerprint": "083c247f81de4d1493980596160c6073",
+            "rule": "overwide-contract",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.run(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?)#access"
+        },
+        {
+            "fingerprint": "821c41fab2f4f3601408b1f0a949ad6c",
+            "rule": "package-cycle",
+            "key": "cycle|:/main|io.pfaumc.pfauprotect,io.pfaumc.pfauprotect.api,io.pfaumc.pfauprotect.attribution,io.pfaumc.pfauprotect.capture,io.pfaumc.pfauprotect.capture.block,io.pfaumc.pfauprotect.capture.entity,io.pfaumc.pfauprotect.capture.item,io.pfaumc.pfauprotect.check,io.pfaumc.pfauprotect.command,io.pfaumc.pfauprotect.importer,io.pfaumc.pfauprotect.mcp,io.pfaumc.pfauprotect.model,io.pfaumc.pfauprotect.rollback,io.pfaumc.pfauprotect.storage"
+        },
+        {
+            "fingerprint": "51ebe653ee46acd4c3517ea0c96fbf29",
+            "rule": "single-impl-abstraction",
+            "key": ":/main|class|io.pfaumc.pfauprotect.api.PfauProtectApi"
+        },
+        {
+            "fingerprint": "68bcf3cd338036c3ae6c7036364cd1f2",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.Places.useKey(kotlin.ByteArray)"
+        },
+        {
+            "fingerprint": "eba076d691d13bbdad9200bc8bccbe20",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.api.PfauProtectApi.logChange(java.util.UUID?,org.bukkit.block.Block,org.bukkit.block.data.BlockData,org.bukkit.block.data.BlockData)"
+        },
+        {
+            "fingerprint": "54b166f882d9ad9d36239f726bc932c0",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.api.PfauProtectApi.lookup(org.bukkit.Location,kotlin.String)"
+        },
+        {
+            "fingerprint": "0a484075a837e112c802b767305fd252",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.api.PfauProtectApi.previewRollback(org.bukkit.command.CommandSender,org.bukkit.Location,kotlin.String)"
+        },
+        {
+            "fingerprint": "cbf2a1417fbdc948af9cb54b1c032108",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.importer.ImportCounts.sumOf(vararg kotlin.String)"
+        },
+        {
+            "fingerprint": "d65397a90b0115215e4fd30e622ea4f6",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.BlockLog.inChunk(kotlin.Int,kotlin.Int,kotlin.Long,kotlin.Long,kotlin.Int,kotlin.Boolean,(io.pfaumc.pfauprotect.storage.BlockRow) -> kotlin.Boolean)"
+        },
+        {
+            "fingerprint": "11ffe6c04b0ac248e27467411faee308",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.EntryCodec.blockChunkPrefixes(java.util.UUID,kotlin.Int,kotlin.Int,io.pfaumc.pfauprotect.storage.IdResolver)"
+        },
+        {
+            "fingerprint": "9e1469d9bc631cdd02ec0fccd4825d8a",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.Registries.lookupKey(io.pfaumc.pfauprotect.storage.RegistryNamespace,kotlin.String)"
+        },
+        {
+            "fingerprint": "2191015175af8cb32c454a83d3408890",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.RocksItemLog.InternTable.lookup(kotlin.ByteArray)"
+        },
+        {
+            "fingerprint": "ef271b18e0b9d73a69839be85ae02254",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.RocksItemLog.forEachEntry((io.pfaumc.pfauprotect.model.LedgerEntry) -> kotlin.Unit)"
+        },
+        {
+            "fingerprint": "31fcd26a6da287df8dc5a68a95a0b33c",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.RocksItemLog.regionPage(java.util.UUID,kotlin.Int,kotlin.Int,kotlin.Int,kotlin.Int,kotlin.Long,kotlin.Long,kotlin.Boolean,kotlin.Int,((io.pfaumc.pfauprotect.model.Holder) -> kotlin.Boolean)?)"
+        },
+        {
+            "fingerprint": "4464670ae9e9f4c9815aaa91730bb36d",
+            "rule": "unwired-code",
+            "key": ":/main|fun|io.pfaumc.pfauprotect.storage.RocksItemLog.submit(io.pfaumc.pfauprotect.model.Transfer)"
+        },
+        {
+            "fingerprint": "27e420de57ef46b19456ad17f12658bf",
+            "rule": "unwired-code",
+            "key": ":/main|prop|io.pfaumc.pfauprotect.MetricsEndpoint.port"
+        },
+        {
+            "fingerprint": "9d4568ee8c51130756577cc267dcb86b",
+            "rule": "unwired-code",
+            "key": ":/main|prop|io.pfaumc.pfauprotect.api.PfauProtectApi.serverName"
+        },
+        {
+            "fingerprint": "051215b5bc652839066bd68b0c1ac96f",
+            "rule": "unwired-code",
+            "key": ":/main|prop|io.pfaumc.pfauprotect.capture.block.ReadBacks.isEmpty"
+        },
+        {
+            "fingerprint": "ee2d07f18e649d04d2d8f244d03a40d9",
+            "rule": "unwired-code",
+            "key": ":/main|prop|io.pfaumc.pfauprotect.capture.block.SpawnOrigins.isEmpty"
+        }
+    ]
+}

@@ -39,7 +39,7 @@ PPT_LANG=ru scripts/test-server.sh start                           # Russian liv
 - Existing findings are frozen in baselines (`config/detekt/baseline/`, `config/ktlint/baseline.xml`, `config/archunit/`) and baselines only shrink: new code passes with zero additions. The architecture test fails on stale entries too.
 - CI fails if any baseline file gets more entries than on the base branch; adding a new rule with existing violations needs the lead's OK and an admin merge.
 - Fix findings properly, don't game the rule (no renames or splits just to dodge a check). A touched function or file with baseline findings gets fixed, then drop the entries: `detektBaselineMain`/`detektBaselineTest`/`ktlintGenerateBaseline`, `./gradlew test --tests '*ArchitectureTest' -Parch.update=true`. Never run them to add entries.
-- CI also runs `deslop-please --lang kotlin --lang java --allow .deslop-please.allow`; findings not in `.deslop-please.allow` fail, and the file only shrinks (set diff against the base branch).
+- After Kotlin changes run `./gradlew kotachiCheck` (all 11 rules; also part of `check`) and fix what it reports. Suppress with `// kotachi-ignore[<rule>]: <reason>` only when the finding's `legit if` holds. Old findings are frozen in `kotachi-baseline.json` (keyed by declaration, not line); CI fails on any fingerprint not on the base branch, so the file only shrinks. After fixing baselined findings drop them with `./gradlew kotachiCheck --write-baseline=kotachi-baseline.json`; never to add entries.
 - `@Suppress` only with a reason comment.
 
 ## Docs
