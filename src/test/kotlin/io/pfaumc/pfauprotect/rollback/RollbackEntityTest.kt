@@ -35,13 +35,22 @@ class RollbackEntityTest : BothPlanes() {
         log.submit(listOf(row(6, EntityKind.CHANGED, Cause.ENTITY_CHANGED, robbed, T0)))
         log.submit(listOf(row(6, EntityKind.MOVED, Cause.ENTITY_LED, robbed, T0 + 5)))
         log.submit(listOf(row(7, EntityKind.CHANGED, Cause.ENTITY_CHANGED, renamed, T0)))
+        // A rollback that led a tamed horse home and untamed it writes both, and undoing it does both again.
+        val undone = UUID.randomUUID()
+        log.submit(listOf(EntityKind.MOVED, EntityKind.CHANGED).map { row(8, it, Cause.ROLLBACK, undone, T0) })
         log.drain()
 
-        val filter = RowFilter(shared, LookupQuery(), listOf(setOf(alice)), rollback = true)
-        val planned = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filter, false) as Planned
-        val plans = planned.chunks.flatMap { it.positions }.flatMap { it.entities }.associateBy { it.uuid }
+        fun plans(query: LookupQuery): Map<UUID, EntityPlan> {
+            val filter = RowFilter(shared, query, listOf(setOf(alice)), rollback = true)
+            val planned = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filter, false) as Planned
+            return planned.chunks.flatMap { it.positions }.flatMap { it.entities }.associateBy { it.uuid }
+        }
+        val plans = plans(LookupQuery())
         assertEquals(EntityKind.CHANGED, plans.getValue(robbed).oldest.kind)
         assertTrue(plans.getValue(robbed).led)
+        assertTrue(plans.getValue(robbed).changed)
         assertFalse(plans.getValue(renamed).led)
+        val undoing = plans(LookupQuery(causes = setOf(Cause.ROLLBACK))).getValue(undone)
+        assertTrue(undoing.led && undoing.changed)
     }
 }

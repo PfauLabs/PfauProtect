@@ -885,7 +885,10 @@ class ChunkRollback(
                     knotOf(before)?.let { tieBack(entity, it) }
                 }
             }
-            filed(plan, EntityKind.MOVED, actor, before = now, after = loose?.let { snapshotOf(handle) })
+            // Two rows when it was changed back as well: the move and the change, so undoing this rollback finds
+            // both, takes it off again and changes it back again, as a led and changed story does.
+            filed(plan, EntityKind.MOVED, actor, before = now)
+            if (loose != null) filed(plan, EntityKind.CHANGED, actor, before = now, after = snapshotOf(handle))
             return
         }
         putBack(handle, now, before)

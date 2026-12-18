@@ -1714,13 +1714,15 @@ class Lookups(
             val slots = ledger.holderPage(EntitySlot(entity, 0), 0, Long.MAX_VALUE, reverse = true, limit = MAX_FETCH)
             val items = entryLines(wholeTransactions(ledger, slots.entries))
             val log = blocks.get(at.world)
-            // The chunk it stands in and the eight around it.
-            val rows = if (log == null) emptyList() else chunksAround(at.x, at.z, 16).flatMap { (cx, cz) ->
-                log.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }.rows.filter { it.uuid == entity }
+            // The chunk it stands in and the eight around it. A chunk walk that ran out of steps may have stopped
+            // before this entity's rows, and says so rather than "nothing recorded".
+            val reads = chunksAround(at.x, at.z, 16).mapNotNull { (cx, cz) ->
+                log?.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }
             }
+            val rows = reads.flatMap { read -> read.rows.filter { it.uuid == entity } }
             val lines = items + markedEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
-            answer(sender, lines, slots.complete, where, query, at, pages = false)
+            answer(sender, lines, slots.complete && reads.all { it.complete }, where, query, at, pages = false)
         }
     }
 
@@ -2160,6 +2162,8 @@ class Lookups(
             "the read stopped before the whole history was seen",
             "чтение остановилось раньше, чем увидело всю историю",
         ) + when {
+            // An entity's own story takes no words to read it deeper by.
+            !pages -> ""
             deeper -> tr("; ask for more with limit:$wider", "; запроси больше через limit:$wider")
             query.radius != null -> tr("; narrow the radius, time: or user:", "; сузь радиус, time: или user:")
             else -> tr("; narrow it with time:", "; сузь его через time:")
