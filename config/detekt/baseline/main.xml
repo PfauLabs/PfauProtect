@@ -20,7 +20,6 @@
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
-    <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$pos == null || entity.world != home || seated.toSet() != seatsOf(entity.uniqueId, before).toSet() || leashed</ID>
     <ID>ComplexCondition:Rollbacks.kt:Rollbacks$over != null &amp;&amp; event == null &amp;&amp; !query.global &amp;&amp; radius != null</ID>
     <ID>ComplexCondition:Storage.kt:x in box.minX..box.maxX &amp;&amp; y in box.minY..box.maxY &amp;&amp; z in box.minZ..box.maxZ || !steps.take()</ID>
     <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>

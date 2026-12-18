@@ -25,6 +25,7 @@ import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.core.Direction
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.Items
@@ -436,6 +437,19 @@ class RollbackRulesTest {
         ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.forEachIndexed { slot, property ->
             assertEquals(slot == 2, shown.getValue(property), "slot $slot")
         }
+    }
+
+    // A rollback that brought a cow back through a portal saved it as it stood beyond: undoing it sends the cow back
+    // to that world, which its snapshot names, not to the one whose journal holds the row.
+    @Test
+    fun `a snapshot names the world it was taken in`() {
+        val beyond = UUID.randomUUID()
+        val tag = CompoundTag().apply {
+            putLong("WorldUUIDMost", beyond.mostSignificantBits)
+            putLong("WorldUUIDLeast", beyond.leastSignificantBits)
+        }
+        assertEquals(beyond, worldOf(tag))
+        assertNull(worldOf(CompoundTag()))
     }
 
     // A rollback puts back whom an allay followed, the rest of its brain as it is now, and an allay that followed

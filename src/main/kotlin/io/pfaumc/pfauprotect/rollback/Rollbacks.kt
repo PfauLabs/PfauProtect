@@ -141,6 +141,12 @@ internal const val PENDING_MILLIS = 5 * 60_000L
 
 internal fun nameOrId(uuid: UUID): String = offlineName(uuid) ?: uuid.toString()
 
+/** The world an entity's snapshot was taken in, as the server saves it beside the entity; null for none. */
+internal fun worldOf(tag: CompoundTag): UUID? {
+    if (!tag.contains("WorldUUIDMost") || !tag.contains("WorldUUIDLeast")) return null
+    return UUID(tag.getLongOr("WorldUUIDMost", 0), tag.getLongOr("WorldUUIDLeast", 0))
+}
+
 /** [merged] with the brain it has now, but following whoever an allay followed in [before], or nobody. */
 internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
     val liked = likedOf(before)
@@ -925,7 +931,7 @@ class ChunkRollback(
 
     // Where [before] stood, let go and seated as it sat.
     private fun atHome(entity: Entity, before: CompoundTag, home: World): Boolean {
-        val pos = homeOf(before, home)
+        val pos = homeOf(before, home) ?: return false
         // A player aboard is never in the snapshot, so one still riding it is not as it was.
         val below = entity.vehicle?.let { entity.uniqueId to it.uniqueId }
         val seated = listOfNotNull(below) + entity.passengers.map { it.uniqueId to entity.uniqueId }
@@ -933,9 +939,9 @@ class ChunkRollback(
         // A fence that is gone cannot be tied to again, and a mob let go there is as it can be.
         val knot = knotOf(before)?.takeIf { fenceAt(entity, it) }
         val leashed = if (knot == null) tied != null else (tied as? LeashFenceKnotEntity)?.pos != knot
-        if (pos == null || entity.world != home || seated.toSet() != seatsOf(entity.uniqueId, before).toSet() || leashed) return false
+        val sits = seated.toSet() == seatsOf(entity.uniqueId, before).toSet() && !leashed
         val at = entity.location
-        return abs(at.x - pos.x) < 1 && abs(at.y - pos.y) < 1 && abs(at.z - pos.z) < 1
+        return entity.world == pos.world && sits && abs(at.x - pos.x) < 1 && abs(at.y - pos.y) < 1 && abs(at.z - pos.z) < 1
     }
 
     // The health a struck mob had before the blows, where it has less now; health is otherwise left as it is.
@@ -962,10 +968,13 @@ class ChunkRollback(
         Bukkit.isOwnedByCurrentRegion(entity.world, fence.x shr 4, fence.z shr 4) &&
             ((entity as CraftEntity).handle.level().getBlockState(fence).`is`(BlockTags.FENCES))
 
+    // In the world the snapshot was taken in, where it names one that is loaded: undoing a rollback that brought an
+    // entity back through a portal sends it back beyond, where the rollback found it.
     private fun homeOf(tag: CompoundTag, world: World): Location? {
         val pos = tag.getListOrEmpty("Pos")
         if (pos.size != 3) return null
-        return Location(world, pos.getDoubleOr(0, 0.0), pos.getDoubleOr(1, 0.0), pos.getDoubleOr(2, 0.0))
+        val named = worldOf(tag)?.let(Bukkit::getWorld) ?: world
+        return Location(named, pos.getDoubleOr(0, 0.0), pos.getDoubleOr(1, 0.0), pos.getDoubleOr(2, 0.0))
     }
 
     // What the entity's own slots did after the moment it went back to: the NBT already holds them as
