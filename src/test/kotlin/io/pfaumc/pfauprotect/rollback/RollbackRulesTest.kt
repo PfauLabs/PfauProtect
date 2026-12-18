@@ -8,6 +8,9 @@ import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.allayFollowing
+import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.parseLookupQuery
@@ -433,5 +436,17 @@ class RollbackRulesTest {
         ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.forEachIndexed { slot, property ->
             assertEquals(slot == 2, shown.getValue(property), "slot $slot")
         }
+    }
+
+    // A rollback puts back whom an allay followed, the rest of its brain as it is now, and an allay that followed
+    // nobody before follows nobody again.
+    @Test
+    fun `an allay goes back to following whoever it followed`() {
+        val stolen = allayFollowing(bob, 2)
+        followingAsBefore(stolen, allayFollowing(alice, 1))
+        assertEquals(likedOf(allayFollowing(alice, 1)), likedOf(stolen))
+        assertEquals(2, stolen.getCompoundOrEmpty("Brain").getCompoundOrEmpty("memories").getIntOr("minecraft:walk_target", 0))
+        followingAsBefore(stolen, allayFollowing(null, 1))
+        assertNull(likedOf(stolen))
     }
 }

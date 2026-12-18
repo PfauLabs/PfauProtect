@@ -52,6 +52,8 @@ import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.entity.seatsOf
 import io.pfaumc.pfauprotect.capture.entity.snapshotOf
 import io.pfaumc.pfauprotect.capture.entity.changedBetween
+import io.pfaumc.pfauprotect.capture.entity.LIKED
+import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
@@ -85,6 +87,7 @@ import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.event.entity.CreatureSpawnEvent
+import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.entity.LivingEntity as NmsLivingEntity
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.BlockEntity
@@ -137,6 +140,14 @@ private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE
 internal const val PENDING_MILLIS = 5 * 60_000L
 
 internal fun nameOrId(uuid: UUID): String = offlineName(uuid) ?: uuid.toString()
+
+/** [merged] with the brain it has now, but following whoever an allay followed in [before], or nobody. */
+internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
+    val liked = likedOf(before)
+    val brain = merged.getCompound("Brain").orElse(null) ?: if (liked == null) return else CompoundTag().also { merged.put("Brain", it) }
+    val memories = brain.getCompound("memories").orElse(null) ?: CompoundTag().also { brain.put("memories", it) }
+    if (liked == null) memories.remove(LIKED) else memories.put(LIKED, liked.copy())
+}
 
 // How long the chunks a rollback holds get to load before it gives up on them.
 private const val LOAD_MILLIS = 60_000L
@@ -851,12 +862,19 @@ class ChunkRollback(
             filed(plan, EntityKind.CHANGED, actor, before = now, after = snapshotOf(handle))
             return
         }
-        if (plan.oldest.kind == EntityKind.MOVED) {
-            heal?.let { (entity as LivingEntity).health = it }
+        if (plan.led) {
             entity.leaveVehicle()
             // The one who rode it off gets off here; a teleport would carry them back along with it.
             entity.eject()
             (entity as? LivingEntity)?.setLeashHolder(null)
+            // What a hand changed on the way goes back with it: a horse tamed by riding it off, an allay handed an
+            // item to follow its thief, a saddle taken off. Read again once let go, or the load ties it up again.
+            val loose = snapshotOf(handle)
+            if (loose != null && changedBetween(plan.before, loose)) {
+                putBack(handle, loose, before)
+                slotsBack(plan, actor, tally)
+            }
+            heal?.let { (entity as LivingEntity).health = it }
             // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the
             // two gets home second seats them, the other is not there yet. One that did not get home stays out.
             // One let go from a fence is tied to it again.
@@ -870,37 +888,47 @@ class ChunkRollback(
             filed(plan, EntityKind.MOVED, actor, before = now)
             return
         }
-        val merged = nbtOf(now)
-        val wanted = keepingOthersMarks(before, merged)
-        for (key in wanted.keySet()) if (key !in VOLATILE) merged.put(key, wanted.get(key)!!.copy())
-        for (key in merged.keySet().toList()) if (key !in VOLATILE && !wanted.contains(key)) merged.remove(key)
-        handle.load(TagValueInput.create(ProblemReporter.DISCARDING, handle.registryAccess(), merged))
+        putBack(handle, now, before)
         heal?.let { (entity as LivingEntity).health = it }
         slotsBack(plan, actor, tally)
         filed(plan, EntityKind.CHANGED, actor, before = now, after = snapshotOf(handle))
     }
 
-    // On the entity's own thread: led back where it stood, let go and seated as it sat, or every key a hand
-    // can change as it was.
+    // Every key a hand can change as [before] has it, what changes by itself as [now] has it.
+    private fun putBack(handle: NmsEntity, now: ByteArray, before: CompoundTag) {
+        val merged = nbtOf(now)
+        val wanted = keepingOthersMarks(before, merged)
+        for (key in wanted.keySet()) if (key !in VOLATILE) merged.put(key, wanted.get(key)!!.copy())
+        for (key in merged.keySet().toList()) if (key !in VOLATILE && !wanted.contains(key)) merged.remove(key)
+        followingAsBefore(merged, before)
+        handle.load(TagValueInput.create(ProblemReporter.DISCARDING, handle.registryAccess(), merged))
+    }
+
+    // On the entity's own thread: every key a hand can change as it was, and one led away back where it stood,
+    // let go and seated as it sat.
     private fun asItWas(entity: Entity, plan: EntityPlan, home: World): Boolean {
         if (!entity.isValid) return true
         val before = nbtOf(plan.before!!)
         if (healthBack(entity, plan) != null) return false
         if (plan.healOnly) return true
-        if (plan.oldest.kind == EntityKind.MOVED) {
-            val pos = homeOf(before, home)
-            // A player aboard is never in the snapshot, so one still riding it is not as it was.
-            val seated = listOfNotNull(entity.vehicle?.let { entity.uniqueId to it.uniqueId }) + entity.passengers.map { it.uniqueId to entity.uniqueId }
-            val tied = ((entity as CraftEntity).handle as? NmsLeashable)?.leashHolder
-            // A fence that is gone cannot be tied to again, and a mob let go there is as it can be.
-            val knot = knotOf(before)?.takeIf { fenceAt(entity, it) }
-            val leashed = if (knot == null) tied != null else (tied as? LeashFenceKnotEntity)?.pos != knot
-            if (pos == null || entity.world != home || seated.toSet() != seatsOf(entity.uniqueId, before).toSet() || leashed) return false
-            val at = entity.location
-            return abs(at.x - pos.x) < 1 && abs(at.y - pos.y) < 1 && abs(at.z - pos.z) < 1
-        }
+        if (plan.led && !atHome(entity, before, home)) return false
         val now = snapshotOf(entity) ?: return true
         return !changedBetween(plan.before, now)
+    }
+
+    // Where [before] stood, let go and seated as it sat.
+    private fun atHome(entity: Entity, before: CompoundTag, home: World): Boolean {
+        val pos = homeOf(before, home)
+        // A player aboard is never in the snapshot, so one still riding it is not as it was.
+        val below = entity.vehicle?.let { entity.uniqueId to it.uniqueId }
+        val seated = listOfNotNull(below) + entity.passengers.map { it.uniqueId to entity.uniqueId }
+        val tied = ((entity as CraftEntity).handle as? NmsLeashable)?.leashHolder
+        // A fence that is gone cannot be tied to again, and a mob let go there is as it can be.
+        val knot = knotOf(before)?.takeIf { fenceAt(entity, it) }
+        val leashed = if (knot == null) tied != null else (tied as? LeashFenceKnotEntity)?.pos != knot
+        if (pos == null || entity.world != home || seated.toSet() != seatsOf(entity.uniqueId, before).toSet() || leashed) return false
+        val at = entity.location
+        return abs(at.x - pos.x) < 1 && abs(at.y - pos.y) < 1 && abs(at.z - pos.z) < 1
     }
 
     // The health a struck mob had before the blows, where it has less now; health is otherwise left as it is.

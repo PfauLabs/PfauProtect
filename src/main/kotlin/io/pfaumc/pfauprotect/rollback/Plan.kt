@@ -255,6 +255,9 @@ class EntityPlan(
     // not what its owner did to it since.
     val health: Float? = null,
     val healOnly: Boolean = false,
+    // Led away within the window, first or after a change: an allay robbed of its item and then handed another
+    // follows the thief off, and goes back to where the first row found it.
+    val led: Boolean = oldest.kind == EntityKind.MOVED,
 ) {
     val uuid: UUID get() = oldest.uuid
     val type: String get() = oldest.type
@@ -703,7 +706,7 @@ class RollbackReader(
                     at, oldest, before, if (healOnly) emptyList() else slots, story.flatMap { it.drops }, removals.isNotEmpty(),
                     // Changed or led first and bucketed after: the bucket is the removal's, not the first row's.
                     bucketOf(ledger, removals.maxByOrNull { it.eventId } ?: oldest),
-                    health, healOnly,
+                    health, healOnly, led = story.any { it.kind == EntityKind.MOVED },
                 )
         }
         if (unnamed > 0) return unreadable(unnamed)

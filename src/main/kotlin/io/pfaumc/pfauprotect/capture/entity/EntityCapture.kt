@@ -38,8 +38,10 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtIo
 import net.minecraft.nbt.StringTag
+import net.minecraft.nbt.Tag
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.entity.Mob
+import net.minecraft.world.entity.ai.memory.MemoryModuleType
 import net.minecraft.world.level.storage.TagValueOutput
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -49,6 +51,7 @@ import org.bukkit.craftbukkit.damage.CraftDamageSource
 import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.damage.DamageSource
 import org.bukkit.entity.AbstractVillager
+import org.bukkit.entity.Allay
 import org.bukkit.entity.Boat
 import org.bukkit.entity.EnderCrystal
 import org.bukkit.entity.Entity
@@ -77,6 +80,7 @@ import org.bukkit.event.entity.EntityDeathEvent
 import org.bukkit.event.entity.EntityMountEvent
 import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.event.entity.EntityResurrectEvent
+import org.bukkit.event.entity.EntityTameEvent
 import org.bukkit.event.entity.EntityTransformEvent
 import org.bukkit.event.entity.EntityTransformEvent.TransformReason
 import org.bukkit.event.entity.EntityUnleashEvent
@@ -105,6 +109,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import net.minecraft.world.entity.Entity as NmsEntity
+import net.minecraft.world.entity.animal.allay.Allay as NmsAllay
 import net.minecraft.world.entity.player.Player as NmsPlayer
 
 // A frame broken by a hit is seen by the break and then once more by its removal, and only the first
@@ -259,7 +264,17 @@ internal fun keepingOthersMarks(before: CompoundTag, now: CompoundTag): Compound
     return before.copy().also { if (ours.isEmpty) it.remove("BukkitValues") else it.put("BukkitValues", ours) }
 }
 
-internal fun changedBetween(before: ByteArray, after: ByteArray): Boolean = significant(nbtOf(before)) != significant(nbtOf(after))
+internal fun changedBetween(before: ByteArray, after: ByteArray): Boolean {
+    val was = nbtOf(before)
+    val now = nbtOf(after)
+    return significant(was) != significant(now) || likedOf(was) != likedOf(now)
+}
+
+// Whom an allay brings what it collects to: whoever last handed it an item. The one memory in a brain that a
+// hand sets, and an allay given an item flies off after its thief.
+internal const val LIKED = "minecraft:liked_player"
+
+internal fun likedOf(tag: CompoundTag): Tag? = tag.getCompoundOrEmpty("Brain").getCompoundOrEmpty("memories").get(LIKED)
 
 internal class Culprit(val cause: Cause, val by: Attributed?)
 
@@ -302,7 +317,12 @@ class EntityCapture(
      * anything besides what changes by itself has changed.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onInteract(event: PlayerInteractEntityEvent) = handled(event.rightClicked, event.player)
+    fun onInteract(event: PlayerInteractEntityEvent) {
+        val entity = event.rightClicked
+        // A dancing allay splits in two in the same call; the new one names nobody on its spawn.
+        if (entity is Allay && entity.isDancing) duplicating.set(event.player.uniqueId)
+        handled(entity, event.player)
+    }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInteractAt(event: PlayerInteractAtEntityEvent) = handled(event.rightClicked, event.player)
@@ -331,6 +351,10 @@ class EntityCapture(
 
     private fun handled(entity: Entity, player: Player) = handled(entity, player.witnessed())
 
+    // Whom a live allay follows; nobody for any other entity.
+    private fun followedBy(entity: Entity): UUID? =
+        ((entity as? CraftEntity)?.handle as? NmsAllay)?.brain?.getMemory(MemoryModuleType.LIKED_PLAYER)?.orElse(null)
+
     private fun handled(entity: Entity, by: Attributed?, once: Boolean = true) {
         if (entity is Player) return
         touch(entity)
@@ -345,8 +369,13 @@ class EntityCapture(
         // undoing it reads the slots from this moment.
         val read = clock()
         val block = entity.location.block
+        val followed = followedBy(entity)
         laterOn(entity, {
             done()
+            // An allay handed an item follows the one who handed it, wherever they take it: led away, as on a
+            // lead, before the change of what it holds, so a rollback brings it home as well as empty-handed.
+            val actor = by.culprit()
+            if (actor != null && followed != actor && followedBy(entity) == actor) led(entity, actor, before, block, read)
             // The wool a pair of shears cut off: changed back, the sheep has it again, and the pile has to
             // be taken back from whoever picked it up.
             changedSince(log, entity, block, before, by, read) { origins.droppedFor(entity.uniqueId) }
@@ -523,15 +552,27 @@ class EntityCapture(
         if (entity is Player) return
         touch(entity)
         if ((entity as? Tameable)?.owner?.uniqueId == player.uniqueId) return
+        led(entity, player.uniqueId, snapshotOf(entity) ?: return, entity.location.block)
+    }
+
+    private fun led(entity: Entity, actor: UUID, before: ByteArray, at: Block, timestamp: Long = System.currentTimeMillis()) {
         val log = logs.get(entity.world.uid) ?: return
-        val before = snapshotOf(entity) ?: return
-        val block = entity.location.block
         log.submit(
             EntityChange(
-                block.x, block.y, block.z, EntityKind.MOVED, Cause.ENTITY_LED, typeOf(entity), entity.uniqueId,
-                actor = player.uniqueId, before = before,
+                at.x, at.y, at.z, EntityKind.MOVED, Cause.ENTITY_LED, typeOf(entity), entity.uniqueId, timestamp,
+                actor = actor, before = before,
             ),
         )
+    }
+
+    /**
+     * A horse, a donkey or a llama tamed by riding it: its owner from now on is whoever rode it, which no click
+     * says, the rider's attempts that failed being many. A wolf or a cat is tamed by the click already read.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onTame(event: EntityTameEvent) {
+        val owner = event.owner as? Player ?: return
+        handled(event.entity, owner)
     }
 
     /**
@@ -796,6 +837,9 @@ class EntityCapture(
     // the same thread, and leaves the player here for the spawn to take.
     private val emptying = ThreadLocal<UUID?>()
 
+    // The same for an allay's copy, left by the click that gave the shard.
+    private val duplicating = ThreadLocal<UUID?>()
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBucketEmpty(event: PlayerBucketEmptyEvent) {
         if (event.bucket.key.value() !in NOT_A_MOB) emptying.set(event.player.uniqueId)
@@ -809,9 +853,11 @@ class EntityCapture(
     fun onSpawn(event: CreatureSpawnEvent) {
         val entity = event.entity
         val bucket = emptying.get().also { emptying.set(null) }
+        val shard = duplicating.get().also { duplicating.set(null) }
         val (cause, by) = when (event.spawnReason) {
             SpawnReason.SPAWNER_EGG -> Cause.SPAWN_EGG_USE to entities.summonerOf(entity.uniqueId)?.copy(confidence = Confidence.FACT)
             SpawnReason.BREEDING -> Cause.MOB_BRED to entities.summonerOf(entity.uniqueId)?.copy(confidence = Confidence.FACT)
+            SpawnReason.DUPLICATION -> Cause.MOB_BRED to shard?.let { Attributed(it, Confidence.FACT) }
             SpawnReason.BUCKET -> Cause.BUCKET_RELEASE_MOB to bucket?.let { Attributed(it, Confidence.FACT) }
             in BUILT -> Cause.BLK_FORM to entities.summonerOf(entity.uniqueId)
             // The dispenser's own capture notes who powered it, and it hears this spawn after this does.

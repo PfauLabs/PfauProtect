@@ -139,6 +139,9 @@ private const val MAX_FETCH = 4096
 // How many rows of a container's position `action:steal` reads for who put it down.
 private const val PLACER_READ = 200
 
+// Entity rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
+private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
+
 // Spellings and completions come from one table so they cannot drift. The first key is suggested;
 // the rest are silent aliases.
 internal enum class Param(vararg val keys: String) {
@@ -2102,8 +2105,17 @@ class Lookups(
     private fun lineOf(world: UUID, row: EntityRow, back: Boolean): Line {
         val same = "e ${row.cause} ${row.actor} ${row.confidence} ${row.kind} ${row.type}"
         return Line(row.timestamp, row.cause, row.actor, same, 1, back, EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world), listOf(WorldBlock(world, row.x, row.y, row.z)), row) { _, rows, _, _ ->
-            draw(row, rows)
+            val line = draw(row, rows)
+            if (rows > 1 || row.kind in NOT_A_STORY) line else line.append(Component.text("  ")).append(storyButton(world, row))
         }
+    }
+
+    // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. From the
+    // line of its death, or of a rollback that brought it back, the button reads its rows around that place.
+    private fun storyButton(world: UUID, row: EntityRow): Component {
+        val command = "/pp entity ${row.uuid} $world ${row.x} ${row.y} ${row.z} ${row.type}"
+        val hint = tr("Everything about this entity nearby", "Всё об этой сущности поблизости")
+        return Ui.button(tr("[history]", "[история]"), command, Ui.MUTED, hint)
     }
 
     private fun answer(

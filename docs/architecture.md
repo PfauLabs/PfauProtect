@@ -143,7 +143,11 @@ online player through an `Intent`, from an offline one at their next join, from 
 full, it reads the same as `radius:global`, cut to the box (an index entry outside it is skipped by its key). Entities go
 back to what their oldest row in the window says they were (brought back from NBT with the same UUID, taken away,
 changed back, returned to where they stood), and a player killed by the one rolled back gets back what fell out of
-them. Every player death is an entity row; one with no player behind it (fall, lava, mob) has cause `player_died`
+them. One led away within the window, by its first row or a later one, goes back where the first row found it and
+with its NBT as that row has it: a horse tamed on the ride is untamed again, an allay handed an item follows whoever
+it followed before (its brain stays as it is now, but for `liked_player`). An entity's line in a lookup carries a
+`[history]` button, `/pp entity <uuid> <world> <x> <y> <z> <type>`: that entity's rows in the nine chunks around the
+line's place, the same answer as the inspector's click on it, so a mob killed or brought back can be read from there. Every player death is an entity row; one with no player behind it (fall, lava, mob) has cause `player_died`
 and no actor, and only `action:-inventory` gives its loss back. A death and a popped totem are also indexed in `by_actor` under the
 victim, so `p:` finds them, while `u:` still names only what the victim did.
 
