@@ -869,8 +869,8 @@ class ChunkRollback(
             (entity as? LivingEntity)?.setLeashHolder(null)
             // What a hand changed on the way goes back with it: a horse tamed by riding it off, an allay handed an
             // item to follow its thief, a saddle taken off. Read again once let go, or the load ties it up again.
-            val loose = snapshotOf(handle)
-            if (loose != null && changedBetween(plan.before, loose)) {
+            val loose = snapshotOf(handle)?.takeIf { plan.changed && changedBetween(plan.before, it) }
+            if (loose != null) {
                 putBack(handle, loose, before)
                 slotsBack(plan, actor, tally)
             }
@@ -885,7 +885,7 @@ class ChunkRollback(
                     knotOf(before)?.let { tieBack(entity, it) }
                 }
             }
-            filed(plan, EntityKind.MOVED, actor, before = now)
+            filed(plan, EntityKind.MOVED, actor, before = now, after = loose?.let { snapshotOf(handle) })
             return
         }
         putBack(handle, now, before)
@@ -911,7 +911,11 @@ class ChunkRollback(
         val before = nbtOf(plan.before!!)
         if (healthBack(entity, plan) != null) return false
         if (plan.healOnly) return true
-        if (plan.led && !atHome(entity, before, home)) return false
+        if (plan.led) {
+            if (!atHome(entity, before, home)) return false
+            // Only led: its NBT is left as it is, and what ticks on by itself in it says nothing.
+            if (!plan.changed) return true
+        }
         val now = snapshotOf(entity) ?: return true
         return !changedBetween(plan.before, now)
     }

@@ -45,6 +45,7 @@ import net.minecraft.world.entity.ai.memory.MemoryModuleType
 import net.minecraft.world.level.storage.TagValueOutput
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.block.Block
 import org.bukkit.craftbukkit.damage.CraftDamageSource
@@ -319,8 +320,10 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInteract(event: PlayerInteractEntityEvent) {
         val entity = event.rightClicked
-        // A dancing allay splits in two in the same call; the new one names nobody on its spawn.
-        if (entity is Allay && entity.isDancing) duplicating.set(event.player.uniqueId)
+        // A dancing allay handed a shard splits in two in the same call; the new one names nobody on its spawn.
+        if (entity is Allay && entity.isDancing && entity.canDuplicate()) {
+            if (event.player.inventory.getItem(event.hand).type == Material.AMETHYST_SHARD) duplicating.set(event.player.uniqueId)
+        }
         handled(entity, event.player)
     }
 
@@ -375,7 +378,8 @@ class EntityCapture(
             // An allay handed an item follows the one who handed it, wherever they take it: led away, as on a
             // lead, before the change of what it holds, so a rollback brings it home as well as empty-handed.
             val actor = by.culprit()
-            if (actor != null && followed != actor && followedBy(entity) == actor) led(entity, actor, before, block, read)
+            val follows = actor != null && followed != actor && followedBy(entity) == actor
+            if (follows && by != null) led(entity, by, before, block, read)
             // The wool a pair of shears cut off: changed back, the sheep has it again, and the pile has to
             // be taken back from whoever picked it up.
             changedSince(log, entity, block, before, by, read) { origins.droppedFor(entity.uniqueId) }
@@ -552,15 +556,15 @@ class EntityCapture(
         if (entity is Player) return
         touch(entity)
         if ((entity as? Tameable)?.owner?.uniqueId == player.uniqueId) return
-        led(entity, player.uniqueId, snapshotOf(entity) ?: return, entity.location.block)
+        led(entity, player.witnessed(), snapshotOf(entity) ?: return, entity.location.block)
     }
 
-    private fun led(entity: Entity, actor: UUID, before: ByteArray, at: Block, timestamp: Long = System.currentTimeMillis()) {
+    private fun led(entity: Entity, by: Attributed, before: ByteArray, at: Block, timestamp: Long = System.currentTimeMillis()) {
         val log = logs.get(entity.world.uid) ?: return
         log.submit(
             EntityChange(
                 at.x, at.y, at.z, EntityKind.MOVED, Cause.ENTITY_LED, typeOf(entity), entity.uniqueId, timestamp,
-                actor = actor, before = before,
+                by.confidence, by.culprit(), before = before,
             ),
         )
     }

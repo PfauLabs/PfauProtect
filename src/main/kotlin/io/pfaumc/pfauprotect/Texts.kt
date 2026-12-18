@@ -179,6 +179,7 @@ object Texts {
         r("  (\\d+) positions were touched too recently; 'verify recent' judges them too\\.") to "  позиций, тронутых слишком недавно: $1; их проверяет и 'verify recent'.",
         r("Anything held before the ledger was opened differs by exactly that much for ever; a difference that stays put is that constant rather than a leak\\.") to "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; неизменная разница — это она, а не утечка.",
         r("The ledger is not open\\.") to "Журнал не открыт.",
+        r("That entity or place cannot be read\\.") to "Не удалось прочитать сущность или место.",
         r("Nothing said or run matches\\.") to "Ничего сказанного или выполненного не найдено.",
         r("Nothing was inside\\.") to "Внутри ничего не было.",
         // MCP

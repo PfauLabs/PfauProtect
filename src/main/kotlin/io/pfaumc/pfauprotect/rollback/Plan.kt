@@ -258,6 +258,9 @@ class EntityPlan(
     // Led away within the window, first or after a change: an allay robbed of its item and then handed another
     // follows the thief off, and goes back to where the first row found it.
     val led: Boolean = oldest.kind == EntityKind.MOVED,
+    // Changed by a hand within the window, not only led: a horse tamed on the ride, an allay handed an item. Only
+    // then does one led away get its NBT back too; one only walked off on a lead keeps what its owner did to it since.
+    val changed: Boolean = oldest.kind == EntityKind.CHANGED,
 ) {
     val uuid: UUID get() = oldest.uuid
     val type: String get() = oldest.type
@@ -707,6 +710,7 @@ class RollbackReader(
                     // Changed or led first and bucketed after: the bucket is the removal's, not the first row's.
                     bucketOf(ledger, removals.maxByOrNull { it.eventId } ?: oldest),
                     health, healOnly, led = story.any { it.kind == EntityKind.MOVED },
+                    changed = story.any { it.kind == EntityKind.CHANGED && it.cause != Cause.ENTITY_HURT },
                 )
         }
         if (unnamed > 0) return unreadable(unnamed)

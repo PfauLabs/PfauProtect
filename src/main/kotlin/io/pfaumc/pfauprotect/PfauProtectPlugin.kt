@@ -856,14 +856,8 @@ class PfauProtectPlugin : JavaPlugin() {
                     .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
                     .then(
                         Commands.argument("uuid", StringArgumentType.word()).then(
-                            Commands.argument("world", StringArgumentType.word()).then(
-                                Commands.argument("x", IntegerArgumentType.integer()).then(
-                                    Commands.argument("y", IntegerArgumentType.integer()).then(
-                                        Commands.argument("z", IntegerArgumentType.integer()).then(
-                                            Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
-                                        ),
-                                    ),
-                                ),
+                            Commands.argument("place", StringArgumentType.word()).then(
+                                Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
                             ),
                         ),
                     ),
@@ -1066,13 +1060,15 @@ class PfauProtectPlugin : JavaPlugin() {
     }
 
     private fun entityStory(context: CommandContext<CommandSourceStack>): Int {
-        fun uuid(name: String) = runCatching { UUID.fromString(StringArgumentType.getString(context, name)) }.getOrNull()
-        val entity = uuid("uuid")
-        val world = uuid("world")
-        if (entity == null || world == null) return 0
-        val (x, y, z) = listOf("x", "y", "z").map { IntegerArgumentType.getInteger(context, it) }
+        val entity = runCatching { UUID.fromString(StringArgumentType.getString(context, "uuid")) }.getOrNull()
+        val place = Places.decode(StringArgumentType.getString(context, "place"))
+        if (entity == null || place == null) {
+            context.source.sender.say("That entity or place cannot be read.")
+            return 0
+        }
+        val at = LookupTarget(place.world, place.x, place.y, place.z, Places.text(place.world, place.x, place.y, place.z))
         return withRunning(context.source) { running, sender ->
-            running.lookups.entity(sender, entity, StringArgumentType.getString(context, "type"), LookupTarget(world, x, y, z, "$x $y $z"))
+            running.lookups.entity(sender, entity, StringArgumentType.getString(context, "type"), at)
         }
     }
 

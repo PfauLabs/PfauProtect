@@ -2106,16 +2106,18 @@ class Lookups(
         val same = "e ${row.cause} ${row.actor} ${row.confidence} ${row.kind} ${row.type}"
         return Line(row.timestamp, row.cause, row.actor, same, 1, back, EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world), listOf(WorldBlock(world, row.x, row.y, row.z)), row) { _, rows, _, _ ->
             val line = draw(row, rows)
-            if (rows > 1 || row.kind in NOT_A_STORY) line else line.append(Component.text("  ")).append(storyButton(world, row))
+            storyButton(world, row, rows)?.let { line.append(Component.text("  ")).append(it) } ?: line
         }
     }
 
     // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. From the
-    // line of its death, or of a rollback that brought it back, the button reads its rows around that place.
-    private fun storyButton(world: UUID, row: EntityRow): Component {
-        val command = "/pp entity ${row.uuid} $world ${row.x} ${row.y} ${row.z} ${row.type}"
+    // line of its death, or of a rollback that brought it back, the button reads its rows around that place. The place
+    // goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
+    private fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
+        val place = Places.text(world, row.x, row.y, row.z)
+        if (rows > 1 || row.kind in NOT_A_STORY || place == UNKNOWN_PLACE) return null
         val hint = tr("Everything about this entity nearby", "Всё об этой сущности поблизости")
-        return Ui.button(tr("[history]", "[история]"), command, Ui.MUTED, hint)
+        return Ui.button(tr("[history]", "[история]"), "/pp entity ${row.uuid} $place ${row.type}", Ui.MUTED, hint)
     }
 
     private fun answer(
