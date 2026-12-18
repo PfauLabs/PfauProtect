@@ -754,7 +754,6 @@
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (below.`is`(BlockTags.INFINIBURN_OVERWORLD) || below.`is`(BlockTags.INFINIBURN_NETHER) || below.`is`(BlockTags.INFINIBURN_END)) continue</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (held != null &amp;&amp; entity is BaseContainerBlockEntity &amp;&amp; entity.containerSize == held.size) held.forEachIndexed(entity::setItem)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (plan.refills.isNotEmpty()) contentsAfter(level, spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }</ID>
-    <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$listOf(EntityChange(plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid, actor = actor, before = before, after = after))</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$owned(level, pos) &amp;&amp; (pos.x shr 4 == chunk.chunkX &amp;&amp; pos.z shr 4 == chunk.chunkZ || WorldBlock(world, pos.x, pos.y, pos.z) !in planned)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$putBack(copy, refill.at.slot, refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage), refill.qty) { codec.encode(it).form.contentEquals(refill.form) }</ID>
     <ID>MaxLineLength:Rollbacks.kt:Progress$player.sendActionBar(Ui.text(tr("Rollback: $percent% ($done/$chunks chunks)", "Откат: $percent% ($done/$chunks чанков)"), Ui.CHANGED))</ID>

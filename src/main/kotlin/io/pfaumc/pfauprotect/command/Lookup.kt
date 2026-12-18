@@ -1722,6 +1722,8 @@ class Lookups(
             val rows = reads.flatMap { read -> read.rows.filter { it.uuid == entity } }
             val lines = items + markedEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
+            // A world that records nothing says so, rather than that nothing was recorded or that the read stopped.
+            if (log == null) sender.say("This world's block log is not open.")
             answer(sender, lines, slots.complete && reads.all { it.complete }, where, query, at, pages = false)
         }
     }

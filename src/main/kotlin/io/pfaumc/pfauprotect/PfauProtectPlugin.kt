@@ -850,10 +850,15 @@ class PfauProtectPlugin : JavaPlugin() {
                     ),
             )
             // What the history button of an entity's line runs: its rows around the place of that line, which for a
-            // mob killed or rolled back is where its story was told. A link's target, like `contents`.
+            // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
+            // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
             root.then(
                 Commands.literal("entity")
-                    .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
+                    .requires {
+                        val sender = it.sender
+                        val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
+                        reads && sender !is ConsoleCommandSender
+                    }
                     .then(
                         Commands.argument("uuid", StringArgumentType.word()).then(
                             Commands.argument("place", StringArgumentType.word()).then(

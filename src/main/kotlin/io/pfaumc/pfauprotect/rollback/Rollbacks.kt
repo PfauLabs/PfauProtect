@@ -885,10 +885,10 @@ class ChunkRollback(
                     knotOf(before)?.let { tieBack(entity, it) }
                 }
             }
-            // Two rows when it was changed back as well: the move and the change, so undoing this rollback finds
-            // both, takes it off again and changes it back again, as a led and changed story does.
-            filed(plan, EntityKind.MOVED, actor, before = now)
-            if (loose != null) filed(plan, EntityKind.CHANGED, actor, before = now, after = snapshotOf(handle))
+            // Two rows of one event when it was changed back as well: the move and the change, so undoing this
+            // rollback, by its event too, finds both and does both again, as a led and changed story does.
+            val changedBack = loose?.let { rollbackRow(plan, EntityKind.CHANGED, actor, now, snapshotOf(handle)) }
+            logs.get(plan.at.world)?.submit(listOfNotNull(rollbackRow(plan, EntityKind.MOVED, actor, now, null), changedBack))
             return
         }
         putBack(handle, now, before)
@@ -985,10 +985,14 @@ class ChunkRollback(
     }
 
     private fun filed(plan: EntityPlan, kind: EntityKind, actor: UUID?, before: ByteArray? = null, after: ByteArray? = null) {
-        logs.get(plan.at.world)?.submit(
-            listOf(EntityChange(plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid, actor = actor, before = before, after = after))
-        )
+        logs.get(plan.at.world)?.submit(listOf(rollbackRow(plan, kind, actor, before, after)))
     }
+
+    private fun rollbackRow(plan: EntityPlan, kind: EntityKind, actor: UUID?, before: ByteArray?, after: ByteArray?) =
+        EntityChange(
+            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid,
+            actor = actor, before = before, after = after,
+        )
 
     private fun restored(tally: Tally, plan: PositionPlan) {
         tally.restored += plan.at
