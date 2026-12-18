@@ -968,12 +968,14 @@ class ChunkRollback(
         Bukkit.isOwnedByCurrentRegion(entity.world, fence.x shr 4, fence.z shr 4) &&
             ((entity as CraftEntity).handle.level().getBlockState(fence).`is`(BlockTags.FENCES))
 
-    // In the world the snapshot was taken in, where it names one that is loaded: undoing a rollback that brought an
-    // entity back through a portal sends it back beyond, where the rollback found it.
+    // In the world the snapshot was taken in: undoing a rollback that brought an entity back through a portal sends it
+    // back beyond, where the rollback found it. A world it names that is not loaded is no home to go to, and its
+    // coordinates are no place in this one.
     private fun homeOf(tag: CompoundTag, world: World): Location? {
         val pos = tag.getListOrEmpty("Pos")
-        if (pos.size != 3) return null
-        val named = worldOf(tag)?.let(Bukkit::getWorld) ?: world
+        val saved = worldOf(tag)
+        val named = if (saved == null || saved == world.uid) world else Bukkit.getWorld(saved)
+        if (pos.size != 3 || named == null) return null
         return Location(named, pos.getDoubleOr(0, 0.0), pos.getDoubleOr(1, 0.0), pos.getDoubleOr(2, 0.0))
     }
 
