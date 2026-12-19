@@ -881,26 +881,33 @@ class ChunkRollback(
                 slotsBack(plan, actor, tally)
             }
             heal?.let { (entity as LivingEntity).health = it }
-            // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the
-            // two gets home second seats them, the other is not there yet. One that did not get home stays out.
-            // One let go from a fence is tied to it again.
-            homeOf(before, home)?.let { at ->
-                entity.teleportAsync(at).thenAccept { arrived ->
-                    if (!arrived) return@thenAccept
-                    seat(seatsOf(entity.uniqueId, before))
-                    knotOf(before)?.let { tieBack(entity, it) }
-                }
-            }
+            val there = goHome(entity, before, home)
             // Two rows of one event when it was changed back as well: the move and the change, so undoing this
-            // rollback, by its event too, finds both and does both again, as a led and changed story does.
-            val changedBack = loose?.let { rollbackRow(plan, EntityKind.CHANGED, actor, now, snapshotOf(handle)) }
-            logs.get(plan.at.world)?.submit(listOfNotNull(rollbackRow(plan, EntityKind.MOVED, actor, now, null), changedBack))
+            // rollback, by its event too, finds both and does both again, as a led and changed story does. No move
+            // where no home could be reached, or undoing it would plan one; what was done there is a change.
+            val moved = there?.let { rollbackRow(plan, EntityKind.MOVED, actor, now, null) }
+            val changedBack = rollbackRow(plan, EntityKind.CHANGED, actor, now, snapshotOf(handle))
+                .takeIf { loose != null || there == null }
+            logs.get(plan.at.world)?.submit(listOfNotNull(moved, changedBack))
             return
         }
         putBack(handle, now, before)
         heal?.let { (entity as LivingEntity).health = it }
         slotsBack(plan, actor, tally)
         filed(plan, EntityKind.CHANGED, actor, before = now, after = snapshotOf(handle))
+    }
+
+    // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the two gets home
+    // second seats them, the other is not there yet. One that did not get home stays out. One let go from a fence is
+    // tied to it again. Null where no home can be reached.
+    private fun goHome(entity: Entity, before: CompoundTag, home: World): Location? {
+        val at = homeOf(before, home) ?: return null
+        entity.teleportAsync(at).thenAccept { arrived ->
+            if (!arrived) return@thenAccept
+            seat(seatsOf(entity.uniqueId, before))
+            knotOf(before)?.let { tieBack(entity, it) }
+        }
+        return at
     }
 
     // Every key a hand can change as [before] has it, what changes by itself as [now] has it.
