@@ -931,7 +931,8 @@ class ChunkRollback(
 
     // Where [before] stood, let go and seated as it sat.
     private fun atHome(entity: Entity, before: CompoundTag, home: World): Boolean {
-        val pos = homeOf(before, home) ?: return false
+        // A home that cannot be reached, in a world that is not loaded, leaves it as it can be, as a fence that is gone does.
+        val pos = homeOf(before, home) ?: return true
         // A player aboard is never in the snapshot, so one still riding it is not as it was.
         val below = entity.vehicle?.let { entity.uniqueId to it.uniqueId }
         val seated = listOfNotNull(below) + entity.passengers.map { it.uniqueId to entity.uniqueId }
