@@ -30,6 +30,7 @@ import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.fillTypeRegistries
 import io.pfaumc.pfauprotect.storage.rawPut
 import net.minecraft.core.component.DataComponents
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemStackTemplate
 import net.minecraft.world.item.Items
@@ -55,6 +56,15 @@ internal val alice: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000a1
 internal val bob: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000b0")
 
 internal fun key(name: String, damage: Int? = null) = ItemKey(name.toByteArray(), damage)
+
+/** An allay's NBT as far as its brain goes: whom it follows, and a memory that changes by itself. */
+internal fun allayFollowing(liked: UUID?, walk: Int) = CompoundTag().apply {
+    val memories = CompoundTag().apply {
+        putInt("minecraft:walk_target", walk)
+        if (liked != null) put("minecraft:liked_player", CompoundTag().apply { putString("value", liked.toString()) })
+    }
+    put("Brain", CompoundTag().apply { put("memories", memories) })
+}
 
 internal fun ledgerEntry(holder: Holder, counterparty: Holder, actor: UUID? = null) = LedgerEntry(
     holder = holder, timestamp = T0, txId = 7L, kind = Kind.TRANSFER, cause = Cause.PICKUP,

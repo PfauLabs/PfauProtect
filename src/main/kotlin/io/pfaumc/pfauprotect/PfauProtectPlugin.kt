@@ -53,6 +53,7 @@ import io.pfaumc.pfauprotect.command.DIALOG_KEY
 import io.pfaumc.pfauprotect.command.Inspector
 import io.pfaumc.pfauprotect.command.LookupArgument
 import io.pfaumc.pfauprotect.command.LookupQuery
+import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.command.MAX_LIMIT
 import io.pfaumc.pfauprotect.command.ROWS_KEY
@@ -848,6 +849,24 @@ class PfauProtectPlugin : JavaPlugin() {
                             ),
                     ),
             )
+            // What the history button of an entity's line runs: its rows around the place of that line, which for a
+            // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
+            // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
+            root.then(
+                Commands.literal("entity")
+                    .requires {
+                        val sender = it.sender
+                        val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
+                        reads && sender !is ConsoleCommandSender
+                    }
+                    .then(
+                        Commands.argument("uuid", StringArgumentType.word()).then(
+                            Commands.argument("place", StringArgumentType.word()).then(
+                                Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
+                            ),
+                        ),
+                    ),
+            )
             root.then(
                 gated("apply", ROLLBACK_PERMISSION)
                     .executes { withRunning(it.source) { running, sender -> running.rollbacks.applyPreview(sender) } },
@@ -1043,6 +1062,19 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun contents(source: CommandSourceStack, payload: Long, slot: Int?): Int {
         val player = source.executor as? Player ?: return 0
         return withRunning(source) { running, _ -> openContents(player, running.ledger, payload, slot) }
+    }
+
+    private fun entityStory(context: CommandContext<CommandSourceStack>): Int {
+        val entity = runCatching { UUID.fromString(StringArgumentType.getString(context, "uuid")) }.getOrNull()
+        val place = Places.decode(StringArgumentType.getString(context, "place"))
+        if (entity == null || place == null) {
+            context.source.sender.say("That entity or place cannot be read.")
+            return 0
+        }
+        val at = LookupTarget(place.world, place.x, place.y, place.z, Places.text(place.world, place.x, place.y, place.z))
+        return withRunning(context.source) { running, sender ->
+            running.lookups.entity(sender, entity, StringArgumentType.getString(context, "type"), at)
+        }
     }
 
     // Inline so that a refusal inside `action` can return its own 0 from the handler.

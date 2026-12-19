@@ -20,7 +20,6 @@
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
-    <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$pos == null || entity.world != home || seated.toSet() != seatsOf(entity.uniqueId, before).toSet() || leashed</ID>
     <ID>ComplexCondition:Rollbacks.kt:Rollbacks$over != null &amp;&amp; event == null &amp;&amp; !query.global &amp;&amp; radius != null</ID>
     <ID>ComplexCondition:Storage.kt:x in box.minX..box.maxX &amp;&amp; y in box.minY..box.maxY &amp;&amp; z in box.minZ..box.maxZ || !steps.take()</ID>
     <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>
@@ -81,7 +80,6 @@
     <ID>CyclomaticComplexMethod:Redstone.kt:internal fun behind: Attributed?</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:ChunkRollback$fun run: Tally</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:ChunkRollback$private fun entity</ID>
-    <ID>CyclomaticComplexMethod:Rollbacks.kt:ChunkRollback$private fun revert</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks$private fun run</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks.Run$private fun finish</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks.Run$private fun report</ID>
@@ -553,7 +551,6 @@
     <ID>MagicNumber:Lookup.kt:EventRef.Companion$3</ID>
     <ID>MagicNumber:Lookup.kt:LookupQuery$1000</ID>
     <ID>MagicNumber:Lookup.kt:Lookups$4</ID>
-    <ID>MagicNumber:Lookup.kt:Lookups$99</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$200</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$202</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$400</ID>
@@ -689,7 +686,6 @@
     <ID>MaxLineLength:Lookup.kt:LookupArgument$val keys = said.mapNotNullTo(HashSet()) { word -&gt; Param.of(word.substringBefore(':')).takeIf { ':' in word &amp;&amp; it !in REPEATABLE } }</ID>
     <ID>MaxLineLength:Lookup.kt:LookupQuery$return</ID>
     <ID>MaxLineLength:Lookup.kt:LookupQuery$return (listOf("/pp", subcommand) + kept + pinned + listOfNotNull(asOf?.let { "asof:$it" }, part.word?.let { "part:$it" }) + "page:$page").joinToString(" ")</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$Component.text().append(Ui.text(" ")).append(verb(key.first).color(Ui.MUTED)).append(Ui.text(" ")).append(item(key.second, amount)).build()</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём"))</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$confidence = "fact"</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$fun</ID>
@@ -757,10 +753,8 @@
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (below.`is`(BlockTags.INFINIBURN_OVERWORLD) || below.`is`(BlockTags.INFINIBURN_NETHER) || below.`is`(BlockTags.INFINIBURN_END)) continue</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (held != null &amp;&amp; entity is BaseContainerBlockEntity &amp;&amp; entity.containerSize == held.size) held.forEachIndexed(entity::setItem)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$if (plan.refills.isNotEmpty()) contentsAfter(level, spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }</ID>
-    <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$listOf(EntityChange(plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid, actor = actor, before = before, after = after))</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$owned(level, pos) &amp;&amp; (pos.x shr 4 == chunk.chunkX &amp;&amp; pos.z shr 4 == chunk.chunkZ || WorldBlock(world, pos.x, pos.y, pos.z) !in planned)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$putBack(copy, refill.at.slot, refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage), refill.qty) { codec.encode(it).form.contentEquals(refill.form) }</ID>
-    <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$val seated = listOfNotNull(entity.vehicle?.let { entity.uniqueId to it.uniqueId }) + entity.passengers.map { it.uniqueId to entity.uniqueId }</ID>
     <ID>MaxLineLength:Rollbacks.kt:Progress$player.sendActionBar(Ui.text(tr("Rollback: $percent% ($done/$chunks chunks)", "Откат: $percent% ($done/$chunks чанков)"), Ui.CHANGED))</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$"Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again."</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$Debug.log { " positions the players touched: ${touched?.mapValues { it.value.size } ?: "more than $MAX_ROLLBACK_ROWS rows, refused"}" }</ID>
@@ -898,7 +892,6 @@
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun byEntity: Culprit</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun culpritOf: Culprit</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun handled</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun led</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun removed</ID>
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
@@ -1003,7 +996,6 @@
     <ID>TooManyFunctions:CoreProtectImport.kt:CoreProtectImport</ID>
     <ID>TooManyFunctions:EntityCapture.kt:EntityCapture : Listener</ID>
     <ID>TooManyFunctions:Holders.kt:HolderListener : Listener</ID>
-    <ID>TooManyFunctions:Inspector.kt:Inspector : Listener</ID>
     <ID>TooManyFunctions:Lookup.kt:Lookups</ID>
     <ID>TooManyFunctions:Lookup.kt:io.pfaumc.pfauprotect.command.Lookup.kt</ID>
     <ID>TooManyFunctions:McpServer.kt:McpServer : AutoCloseable</ID>

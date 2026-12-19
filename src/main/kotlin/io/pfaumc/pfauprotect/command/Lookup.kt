@@ -139,6 +139,9 @@ private const val MAX_FETCH = 4096
 // How many rows of a container's position `action:steal` reads for who put it down.
 private const val PLACER_READ = 200
 
+// Entity rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
+private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
+
 // Spellings and completions come from one table so they cannot drift. The first key is suggested;
 // the rest are silent aliases.
 internal enum class Param(vararg val keys: String) {
@@ -1711,13 +1714,17 @@ class Lookups(
             val slots = ledger.holderPage(EntitySlot(entity, 0), 0, Long.MAX_VALUE, reverse = true, limit = MAX_FETCH)
             val items = entryLines(wholeTransactions(ledger, slots.entries))
             val log = blocks.get(at.world)
-            // The chunk it stands in and the eight around it.
-            val rows = if (log == null) emptyList() else chunksAround(at.x, at.z, 16).flatMap { (cx, cz) ->
-                log.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }.rows.filter { it.uuid == entity }
+            // The chunk it stands in and the eight around it. A chunk walk that ran out of steps may have stopped
+            // before this entity's rows, and says so rather than "nothing recorded".
+            val reads = chunksAround(at.x, at.z, 16).mapNotNull { (cx, cz) ->
+                log?.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }
             }
+            val rows = reads.flatMap { read -> read.rows.filter { it.uuid == entity } }
             val lines = items + markedEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
-            answer(sender, lines, slots.complete, where, query, at, pages = false)
+            // A world that records nothing says so, rather than that nothing was recorded or that the read stopped.
+            if (log == null) sender.say("This world's block log is not open.")
+            answer(sender, lines, slots.complete && reads.all { it.complete }, where, query, at, pages = false)
         }
     }
 
@@ -2102,8 +2109,19 @@ class Lookups(
     private fun lineOf(world: UUID, row: EntityRow, back: Boolean): Line {
         val same = "e ${row.cause} ${row.actor} ${row.confidence} ${row.kind} ${row.type}"
         return Line(row.timestamp, row.cause, row.actor, same, 1, back, EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world), listOf(WorldBlock(world, row.x, row.y, row.z)), row) { _, rows, _, _ ->
-            draw(row, rows)
+            val line = draw(row, rows)
+            storyButton(world, row, rows)?.let { line.append(Component.text("  ")).append(it) } ?: line
         }
+    }
+
+    // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. From the
+    // line of its death, or of a rollback that brought it back, the button reads its rows around that place. The place
+    // goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
+    private fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
+        val place = Places.text(world, row.x, row.y, row.z)
+        if (rows > 1 || row.kind in NOT_A_STORY || place == UNKNOWN_PLACE) return null
+        val hint = tr("Everything about this entity nearby", "Всё об этой сущности поблизости")
+        return Ui.button(tr("[history]", "[история]"), "/pp entity ${row.uuid} $place ${row.type}", Ui.MUTED, hint)
     }
 
     private fun answer(
@@ -2146,6 +2164,8 @@ class Lookups(
             "the read stopped before the whole history was seen",
             "чтение остановилось раньше, чем увидело всю историю",
         ) + when {
+            // An entity's own story takes no words to read it deeper by.
+            !pages -> ""
             deeper -> tr("; ask for more with limit:$wider", "; запроси больше через limit:$wider")
             query.radius != null -> tr("; narrow the radius, time: or user:", "; сузь радиус, time: или user:")
             else -> tr("; narrow it with time:", "; сузь его через time:")

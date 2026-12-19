@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.allayFollowing
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.bob
@@ -124,6 +125,14 @@ class EntityCaptureTest : BothPlanes() {
         assertTrue(changedBetween(before, cow(1.0, 5f, "Burenka", 100)))
         // The plugin's own mark of a hand is not the hand's change.
         assertFalse(changedBetween(before, cow(1.0, 5f, null, 100, touched = true)))
+    }
+
+    // An allay handed an item follows the thief: the one memory of its brain that a hand sets, and a change.
+    @Test
+    fun `whom an allay follows is a change`() {
+        assertFalse(changedBetween(bytesOf(allayFollowing(alice, 1)), bytesOf(allayFollowing(alice, 2))))
+        assertTrue(changedBetween(bytesOf(allayFollowing(alice, 1)), bytesOf(allayFollowing(bob, 1))))
+        assertTrue(changedBetween(bytesOf(allayFollowing(null, 1)), bytesOf(allayFollowing(bob, 1))))
     }
 
     // CoreProtect marks an entity on every click: its bookkeeping, not the player's change, and left
