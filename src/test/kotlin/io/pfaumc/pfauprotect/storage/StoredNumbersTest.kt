@@ -117,6 +117,7 @@ class StoredNumbersTest {
                 "CP_ENTITY_KILLED" to 0xB9,
                 "CREATIVE_STASH" to 0xBA,
                 "CREATIVE_UNSTASH" to 0xBB,
+                "BLK_CREATIVE_PLACE" to 0xBC,
                 "CRAFT_CONSUME" to 0x40,
                 "CRAFT_RESULT" to 0x41,
                 "CRAFT_REMAINDER" to 0x42,

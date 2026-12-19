@@ -40,6 +40,7 @@ import org.bukkit.block.data.type.TrapDoor
 import org.bukkit.craftbukkit.block.CraftBlock
 import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.entity.CraftPlayer
+import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -315,6 +316,8 @@ class BlockCaptureListener(
     private val attribution: Attribution,
     private val touches: HandTouches = HandTouches(),
     private val later: (Block, () -> Unit) -> Unit = { _, _ -> },
+    // Whether the player is in limited creative; passed in from the root wiring, which owns that state.
+    private val creative: (Player) -> Boolean = { false },
 ) : Listener {
     // The event carries the lines the player sent, before the sign takes them, and a plugin at a higher
     // priority may still rewrite them. What the sign ended up saying is only readable once it has.
@@ -364,7 +367,7 @@ class BlockCaptureListener(
         val type = event.itemInHand.type
         val cause = when {
             type.name.endsWith("_BUCKET") -> Cause.BLK_BUCKET
-            placesBlock(type) -> Cause.BLK_PLAYER_PLACE
+            placesBlock(type) -> if (creative(event.player)) Cause.BLK_CREATIVE_PLACE else Cause.BLK_PLAYER_PLACE
             else -> Cause.BLK_PLAYER_USE
         }
         val unfiled = replaced.filterNot { touches.filedSinceTouch(positionOf(it.block)) }

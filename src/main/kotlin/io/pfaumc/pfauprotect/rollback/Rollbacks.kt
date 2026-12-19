@@ -97,6 +97,7 @@ import net.minecraft.world.level.block.ChiseledBookShelfBlock
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.storage.TagValueInput
 import net.kyori.adventure.text.Component
+import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
@@ -572,6 +573,12 @@ class ChunkRollback(
             try {
                 put(level, spots[i], target, back?.payloadBefore, keep = plan.refills.isEmpty())
                 touched[i] = true
+                if (decision.reshaped) {
+                    // A block the rollback changes loses its mark; one it puts back as a creative player's keeps it.
+                    val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
+                    CreativeMarks.unmark(block)
+                    if (plan.marked && returnsBlock) CreativeMarks.mark(block)
+                }
                 if (returnsBlock) restored(tally, plan)
             } catch (failure: Exception) {
                 tally.failed++

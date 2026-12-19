@@ -140,6 +140,8 @@ private const val MAX_FETCH = 4096
 // How many rows of a container's position `action:steal` reads for who put it down.
 private const val PLACER_READ = 200
 
+private val PLACED_BY_PLAYER = setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_CREATIVE_PLACE, Cause.BLK_CP_PLACE)
+
 // Entity rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
 private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
 
@@ -206,7 +208,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     // A cause is only worth offering as a filter once something actually writes it: an empty answer
     // from a filter that sounds certain reads as "nothing happened there".
     BLOCK(BLOCK_CAUSES, "block", "blocks"),
-    BLOCK_PLACE(setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_CP_PLACE), "+block", "placed", "built"),
+    BLOCK_PLACE(PLACED_BY_PLAYER, "+block", "placed", "built"),
     BLOCK_BREAK(setOf(Cause.BLK_PLAYER_BREAK, Cause.BLK_CP_BREAK), "-block", "broke", "mined"),
     EXPLOSION(
         setOf(
@@ -1981,7 +1983,9 @@ class Lookups(
         }
         // A block put down drops nothing, so only the places they changed otherwise are read for what fell out.
         // A read of breaks asks for breaks alone, and the filter below drops every item row it would find.
-        val broken = placesOf(rows, { Triple(it.x, it.y, it.z) }, { it.timestamp }) { it.cause != Cause.BLK_PLAYER_PLACE }
+        val broken = placesOf(rows, { Triple(it.x, it.y, it.z) }, { it.timestamp }) {
+            it.cause != Cause.BLK_PLAYER_PLACE && it.cause != Cause.BLK_CREATIVE_PLACE
+        }
         val dropped = broken.takeUnless { reach.broken != null }.orEmpty().flatMap { (at, ts) ->
             holdersAt(world, at.first, at.second, at.third).flatMap { ledger.holderPage(it, ts, toTs, reverse = true, limit = LATER_READ).entries }
         }
@@ -2418,7 +2422,7 @@ class Lookups(
             Placements(rows, rows.size < PLACER_READ)
         }
         // Whoever put it down last before the withdrawal: a chest replaced later is somebody else's only from then on.
-        val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && (it.cause == Cause.BLK_PLAYER_PLACE || it.cause == Cause.BLK_CP_PLACE) }
+        val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
         if (placed == null && !read.complete) return false
         // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder) ?: return false

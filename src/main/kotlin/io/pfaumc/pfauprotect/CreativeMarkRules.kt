@@ -1,0 +1,179 @@
+package io.pfaumc.pfauprotect
+
+import com.destroystokyo.paper.event.block.BlockDestroyEvent
+import io.papermc.paper.event.block.BlockBreakBlockEvent
+import io.papermc.paper.event.block.PlayerShearBlockEvent
+import io.pfaumc.pfauprotect.capture.block.otherHalfOf
+import org.bukkit.ExplosionResult
+import org.bukkit.Material
+import org.bukkit.block.Block
+import org.bukkit.entity.Enderman
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.event.block.BlockBurnEvent
+import org.bukkit.event.block.BlockBreakEvent
+import org.bukkit.event.block.BlockDropItemEvent
+import org.bukkit.event.block.BlockExplodeEvent
+import org.bukkit.event.block.BlockFertilizeEvent
+import org.bukkit.event.block.BlockMultiPlaceEvent
+import org.bukkit.event.block.BlockPistonExtendEvent
+import org.bukkit.event.block.BlockPistonRetractEvent
+import org.bukkit.event.block.BlockPlaceEvent
+import org.bukkit.event.entity.CreatureSpawnEvent
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason
+import org.bukkit.event.entity.EntityChangeBlockEvent
+import org.bukkit.event.entity.EntityExplodeEvent
+import org.bukkit.event.player.PlayerHarvestBlockEvent
+import org.bukkit.inventory.InventoryHolder
+
+/** The block a marked block's break was asked about, and what its own drops come to. */
+private class Breaking(val at: Block, val partner: Block?, val expected: List<Pair<Material, Int>>)
+
+/**
+ * Placing marks a block and removing it takes its drops away (see `.planning/SPEC-creative.md`, Marks). Marks
+ * are chunk state read and written on the region thread of the block the event is about.
+ */
+class CreativeMarking : Listener {
+    // Between a break and the drop event of the same call.
+    private val breaking = ThreadLocal<Breaking?>()
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPlace(event: BlockPlaceEvent) {
+        // The same second refusal as the capture's: the item put the old block back.
+        if (!event.canBuild()) return
+        val placed = buildList {
+            add(event.block)
+            otherHalfOf(event.block)?.let(::add)
+            (event as? BlockMultiPlaceEvent)?.replacedBlockStates?.forEach { add(it.block) }
+        }
+        // Any placement that is not a restricted player's takes the mark off the position.
+        if (restricted(event.player)) placed.forEach(CreativeMarks::mark) else placed.forEach(CreativeMarks::unmark)
+    }
+
+    // Before the capture's MONITOR handlers, which read the drop list this one cuts down.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onBreak(event: BlockBreakEvent) {
+        breaking.remove()
+        val block = event.block
+        val partner = otherHalfOf(block)
+        if (!CreativeMarks.involved(block, partner)) return
+        event.expToDrop = 0
+        val tool = event.player.inventory.itemInMainHand
+        val own = block.getDrops(tool, event.player) + partner?.getDrops(tool, event.player).orEmpty()
+        breaking.set(Breaking(block, partner, own.map { it.type to it.amount }))
+    }
+
+    // What is left once the block's own drops are out is what its container held.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onDrops(event: BlockDropItemEvent) {
+        val pending = breaking.get() ?: return
+        breaking.remove()
+        if (pending.at != event.block) return
+        val items = event.items
+        val kept = keptAmounts(items.map { it.itemStack.type to it.itemStack.amount }, pending.expected)
+        for (i in items.indices.reversed()) {
+            val item = items[i]
+            when {
+                kept[i] == 0 -> items.removeAt(i)
+                kept[i] != item.itemStack.amount -> item.itemStack = item.itemStack.clone().also { it.amount = kept[i] }
+            }
+        }
+        CreativeMarks.unmark(pending.at)
+        pending.partner?.let(CreativeMarks::unmark)
+    }
+
+    // Support lost, a wither, a ravager.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onDestroy(event: BlockDestroyEvent) {
+        if (event.willDrop() && CreativeMarks.marked(event.block)) event.setWillDrop(false)
+    }
+
+    // Water, or a piston breaking the block.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onBreakBlock(event: BlockBreakBlockEvent) {
+        if (event.drops.isNotEmpty() && CreativeMarks.marked(event.block)) event.drops.clear()
+    }
+
+    // Burning leaves fire, not air, so the lazy check on air and liquids does not clear it.
+    // ponytail: fade and form into air or a liquid need no handler, the mark is cleared the next time it is read.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onBurn(event: BlockBurnEvent) = CreativeMarks.unmark(event.block)
+}
+
+private val DESTROYING = setOf(ExplosionResult.DESTROY, ExplosionResult.DESTROY_WITH_DECAY)
+
+/**
+ * A marked block that an explosion takes is turned into air first, so the blast finds nothing to drop;
+ * one that holds an inventory is taken out of the blast so its contents are not lost. After the capture's
+ * explosion handlers, which have read the states by then.
+ */
+class CreativeBlast : Listener {
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onEntityExplode(event: EntityExplodeEvent) {
+        if (event.explosionResult in DESTROYING) strip(event.blockList())
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onBlockExplode(event: BlockExplodeEvent) {
+        if (event.explosionResult in DESTROYING) strip(event.blockList())
+    }
+
+    private fun strip(blocks: MutableList<Block>) {
+        val each = blocks.iterator()
+        while (each.hasNext()) {
+            val block = each.next()
+            if (!CreativeMarks.marked(block)) continue
+            if (block.getState(false) is InventoryHolder) {
+                each.remove()
+            } else {
+                block.setType(Material.AIR, false)
+                CreativeMarks.unmark(block)
+            }
+        }
+    }
+}
+
+private val BUILDS = setOf(SpawnReason.BUILD_IRONGOLEM, SpawnReason.BUILD_SNOWMAN, SpawnReason.BUILD_WITHER)
+
+/** Mechanisms that could move a marked block or make something of it are refused. */
+class CreativeMechanisms : Listener {
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onExtend(event: BlockPistonExtendEvent) {
+        if (event.blocks.any(CreativeMarks::marked)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onRetract(event: BlockPistonRetractEvent) {
+        if (event.blocks.any(CreativeMarks::marked)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onEnderman(event: EntityChangeBlockEvent) {
+        if (event.entity is Enderman && CreativeMarks.marked(event.block)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onFertilize(event: BlockFertilizeEvent) {
+        if (CreativeMarks.marked(event.block)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onHarvest(event: PlayerHarvestBlockEvent) {
+        if (CreativeMarks.marked(event.harvestedBlock)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onShear(event: PlayerShearBlockEvent) {
+        if (CreativeMarks.marked(event.block)) event.isCancelled = true
+    }
+
+    // A golem or a wither built out of marked blocks would be an entity out of a creative session.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onBuild(event: CreatureSpawnEvent) {
+        if (event.spawnReason !in BUILDS) return
+        val at = event.location.block
+        val near = (-1..1).any { dx -> (0..2).any { dy -> (-1..1).any { dz -> CreativeMarks.marked(at.getRelative(dx, dy, dz)) } } }
+        if (near) event.isCancelled = true
+    }
+}

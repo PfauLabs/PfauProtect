@@ -440,7 +440,7 @@ class PfauProtectPlugin : JavaPlugin() {
             // A change to a world with no base open is dropped rather than journalled, so this goes after
             // the load handler and after the bases opened by hand. Against the other handlers of equal
             // priority the order is free: nothing it reads is written by any of them.
-            BlockCaptureListener(blocks, attribution, touches, ::onBlock),
+            BlockCaptureListener(blocks, attribution, touches, ::onBlock, ::restricted),
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),
@@ -487,6 +487,10 @@ class PfauProtectPlugin : JavaPlugin() {
             ),
             CreativeWorld(),
             CreativeEntities(),
+            CreativeMarking(),
+            // After the destruction capture: it has read the states of a blast by the time this empties them.
+            CreativeBlast(),
+            CreativeMechanisms(),
         )
         val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
         running.api = api

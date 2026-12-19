@@ -306,6 +306,8 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
+    // The state it goes back to was a creative player's placing, so the block comes back marked.
+    val marked: Boolean = false,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -358,7 +360,8 @@ private class Collected(private val keeps: RowFilter) {
         for (row in blocks) when {
             keeps.keeps(row) -> if (row.cause != Cause.BLK_LIQUID_FLOW) {
                 rows += row
-                movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to (row.cause == Cause.BLK_PLAYER_PLACE)
+                val placing = row.cause == Cause.BLK_PLAYER_PLACE || row.cause == Cause.BLK_CREATIVE_PLACE
+                movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to placing
             }
             passable(row) -> nature += row
             else -> foreign += row
@@ -573,7 +576,21 @@ class RollbackReader(
         return plan(
             world, read.rows + passedBy(read.rows, read.nature, ::turf), slots.filter(::ofEvent), losses.filter(::ofEvent),
             read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read.rows, read.foreign, fromTs, keeps),
+            creativeBefore(log, world, read.rows, fromTs),
         )
+    }
+
+    // The positions whose state from before the window was put down in limited creative: the newest row older
+    // than the window ended in the state the oldest row inside it starts from. Read off the region threads with
+    // the rest of the plan; the chunk apply sets the mark.
+    private fun creativeBefore(log: BlockLog, world: UUID, rows: List<BlockRow>, fromTs: Long): Set<WorldBlock> {
+        if (fromTs <= 0) return emptySet()
+        return rows.groupBy { it.spot }.mapNotNullTo(HashSet()) { (spot, own) ->
+            val standing = log.standingBefore(spot.first, spot.second, spot.third, fromTs)
+            val oldest = own.minWith(ROW_ORDER)
+            WorldBlock(world, spot.first, spot.second, spot.third)
+                .takeIf { standing?.cause == Cause.BLK_CREATIVE_PLACE && standing.stateAfter == oldest.stateBefore }
+        }
     }
 
     // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.
@@ -608,6 +625,7 @@ class RollbackReader(
         toTs: Long,
         unreadable: Int,
         origins: Map<WorldBlock, String>,
+        creative: Set<WorldBlock>,
     ): Reading {
         if (unreadable > 0) return unreadable(unreadable)
         // Given back once already, a posting is skipped — unless what gave it back is being rolled back
@@ -727,6 +745,7 @@ class RollbackReader(
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
                     origins[it],
+                    it in creative,
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

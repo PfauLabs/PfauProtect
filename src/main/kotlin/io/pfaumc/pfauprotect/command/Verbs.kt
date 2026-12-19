@@ -134,6 +134,7 @@ internal fun verb(cause: Cause): Component = when (cause) {
     FIREWORK_LAUNCH -> i("firework_rocket")
     BUNDLE_INSERT, BUNDLE_EXTRACT, BUNDLE_DUMP, BUNDLE_SPILL_DESTROYED -> i("bundle")
     CROSSBOW_LOAD, CROSSBOW_SHOOT -> i("crossbow")
+    BLK_CREATIVE_PLACE -> w("placed (creative)", "поставил (творчество)")
     BLK_PLAYER_BREAK -> w("broke", "разрушение")
     BLK_TNT -> b("tnt")
     BLK_CREEPER -> e("creeper")
