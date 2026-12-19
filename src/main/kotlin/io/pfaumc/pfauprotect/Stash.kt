@@ -22,8 +22,14 @@ private val KEY = NamespacedKey("pfauprotect", "creative_stash")
 
 fun hasStash(player: Player): Boolean = player.persistentDataContainer.has(KEY)
 
-/** Whether the creative rules bind this player now: in creative with a stash made when they entered. */
-fun restricted(player: Player): Boolean = player.gameMode == GameMode.CREATIVE && hasStash(player)
+/**
+ * Whether the creative rules bind this player now: in creative with a stash made when they entered, or about to
+ * get one (a mode switched from another region is stashed a tick later, and that tick must not be free creative).
+ */
+fun restricted(player: Player): Boolean = player.gameMode == GameMode.CREATIVE && (hasStash(player) || stashPending(player))
+
+/** In creative, owed a stash and not given it yet: the survival inventory is still in the slots. */
+fun stashPending(player: Player): Boolean = Settings.creativeEnabled && !hasStash(player) && !player.hasPermission(UNRESTRICTED_PERMISSION)
 
 /** The stashed stacks by index, empty when there is no stash. */
 fun stashContents(player: Player): List<ItemStack?> {

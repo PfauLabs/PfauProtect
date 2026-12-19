@@ -94,7 +94,8 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         val asked = event.cursor
         when {
             // The client throwing a stack out of the creative screen.
-            event.slotType == InventoryType.SlotType.OUTSIDE -> event.isCancelled = true
+            // Before the stash the slots still hold the survival inventory, and a creative copy of it would be stashed too.
+            event.slotType == InventoryType.SlotType.OUTSIDE || stashPending(player) -> event.isCancelled = true
             asked.isEmpty -> Unit
             asked.type !in allowed -> {
                 event.isCancelled = true
@@ -108,7 +109,8 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onPick(event: PlayerPickItemEvent) {
         if (!restricted(event.player)) return
-        val block = (event as? PlayerPickBlockEvent)?.block
+        // A pick before the stash would be stashed with the survival inventory.
+        val block = (event as? PlayerPickBlockEvent)?.block?.takeUnless { stashPending(event.player) }
         if (block == null || event.isIncludeData || block.type !in allowed) event.isCancelled = true
     }
 
