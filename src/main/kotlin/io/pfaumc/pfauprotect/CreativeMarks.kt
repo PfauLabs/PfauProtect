@@ -49,10 +49,11 @@ object CreativeMarks {
         val chunk = block.chunk
         val marks = read(chunk)
         val at = packed(block)
-        // ponytail: a linear scan, a chunk's marks are few hundred at most; a sorted array when builds get bigger.
-        if (at !in marks) return false
+        // Kept sorted: a chunk built full in creative holds tens of thousands, and a blast asks about hundreds.
+        // ponytail: every read still copies the array out of the PDC; a per-chunk cache if blasts on big builds lag.
+        if (marks.binarySearch(at) < 0) return false
         val standing = !block.type.isAir && !block.isLiquid
-        if (!standing) write(chunk, marks.filter { it != at }.toIntArray())
+        if (!standing) unmark(block)
         return standing
     }
 
@@ -60,14 +61,15 @@ object CreativeMarks {
         val chunk = block.chunk
         val marks = read(chunk)
         val at = packed(block)
-        if (at !in marks) write(chunk, marks + at)
+        val i = marks.binarySearch(at)
+        if (i < 0) write(chunk, marks.copyOfRange(0, -i - 1) + at + marks.copyOfRange(-i - 1, marks.size))
     }
 
     fun unmark(block: Block) {
         val chunk = block.chunk
         val marks = read(chunk)
-        val at = packed(block)
-        if (at in marks) write(chunk, marks.filter { it != at }.toIntArray())
+        val i = marks.binarySearch(packed(block))
+        if (i >= 0) write(chunk, marks.copyOfRange(0, i) + marks.copyOfRange(i + 1, marks.size))
     }
 
     /** Whether the block, or the other half it stands with, is marked. */

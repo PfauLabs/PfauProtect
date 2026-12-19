@@ -134,7 +134,7 @@ class CreativeBlast : Listener {
     }
 }
 
-private val BUILDS = setOf(SpawnReason.BUILD_IRONGOLEM, SpawnReason.BUILD_SNOWMAN, SpawnReason.BUILD_WITHER)
+private val BUILDS = setOf(SpawnReason.BUILD_IRONGOLEM, SpawnReason.BUILD_SNOWMAN, SpawnReason.BUILD_COPPERGOLEM, SpawnReason.BUILD_WITHER)
 
 /** Mechanisms that could move a marked block or make something of it are refused. */
 class CreativeMechanisms : Listener {
