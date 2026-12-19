@@ -452,6 +452,9 @@ class PfauProtectPlugin : JavaPlugin() {
             ProjectileListener(capture, codec, mechanisms, origins),
         )
         val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
+        val warnUnknownCreative = { entry: String ->
+            logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
+        }
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
@@ -479,15 +482,10 @@ class PfauProtectPlugin : JavaPlugin() {
             ChatCapture(chat),
             // After the capture's own join handler: the stash is swapped against the baseline it takes there.
             CreativeModes(this, stash),
-            CreativeItems(
-                allowedMaterials(Settings.creativeFunctional, Settings.creativeDeny) {
-                    logger.warning("config.yml: creative: '$it' names no block or block tag; ignored")
-                },
-                refusals,
-            ),
-            CreativeWorld(),
+            CreativeItems(allowedMaterials(Settings.creativeBlocks, warnUnknownCreative), refusals),
+            CreativeWorld(resolveMaterials(Settings.creativeUsable, warnUnknownCreative)),
             CreativeEntities(),
-            CreativeMarking(),
+            CreativeMarking(refusals),
             // After the destruction capture: it has read the states of a blast by the time this empties them.
             CreativeBlast(),
             CreativeMechanisms(),

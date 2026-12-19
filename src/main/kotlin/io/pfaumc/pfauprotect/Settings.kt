@@ -62,9 +62,45 @@ object Settings {
 
     // Limited creative: off stops new stashes; see `creative:` in config.yml.
     @Volatile var creativeEnabled = false
-    @Volatile var creativeFunctional: List<String> = emptyList()
-    @Volatile var creativeDeny: List<String> = emptyList()
+    @Volatile var creativeBlocks = BlockRules(emptyList(), true, emptyList(), emptyList(), emptyList())
+    @Volatile var creativeUsable: List<String> = emptyList()
     @Volatile var creativeCommands = setOf("msg", "tell", "w", "r", "me", "list", "help", "gamemode")
+
+    // Declared before the fields that start from them: an object initialises in order.
+    private val REFUSE_RULES = setOf(
+        "drop", "pickup", "death-drops", "containers", "crafting", "block-use", "entities", "projectiles", "buckets", "commands",
+    )
+    private val MARK_RULES = setOf("pistons", "endermen", "growth", "golems")
+
+    @Volatile private var creativeRefused = REFUSE_RULES
+
+    @Volatile var marksEnabled = true
+
+    @Volatile var marksBreakCreativeOnly = false
+
+    @Volatile var marksExplosionsProtect = false
+
+    @Volatile private var marksOn = MARK_RULES
+
+    /** Whether the `creative.refuse.<rule>` flag is on: a restricted player is refused that. */
+    fun refuses(rule: String) = rule in creativeRefused
+
+    /** Whether the `creative.marks.<rule>` flag is on and marks are enabled at all. */
+    fun marks(rule: String) = marksEnabled && rule in marksOn
+
+    private fun loadCreative(config: FileConfiguration) {
+        creativeEnabled = config.getBoolean("creative.enabled", creativeEnabled)
+        creativeBlocks = blockRules(config)
+        creativeUsable = config.getStringList("creative.usable")
+        if (config.contains("creative.commands")) {
+            creativeCommands = config.getStringList("creative.commands").map { it.lowercase() }.toSet()
+        }
+        creativeRefused = REFUSE_RULES.filterTo(HashSet()) { config.getBoolean("creative.refuse.$it", true) }
+        marksEnabled = config.getBoolean("creative.marks.enabled", true)
+        marksBreakCreativeOnly = config.getString("creative.marks.break", "no-drops").equals("creative-only", ignoreCase = true)
+        marksExplosionsProtect = config.getString("creative.marks.explosions", "no-drops").equals("protect", ignoreCase = true)
+        marksOn = MARK_RULES.filterTo(HashSet()) { config.getBoolean("creative.marks.$it", true) }
+    }
 
     const val MIN_GATEWAY_SECRET = 32
 
@@ -108,12 +144,7 @@ object Settings {
         }
         if (config.contains("xray.rock")) xrayRock = config.getStringList("xray.rock")
         xrayMinRock = config.getInt("xray.min-rock", xrayMinRock).coerceIn(0, 1_000_000)
-        creativeEnabled = config.getBoolean("creative.enabled", creativeEnabled)
-        creativeFunctional = config.getStringList("creative.functional")
-        creativeDeny = config.getStringList("creative.deny")
-        if (config.contains("creative.commands")) {
-            creativeCommands = config.getStringList("creative.commands").map { it.lowercase() }.toSet()
-        }
+        loadCreative(config)
     }
 
     private val LANGUAGES = setOf("ru", "en")

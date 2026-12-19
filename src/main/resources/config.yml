@@ -93,9 +93,119 @@ creative:
   # inventory put away and may only build with plain blocks, which yield nothing when broken. Off stops new
   # stashes; a player who already has one still gets their items back when leaving creative.
   enabled: false
-  # Functional blocks (chests, furnaces, crafting tables, bookshelves...) creative may place: materials or #tags.
-  functional: []
-  # Extra materials or #tags creative may never take.
-  deny: []
+  # Every list of blocks below takes a material name, a #tag of blocks, or a glob with * ("*_shulker_box",
+  # "infested_*"). Case does not matter, "minecraft:" is optional. An entry that names nothing is logged once
+  # and ignored.
+  blocks:
+    # Blocks creative never has: they make resources, entities or free mining. Whatever is not named here, in
+    # `functional` or a falling block stays allowed.
+    deny:
+      - tnt
+      - spawner
+      - trial_spawner
+      - vault
+      - creaking_heart
+      - budding_amethyst
+      - sculk_catalyst
+      - beehive
+      - bee_nest
+      - turtle_egg
+      - sniffer_egg
+      - frogspawn
+      - dragon_egg
+      - respawn_anchor
+      - wither_skeleton_skull
+      - wither_skeleton_wall_skull
+      - carved_pumpkin
+      - jack_o_lantern
+      - command_block
+      - chain_command_block
+      - repeating_command_block
+      - structure_block
+      - jigsaw
+      - barrier
+      - light
+      - bedrock
+      - end_portal_frame
+      - reinforced_deepslate
+      - test_block
+      - test_instance_block
+      # Scaffolding falls as an entity without being a falling block; a cake is food for whoever clicks it.
+      - scaffolding
+      - cake
+      # Plants that grow or multiply.
+      - mangrove_propagule
+      - melon_stem
+      - pumpkin_stem
+      - cactus
+      - sugar_cane
+      - bamboo
+      - kelp
+      - chorus_plant
+      - chorus_flower
+      - cocoa
+      - sweet_berry_bush
+      - nether_wart
+      - brown_mushroom
+      - red_mushroom
+      - crimson_fungus
+      - warped_fungus
+      - "*shulker_box"
+      - "infested_*"
+      - "*vine*"
+      - "#saplings"
+      - "#crops"
+    # Also deny blocks that fall: sand, gravel, concrete powder, anvils, pointed dripstone.
+    deny-falling: true
+    # Functional blocks are denied unless listed in `allow-functional`. Every block entity counts as functional
+    # (chests, furnaces, hoppers...) except the ones in `plain-block-entities`; this list names the functional
+    # blocks that are not block entities.
+    functional:
+      - crafting_table
+      - grindstone
+      - stonecutter
+      - loom
+      - cartography_table
+      - smithing_table
+      - fletching_table
+      - composter
+      - cauldron
+      - lodestone
+      - note_block
+      - "#beacon_base_blocks"
+      - "#enchantment_power_provider"
+    # Block entities that only carry data the filter strips, so they are not functional.
+    plain-block-entities: ["*_sign", "*_banner", "*_head", "*_skull"]
+    # Functional blocks creative may place after all: materials, #tags or globs, e.g. [chest, "#beacon_base_blocks"].
+    allow-functional: []
+  # Blocks a player in creative may still right-click. On any other block only placing against it works, so
+  # no chest opens and no table crafts.
+  usable: [lever, repeater, comparator, daylight_detector, bell, "#doors", "#trapdoors", "#fence_gates", "#buttons", "#all_signs"]
   # Commands a player in creative may run, by their first word.
   commands: [msg, tell, w, r, me, list, help, gamemode]
+  # What a player in creative is refused: true refuses, false lets it through.
+  refuse:
+    drop: true          # dropping items
+    pickup: true        # picking up items, arrows and experience
+    death-drops: true   # on death the inventory is kept and nothing drops
+    containers: true    # opening any inventory but their own
+    crafting: true      # crafting results
+    block-use: true     # right-clicking blocks outside `usable`
+    entities: true      # interacting with and damaging entities, vehicles, leads, shears, armor stands, placing entities
+    projectiles: true   # launching projectiles
+    buckets: true       # emptying and filling buckets
+    commands: true      # commands outside `commands`
+  # Marks: blocks placed in creative are remembered per chunk, and mining them gives nothing.
+  marks:
+    # false: blocks are not marked and drop as usual; marks already placed stop counting.
+    enabled: true
+    # What breaking a marked block does. no-drops: anyone breaks it and nothing drops. creative-only: only a
+    # player in creative can break it.
+    break: no-drops
+    # What an explosion does to a marked block. no-drops: it is destroyed without a drop. protect: it survives,
+    # and the journal does not record it as destroyed.
+    explosions: no-drops
+    pistons: true     # refuse pistons that would move a marked block
+    endermen: true    # refuse endermen picking up a marked block
+    growth: true      # refuse bone meal, harvesting and shearing on marked blocks
+    golems: true      # refuse golems and withers built from marked blocks

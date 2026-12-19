@@ -178,6 +178,20 @@ when thousands of rows in a row fail and nothing further on reads (a copy's dama
 its mark unmoved, counted as `<table> stopped on damage` and logged, and the rest of the run goes on. The import
 waits while the live writers hold a tenth of their backlog limit and stops below 20 GiB of free disk.
 
+**Limited creative (`Creative*.kt`, `Stash.kt`, root package: a new package would close a cycle).** A player who enters
+creative without `pfauprotect.creative.unrestricted` has the survival inventory stashed (holder 11, causes 0xBA/0xBB) and
+is left a filter: `CreativeItems` (what may be held and placed), `CreativeWorld` and `CreativeEntities` (what may be
+touched), `CreativeMarking`, `CreativeBlast` and `CreativeMechanisms` (marks). The code holds only the mechanism; every
+list and rule is in `creative:` of `config.yml` (`Settings.loadCreative`), and the defaults are the file's. Material
+lists take a name, a `#tag` or a `*` glob (`materialsOf`); an entry that names nothing is logged once and ignored.
+`allowedMaterials(BlockRules)` is the block-item set minus `blocks.deny`, minus falling blocks (`deny-falling`), minus the
+functional ones: `blocks.functional` plus every block entity outside `plain-block-entities`, unless in
+`allow-functional`. `refuse.*` gates each handler through `refuseQuietly` or its own `Settings.refuses` check;
+`marks.*` through `Settings.marks`. Placed blocks are marked in the chunk PDC (`CreativeMarks`, region thread only).
+`marks.break: creative-only` cancels the break event for a non-creative player. `marks.explosions: protect` takes marked
+blocks out of `blockList()` at HIGH, before the destruction capture reads it at MONITOR, so the journal does not record
+them as destroyed; `no-drops` empties them to air after the capture instead.
+
 ## `/pp lookup` and `/pp purge` semantics
 
 - `/pp lookup` reads by position, or with `player:<name>` by a player's own holders (inventory, equipment,

@@ -191,6 +191,7 @@ object Texts {
         r("That is not available in creative mode\\.") to "Это недоступно в творческом режиме.",
         r("That block is not available in creative mode\\.") to "Этот блок недоступен в творческом режиме.",
         r("That command is not available in creative mode\\.") to "Эта команда недоступна в творческом режиме.",
+        r("That block can only be broken in creative mode\\.") to "Этот блок можно сломать только в творческом режиме.",
     )
 
     private val WORDS: List<Pair<Regex, String>> = listOf(

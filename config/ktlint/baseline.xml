@@ -42,11 +42,11 @@
         <error line="65" column="1" source="standard:spacing-between-declarations-with-annotations" />
         <error line="66" column="1" source="standard:spacing-between-declarations-with-annotations" />
         <error line="67" column="1" source="standard:spacing-between-declarations-with-annotations" />
-        <error line="88" column="1" source="standard:max-line-length" />
-        <error line="88" column="29" source="standard:argument-list-wrapping" />
-        <error line="88" column="51" source="standard:argument-list-wrapping" />
-        <error line="97" column="1" source="standard:max-line-length" />
-        <error line="99" column="119" source="standard:multiline-if-else" />
+        <error line="124" column="1" source="standard:max-line-length" />
+        <error line="124" column="29" source="standard:argument-list-wrapping" />
+        <error line="124" column="51" source="standard:argument-list-wrapping" />
+        <error line="133" column="1" source="standard:max-line-length" />
+        <error line="135" column="119" source="standard:multiline-if-else" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/Texts.kt">
         <error line="33" column="1" source="standard:max-line-length" />
@@ -97,7 +97,7 @@
         <error line="176" column="1" source="standard:max-line-length" />
         <error line="179" column="1" source="standard:max-line-length" />
         <error line="180" column="1" source="standard:max-line-length" />
-        <error line="214" column="1" source="standard:max-line-length" />
+        <error line="215" column="1" source="standard:max-line-length" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/Ui.kt">
         <error line="40" column="1" source="standard:max-line-length" />

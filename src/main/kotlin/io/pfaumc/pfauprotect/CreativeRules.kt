@@ -4,7 +4,7 @@ import com.destroystokyo.paper.event.player.PlayerPickupExperienceEvent
 import io.papermc.paper.event.player.PlayerPickBlockEvent
 import io.papermc.paper.event.player.PlayerPickItemEvent
 import org.bukkit.Material
-import org.bukkit.Tag
+import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
@@ -46,21 +46,35 @@ import org.bukkit.inventory.ItemStack
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * The block rules of `creative.blocks` in config.yml. Every entry is a material name, a `#tag` of blocks or a
+ * glob with `*`; the defaults live in the file, so the code holds no list of its own.
+ */
+data class BlockRules(
+    val deny: List<String>,
+    val denyFalling: Boolean,
+    val functional: List<String>,
+    val plainBlockEntities: List<String>,
+    val allowFunctional: List<String>,
+)
+
+internal fun blockRules(config: ConfigurationSection) = BlockRules(
+    config.getStringList("creative.blocks.deny"),
+    config.getBoolean("creative.blocks.deny-falling", true),
+    config.getStringList("creative.blocks.functional"),
+    config.getStringList("creative.blocks.plain-block-entities"),
+    config.getStringList("creative.blocks.allow-functional"),
+)
+
 /** The first word of a command line, without the slash and a namespace, lowercased. */
 internal fun commandName(line: String): String = line.trimStart('/', ' ').substringBefore(' ').substringAfter(':').lowercase()
 
 internal fun commandAllowed(line: String, whitelist: Set<String>): Boolean = commandName(line) in whitelist
 
-// What a restricted player may still use with the right mouse button.
-private val USABLE = setOf(Material.LEVER, Material.REPEATER, Material.COMPARATOR, Material.DAYLIGHT_DETECTOR, Material.BELL)
-
-private fun usable(type: Material) =
-    type in USABLE || Tag.DOORS.isTagged(type) || Tag.TRAPDOORS.isTagged(type) || Tag.FENCE_GATES.isTagged(type) ||
-        Tag.BUTTONS.isTagged(type) || Tag.ALL_SIGNS.isTagged(type)
-
 // Passive refusals (a pickup, a hit) are silent; the player acted on purpose in the others.
-private fun refuseQuietly(event: Cancellable, entity: Entity?) {
-    if (entity is Player && restricted(entity)) event.isCancelled = true
+// `rule` is the key under `creative.refuse` in config.yml.
+private fun refuseQuietly(rule: String, event: Cancellable, entity: Entity?) {
+    if (Settings.refuses(rule) && entity is Player && restricted(entity)) event.isCancelled = true
 }
 
 private const val MESSAGE_GAP_MILLIS = 1000
@@ -126,14 +140,14 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onDrop(event: PlayerDropItemEvent) {
-        if (!restricted(event.player)) return
+        if (!Settings.refuses("drop") || !restricted(event.player)) return
         event.isCancelled = true
         if (refusals.due(event.player)) event.player.say("That is not available in creative mode.")
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onDeath(event: PlayerDeathEvent) {
-        if (!restricted(event.entity)) return
+        if (!Settings.refuses("death-drops") || !restricted(event.entity)) return
         event.keepInventory = true
         event.drops.clear()
         event.droppedExp = 0
@@ -143,95 +157,96 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onOpen(event: InventoryOpenEvent) {
         val player = event.player as? Player ?: return
-        if (!restricted(player)) return
+        if (!Settings.refuses("containers") || !restricted(player)) return
         event.isCancelled = true
         if (refusals.due(player)) player.say("That is not available in creative mode.")
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onPrepareCraft(event: PrepareItemCraftEvent) {
-        if ((event.view.player as? Player)?.let(::restricted) == true) event.inventory.result = null
+        if (Settings.refuses("crafting") && (event.view.player as? Player)?.let(::restricted) == true) event.inventory.result = null
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onCraft(event: CraftItemEvent) = refuseQuietly(event, event.whoClicked)
+    fun onCraft(event: CraftItemEvent) = refuseQuietly("crafting", event, event.whoClicked)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onCommand(event: PlayerCommandPreprocessEvent) {
         val player = event.player
-        if (!restricted(player) || commandAllowed(event.message, Settings.creativeCommands)) return
+        if (!Settings.refuses("commands") || !restricted(player) || commandAllowed(event.message, Settings.creativeCommands)) return
         event.isCancelled = true
         if (refusals.due(player)) player.say("That command is not available in creative mode.")
     }
 }
 
 /** Pickups, right clicks on blocks, buckets and projectiles. */
-class CreativeWorld : Listener {
+class CreativeWorld(private val usable: Set<Material>) : Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onAttemptPickup(event: PlayerAttemptPickupItemEvent) = refuseQuietly(event, event.player)
+    fun onAttemptPickup(event: PlayerAttemptPickupItemEvent) = refuseQuietly("pickup", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onPickup(event: EntityPickupItemEvent) = refuseQuietly(event, event.entity)
+    fun onPickup(event: EntityPickupItemEvent) = refuseQuietly("pickup", event, event.entity)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onArrow(event: PlayerPickupArrowEvent) = refuseQuietly(event, event.player)
+    fun onArrow(event: PlayerPickupArrowEvent) = refuseQuietly("pickup", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onExperience(event: PlayerPickupExperienceEvent) = refuseQuietly(event, event.player)
+    fun onExperience(event: PlayerPickupExperienceEvent) = refuseQuietly("pickup", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onUse(event: PlayerInteractEvent) {
         val block = event.clickedBlock ?: return
-        if (event.action != Action.RIGHT_CLICK_BLOCK || !restricted(event.player) || usable(block.type)) return
+        if (event.action != Action.RIGHT_CLICK_BLOCK || !Settings.refuses("block-use")) return
+        if (!restricted(event.player) || block.type in usable) return
         // Placing against the block still works: only what the block itself does is refused.
         event.setUseInteractedBlock(Event.Result.DENY)
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onLaunch(event: ProjectileLaunchEvent) = refuseQuietly(event, event.entity.shooter as? Entity)
+    fun onLaunch(event: ProjectileLaunchEvent) = refuseQuietly("projectiles", event, event.entity.shooter as? Entity)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onBucketEmpty(event: PlayerBucketEmptyEvent) = refuseQuietly(event, event.player)
+    fun onBucketEmpty(event: PlayerBucketEmptyEvent) = refuseQuietly("buckets", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onBucketFill(event: PlayerBucketFillEvent) = refuseQuietly(event, event.player)
+    fun onBucketFill(event: PlayerBucketFillEvent) = refuseQuietly("buckets", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onBucketEntity(event: PlayerBucketEntityEvent) = refuseQuietly(event, event.player)
+    fun onBucketEntity(event: PlayerBucketEntityEvent) = refuseQuietly("buckets", event, event.player)
 }
 
 /** Everything that touches an entity. */
 class CreativeEntities : Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onEntityUse(event: PlayerInteractEntityEvent) = refuseQuietly(event, event.player)
+    fun onEntityUse(event: PlayerInteractEntityEvent) = refuseQuietly("entities", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onStand(event: PlayerArmorStandManipulateEvent) = refuseQuietly(event, event.player)
+    fun onStand(event: PlayerArmorStandManipulateEvent) = refuseQuietly("entities", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onDamage(event: EntityDamageByEntityEvent) {
         val damager = event.damager
-        refuseQuietly(event, if (damager is Projectile) damager.shooter as? Entity else damager)
+        refuseQuietly("entities", event, if (damager is Projectile) damager.shooter as? Entity else damager)
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onHangingBreak(event: HangingBreakByEntityEvent) = refuseQuietly(event, event.remover)
+    fun onHangingBreak(event: HangingBreakByEntityEvent) = refuseQuietly("entities", event, event.remover)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onVehicleDamage(event: VehicleDamageEvent) = refuseQuietly(event, event.attacker)
+    fun onVehicleDamage(event: VehicleDamageEvent) = refuseQuietly("entities", event, event.attacker)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onVehicleDestroy(event: VehicleDestroyEvent) = refuseQuietly(event, event.attacker)
+    fun onVehicleDestroy(event: VehicleDestroyEvent) = refuseQuietly("entities", event, event.attacker)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onVehicleEnter(event: VehicleEnterEvent) = refuseQuietly(event, event.entered)
+    fun onVehicleEnter(event: VehicleEnterEvent) = refuseQuietly("entities", event, event.entered)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onEntityPlace(event: EntityPlaceEvent) = refuseQuietly(event, event.player)
+    fun onEntityPlace(event: EntityPlaceEvent) = refuseQuietly("entities", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onLeash(event: PlayerLeashEntityEvent) = refuseQuietly(event, event.player)
+    fun onLeash(event: PlayerLeashEntityEvent) = refuseQuietly("entities", event, event.player)
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    fun onShear(event: PlayerShearEntityEvent) = refuseQuietly(event, event.player)
+    fun onShear(event: PlayerShearEntityEvent) = refuseQuietly("entities", event, event.player)
 }
