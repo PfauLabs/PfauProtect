@@ -136,6 +136,12 @@ enum class Cause(val id: Int) {
     CP_CONTAINER_ADD(0xB7),
     CP_CONTAINER_REMOVE(0xB8),
     CP_ENTITY_KILLED(0xB9),
+    // Entering creative: the survival inventory moved into the stash, and back out of it on leaving. 0xBC is
+    // kept for the block plane's creative placement.
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    CREATIVE_STASH(0xBA),
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    CREATIVE_UNSTASH(0xBB),
 
     CRAFT_CONSUME(0x40),
     CRAFT_RESULT(0x41),

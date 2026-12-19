@@ -65,6 +65,7 @@ object HolderType {
     const val NESTED = 8
     const val VOID = 9
     const val WORLD_BLOCK = 10
+    const val CREATIVE_STASH = 11
 
     // The holders that address a block position. Their keys differ only in this leading byte, so a
     // scan that names one of them answers with half the rows and looks complete doing it.
@@ -104,6 +105,11 @@ data class PlayerCursor(override val uuid: UUID) :
 data class PlayerEnder(override val uuid: UUID, override val slot: Int) :
     PlayerHolder(HolderType.PLAYER_ENDER)
 
+// What a player carried before entering creative, kept off the inventory until they leave it. The slot is the
+// index it goes back to: 0..40 as in the inventory, 41 the cursor.
+data class CreativeStash(override val uuid: UUID, override val slot: Int) :
+    PlayerHolder(HolderType.CREATIVE_STASH)
+
 data class MenuSlot(val menuType: Int, override val slot: Int) :
     Holder(HolderType.MENU_SLOT, addressable = false)
 
@@ -137,6 +143,7 @@ data class EntitySlot(val uuid: UUID, override val slot: Int) : Holder(HolderTyp
 fun ownHolders(uuid: UUID, craftingGrid: Boolean = true): List<Holder> =
     listOfNotNull(
         PlayerInv(uuid, 0), PlayerEquip(uuid, 0), PlayerCursor(uuid), PlayerEnder(uuid, 0),
+        CreativeStash(uuid, 0),
         EntitySlot(uuid, 0).takeIf { craftingGrid },
     )
 

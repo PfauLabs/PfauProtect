@@ -60,6 +60,12 @@ object Settings {
 
     @Volatile var xrayMinRock = 200
 
+    // Limited creative: off stops new stashes; see `creative:` in config.yml.
+    @Volatile var creativeEnabled = false
+    @Volatile var creativeFunctional: List<String> = emptyList()
+    @Volatile var creativeDeny: List<String> = emptyList()
+    @Volatile var creativeCommands = setOf("msg", "tell", "w", "r", "me", "list", "help", "gamemode")
+
     const val MIN_GATEWAY_SECRET = 32
 
     fun load(config: FileConfiguration, log: Logger) {
@@ -102,6 +108,12 @@ object Settings {
         }
         if (config.contains("xray.rock")) xrayRock = config.getStringList("xray.rock")
         xrayMinRock = config.getInt("xray.min-rock", xrayMinRock).coerceIn(0, 1_000_000)
+        creativeEnabled = config.getBoolean("creative.enabled", creativeEnabled)
+        creativeFunctional = config.getStringList("creative.functional")
+        creativeDeny = config.getStringList("creative.deny")
+        if (config.contains("creative.commands")) {
+            creativeCommands = config.getStringList("creative.commands").map { it.lowercase() }.toSet()
+        }
     }
 
     private val LANGUAGES = setOf("ru", "en")

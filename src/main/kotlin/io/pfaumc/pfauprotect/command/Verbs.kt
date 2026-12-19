@@ -79,6 +79,8 @@ internal fun verb(cause: Cause): Component = when (cause) {
     BLOCK_INTERACT_DROP -> w("fell out on use", "выпало при использовании")
     ADVANCEMENT_REWARD -> w("advancement", "достижение")
     CREATIVE_SET, CREATIVE_CLONE, CREATIVE_PICK -> w("creative", "творчество")
+    CREATIVE_STASH -> w("stashed for creative", "убрано на время творчества")
+    CREATIVE_UNSTASH -> w("returned from creative", "возвращено после творчества")
     DIRECT_NEW_ITEM -> w("new item", "новый предмет")
     BOOK_EDIT -> i("writable_book")
     RECIPE_BOOK_FILL -> w("recipe book", "книга рецептов")

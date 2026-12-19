@@ -87,3 +87,15 @@ mcp:
   # gateway mode off, and so does one shorter than 32 characters. The environment variable PFAUPROTECT_MCP_SECRET wins over this, and keeps the secret out
   # of the file. Players with pfauprotect.mcp make their own tokens with /pp mcp token either way.
   gateway-secret: ""
+
+creative:
+  # Limited creative: a player who enters creative without pfauprotect.creative.unrestricted gets their survival
+  # inventory put away and may only build with plain blocks, which yield nothing when broken. Off stops new
+  # stashes; a player who already has one still gets their items back when leaving creative.
+  enabled: false
+  # Functional blocks (chests, furnaces, crafting tables, bookshelves...) creative may place: materials or #tags.
+  functional: []
+  # Extra materials or #tags creative may never take.
+  deny: []
+  # Commands a player in creative may run, by their first word.
+  commands: [msg, tell, w, r, me, list, help, gamemode]

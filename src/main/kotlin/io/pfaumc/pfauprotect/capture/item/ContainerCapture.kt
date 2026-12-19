@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
@@ -530,6 +531,8 @@ class ContainerCaptureListener(
     // Whether any row was filed under a holder up to a moment.
     private val filed: (Holder, Long) -> Boolean = { _, _ -> true },
     private val currentTick: () -> Int = Bukkit::getCurrentTick,
+    // The creative stash a player holds, by index; wired from the root so capture does not depend on `creative`.
+    private val stashOf: (Player) -> List<BukkitItemStack?> = { emptyList() },
     // What an intent asked for and the pass never found.
     private val unspent: (Intent, Int) -> Unit = { _, _ -> },
 ) : Listener {
@@ -606,7 +609,20 @@ class ContainerCaptureListener(
         slots.count(PlayerCursor(player.uniqueId), player.itemOnCursor)
         val ender = player.enderChest
         for (slot in 0 until ender.size) slots.count(PlayerEnder(player.uniqueId, slot), ender.getItem(slot))
+        stashOf(player).forEachIndexed { slot, stack -> slots.count(CreativeStash(player.uniqueId, slot), stack) }
         return slots
+    }
+
+    /**
+     * A change of the player's slots made by code, not by the player: the pass is run first so nothing pending
+     * is mistaken for it, `change` makes it and returns the rows that say what moved, and the new state becomes
+     * the baseline, so the next pass does not see the swap as a change nobody explained.
+     */
+    fun rewrite(player: Player, change: () -> List<Transfer>) {
+        recompute(player)
+        val rows = change()
+        if (rows.isNotEmpty()) sink(rows)
+        rebaseline(player, naming = false)
     }
 
     // What a slot holds, added to its count by form: the ledger is compared without the wear.

@@ -386,9 +386,12 @@ class PfauProtectPlugin : JavaPlugin() {
             ledger,
             ledger::slotBalances,
             filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
+            stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
         ) { intent, qty ->
             unspentDrop(mechanisms, intent, qty) { server.getPlayer(it)?.gameMode == GameMode.CREATIVE }
         }
+        val stash = Stash(capture, codec)
+        val refusals = Refusals()
         val entities = EntityOrigins()
         val destruction = BlockDestructionListener(
             this, ledger.registries, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
@@ -474,6 +477,16 @@ class PfauProtectPlugin : JavaPlugin() {
             inspector,
             rollbacks.ghosts,
             ChatCapture(chat),
+            // After the capture's own join handler: the stash is swapped against the baseline it takes there.
+            CreativeModes(this, stash),
+            CreativeItems(
+                allowedMaterials(Settings.creativeFunctional, Settings.creativeDeny) {
+                    logger.warning("config.yml: creative: '$it' names no block or block tag; ignored")
+                },
+                refusals,
+            ),
+            CreativeWorld(),
+            CreativeEntities(),
         )
         val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
         running.api = api

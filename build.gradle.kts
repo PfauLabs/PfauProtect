@@ -139,6 +139,7 @@ bukkit {
             "rollback" to "Preview and apply rollbacks of what the ledger recorded",
             "debug" to "Write what lookups and rollbacks read into the server log",
             "mcp" to "Make and revoke one's own token for the MCP add-on",
+            "creative.unrestricted" to "Enter creative mode without a stash and without the limited-creative rules",
         ).forEach { (name, text) ->
             register("pfauprotect.$name") {
                 description = text

@@ -47,6 +47,7 @@ import io.pfaumc.pfauprotect.rollback.quiet
 import io.pfaumc.pfauprotect.rollback.spot
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.storage.EntryPage
 import io.pfaumc.pfauprotect.model.Holder
@@ -1451,6 +1452,7 @@ private fun slotless(holder: Holder): String = when (holder) {
     is PlayerInv -> "inv ${holder.uuid}"
     is PlayerEquip -> "equip ${holder.uuid}"
     is PlayerEnder -> "ender ${holder.uuid}"
+    is CreativeStash -> "stash ${holder.uuid}"
     is Container -> "box ${holder.world} ${holder.x} ${holder.y} ${holder.z}"
     is MenuSlot -> "menu ${holder.menuType}"
     is EntitySlot -> "entity ${holder.uuid}"
@@ -2706,10 +2708,15 @@ class Lookups(
         return runCatching { codec.decode(form, 1, null).get(DataComponents.CUSTOM_NAME)?.string }.getOrNull()
     }
 
+    private fun slotWords(holder: PlayerHolder): String = when (holder) {
+        is PlayerInv -> tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}")
+        is PlayerEquip -> tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}")
+        else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
+    }
+
     // The short name of each end of a movement; where exactly in it — the slot, the coordinates — on hover.
     private fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
-        is PlayerInv -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}"))
-        is PlayerEquip -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}"))
+        is PlayerInv, is PlayerEquip, is CreativeStash -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), slotWords(holder))
         is PlayerCursor -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("cursor", "курсор"))
         is PlayerEnder -> Ui.hover(
             Component.text().append(Ui.text(playerName(holder.uuid), Ui.WHO)).append(Ui.text(" · ", Ui.FAINT))
@@ -2801,6 +2808,7 @@ class Lookups(
         is PlayerEquip -> HolderRef("equipment", playerRef(holder.uuid), slot = holder.slot)
         is PlayerCursor -> HolderRef("cursor", playerRef(holder.uuid))
         is PlayerEnder -> HolderRef("ender_chest", playerRef(holder.uuid), slot = holder.slot)
+        is CreativeStash -> HolderRef("creative_stash", playerRef(holder.uuid), slot = holder.slot)
         is MenuSlot -> HolderRef("menu", slot = holder.slot)
         is Container -> if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)
         is WorldBlock -> if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)
