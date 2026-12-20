@@ -189,9 +189,14 @@ private val HOLDS = AtomicLong()
 
 /**
  * The chunks one rollback works in, held loaded until it is done: each worked chunk and its neighbours,
- * which a block on its edge tells it changed.
+ * which a block on its edge tells it changed. [loose] ones are held too but never waited for: where a mob was
+ * unloaded is only a hint, waited for through the mob itself, and one that does not load stops no repair.
  */
-private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
+private class ChunkHold(
+    private val work: List<Pair<ServerLevel, ChunkPlan>>,
+    loose: List<Pair<ServerLevel, ChunkPlan>> = emptyList(),
+) {
+    private val held = work + loose
     private val id = HOLDS.incrementAndGet()
     // One step under full at the worked chunk is full one chunk around it.
     private val level = ChunkHolderManager.FULL_LOADED_TICKET_LEVEL - 1
@@ -199,7 +204,7 @@ private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
     /** False when the chunks did not load in time; the hold is released then. */
     fun take(): Boolean {
         try {
-            for ((world, chunk) in work) {
+            for ((world, chunk) in held) {
                 val holders = world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
                 holders.addTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
                 holders.processTicketUpdates(chunk.chunkX, chunk.chunkZ)
@@ -221,7 +226,7 @@ private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
     }
 
     fun release() {
-        for ((world, chunk) in work) {
+        for ((world, chunk) in held) {
             world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
                 .removeTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
         }
@@ -1400,7 +1405,7 @@ class Rollbacks(
             val (world, chunk) = at
             WorldBlock(world, SectionPos.sectionToBlockCoord(chunk.chunkX), 0, SectionPos.sectionToBlockCoord(chunk.chunkZ))
         }
-        val hold = ChunkHold(work + beyond(work, (if (apply) fell else emptyList()) + strays))
+        val hold = ChunkHold(work + beyond(work, if (apply) fell else emptyList()), beyond(work, strays))
         if (!hold.take()) {
             "Rollback refused: the chunks it works in did not load within ${LOAD_MILLIS / 1000} s.".let {
                 sender.say(it)
