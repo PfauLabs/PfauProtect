@@ -132,6 +132,13 @@ import net.minecraft.world.item.ItemStack as NmsItemStack
 // ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
 private const val MARK_SLACK_MILLIS = 2_000L
 
+/**
+ * The moments a creative mark of the block [back] changed is looked for in. Past the row by a millisecond unless a
+ * rollback wrote it: a rollback opens its own marks a millisecond after its rows so undoing it does not see them,
+ * and a row filed after it can be clamped to its time while the block it changed carried that mark.
+ */
+internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.timestamp + if (back.rollback) 0 else 1
+
 // The flags vanilla `/fill` places with: the client is told, and a container taken away takes what it
 // held with it instead of spilling it on the ground. The neighbours are told once everything is in.
 private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
@@ -590,7 +597,7 @@ class ChunkRollback(
                     // clock. Erring this way can only leave a survival block put back marked, never a creative one bare.
                     val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
                     val wasMarked = returnsBlock && back != null &&
-                        CreativeMarks.markedDuring(block, back.timestamp - MARK_SLACK_MILLIS, back.timestamp)
+                        markSpan(back).let { CreativeMarks.markedDuring(block, it.first, it.last) }
                     CreativeMarks.unmark(block, stamp)
                     // A millisecond after its rows: undoing this rollback asks up to their time and must not see it.
                     if (wasMarked) CreativeMarks.mark(block, stamp + 1)
