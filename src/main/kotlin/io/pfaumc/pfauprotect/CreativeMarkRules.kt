@@ -12,7 +12,10 @@ import org.bukkit.entity.Enderman
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.block.data.Directional
+import org.bukkit.event.block.Action
 import org.bukkit.event.block.BlockBurnEvent
+import org.bukkit.event.block.BlockDispenseEvent
 import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockDropItemEvent
 import org.bukkit.event.block.BlockExplodeEvent
@@ -26,6 +29,7 @@ import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason
 import org.bukkit.event.entity.EntityChangeBlockEvent
 import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.player.PlayerHarvestBlockEvent
+import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.InventoryHolder
 
 /** A mark counts only while `creative.marks.enabled` is on; an old mark is then inert. */
@@ -177,6 +181,23 @@ class CreativeMechanisms : Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onFertilize(event: BlockFertilizeEvent) {
         if (Settings.marks("growth") && marked(event.block)) event.isCancelled = true
+    }
+
+    // A tall flower fed bone meal drops a copy of itself and raises no fertilize event, so the meal is stopped
+    // before it lands, from a hand or a dispenser alike.
+    @EventHandler(priority = EventPriority.HIGH)
+    fun onBoneMeal(event: PlayerInteractEvent) {
+        val block = event.clickedBlock ?: return
+        if (event.action != Action.RIGHT_CLICK_BLOCK || event.item?.type != Material.BONE_MEAL) return
+        if (Settings.marks("growth") && listOfNotNull(block, otherHalfOf(block)).any(::marked)) event.setCancelled(true)
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onDispense(event: BlockDispenseEvent) {
+        val facing = (event.block.blockData as? Directional)?.facing ?: return
+        val target = event.block.getRelative(facing)
+        if (event.item.type != Material.BONE_MEAL || !Settings.marks("growth")) return
+        if (listOfNotNull(target, otherHalfOf(target)).any(::marked)) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)

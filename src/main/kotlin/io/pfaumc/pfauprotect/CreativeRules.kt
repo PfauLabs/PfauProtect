@@ -198,8 +198,10 @@ class CreativeWorld(private val usable: Set<Material>) : Listener {
         val block = event.clickedBlock ?: return
         if (event.action != Action.RIGHT_CLICK_BLOCK || !Settings.refuses("block-use")) return
         if (!restricted(event.player) || block.type in usable) return
-        // Placing against the block still works: only what the block itself does is refused.
+        // Placing against the block still works: only what the block itself does is refused. A denied block alone
+        // makes the server skip the item too, so the block in hand is allowed outright; the place gate still judges it.
         event.setUseInteractedBlock(Event.Result.DENY)
+        if (event.item?.type?.isBlock == true) event.setUseItemInHand(Event.Result.ALLOW)
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)

@@ -576,22 +576,21 @@ class RollbackReader(
         return plan(
             world, read.rows + passedBy(read.rows, read.nature, ::turf), slots.filter(::ofEvent), losses.filter(::ofEvent),
             read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read.rows, read.foreign, fromTs, keeps),
-            creativeBefore(log, world, read.rows, fromTs),
+            creativeBefore(log, world, read.rows),
         )
     }
 
-    // The positions whose state from before the window was put down in limited creative: the newest row older
-    // than the window ended in the state the oldest row inside it starts from. Read off the region threads with
-    // the rest of the plan; the chunk apply sets the mark.
-    private fun creativeBefore(log: BlockLog, world: UUID, rows: List<BlockRow>, fromTs: Long): Set<WorldBlock> {
-        if (fromTs <= 0) return emptySet()
-        return rows.groupBy { it.spot }.mapNotNullTo(HashSet()) { (spot, own) ->
-            val standing = log.standingBefore(spot.first, spot.second, spot.third, fromTs)
+    // The positions whose state before the first row rolled back was put down in limited creative: the newest row
+    // older than that one ended in the state it starts from. Asked before the row and not before the window, since the
+    // creative placement may sit inside the window under another player's name. Read off the region threads with the
+    // rest of the plan; the chunk apply sets the mark.
+    private fun creativeBefore(log: BlockLog, world: UUID, rows: List<BlockRow>): Set<WorldBlock> =
+        rows.groupBy { it.spot }.mapNotNullTo(HashSet()) { (spot, own) ->
             val oldest = own.minWith(ROW_ORDER)
+            val standing = log.standingBefore(spot.first, spot.second, spot.third, oldest.timestamp)
             WorldBlock(world, spot.first, spot.second, spot.third)
                 .takeIf { standing?.cause == Cause.BLK_CREATIVE_PLACE && standing.stateAfter == oldest.stateBefore }
         }
-    }
 
     // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
