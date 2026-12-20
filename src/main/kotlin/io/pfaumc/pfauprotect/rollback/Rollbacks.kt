@@ -128,6 +128,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
+// How far before a restored row a creative mark still counts as the restored block's.
+// ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
+private const val MARK_SLACK_MILLIS = 2_000L
+
 // The flags vanilla `/fill` places with: the client is told, and a container taken away takes what it
 // held with it instead of spilling it on the ground. The neighbours are told once everything is in.
 private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
@@ -576,10 +580,14 @@ class ChunkRollback(
                 put(level, spots[i], target, back?.payloadBefore, keep = plan.refills.isEmpty())
                 touched[i] = true
                 if (decision.reshaped) {
-                    // A block the rollback changes loses its mark; one it puts back comes back marked when it was
-                    // marked just before the row whose state it restores (`back`; null only when nothing is restored).
+                    // A block the rollback changes loses its mark; one it puts back comes back marked when the position
+                    // was marked at any moment of the span that ends with the row whose state it restores (`back`;
+                    // null only when nothing is restored). A span, not the millisecond before: a mark and its row can
+                    // share a millisecond or sit a little apart, and a stored row's time may be clamped later than its
+                    // clock. Erring this way can only leave a survival block put back marked, never a creative one bare.
                     val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
-                    val wasMarked = returnsBlock && back != null && CreativeMarks.markedAt(block, back.timestamp - 1)
+                    val wasMarked = returnsBlock && back != null &&
+                        CreativeMarks.markedDuring(block, back.timestamp - MARK_SLACK_MILLIS, back.timestamp)
                     CreativeMarks.unmark(block, stamp)
                     if (wasMarked) CreativeMarks.mark(block, stamp)
                 }

@@ -32,13 +32,13 @@ private const val TRIPLE = 3
 private const val DAY_MILLIS = 86_400_000L
 
 /**
- * Whether the position was marked at time `at`: a current mark counts from its own `from` on, a closed interval
- * `[from, until)` of the history while `at` is inside it.
+ * Whether the position was marked at any moment of `[start, end]`: a current mark from its own `from` on, a closed
+ * interval `[from, until]` of the history wherever it touches the span, one of zero length included.
  */
-internal fun wasMarked(pos: Int, at: Long, marks: IntArray, from: LongArray, history: LongArray): Boolean {
-    val i = marks.binarySearch(pos)
-    if (i >= 0 && from[i] <= at) return true
-    return (history.indices step TRIPLE).any { history[it] == pos.toLong() && history[it + 1] <= at && at < history[it + 2] }
+internal fun Marks.markedDuring(pos: Int, start: Long, end: Long): Boolean {
+    val i = at.binarySearch(pos)
+    if (i >= 0 && from[i] <= end) return true
+    return (history.indices step TRIPLE).any { history[it] == pos.toLong() && history[it + 1] <= end && start <= history[it + 2] }
 }
 
 /** The history without the intervals that closed before `cutoff`; 0 or less keeps everything. */
@@ -50,7 +50,7 @@ internal fun prunedHistory(history: LongArray, cutoff: Long): LongArray {
 }
 
 /** The chunk's marks: sorted packed positions, the time each was set (same index), and the closed intervals. */
-private class Marks(val at: IntArray, val from: LongArray, val history: LongArray)
+internal class Marks(val at: IntArray, val from: LongArray, val history: LongArray)
 
 /**
  * The blocks a restricted creative player put down, in the chunk's PDC. Every call runs on the region thread of
@@ -59,7 +59,7 @@ private class Marks(val at: IntArray, val from: LongArray, val history: LongArra
  * Storage: current marks are a sorted INTEGER_ARRAY (`creative`) with a parallel LONG_ARRAY of set times
  * (`creative_from`), so the hot lookups stay a binary search; marks that ended go to `creative_history` as
  * triples (position, from, until) and are pruned after `creative.marks.history-days`. A rollback asks
- * [markedAt] for what the position was before a row, instead of guessing it from the journal.
+ * [markedDuring] for what the position was before a row, instead of guessing it from the journal.
  */
 object CreativeMarks {
     private val key = NamespacedKey("pfauprotect", "creative")
@@ -104,10 +104,9 @@ object CreativeMarks {
         return standing
     }
 
-    /** Whether the position was marked at time `at` (millis), however it stands now. */
-    fun markedAt(block: Block, at: Long): Boolean {
-        val marks = read(block.chunk)
-        return wasMarked(packed(block), at, marks.at, marks.from, marks.history)
+    /** Whether the position was marked at any moment of `[start, end]` (millis), however it stands now. */
+    fun markedDuring(block: Block, start: Long, end: Long): Boolean {
+        return read(block.chunk).markedDuring(packed(block), start, end)
     }
 
     // `now` is the moment the change counts from; a rollback passes the timestamp its own rows get, so undoing it asks
@@ -136,8 +135,8 @@ object CreativeMarks {
         val at = packed(block)
         val i = marks.at.binarySearch(at)
         if (i < 0) return
-        // An interval that opened and closed in the same millisecond held nothing.
-        val closed = if (now > marks.from[i]) longArrayOf(at.toLong(), marks.from[i], now) else LongArray(0)
+        // Kept even when it opened and closed in one millisecond: the journal's rows of that millisecond need it.
+        val closed = longArrayOf(at.toLong(), marks.from[i], now)
         write(
             chunk,
             Marks(

@@ -50,42 +50,36 @@ class CreativeMarksTest {
     private val noTimes = LongArray(0)
 
     @Test
-    fun `a closed interval holds its start and not its end`() {
+    fun `a closed interval counts wherever it touches the span`() {
         val history = longArrayOf(7, 100, 200)
-        assertFalse(wasMarked(7, 99, none, noTimes, history))
-        assertTrue(wasMarked(7, 100, none, noTimes, history))
-        assertTrue(wasMarked(7, 199, none, noTimes, history))
-        assertFalse(wasMarked(7, 200, none, noTimes, history))
-        assertFalse(wasMarked(8, 150, none, noTimes, history))
+        assertFalse(Marks(none, noTimes, history).markedDuring(7, 50, 99))
+        assertTrue(Marks(none, noTimes, history).markedDuring(7, 50, 100))
+        assertTrue(Marks(none, noTimes, history).markedDuring(7, 200, 300))
+        assertFalse(Marks(none, noTimes, history).markedDuring(7, 201, 300))
+        assertFalse(Marks(none, noTimes, history).markedDuring(8, 0, 1_000))
     }
 
     @Test
     fun `a current mark counts from its own start on`() {
         val marks = intArrayOf(3, 7)
         val from = longArrayOf(50, 300)
-        assertTrue(wasMarked(7, 300, marks, from, noTimes))
-        assertFalse(wasMarked(7, 299, marks, from, noTimes))
-        assertTrue(wasMarked(3, 1_000, marks, from, noTimes))
+        assertTrue(Marks(marks, from, noTimes).markedDuring(7, 290, 300))
+        assertFalse(Marks(marks, from, noTimes).markedDuring(7, 290, 299))
+        assertTrue(Marks(marks, from, noTimes).markedDuring(3, 1_000, 1_000))
     }
 
+    // A creative mark set in the same millisecond as the break row, or a little after it, still comes back.
     @Test
-    fun `a position marked again keeps the older interval apart from the new one`() {
-        val history = longArrayOf(7, 100, 200)
-        val marks = intArrayOf(7)
-        val from = longArrayOf(400)
-        assertTrue(wasMarked(7, 150, marks, from, history))
-        assertFalse(wasMarked(7, 300, marks, from, history))
-        assertTrue(wasMarked(7, 400, marks, from, history))
+    fun `a mark sharing a millisecond with its row is not lost`() {
+        val row = 1_000L
+        assertTrue(Marks(none, noTimes, longArrayOf(7, row, row)).markedDuring(7, row - 2_000, row))
+        assertTrue(Marks(intArrayOf(7), longArrayOf(row), noTimes).markedDuring(7, row - 2_000, row))
     }
 
-    // A rollback moves the marks at the timestamp of its own rows; undoing it asks just before that row.
+    // A survival block placed seconds after the creative one at the same spot was broken is not taken for it.
     @Test
-    fun `undoing a rollback reads the marks as they stood before its rows`() {
-        val row = 1_005L
-        // The rollback took a marked block away: its interval closes at the row's moment.
-        assertTrue(wasMarked(7, row - 1, intArrayOf(), longArrayOf(), longArrayOf(7, 100, row)))
-        // The rollback put a creative block back where a survival one stood: its mark opens at the row's moment.
-        assertFalse(wasMarked(7, row - 1, intArrayOf(7), longArrayOf(row), longArrayOf()))
+    fun `an older mark outside the span does not count`() {
+        assertFalse(Marks(none, noTimes, longArrayOf(7, 100, 5_000)).markedDuring(7, 8_000, 10_000))
     }
 
     @Test
