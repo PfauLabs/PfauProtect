@@ -640,7 +640,6 @@
     <ID>MaxLineLength:ChatLog.kt:BookEdit$"$book$FIELD${clean(title.orEmpty())}" + pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until ender.size) left -= drainBox(ender.getItem(slot), form, left, now, actor, direct) { ender.setItem(slot, it) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$fromPlayer(player, all, actor, sender, gone = gone, taken = taken) { item, left -&gt; fromStashes(item, left, actor, sender, gone, taken) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (left &gt; 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (marks.isNotEmpty()) sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, System.currentTimeMillis(), actor = actor, reverts = marks)))</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$private</ID>

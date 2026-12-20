@@ -768,7 +768,11 @@ class Confiscations(
                     // they put it into.
                     val oweLater = { Bukkit.getAsyncScheduler().runNow(plugin) { oweAll() } }
                     player.scheduler.run(plugin, {
-                        fromPlayer(player, all, actor, sender, gone = gone, taken = taken) { item, left -> fromStashes(item, left, actor, sender, gone, taken) }
+                        capture.afterJoinRead(player, retired = { oweLater() }) {
+                            fromPlayer(player, all, actor, sender, gone = gone, taken = taken) { item, left ->
+                                fromStashes(item, left, actor, sender, gone, taken)
+                            }
+                        }
                     }) { oweLater() } ?: oweLater()
                 }
                 // Looking an entity up by its uuid is a tick thread's business, and the pile may lie in any
@@ -1031,16 +1035,18 @@ class Confiscations(
         val results = (need + conversion.inputsEach - 1) / conversion.inputsEach
         val beyond = { gone(item.formId, need) }
         player.scheduler.run(plugin, {
-            // On this thread the read is done when it returns, so what was found is known right after.
-            var got = 0
-            fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)), actor, sender, taken = { _, n -> got = n })
-            val covered = got * conversion.inputsEach
-            if (covered > need) give(player.uniqueId, item.formId, covered - need, actor, sender)
-            if (covered > 0) taken(item.formId, minOf(covered, need))
-            val rest = need - covered
-            if (rest > 0) {
-                val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1))
-                fromConversions(others, rest, actor, sender, gone, taken)
+            capture.afterJoinRead(player, retired = beyond) {
+                // On this thread the read is done when it returns, so what was found is known right after.
+                var got = 0
+                fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)), actor, sender, taken = { _, n -> got = n })
+                val covered = got * conversion.inputsEach
+                if (covered > need) give(player.uniqueId, item.formId, covered - need, actor, sender)
+                if (covered > 0) taken(item.formId, minOf(covered, need))
+                val rest = need - covered
+                if (rest > 0) {
+                    val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1))
+                    fromConversions(others, rest, actor, sender, gone, taken)
+                }
             }
         }, beyond) ?: beyond()
     }

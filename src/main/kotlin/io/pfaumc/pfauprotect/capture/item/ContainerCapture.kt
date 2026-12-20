@@ -527,8 +527,9 @@ class ContainerCaptureListener(
     private val registries: Registries,
     private val origins: SpawnOrigins,
     private val placed: PlacedForms,
-    // What the ledger books to every slot under these holders, from rows up to a moment.
-    private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>> = { _, _ -> emptyMap() },
+    // What the ledger books to every slot under these holders, from rows up to a moment; null when it cannot say yet,
+    // and nothing is reconciled then.
+    private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>>? = { _, _ -> emptyMap() },
     // Whether any row was filed under a holder up to a moment.
     private val filed: (Holder, Long) -> Boolean = { _, _ -> true },
     private val currentTick: () -> Int = Bukkit::getCurrentTick,
@@ -577,7 +578,7 @@ class ContainerCaptureListener(
             try {
                 val id = player.uniqueId
                 val own = ownHolders(id, craftingGrid = false)
-                written(loadDifferences(live, booked(own, at), at))
+                booked(own, at)?.let { balances -> written(loadDifferences(live, balances, at)) }
             } finally {
                 joinReads.remove(player.uniqueId, read)
                 read.complete(Unit)
@@ -620,7 +621,7 @@ class ContainerCaptureListener(
         val at = System.currentTimeMillis()
         if (!plugin.isEnabled) return
         plugin.server.asyncScheduler.runDelayed(plugin, {
-            written(loadDifferences(live, booked(positions.toList(), at), at))
+            booked(positions.toList(), at)?.let { balances -> written(loadDifferences(live, balances, at)) }
         }, RECONCILE_DELAY_SECONDS, TimeUnit.SECONDS)
     }
 
