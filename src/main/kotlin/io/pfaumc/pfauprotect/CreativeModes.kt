@@ -24,10 +24,11 @@ class CreativeModes(
         val player = event.player
         val mode = event.newGameMode
         // /gamemode from the console runs on another region than the player, whose slots are not ours to touch there.
-        if (Bukkit.isOwnedByCurrentRegion(player)) {
+        // A switch while the join's reconciliation reads the ledger waits for it, as the join's own sync does.
+        if (Bukkit.isOwnedByCurrentRegion(player) && !capture.joinReading(player)) {
             sync(player, mode)
         } else {
-            player.scheduler.run(plugin, { sync(player, player.gameMode) }, null)
+            player.scheduler.run(plugin, { capture.afterJoinRead(player) { sync(player, player.gameMode) } }, null)
         }
     }
 

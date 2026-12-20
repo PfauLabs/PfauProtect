@@ -595,6 +595,8 @@ class ContainerCaptureListener(
         read.thenRun { player.scheduler.run(plugin, { action() }, null) }
     }
 
+    fun joinReading(player: Player): Boolean = joinReads.containsKey(player.uniqueId)
+
     private fun written(rows: List<Transfer>) {
         if (rows.isNotEmpty()) sink(rows)
     }
@@ -642,7 +644,10 @@ class ContainerCaptureListener(
     fun rewrite(player: Player, change: () -> List<Transfer>) {
         // A player online since before the plugin came up has no baseline for the pass: taking one names the boxes
         // the swap carries, so its rows are encoded under the names the slots end up with.
-        if (baselines[player.uniqueId] == null) rebaseline(player) else recompute(player)
+        // The pass first either way: with no baseline it still drains the queued intents, which would otherwise
+        // explain a later, unrelated delta against the baseline taken below.
+        recompute(player)
+        if (baselines[player.uniqueId] == null) rebaseline(player)
         val rows = change()
         if (rows.isNotEmpty()) sink(rows)
         rebaseline(player, naming = false)

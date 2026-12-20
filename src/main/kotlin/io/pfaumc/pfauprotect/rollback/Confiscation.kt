@@ -46,6 +46,7 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
@@ -840,9 +841,25 @@ class Confiscations(
         player: Player, formId: Long, made: Made, qty: Int, actor: UUID?, sender: CommandSender?, slots: List<Int>, asOf: Long,
     ) {
         val form = ledger.form(formId) ?: return
-        val inventory = player.inventory
+        // While a creative stash stands the slots hold the creative set, which leaving creative throws away: what is
+        // given goes into the stash's storage instead, and its rows are written here (the pass sees no slot change).
+        val stash = if (hasStash(player)) stashContents(player) else null
+        val inventory = stash?.let { storageOf(player, it) } ?: player.inventory
+        val left = fill(inventory, made, qty, slots)
+        val added = qty - left
+        if (added > 0) {
+            if (stash != null) toStash(player, stash, inventory, form, actor)
+            else capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = actor))
+        }
+        if (added > 0 && made.restock.isNotEmpty()) sink(made.restock.map { it.row(System.currentTimeMillis(), actor) })
+        if (left > 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }
+        val message = "  gave back $added ${name(formId)} to ${player.name}" + if (left > 0) "; $left more at their next join." else "."
+        tell(sender, message)
+    }
+
+    // Back where it was first, while that slot is empty, the rest wherever it fits. What did not fit.
+    private fun fill(inventory: Inventory, made: Made, qty: Int, slots: List<Int>): Int {
         var rest = qty
-        // Back where it was first, while that slot is empty.
         for (slot in slots.distinct()) {
             if (rest == 0) break
             if (slot !in 0 until inventory.size || inventory.getItem(slot)?.type?.isAir == false) continue
@@ -850,13 +867,31 @@ class Confiscations(
             inventory.setItem(slot, CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n)))
             rest -= n
         }
-        val left = if (rest == 0) 0 else inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }
-        val added = qty - left
-        if (added > 0) capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = actor))
-        if (added > 0 && made.restock.isNotEmpty()) sink(made.restock.map { it.row(System.currentTimeMillis(), actor) })
-        if (left > 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }
-        val message = "  gave back $added ${name(formId)} to ${player.name}" + if (left > 0) "; $left more at their next join." else "."
-        tell(sender, message)
+        if (rest == 0) return 0
+        return inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }
+    }
+
+    // A stand-in for the stash's storage slots, filled the way the player's own would be.
+    private fun storageOf(player: Player, stash: List<ItemStack?>): Inventory =
+        Bukkit.createInventory(null, player.inventory.storageContents.size).apply {
+            for (i in 0 until size) setItem(i, stash.getOrNull(i))
+        }
+
+    // The stash's storage as `filled` holds it now, with a row for what each of its slots gained.
+    private fun toStash(player: Player, stash: List<ItemStack?>, filled: Inventory, form: ByteArray, actor: UUID?) {
+        val now = System.currentTimeMillis()
+        val after = stash.toMutableList()
+        val rows = ArrayList<Transfer>()
+        for (i in 0 until filled.size) {
+            val stack = filled.getItem(i)
+            val encoded = codec.encodeOrNull(stack) ?: continue
+            val gained = encoded.count - (codec.encodeOrNull(stash.getOrNull(i))?.count ?: 0)
+            if (gained <= 0) continue
+            after[i] = stack
+            rows += Transfer(Cause.ROLLBACK, Void, CreativeStash(player.uniqueId, i), form, encoded.damage, gained, now, actor = actor)
+        }
+        rewriteStash(player, after)
+        sink(rows)
     }
 
     /**

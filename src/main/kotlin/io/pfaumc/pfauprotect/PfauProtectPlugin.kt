@@ -384,7 +384,12 @@ class PfauProtectPlugin : JavaPlugin() {
             ledger.registries,
             origins,
             ledger,
-            ledger::slotBalances,
+            // After the writer caught up: a row handed to it before the slots were read (a stash swap of the session
+            // a rejoin follows, a pass at the quit) would be missing from the balances and booked a second time.
+            booked = { holders, at ->
+                ledger.drain()
+                ledger.slotBalances(holders, at)
+            },
             filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
             stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
         ) { intent, qty ->
