@@ -197,12 +197,17 @@ class CreativeWorld(private val usable: Set<Material>) : Listener {
     fun onUse(event: PlayerInteractEvent) {
         val block = event.clickedBlock ?: return
         if (event.action != Action.RIGHT_CLICK_BLOCK || !Settings.refuses("block-use")) return
-        if (!restricted(event.player) || block.type in usable) return
-        // Placing against the block still works: only what the block itself does is refused. A denied block alone
-        // makes the server skip the item too, so the block in hand is allowed outright; the place gate still judges it.
+        if (!restricted(event.player) || block.type in usable || !interactable(block.type)) return
+        // A denied block makes the server skip the item as well, so a block with no use of its own (stone) is left
+        // alone, or nothing could be placed on it; nor is a sneak with something in hand, which vanilla sends straight
+        // to the item. Placing against a chest therefore takes a sneak, as it always does.
+        if (event.player.isSneaking && event.item != null) return
         event.setUseInteractedBlock(Event.Result.DENY)
-        if (event.item?.type?.isBlock == true) event.setUseItemInHand(Event.Result.ALLOW)
     }
+
+    // Whether right-clicking the block does something of its own: a chest, a pot, a composter, not stone.
+    @Suppress("DEPRECATION") // Material.isInteractable is the only block-level answer the API has.
+    private fun interactable(type: Material) = type.isInteractable
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onLaunch(event: ProjectileLaunchEvent) = refuseQuietly("projectiles", event, event.entity.shooter as? Entity)
