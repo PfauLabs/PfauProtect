@@ -58,7 +58,7 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
         }
         // Any placement that is not a restricted player's takes the mark off the position.
         val mark = Settings.marksEnabled && restricted(event.player)
-        placed.forEach(if (mark) CreativeMarks::mark else CreativeMarks::unmark)
+        placed.forEach { if (mark) CreativeMarks.mark(it) else CreativeMarks.unmark(it) }
     }
 
     // Before the capture's MONITOR handlers, which read the drop list this one cuts down.
@@ -101,7 +101,7 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
             }
         }
         CreativeMarks.unmark(pending.at)
-        pending.partner?.let(CreativeMarks::unmark)
+        pending.partner?.let { CreativeMarks.unmark(it) }
     }
 
     // Support lost, a wither, a ravager.

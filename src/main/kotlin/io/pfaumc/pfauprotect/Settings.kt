@@ -83,7 +83,7 @@ object Settings {
 
     @Volatile var marksExplosionsProtect = false
 
-    @Volatile var marksHistoryDays = 90
+    @Volatile var marksHistoryDays = 0
 
     @Volatile private var marksOn = MARK_RULES
 

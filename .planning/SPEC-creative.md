@@ -105,7 +105,7 @@ Each is cancelled, with one short message where the player acted (rate-limited, 
   (x 4 bits, z 4 bits, y as `y - world.minHeight`), with `pfauprotect:creative_from`, a parallel `LONG_ARRAY`
   of the millis each mark was set. A mark that ends (unmark, lazy stale clear) goes to
   `pfauprotect:creative_history`, `LONG_ARRAY` of triples (position, from, until); intervals closed more than
-  `creative.marks.history-days` ago (default 90, 0 = forever) are pruned when the chunk is next written.
+  `creative.marks.history-days` ago (default 0 = forever; a rollback older than a set limit brings blocks back unmarked) are pruned when the chunk is next written.
   `CreativeMarks.markedAt(block, t)` says whether the position was marked at `t`. Read and written only on the
   chunk's region thread. No RocksDB on that thread.
 - Marked after the restricted player's `BlockPlaceEvent` is accepted (MONITOR, `ignoreCancelled`). A

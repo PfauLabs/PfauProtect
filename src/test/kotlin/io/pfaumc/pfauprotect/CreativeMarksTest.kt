@@ -78,6 +78,16 @@ class CreativeMarksTest {
         assertTrue(wasMarked(7, 400, marks, from, history))
     }
 
+    // A rollback moves the marks at the timestamp of its own rows; undoing it asks just before that row.
+    @Test
+    fun `undoing a rollback reads the marks as they stood before its rows`() {
+        val row = 1_005L
+        // The rollback took a marked block away: its interval closes at the row's moment.
+        assertTrue(wasMarked(7, row - 1, intArrayOf(), longArrayOf(), longArrayOf(7, 100, row)))
+        // The rollback put a creative block back where a survival one stood: its mark opens at the row's moment.
+        assertFalse(wasMarked(7, row - 1, intArrayOf(7), longArrayOf(row), longArrayOf()))
+    }
+
     @Test
     fun `pruning drops only intervals closed before the cutoff`() {
         val history = longArrayOf(1, 10, 20, 2, 10, 500, 3, 30, 40)

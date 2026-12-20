@@ -557,6 +557,8 @@ class ChunkRollback(
             }
         }
         for ((pos, _) in drained) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+        // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
+        val stamp = System.currentTimeMillis()
         positions.forEachIndexed { i, plan ->
             val decision = decisions[i]
             if (!tally.count(plan, decision)) return@forEachIndexed
@@ -578,8 +580,8 @@ class ChunkRollback(
                     // marked just before the row whose state it restores (`back`; null only when nothing is restored).
                     val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
                     val wasMarked = returnsBlock && back != null && CreativeMarks.markedAt(block, back.timestamp - 1)
-                    CreativeMarks.unmark(block)
-                    if (wasMarked) CreativeMarks.mark(block)
+                    CreativeMarks.unmark(block, stamp)
+                    if (wasMarked) CreativeMarks.mark(block, stamp)
                 }
                 if (returnsBlock) restored(tally, plan)
             } catch (failure: Exception) {
@@ -662,7 +664,7 @@ class ChunkRollback(
         seat(seats + aboard.filter { it.first in brought })
         for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.dropped
         if (!apply) return tally
-        val difference = rollbackDifference(world, actor, System.currentTimeMillis())
+        val difference = rollbackDifference(world, actor, stamp)
         // A position of the plan that was only doused is one row, written here with the rest of the plan.
         val dousedAt = doused.mapTo(HashSet()) { it.first }
         val pairedAt = paired.mapTo(HashSet()) { it.first }

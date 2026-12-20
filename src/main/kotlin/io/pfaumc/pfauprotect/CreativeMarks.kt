@@ -110,13 +110,14 @@ object CreativeMarks {
         return wasMarked(packed(block), at, marks.at, marks.from, marks.history)
     }
 
-    fun mark(block: Block) {
+    // `now` is the moment the change counts from; a rollback passes the timestamp its own rows get, so undoing it asks
+    // about the same millisecond the marks moved at.
+    fun mark(block: Block, now: Long = System.currentTimeMillis()) {
         val chunk = block.chunk
         val marks = read(chunk)
         val at = packed(block)
         val i = marks.at.binarySearch(at)
         if (i >= 0) return
-        val now = System.currentTimeMillis()
         val p = -i - 1
         write(
             chunk,
@@ -129,13 +130,12 @@ object CreativeMarks {
         )
     }
 
-    fun unmark(block: Block) {
+    fun unmark(block: Block, now: Long = System.currentTimeMillis()) {
         val chunk = block.chunk
         val marks = read(chunk)
         val at = packed(block)
         val i = marks.at.binarySearch(at)
         if (i < 0) return
-        val now = System.currentTimeMillis()
         // An interval that opened and closed in the same millisecond held nothing.
         val closed = if (now > marks.from[i]) longArrayOf(at.toLong(), marks.from[i], now) else LongArray(0)
         write(

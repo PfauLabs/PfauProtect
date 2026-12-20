@@ -206,8 +206,9 @@ creative:
     # and the journal does not record it as destroyed.
     explosions: no-drops
     # How long a mark that ended (block broken or rolled back) is remembered, in days. A rollback reads it to
-    # tell whether the block it puts back was a creative placement. 0 keeps it forever.
-    history-days: 90
+    # tell whether the block it puts back was a creative placement, so a rollback of anything older than this
+    # brings creative blocks back unmarked, and they drop as usual. 0 keeps it forever.
+    history-days: 0
     pistons: true     # refuse pistons that would move a marked block
     endermen: true    # refuse endermen picking up a marked block
     growth: true      # refuse bone meal, harvesting and shearing on marked blocks
