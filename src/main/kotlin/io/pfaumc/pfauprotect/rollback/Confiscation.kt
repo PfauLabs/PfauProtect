@@ -1033,9 +1033,16 @@ class Confiscations(
             return
         }
         val results = (need + conversion.inputsEach - 1) / conversion.inputsEach
-        val beyond = { gone(item.formId, need) }
+        // A carrier who leaves before the task gets to them owes the item, as one who leaves before a plain take does:
+        // their next join looks for it again, conversions included.
+        val oweLater: () -> Unit = {
+            Bukkit.getAsyncScheduler().runNow(plugin) {
+                ledger.owe(player.uniqueId, item.formId, need, actor, item.since)
+                taken(item.formId, need)
+            }
+        }
         player.scheduler.run(plugin, {
-            capture.afterJoinRead(player, retired = beyond) {
+            capture.afterJoinRead(player, retired = oweLater) {
                 // On this thread the read is done when it returns, so what was found is known right after.
                 var got = 0
                 fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)), actor, sender, taken = { _, n -> got = n })
@@ -1048,7 +1055,7 @@ class Confiscations(
                     fromConversions(others, rest, actor, sender, gone, taken)
                 }
             }
-        }, beyond) ?: beyond()
+        }, oweLater) ?: oweLater()
     }
 
     // On the player's own thread. `short` hears of what they no longer held.
