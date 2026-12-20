@@ -646,10 +646,8 @@
     <ID>MaxLineLength:Confiscation.kt:Confiscations$private</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} from the container at ${placeText(stash.world, stash.x, stash.y, stash.z, Places.hidden(sender))} it was put into.")</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} out of a shulker box lying at ${placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(sender))}.")</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$val left = if (rest == 0) 0 else inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$val lying = if (piles.isEmpty()) emptyList() else listOf("${piles.map { it.taker }.distinct().size} items lying in the world: ${amounts(piles)}")</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$val rows = arrayListOf(Transfer(Cause.ROLLBACK, ItemEntityRef(pile.uniqueId), Void, encoded.form, encoded.damage, n, now, actor = actor))</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$val toThem = { made: Made -&gt; online.scheduler.run(plugin, { toPlayer(online, formId, made, qty, actor, sender, slots, asOf) }) { owe() } ?: owe() }</ID>
     <ID>MaxLineLength:Confiscation.kt:Fallen$.</ID>
     <ID>MaxLineLength:Confiscation.kt:for</ID>
     <ID>MaxLineLength:Confiscation.kt:moves += HandMove(player, false, listOf(followed(ledger, player, form, qty, fromTs, pileRows)), entries.map { marks.getValue(it.first) })</ID>
@@ -696,8 +694,6 @@
     <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; Ui.hover(Ui.text(tr("container", "контейнер"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide), tr("slot ${holder.slot}", "слот ${holder.slot}"))</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$is EntitySlot</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is PlayerEquip -&gt; Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}"))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is PlayerInv -&gt; Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}"))</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$is WorldBlock -&gt; if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$it.timestamp &gt;= row.timestamp &amp;&amp; (it.stateAfter == row.stateBefore || stateOf(ledger, it.stateAfter) == quiet(stateOf(ledger, row.stateBefore)))</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$ledger.actorPage(user, fromTs, toTs, itemDepth, { at -&gt; (at.spot ?: at.holder.block).let { it?.world == world &amp;&amp; inBox(it) } &amp;&amp; keeps.keeps(at) }, HOLDER_STEPS)</ID>
@@ -712,7 +708,6 @@
     <ID>MaxLineLength:Lookup.kt:Lookups$tr("block, before → after: ", "блок, было → стало: ") + "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}"</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$val pages = holders.map { ledger.holderPage(it, fromTs, toTs, reverse = true, limit = limit, keep = { entry -&gt; keeps.keeps(entry) &amp;&amp; also(entry) }, steps = HOLDER_STEPS) }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val placed = read.rows.firstOrNull { it.timestamp &lt;= entry.timestamp &amp;&amp; (it.cause == Cause.BLK_PLAYER_PLACE || it.cause == Cause.BLK_CP_PLACE) }</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$val query = LookupQuery(teleports = canTeleport(sender), hide = Places.hidden(sender), rollbacks = sender is Player &amp;&amp; sender.hasPermission(ROLLBACK_PERMISSION))</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$val rows = blocks.get(chest.world)?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()</ID>
     <ID>MaxLineLength:Lookup.kt:Lookups$val same = "i ${entry.cause} $who ${entry.itemFormId} ${entry.qty &gt; 0} ${slotless(entry.holder)} ${slotless(entry.counterparty)}"</ID>
@@ -834,11 +829,8 @@
     <ID>NestedBlockDepth:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>NestedBlockDepth:Storage.kt:internal fun storedSchema: Long?</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ fromPile(pile, it, actor, sender, gone, taken) }</ID>
-    <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.actor }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
-    <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &gt; 0 }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ pile.itemStack = it }</ID>
-    <ID>NoNameShadowing:Confiscation.kt:Confiscations${ trails.getValue(it) }</ID>
     <ID>NoNameShadowing:Confiscation.kt:{ it.taker is Lying }</ID>
     <ID>NoNameShadowing:ContainerCapture.kt:ContainerCaptureListener${ !filed(Nested(it, 0), at) }</ID>
     <ID>NoNameShadowing:Ghosts.kt:Ghosts${ it.at }</ID>

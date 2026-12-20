@@ -588,11 +588,12 @@ class ContainerCaptureListener(
     /**
      * Runs [action] on the player's region once the join's reconciliation has read the ledger, or at once when none
      * is pending: a change of the slots filed before that read, in the join's millisecond or earlier by a clock
-     * stepped back, would be booked against the slots as they were before it.
+     * stepped back, would be booked against the slots as they were before it. [retired] runs instead when the player
+     * leaves before that.
      */
-    fun afterJoinRead(player: Player, action: () -> Unit) {
+    fun afterJoinRead(player: Player, retired: () -> Unit = {}, action: () -> Unit) {
         val read = joinReads[player.uniqueId] ?: return action()
-        read.thenRun { player.scheduler.run(plugin, { action() }, null) }
+        read.thenRun { player.scheduler.run(plugin, { action() }, { retired() }) ?: retired() }
     }
 
     fun joinReading(player: Player): Boolean = joinReads.containsKey(player.uniqueId)

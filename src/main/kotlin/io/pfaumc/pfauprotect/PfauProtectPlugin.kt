@@ -386,8 +386,13 @@ class PfauProtectPlugin : JavaPlugin() {
             ledger,
             // After the writer caught up: a row handed to it before the slots were read (a stash swap of the session
             // a rejoin follows, a pass at the quit) would be missing from the balances and booked a second time.
+            // A writer that does not catch up still leaves the read to go ahead, as it did before the wait.
             booked = { holders, at ->
-                ledger.drain()
+                try {
+                    ledger.drain()
+                } catch (behind: IllegalStateException) {
+                    logger.log(Level.WARNING, "reconciling against a ledger whose writer is behind", behind)
+                }
                 ledger.slotBalances(holders, at)
             },
             filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
