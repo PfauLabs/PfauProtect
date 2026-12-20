@@ -1051,7 +1051,7 @@ class Confiscations(
                 if (covered > 0) taken(item.formId, minOf(covered, need))
                 val rest = need - covered
                 if (rest > 0) {
-                    val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1))
+                    val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1), since = item.since)
                     fromConversions(others, rest, actor, sender, gone, taken)
                 }
             }
