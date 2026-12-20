@@ -32,13 +32,13 @@ private const val TRIPLE = 3
 private const val DAY_MILLIS = 86_400_000L
 
 /**
- * Whether the position was marked at any moment of `[start, end]`: a current mark from its own `from` on, a closed
- * interval `[from, until]` of the history wherever it touches the span, one of zero length included.
+ * Whether the position was marked during `[start, end)` or closed its mark at `end`: a mark that ends with the row
+ * asked about counts, one that opens with it (the rollback's own, at its rows' time) does not.
  */
 internal fun Marks.markedDuring(pos: Int, start: Long, end: Long): Boolean {
     val i = at.binarySearch(pos)
-    if (i >= 0 && from[i] <= end) return true
-    return (history.indices step TRIPLE).any { history[it] == pos.toLong() && history[it + 1] <= end && start <= history[it + 2] }
+    if (i >= 0 && from[i] < end) return true
+    return (history.indices step TRIPLE).any { history[it] == pos.toLong() && history[it + 1] < end && start <= history[it + 2] }
 }
 
 /** The history without the intervals that closed before `cutoff`; 0 or less keeps everything. */

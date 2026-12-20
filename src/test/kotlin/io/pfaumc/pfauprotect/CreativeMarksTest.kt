@@ -53,7 +53,7 @@ class CreativeMarksTest {
     fun `a closed interval counts wherever it touches the span`() {
         val history = longArrayOf(7, 100, 200)
         assertFalse(Marks(none, noTimes, history).markedDuring(7, 50, 99))
-        assertTrue(Marks(none, noTimes, history).markedDuring(7, 50, 100))
+        assertTrue(Marks(none, noTimes, history).markedDuring(7, 50, 101))
         assertTrue(Marks(none, noTimes, history).markedDuring(7, 200, 300))
         assertFalse(Marks(none, noTimes, history).markedDuring(7, 201, 300))
         assertFalse(Marks(none, noTimes, history).markedDuring(8, 0, 1_000))
@@ -63,17 +63,18 @@ class CreativeMarksTest {
     fun `a current mark counts from its own start on`() {
         val marks = intArrayOf(3, 7)
         val from = longArrayOf(50, 300)
-        assertTrue(Marks(marks, from, noTimes).markedDuring(7, 290, 300))
-        assertFalse(Marks(marks, from, noTimes).markedDuring(7, 290, 299))
+        assertTrue(Marks(marks, from, noTimes).markedDuring(7, 290, 301))
+        assertFalse(Marks(marks, from, noTimes).markedDuring(7, 290, 300))
         assertTrue(Marks(marks, from, noTimes).markedDuring(3, 1_000, 1_000))
     }
 
-    // A creative mark set in the same millisecond as the break row, or a little after it, still comes back.
+    // A mark closed in the same millisecond as the break row still counts; the mark a rollback opens at its own
+    // rows' time does not count for undoing that rollback.
     @Test
-    fun `a mark sharing a millisecond with its row is not lost`() {
+    fun `a mark ending with the row counts and one opening with it does not`() {
         val row = 1_000L
-        assertTrue(Marks(none, noTimes, longArrayOf(7, row, row)).markedDuring(7, row - 2_000, row))
-        assertTrue(Marks(intArrayOf(7), longArrayOf(row), noTimes).markedDuring(7, row - 2_000, row))
+        assertTrue(Marks(none, noTimes, longArrayOf(7, 100, row)).markedDuring(7, row - 2_000, row))
+        assertFalse(Marks(intArrayOf(7), longArrayOf(row), noTimes).markedDuring(7, row - 2_000, row))
     }
 
     // A survival block placed seconds after the creative one at the same spot was broken is not taken for it.

@@ -562,7 +562,10 @@ class ChunkRollback(
         }
         for ((pos, _) in drained) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
         // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
-        val stamp = System.currentTimeMillis()
+        // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and
+        // undoing this rollback would see its own marks. ponytail: a row filed between this and the rollback's
+        // own still pushes them apart.
+        val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
         positions.forEachIndexed { i, plan ->
             val decision = decisions[i]
             if (!tally.count(plan, decision)) return@forEachIndexed

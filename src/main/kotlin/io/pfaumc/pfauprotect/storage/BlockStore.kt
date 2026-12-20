@@ -212,7 +212,12 @@ class BlockLog(
     private val dbLock = ReentrantReadWriteLock()
 
     private var nextEventId = 0L
-    private var lastTs = 0L
+
+    // Volatile for `newestTimestamp`, read off the writer.
+    @Volatile private var lastTs = 0L
+
+    /** The newest time a row was filed at: a row submitted at this time or later is stored at its own time. */
+    val newestTimestamp: Long get() = lastTs
 
     init {
         RocksDB.loadLibrary()
