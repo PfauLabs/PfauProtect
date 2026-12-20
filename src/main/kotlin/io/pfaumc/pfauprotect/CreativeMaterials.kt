@@ -51,11 +51,14 @@ fun allowedMaterials(rules: BlockRules, unknown: (String) -> Unit = {}): Set<Mat
     val named = resolveMaterials(rules.functional, unknown)
     val plain = resolveMaterials(rules.plainBlockEntities, unknown)
     val listed = resolveMaterials(rules.allowFunctional, unknown)
+    // Legacy materials are left out before the registries are asked: asking about one loads the whole legacy
+    // conversion table, which a test fork with the default heap does not survive.
     return Material.entries.filterTo(HashSet()) { type ->
+        if (type.isLegacy) return@filterTo false
         // A block that is also an item, by the registries: Material.isBlock needs a running server.
         val block: Block? = CraftMagicNumbers.getBlock(type)
         val item: Item? = CraftMagicNumbers.getItem(type)
-        block != null && block !== Blocks.AIR && item != null && item !== Items.AIR && !type.isLegacy && type !in denied &&
+        block != null && block !== Blocks.AIR && item != null && item !== Items.AIR && type !in denied &&
             !(rules.denyFalling && block is Fallable) && (type in listed || !functional(type, block, named, plain))
     }
 }
