@@ -158,7 +158,7 @@ Permission `pfauprotect.creative.unrestricted` (default op), declared in `build.
 - [x] B: marks, no drops, mechanisms, `BLK_CREATIVE_PLACE` (0xBC), rollback marks.
 - [x] C: every rule configurable (see below); docs/architecture.md and README sections.
 - [x] Live bot run CR1–CR19 (mc-testbot, pack pfauprotect) green after the placement and bone-meal fixes.
-- [ ] /code-review, cr, PR
+- [x] /code-review and local cr: findings fixed (eeadba4), bot run CR1–CR23 green.
 
 ## Stage C: everything configurable (open source)
 
