@@ -62,8 +62,11 @@ object Settings {
 
     // Limited creative: off stops new stashes; see `creative:` in config.yml.
     @Volatile var creativeEnabled = false
+
     @Volatile var creativeBlocks = BlockRules(emptyList(), true, emptyList(), emptyList(), emptyList())
+
     @Volatile var creativeUsable: List<String> = emptyList()
+
     @Volatile var creativeCommands = setOf("msg", "tell", "w", "r", "me", "list", "help", "gamemode")
 
     // Declared before the fields that start from them: an object initialises in order.

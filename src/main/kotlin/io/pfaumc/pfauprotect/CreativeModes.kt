@@ -30,7 +30,8 @@ class CreativeModes(private val plugin: Plugin, private val stash: Stash) : List
     @EventHandler(priority = EventPriority.MONITOR)
     fun onJoin(event: PlayerJoinEvent) = sync(event.player, event.player.gameMode)
 
-    private fun sync(player: Player, mode: GameMode) {
+    // Also for the players already online when the plugin enables: no join event comes for them.
+    internal fun sync(player: Player, mode: GameMode = player.gameMode) {
         val stashed = hasStash(player)
         if (mode != GameMode.CREATIVE) {
             if (stashed) stash.leave(player)

@@ -67,6 +67,7 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 
 // How far back a position is read for what it held before the players a rollback names first touched it.
 private const val ORIGIN_WALK = 64
+private const val MARK_WALK = 64
 
 /**
  * What a position held before the players a rollback names first touched it, from its rows older than the
@@ -587,9 +588,19 @@ class RollbackReader(
     private fun creativeBefore(log: BlockLog, world: UUID, rows: List<BlockRow>): Set<WorldBlock> =
         rows.groupBy { it.spot }.mapNotNullTo(HashSet()) { (spot, own) ->
             val oldest = own.minWith(ROW_ORDER)
-            val standing = log.standingBefore(spot.first, spot.second, spot.third, oldest.timestamp)
+            var standing = log.standingBefore(spot.first, spot.second, spot.third, oldest.timestamp)
+            // A block an earlier rollback put back stands on that rollback's row: look through it to the row that
+            // made the state it restored, or a second rollback would lose the mark.
+            if (standing?.cause == Cause.ROLLBACK) {
+                var steps = 0
+                while (standing != null && steps++ < MARK_WALK) {
+                    if (standing.cause != Cause.ROLLBACK && standing.stateAfter == oldest.stateBefore) break
+                    standing = log.standingBefore(spot.first, spot.second, spot.third, standing.timestamp)
+                }
+            }
+            val made = standing
             WorldBlock(world, spot.first, spot.second, spot.third)
-                .takeIf { standing?.cause == Cause.BLK_CREATIVE_PLACE && standing.stateAfter == oldest.stateBefore }
+                .takeIf { made?.cause == Cause.BLK_CREATIVE_PLACE && made.stateAfter == oldest.stateBefore }
         }
 
     // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.

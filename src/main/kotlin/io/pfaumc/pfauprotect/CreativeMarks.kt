@@ -15,16 +15,16 @@ internal fun packMark(x: Int, y: Int, z: Int, minHeight: Int): Int =
 
 /**
  * What of a break's drops is left once the block's own are taken out: for each dropped stack the amount to keep
- * (0 removes it). The expected drops are matched by type and summed, so a stack of 3 against an expected 2 keeps 1;
- * what a container spilled beside its own drop stays.
+ * (0 removes it). Only what the container held is kept, matched by type and summed, so a chest holding 2 chests
+ * that drops 3 keeps 2: the block's own item, and any loot roll on top of it, is not in the contents.
  */
-internal fun <T> keptAmounts(dropped: List<Pair<T, Int>>, expected: List<Pair<T, Int>>): List<Int> {
+internal fun <T> keptAmounts(dropped: List<Pair<T, Int>>, contents: List<Pair<T, Int>>): List<Int> {
     val budget = HashMap<T, Int>()
-    for ((type, amount) in expected) budget.merge(type, amount, Int::plus)
+    for ((type, amount) in contents) budget.merge(type, amount, Int::plus)
     return dropped.map { (type, amount) ->
         val taken = minOf(amount, budget[type] ?: 0)
         if (taken > 0) budget.merge(type, -taken, Int::plus)
-        amount - taken
+        taken
     }
 }
 

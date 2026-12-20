@@ -28,21 +28,18 @@ class CreativeMarksTest {
     }
 
     @Test
-    fun `the block's own drops are taken out and what a container held stays`() {
-        val dropped = listOf("chest" to 1, "stone" to 5, "chest" to 1, "stone" to 70)
-        // The chest block and the two chests it held, 70 stone of which 64 + 6 were its own contents.
-        assertEquals(listOf(0, 5, 1, 70), keptAmounts(dropped, listOf("chest" to 1, "stone" to 0)))
-        assertEquals(listOf(0, 3, 1, 70), keptAmounts(dropped, listOf("chest" to 1, "stone" to 2)))
+    fun `a container keeps only what it held and its own item goes`() {
+        // A chest holding 2 chests and 5 dirt drops itself with them.
+        assertEquals(listOf(2, 5), keptAmounts(listOf("chest" to 3, "dirt" to 5), listOf("chest" to 2, "dirt" to 5)))
     }
 
     @Test
-    fun `a stack larger than the expected drop keeps the difference`() {
-        assertEquals(listOf(1), keptAmounts(listOf("door" to 3), listOf("door" to 2)))
-        assertEquals(listOf(0, 0), keptAmounts(listOf("door" to 1, "door" to 1), listOf("door" to 2)))
+    fun `the contents are spread over the stacks of one type`() {
+        assertEquals(listOf(1, 1, 0), keptAmounts(listOf("door" to 1, "door" to 3, "door" to 1), listOf("door" to 2)))
     }
 
     @Test
-    fun `nothing expected leaves every drop`() {
-        assertEquals(listOf(2, 4), keptAmounts(listOf("dirt" to 2, "sand" to 4), emptyList()))
+    fun `no contents removes every drop`() {
+        assertEquals(listOf(0, 0), keptAmounts(listOf("dirt" to 2, "sand" to 4), emptyList()))
     }
 }

@@ -1,6 +1,9 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.hasStash
+import io.pfaumc.pfauprotect.rewriteStash
+import io.pfaumc.pfauprotect.stashContents
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
@@ -10,6 +13,7 @@ import io.pfaumc.pfauprotect.capture.item.namedContents
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.withContents
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.PlayerInv
 import kotlin.jvm.optionals.getOrNull
@@ -1022,8 +1026,21 @@ class Confiscations(
                 return n
             }
             val inventory = player.inventory
-            for (slot in 0 until inventory.size) seen += drain(inventory.getItem(slot)) { inventory.setItem(slot, it) }
-            seen += drain(player.itemOnCursor) { player.setItemOnCursor(it) }
+            // While a creative stash stands the survival items are in it and the slots hold worthless copies of
+            // the creative set: the stash is drained, and its rows are written directly (the pass sees no slots).
+            val stash = if (hasStash(player)) stashContents(player).toMutableList() else null
+            if (stash != null) {
+                for (index in stash.indices) {
+                    val damage = codec.encodeOrNull(stash[index])?.damage
+                    val n = drain(stash[index]) { stash[index] = it }
+                    if (n == 0) continue
+                    val from = CreativeStash(player.uniqueId, index)
+                    direct += Transfer(Cause.ROLLBACK, from, Void, form, damage, n, now, actor = actor)
+                }
+            } else {
+                for (slot in 0 until inventory.size) seen += drain(inventory.getItem(slot)) { inventory.setItem(slot, it) }
+                seen += drain(player.itemOnCursor) { player.setItemOnCursor(it) }
+            }
             val ender = player.enderChest
             for (slot in 0 until ender.size) {
                 val stack = ender.getItem(slot)
@@ -1037,8 +1054,13 @@ class Confiscations(
             // Put into a shulker box the thief carries: taken out of the box. Its contents are filed under the
             // box's own name, not the slot, and its form leaves them out, so the pass sees no change here
             // and the rows are written directly.
-            for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }
+            if (stash != null) {
+                for (index in stash.indices) left -= drainBox(stash[index], form, left, now, actor, direct) { stash[index] = it }
+            } else {
+                for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }
+            }
             for (slot in 0 until ender.size) left -= drainBox(ender.getItem(slot), form, left, now, actor, direct) { ender.setItem(slot, it) }
+            if (stash != null) rewriteStash(player, stash)
             if (seen > 0) capture.intend(player, Intent(Cause.ROLLBACK, to = Void, form = form, qty = seen, actor = actor))
             val got = item.qty - left
             if (got > 0) taken(item.formId, got)

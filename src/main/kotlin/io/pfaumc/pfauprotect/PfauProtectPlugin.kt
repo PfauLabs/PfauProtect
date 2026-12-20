@@ -455,6 +455,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val warnUnknownCreative = { entry: String ->
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
+        val creativeModes = CreativeModes(this, stash)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
@@ -481,7 +482,7 @@ class PfauProtectPlugin : JavaPlugin() {
             rollbacks.ghosts,
             ChatCapture(chat),
             // After the capture's own join handler: the stash is swapped against the baseline it takes there.
-            CreativeModes(this, stash),
+            creativeModes,
             CreativeItems(allowedMaterials(Settings.creativeBlocks, warnUnknownCreative), refusals),
             CreativeWorld(resolveMaterials(Settings.creativeUsable, warnUnknownCreative)),
             CreativeEntities(),
@@ -490,6 +491,8 @@ class PfauProtectPlugin : JavaPlugin() {
             CreativeBlast(),
             CreativeMechanisms(),
         )
+        // A reload sees players no join event will come for.
+        server.onlinePlayers.forEach { player -> player.scheduler.run(this, { creativeModes.sync(player) }, null) }
         val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
         running.api = api
         server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)

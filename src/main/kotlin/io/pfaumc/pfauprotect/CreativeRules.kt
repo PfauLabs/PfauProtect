@@ -85,7 +85,17 @@ class Refusals {
 
     fun due(player: Player): Boolean {
         val now = System.currentTimeMillis()
-        return told.merge(player.uniqueId, now) { was, _ -> if (now - was >= MESSAGE_GAP_MILLIS) now else was } == now
+        var due = false
+        // Compared by the flag, not by the stored time: two events in one millisecond store the same value.
+        told.compute(player.uniqueId) { _, was ->
+            if (was == null || now - was >= MESSAGE_GAP_MILLIS) {
+                due = true
+                now
+            } else {
+                was
+            }
+        }
+        return due
     }
 
     fun forget(player: Player) {
@@ -125,7 +135,8 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         if (!restricted(event.player)) return
         // A pick before the stash would be stashed with the survival inventory.
         val block = (event as? PlayerPickBlockEvent)?.block?.takeUnless { stashPending(event.player) }
-        if (block == null || event.isIncludeData || block.type !in allowed) event.isCancelled = true
+        // The item the block gives, not its type: a wall torch or a wall sign is picked as the torch or the sign.
+        if (block == null || event.isIncludeData || block.blockData.placementMaterial !in allowed) event.isCancelled = true
     }
 
     // The authoritative gate: whatever got into the hand, only a plain allowed block goes into the world.

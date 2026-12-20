@@ -23,10 +23,11 @@ private val KEY = NamespacedKey("pfauprotect", "creative_stash")
 fun hasStash(player: Player): Boolean = player.persistentDataContainer.has(KEY)
 
 /**
- * Whether the creative rules bind this player now: in creative with a stash made when they entered, or about to
- * get one (a mode switched from another region is stashed a tick later, and that tick must not be free creative).
+ * Whether the creative rules bind this player now: while a stash stands, or in creative about to get one. A mode
+ * switched from another region is stashed or unstashed a tick later, and in that tick the slots still hold
+ * creative items (survival mode, stash not yet given back) or survival ones (creative, stash not yet made).
  */
-fun restricted(player: Player): Boolean = player.gameMode == GameMode.CREATIVE && (hasStash(player) || stashPending(player))
+fun restricted(player: Player): Boolean = hasStash(player) || (player.gameMode == GameMode.CREATIVE && stashPending(player))
 
 /** In creative, owed a stash and not given it yet: the survival inventory is still in the slots. */
 fun stashPending(player: Player): Boolean = Settings.creativeEnabled && !hasStash(player) && !player.hasPermission(UNRESTRICTED_PERMISSION)
@@ -37,6 +38,12 @@ fun stashContents(player: Player): List<ItemStack?> {
     return ItemStack.deserializeItemsFromBytes(bytes).toList()
 }
 
+/** Replaces the stash with an edited list of the same shape, e.g. after a rollback took items out of it. */
+fun rewriteStash(player: Player, items: List<ItemStack?>) {
+    val bytes = ItemStack.serializeItemsAsBytes(items.map { it ?: ItemStack.empty() })
+    player.persistentDataContainer.set(KEY, PersistentDataType.BYTE_ARRAY, bytes)
+}
+
 /** The survival inventory moves into the player's PDC on entering creative and back on leaving it. */
 class Stash(private val capture: ContainerCaptureListener, private val codec: ItemFormCodec) {
     fun enter(player: Player) {
@@ -45,11 +52,7 @@ class Stash(private val capture: ContainerCaptureListener, private val codec: It
         capture.rewrite(player) {
             val held = carried(player)
             val rows = transfers(held, Cause.CREATIVE_STASH) { i -> own(player, i) to CreativeStash(player.uniqueId, i) }
-            player.persistentDataContainer.set(
-                KEY,
-                PersistentDataType.BYTE_ARRAY,
-                ItemStack.serializeItemsAsBytes(held.map { it ?: ItemStack.empty() }),
-            )
+            rewriteStash(player, held)
             player.inventory.clear()
             player.setItemOnCursor(null)
             rows

@@ -8,15 +8,15 @@ import org.bukkit.ExplosionResult
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.Block
+import org.bukkit.block.data.Directional
 import org.bukkit.entity.Enderman
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
-import org.bukkit.block.data.Directional
 import org.bukkit.event.block.Action
+import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockBurnEvent
 import org.bukkit.event.block.BlockDispenseEvent
-import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockDropItemEvent
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockFertilizeEvent
@@ -35,8 +35,8 @@ import org.bukkit.inventory.InventoryHolder
 /** A mark counts only while `creative.marks.enabled` is on; an old mark is then inert. */
 private fun marked(block: Block) = Settings.marksEnabled && CreativeMarks.marked(block)
 
-/** The block a marked block's break was asked about, and what its own drops come to. */
-private class Breaking(val at: Block, val partner: Block?, val expected: List<Pair<Material, Int>>)
+/** The block a marked block's break was asked about, and what its container held when it broke. */
+private class Breaking(val at: Block, val partner: Block?, val held: List<Pair<Material, Int>>)
 
 /**
  * Placing marks a block and removing it takes its drops away (see `.planning/SPEC-creative.md`, Marks). Marks
@@ -73,19 +73,22 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
             return
         }
         event.expToDrop = 0
-        val tool = event.player.inventory.itemInMainHand
-        val own = block.getDrops(tool, event.player) + partner?.getDrops(tool, event.player).orEmpty()
-        breaking.set(Breaking(block, partner, own.map { it.type to it.amount }))
+        // A second getDrops roll would differ (Fortune, loot tables), so the drops are not predicted: only what
+        // the container held survives, and a block without an inventory keeps nothing.
+        val held = listOfNotNull(block, partner).flatMap { part ->
+            (part.getState(false) as? InventoryHolder)?.inventory?.contents.orEmpty().filterNotNull().map { it.type to it.amount }
+        }
+        breaking.set(Breaking(block, partner, held))
     }
 
-    // What is left once the block's own drops are out is what its container held.
+    // What the container held is all that stays; the block's own item is not in that budget.
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onDrops(event: BlockDropItemEvent) {
         val pending = breaking.get() ?: return
         breaking.remove()
         if (pending.at != event.block) return
         val items = event.items
-        val kept = keptAmounts(items.map { it.itemStack.type to it.itemStack.amount }, pending.expected)
+        val kept = keptAmounts(items.map { it.itemStack.type to it.itemStack.amount }, pending.held)
         for (i in items.indices.reversed()) {
             val item = items[i]
             when {
@@ -119,19 +122,22 @@ private val DESTROYING = setOf(ExplosionResult.DESTROY, ExplosionResult.DESTROY_
 
 /**
  * A marked block that an explosion takes is turned into air first, so the blast finds nothing to drop;
- * one that holds an inventory is taken out of the blast so its contents are not lost. After the capture's
- * explosion handlers, which have read the states by then.
+ * one that holds an inventory is taken out of the blast so its contents are not lost. The air pass runs after
+ * the capture's explosion handlers, which have read the states by then.
  */
 class CreativeBlast : Listener {
-    // `explosions: protect`: before the capture's MONITOR handlers, so the journal does not record these as destroyed.
+    // Before the capture's MONITOR handlers, so the journal does not record what is taken out as destroyed.
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onEntityProtect(event: EntityExplodeEvent) = protect(event.blockList())
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onBlockProtect(event: BlockExplodeEvent) = protect(event.blockList())
 
+    // A container is taken out in both modes, here and not at MONITOR: by then the capture has journaled it as destroyed.
     private fun protect(blocks: MutableList<Block>) {
-        if (Settings.marksEnabled && Settings.marksExplosionsProtect) blocks.removeIf(::marked)
+        if (!Settings.marksEnabled) return
+        val all = Settings.marksExplosionsProtect
+        blocks.removeIf { marked(it) && (all || it.getState(false) is InventoryHolder) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -145,16 +151,10 @@ class CreativeBlast : Listener {
     }
 
     private fun strip(blocks: MutableList<Block>) {
-        val each = blocks.iterator()
-        while (each.hasNext()) {
-            val block = each.next()
+        for (block in blocks) {
             if (!marked(block)) continue
-            if (block.getState(false) is InventoryHolder) {
-                each.remove()
-            } else {
-                block.setType(Material.AIR, false)
-                CreativeMarks.unmark(block)
-            }
+            block.setType(Material.AIR, false)
+            CreativeMarks.unmark(block)
         }
     }
 }
