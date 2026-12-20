@@ -86,6 +86,7 @@ import org.bukkit.inventory.SmithingTrimRecipe
 import org.bukkit.inventory.StonecutterInventory
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
@@ -548,6 +549,9 @@ class ContainerCaptureListener(
     // longer knows where its item came from. Kept for that one event, and never past the next pass.
     private val droppingFrom = ConcurrentHashMap<UUID, Holder>()
 
+    // The join reconciliation still reading the ledger, per player: see `afterJoinRead`.
+    private val joinReads = ConcurrentHashMap<UUID, CompletableFuture<Unit>>()
+
     /** The only way an event may speak: it says why, the pass that follows says how much. */
     fun intend(player: Player, intent: Intent) {
         intents.add(player.uniqueId, intent)
@@ -567,11 +571,28 @@ class ContainerCaptureListener(
         val live = ownSlots(player)
         val at = System.currentTimeMillis()
         if (!plugin.isEnabled) return
+        val read = CompletableFuture<Unit>()
+        joinReads[player.uniqueId] = read
         plugin.server.asyncScheduler.runNow(plugin) {
-            val id = player.uniqueId
-            val own = ownHolders(id, craftingGrid = false)
-            written(loadDifferences(live, booked(own, at), at))
+            try {
+                val id = player.uniqueId
+                val own = ownHolders(id, craftingGrid = false)
+                written(loadDifferences(live, booked(own, at), at))
+            } finally {
+                joinReads.remove(player.uniqueId, read)
+                read.complete(Unit)
+            }
         }
+    }
+
+    /**
+     * Runs [action] on the player's region once the join's reconciliation has read the ledger, or at once when none
+     * is pending: a change of the slots filed before that read, in the join's millisecond or earlier by a clock
+     * stepped back, would be booked against the slots as they were before it.
+     */
+    fun afterJoinRead(player: Player, action: () -> Unit) {
+        val read = joinReads[player.uniqueId] ?: return action()
+        read.thenRun { player.scheduler.run(plugin, { action() }, null) }
     }
 
     private fun written(rows: List<Transfer>) {

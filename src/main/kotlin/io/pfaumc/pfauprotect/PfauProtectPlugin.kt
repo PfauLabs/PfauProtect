@@ -455,7 +455,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val warnUnknownCreative = { entry: String ->
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
-        val creativeModes = CreativeModes(this, stash)
+        val creativeModes = CreativeModes(this, stash, capture)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->

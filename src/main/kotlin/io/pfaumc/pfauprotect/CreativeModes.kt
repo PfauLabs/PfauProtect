@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect
 
+import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.entity.Player
@@ -13,7 +14,11 @@ import org.bukkit.plugin.Plugin
 const val UNRESTRICTED_PERMISSION = "pfauprotect.creative.unrestricted"
 
 /** Makes the stash when a player enters creative and gives it back when they leave it, whoever switched the mode. */
-class CreativeModes(private val plugin: Plugin, private val stash: Stash) : Listener {
+class CreativeModes(
+    private val plugin: Plugin,
+    private val stash: Stash,
+    private val capture: ContainerCaptureListener,
+) : Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onMode(event: PlayerGameModeChangeEvent) {
         val player = event.player
@@ -27,12 +32,13 @@ class CreativeModes(private val plugin: Plugin, private val stash: Stash) : List
     }
 
     // A stash left behind by a crash or a disconnect in creative is given back on the first join out of it.
-    // A tick later: the join's reconciliation books the slots up to the join's millisecond, and a swap filed in that
-    // same millisecond would be read as a change nobody explained. Until then `stashPending` keeps creative restricted.
+    // Only once the join's reconciliation has read the ledger: it books the slots up to the join's millisecond, and a
+    // swap filed before its read would be counted against the slots as they were before it. A tick later first, so the
+    // capture's own join handler has started that read. Until then `stashPending` keeps creative restricted.
     @EventHandler(priority = EventPriority.MONITOR)
     fun onJoin(event: PlayerJoinEvent) {
         val player = event.player
-        player.scheduler.run(plugin, { sync(player, player.gameMode) }, null)
+        player.scheduler.run(plugin, { capture.afterJoinRead(player) { sync(player, player.gameMode) } }, null)
     }
 
     // Also for the players already online when the plugin enables: no join event comes for them.
