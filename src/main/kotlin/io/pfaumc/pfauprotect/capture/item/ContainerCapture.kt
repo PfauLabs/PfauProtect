@@ -619,7 +619,9 @@ class ContainerCaptureListener(
      * the baseline, so the next pass does not see the swap as a change nobody explained.
      */
     fun rewrite(player: Player, change: () -> List<Transfer>) {
-        recompute(player)
+        // A player online since before the plugin came up has no baseline for the pass: taking one names the boxes
+        // the swap carries, so its rows are encoded under the names the slots end up with.
+        if (baselines[player.uniqueId] == null) rebaseline(player) else recompute(player)
         val rows = change()
         if (rows.isNotEmpty()) sink(rows)
         rebaseline(player, naming = false)

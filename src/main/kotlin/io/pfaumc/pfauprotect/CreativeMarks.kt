@@ -98,8 +98,9 @@ object CreativeMarks {
     fun marked(block: Block): Boolean {
         // Kept sorted: a chunk built full in creative holds tens of thousands, and a blast asks about hundreds.
         // ponytail: every read still copies the array out of the PDC; a per-chunk cache if blasts on big builds lag.
-        val marks = read(block.chunk)
-        if (marks.at.binarySearch(packed(block)) < 0) return false
+        // Only the live positions: the history can grow without bound and only a rollback needs it.
+        val at = block.chunk.persistentDataContainer.get(key, PersistentDataType.INTEGER_ARRAY) ?: return false
+        if (at.binarySearch(packed(block)) < 0) return false
         val standing = !block.type.isAir && !block.isLiquid
         if (!standing) unmark(block)
         return standing

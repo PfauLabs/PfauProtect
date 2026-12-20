@@ -27,8 +27,13 @@ class CreativeModes(private val plugin: Plugin, private val stash: Stash) : List
     }
 
     // A stash left behind by a crash or a disconnect in creative is given back on the first join out of it.
+    // A tick later: the join's reconciliation books the slots up to the join's millisecond, and a swap filed in that
+    // same millisecond would be read as a change nobody explained. Until then `stashPending` keeps creative restricted.
     @EventHandler(priority = EventPriority.MONITOR)
-    fun onJoin(event: PlayerJoinEvent) = sync(event.player, event.player.gameMode)
+    fun onJoin(event: PlayerJoinEvent) {
+        val player = event.player
+        player.scheduler.run(plugin, { sync(player, player.gameMode) }, null)
+    }
 
     // Also for the players already online when the plugin enables: no join event comes for them.
     internal fun sync(player: Player, mode: GameMode = player.gameMode) {

@@ -8,6 +8,8 @@ import org.bukkit.ExplosionResult
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.Block
+import org.bukkit.block.BlockState
+import org.bukkit.block.Campfire
 import org.bukkit.block.Chest
 import org.bukkit.block.data.Directional
 import org.bukkit.entity.Enderman
@@ -32,6 +34,7 @@ import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.player.PlayerHarvestBlockEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.InventoryHolder
+import org.bukkit.inventory.ItemStack
 
 /** A mark counts only while `creative.marks.enabled` is on; an old mark is then inert. */
 private fun marked(block: Block) = Settings.marksEnabled && CreativeMarks.marked(block)
@@ -77,10 +80,7 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
         // A second getDrops roll would differ (Fortune, loot tables), so the drops are not predicted: only what
         // the container held survives, and a block without an inventory keeps nothing.
         val held = listOfNotNull(block, partner).flatMap { part ->
-            // A double chest's `inventory` is both halves: the half being broken counts only its own.
-            val state = part.getState(false) as? InventoryHolder
-            val inventory = (state as? Chest)?.blockInventory ?: state?.inventory
-            inventory?.contents.orEmpty().filterNotNull().map { it.type to it.amount }
+            heldIn(part.getState(false)).orEmpty().map { it.type to it.amount }
         }
         breaking.set(Breaking(block, partner, held))
     }
@@ -141,7 +141,7 @@ class CreativeBlast : Listener {
     private fun protect(blocks: MutableList<Block>) {
         if (!Settings.marksEnabled) return
         val all = Settings.marksExplosionsProtect
-        blocks.removeIf { marked(it) && (all || it.getState(false) is InventoryHolder) }
+        blocks.removeIf { marked(it) && (all || heldIn(it.getState(false)) != null) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -225,4 +225,16 @@ class CreativeMechanisms : Listener {
         val near = (-1..1).any { dx -> (0..2).any { dy -> (-1..1).any { dz -> marked(at.getRelative(dx, dy, dz)) } } }
         if (near) event.isCancelled = true
     }
+}
+
+/**
+ * What a block holds that a survival player may have put there, null for a block that holds nothing. A double
+ * chest's `inventory` is both halves, so a half counts only its own; a campfire holds food without being an
+ * InventoryHolder.
+ */
+private fun heldIn(state: BlockState): List<ItemStack>? = when (state) {
+    is Chest -> state.blockInventory.contents.filterNotNull()
+    is InventoryHolder -> state.inventory.contents.filterNotNull()
+    is Campfire -> (0 until state.size).mapNotNull { state.getItem(it) }
+    else -> null
 }
