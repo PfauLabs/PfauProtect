@@ -1,6 +1,9 @@
 package io.pfaumc.pfauprotect
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class CreativeMarksTest {
@@ -41,5 +44,45 @@ class CreativeMarksTest {
     @Test
     fun `no contents removes every drop`() {
         assertEquals(listOf(0, 0), keptAmounts(listOf("dirt" to 2, "sand" to 4), emptyList()))
+    }
+
+    private val none = IntArray(0)
+    private val noTimes = LongArray(0)
+
+    @Test
+    fun `a closed interval holds its start and not its end`() {
+        val history = longArrayOf(7, 100, 200)
+        assertFalse(wasMarked(7, 99, none, noTimes, history))
+        assertTrue(wasMarked(7, 100, none, noTimes, history))
+        assertTrue(wasMarked(7, 199, none, noTimes, history))
+        assertFalse(wasMarked(7, 200, none, noTimes, history))
+        assertFalse(wasMarked(8, 150, none, noTimes, history))
+    }
+
+    @Test
+    fun `a current mark counts from its own start on`() {
+        val marks = intArrayOf(3, 7)
+        val from = longArrayOf(50, 300)
+        assertTrue(wasMarked(7, 300, marks, from, noTimes))
+        assertFalse(wasMarked(7, 299, marks, from, noTimes))
+        assertTrue(wasMarked(3, 1_000, marks, from, noTimes))
+    }
+
+    @Test
+    fun `a position marked again keeps the older interval apart from the new one`() {
+        val history = longArrayOf(7, 100, 200)
+        val marks = intArrayOf(7)
+        val from = longArrayOf(400)
+        assertTrue(wasMarked(7, 150, marks, from, history))
+        assertFalse(wasMarked(7, 300, marks, from, history))
+        assertTrue(wasMarked(7, 400, marks, from, history))
+    }
+
+    @Test
+    fun `pruning drops only intervals closed before the cutoff`() {
+        val history = longArrayOf(1, 10, 20, 2, 10, 500, 3, 30, 40)
+        assertArrayEquals(longArrayOf(2, 10, 500), prunedHistory(history, 100))
+        assertArrayEquals(history, prunedHistory(history, 0))
+        assertArrayEquals(history, prunedHistory(history, 20))
     }
 }

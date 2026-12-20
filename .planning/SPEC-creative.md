@@ -101,9 +101,13 @@ Each is cancelled, with one short message where the player acted (rate-limited, 
 
 ## Marks (blocks placed in creative)
 
-- Stored in the chunk PDC: key `pfauprotect:creative`, `INTEGER_ARRAY` of packed local positions
-  (x 4 bits, z 4 bits, y as `y - world.minHeight`). Read and written only on the chunk's region thread.
-  No RocksDB on that thread.
+- Stored in the chunk PDC: key `pfauprotect:creative`, sorted `INTEGER_ARRAY` of packed local positions
+  (x 4 bits, z 4 bits, y as `y - world.minHeight`), with `pfauprotect:creative_from`, a parallel `LONG_ARRAY`
+  of the millis each mark was set. A mark that ends (unmark, lazy stale clear) goes to
+  `pfauprotect:creative_history`, `LONG_ARRAY` of triples (position, from, until); intervals closed more than
+  `creative.marks.history-days` ago (default 90, 0 = forever) are pruned when the chunk is next written.
+  `CreativeMarks.markedAt(block, t)` says whether the position was marked at `t`. Read and written only on the
+  chunk's region thread. No RocksDB on that thread.
 - Marked after the restricted player's `BlockPlaceEvent` is accepted (MONITOR, `ignoreCancelled`). A
   multi-block (bed, door, tall plant) marks both halves. Any non-creative placement at a marked position
   clears the mark there.
@@ -129,9 +133,10 @@ Each is cancelled, with one short message where the player acted (rate-limited, 
 - Journal: placement by a restricted player gets a new cause `BLK_CREATIVE_PLACE`. `BlockCaptureListener`
   receives a `(Player) -> Boolean` from the root wiring, which avoids a package cycle. Lookup and inspector
   show it as "placed (creative)" / "поставил (творчество)".
-- Rollback: a position the rollback sets back to a block gets the mark if the newest row at that position
-  before the window that produced this state has cause `BLK_CREATIVE_PLACE` (read during planning, off the
-  region thread). Every other position the rollback changes loses its mark.
+- Rollback: a position the rollback sets back to a block gets the mark if `CreativeMarks.markedAt(block, t - 1)`,
+  where `t` is the timestamp of the journal row whose `before` the rollback restores (the settlement's `back`
+  step). Recorded history, not a guess from rows; read on the region thread from the chunk PDC. Every other
+  position the rollback changes loses its mark.
 
 ## Config (`creative:` in config.yml)
 

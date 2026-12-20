@@ -8,6 +8,7 @@ import org.bukkit.ExplosionResult
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.Block
+import org.bukkit.block.Chest
 import org.bukkit.block.data.Directional
 import org.bukkit.entity.Enderman
 import org.bukkit.event.EventHandler
@@ -76,7 +77,10 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
         // A second getDrops roll would differ (Fortune, loot tables), so the drops are not predicted: only what
         // the container held survives, and a block without an inventory keeps nothing.
         val held = listOfNotNull(block, partner).flatMap { part ->
-            (part.getState(false) as? InventoryHolder)?.inventory?.contents.orEmpty().filterNotNull().map { it.type to it.amount }
+            // A double chest's `inventory` is both halves: the half being broken counts only its own.
+            val state = part.getState(false) as? InventoryHolder
+            val inventory = (state as? Chest)?.blockInventory ?: state?.inventory
+            inventory?.contents.orEmpty().filterNotNull().map { it.type to it.amount }
         }
         breaking.set(Breaking(block, partner, held))
     }
@@ -161,6 +165,8 @@ class CreativeBlast : Listener {
 
 private val BUILDS = setOf(SpawnReason.BUILD_IRONGOLEM, SpawnReason.BUILD_SNOWMAN, SpawnReason.BUILD_COPPERGOLEM, SpawnReason.BUILD_WITHER)
 
+private val GROWERS = setOf(Material.BONE_MEAL, Material.SHEARS)
+
 /** Mechanisms that could move a marked block or make something of it are refused. */
 class CreativeMechanisms : Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -196,7 +202,8 @@ class CreativeMechanisms : Listener {
     fun onDispense(event: BlockDispenseEvent) {
         val facing = (event.block.blockData as? Directional)?.facing ?: return
         val target = event.block.getRelative(facing)
-        if (event.item.type != Material.BONE_MEAL || !Settings.marks("growth")) return
+        // Shears on a pumpkin make seeds and a face, so they are stopped like the meal.
+        if (event.item.type !in GROWERS || !Settings.marks("growth")) return
         if (listOfNotNull(target, otherHalfOf(target)).any(::marked)) event.isCancelled = true
     }
 

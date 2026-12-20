@@ -67,7 +67,6 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 
 // How far back a position is read for what it held before the players a rollback names first touched it.
 private const val ORIGIN_WALK = 64
-private const val MARK_WALK = 64
 
 /**
  * What a position held before the players a rollback names first touched it, from its rows older than the
@@ -170,7 +169,7 @@ internal fun passing(state: String): Boolean = blockNameOf(state) in FIRES || fl
 internal fun backAsAir(state: String): Boolean = passing(state) || blockNameOf(state) == "minecraft:moving_piston"
 
 /** One row of a position read backwards: the position went from `before` to `after`. */
-class Step(val before: String, val after: String, val payloadBefore: ByteArray?)
+class Step(val before: String, val after: String, val payloadBefore: ByteArray?, val timestamp: Long = 0)
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
 class Settled(val back: Step?, val conflict: Boolean)
@@ -307,8 +306,6 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
-    // The state it goes back to was a creative player's placing, so the block comes back marked.
-    val marked: Boolean = false,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -577,31 +574,8 @@ class RollbackReader(
         return plan(
             world, read.rows + passedBy(read.rows, read.nature, ::turf), slots.filter(::ofEvent), losses.filter(::ofEvent),
             read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read.rows, read.foreign, fromTs, keeps),
-            creativeBefore(log, world, read.rows),
         )
     }
-
-    // The positions whose state before the first row rolled back was put down in limited creative: the newest row
-    // older than that one ended in the state it starts from. Asked before the row and not before the window, since the
-    // creative placement may sit inside the window under another player's name. Read off the region threads with the
-    // rest of the plan; the chunk apply sets the mark.
-    private fun creativeBefore(log: BlockLog, world: UUID, rows: List<BlockRow>): Set<WorldBlock> =
-        rows.groupBy { it.spot }.mapNotNullTo(HashSet()) { (spot, own) ->
-            val oldest = own.minWith(ROW_ORDER)
-            var standing = log.standingBefore(spot.first, spot.second, spot.third, oldest.timestamp)
-            // A block an earlier rollback put back stands on that rollback's row: look through it to the row that
-            // made the state it restored, or a second rollback would lose the mark.
-            if (standing?.cause == Cause.ROLLBACK) {
-                var steps = 0
-                while (standing != null && steps++ < MARK_WALK) {
-                    if (standing.cause != Cause.ROLLBACK && standing.stateAfter == oldest.stateBefore) break
-                    standing = log.standingBefore(spot.first, spot.second, spot.third, standing.timestamp)
-                }
-            }
-            val made = standing
-            WorldBlock(world, spot.first, spot.second, spot.third)
-                .takeIf { made?.cause == Cause.BLK_CREATIVE_PLACE && made.stateAfter == oldest.stateBefore }
-        }
 
     // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
@@ -635,7 +609,6 @@ class RollbackReader(
         toTs: Long,
         unreadable: Int,
         origins: Map<WorldBlock, String>,
-        creative: Set<WorldBlock>,
     ): Reading {
         if (unreadable > 0) return unreadable(unreadable)
         // Given back once already, a posting is skipped — unless what gave it back is being rolled back
@@ -657,7 +630,7 @@ class RollbackReader(
                 continue
             }
             if (primed(row, before)) continue
-            steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += Step(before, after, payload)
+            steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += Step(before, after, payload, row.timestamp)
         }
         val refills = HashMap<WorldBlock, MutableList<Refill>>()
         for (entry in entries.sortedWith(compareByDescending<LedgerEntry> { it.txId }.thenByDescending { it.ordinal })) {
@@ -755,7 +728,6 @@ class RollbackReader(
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
                     origins[it],
-                    it in creative,
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

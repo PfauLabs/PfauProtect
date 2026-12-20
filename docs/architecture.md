@@ -187,7 +187,9 @@ lists take a name, a `#tag` or a `*` glob (`materialsOf`); an entry that names n
 `allowedMaterials(BlockRules)` is the block-item set minus `blocks.deny`, minus falling blocks (`deny-falling`), minus the
 functional ones: `blocks.functional` plus every block entity outside `plain-block-entities`, unless in
 `allow-functional`. `refuse.*` gates each handler through `refuseQuietly` or its own `Settings.refuses` check;
-`marks.*` through `Settings.marks`. Placed blocks are marked in the chunk PDC (`CreativeMarks`, region thread only).
+`marks.*` through `Settings.marks`. Placed blocks are marked in the chunk PDC (`CreativeMarks`, region thread only), each with the time it was set; ended marks stay as (position, from, until)
+intervals for `marks.history-days`. A rollback puts a block back marked when `markedAt` says it was marked just before
+the row it restores, so provenance is recorded, not guessed from the journal.
 `marks.break: creative-only` cancels the break event for a non-creative player. `marks.explosions: protect` takes marked
 blocks out of `blockList()` at HIGH, before the destruction capture reads it at MONITOR, so the journal does not record
 them as destroyed; `no-drops` empties them to air after the capture instead.

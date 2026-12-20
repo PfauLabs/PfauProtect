@@ -574,10 +574,12 @@ class ChunkRollback(
                 put(level, spots[i], target, back?.payloadBefore, keep = plan.refills.isEmpty())
                 touched[i] = true
                 if (decision.reshaped) {
-                    // A block the rollback changes loses its mark; one it puts back as a creative player's keeps it.
+                    // A block the rollback changes loses its mark; one it puts back comes back marked when it was
+                    // marked just before the row whose state it restores (`back`; null only when nothing is restored).
                     val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
+                    val wasMarked = returnsBlock && back != null && CreativeMarks.markedAt(block, back.timestamp - 1)
                     CreativeMarks.unmark(block)
-                    if (plan.marked && returnsBlock) CreativeMarks.mark(block)
+                    if (wasMarked) CreativeMarks.mark(block)
                 }
                 if (returnsBlock) restored(tally, plan)
             } catch (failure: Exception) {

@@ -28,48 +28,125 @@ internal fun <T> keptAmounts(dropped: List<Pair<T, Int>>, contents: List<Pair<T,
     }
 }
 
+private const val TRIPLE = 3
+private const val DAY_MILLIS = 86_400_000L
+
+/**
+ * Whether the position was marked at time `at`: a current mark counts from its own `from` on, a closed interval
+ * `[from, until)` of the history while `at` is inside it.
+ */
+internal fun wasMarked(pos: Int, at: Long, marks: IntArray, from: LongArray, history: LongArray): Boolean {
+    val i = marks.binarySearch(pos)
+    if (i >= 0 && from[i] <= at) return true
+    return (history.indices step TRIPLE).any { history[it] == pos.toLong() && history[it + 1] <= at && at < history[it + 2] }
+}
+
+/** The history without the intervals that closed before `cutoff`; 0 or less keeps everything. */
+internal fun prunedHistory(history: LongArray, cutoff: Long): LongArray {
+    if (cutoff <= 0) return history
+    val kept = (history.indices step TRIPLE).filter { history[it + 2] >= cutoff }
+    if (kept.size * TRIPLE == history.size) return history
+    return LongArray(kept.size * TRIPLE) { history[kept[it / TRIPLE] + it % TRIPLE] }
+}
+
+/** The chunk's marks: sorted packed positions, the time each was set (same index), and the closed intervals. */
+private class Marks(val at: IntArray, val from: LongArray, val history: LongArray)
+
 /**
  * The blocks a restricted creative player put down, in the chunk's PDC. Every call runs on the region thread of
  * the chunk and never touches RocksDB.
+ *
+ * Storage: current marks are a sorted INTEGER_ARRAY (`creative`) with a parallel LONG_ARRAY of set times
+ * (`creative_from`), so the hot lookups stay a binary search; marks that ended go to `creative_history` as
+ * triples (position, from, until) and are pruned after `creative.marks.history-days`. A rollback asks
+ * [markedAt] for what the position was before a row, instead of guessing it from the journal.
  */
 object CreativeMarks {
     private val key = NamespacedKey("pfauprotect", "creative")
+    private val fromKey = NamespacedKey("pfauprotect", "creative_from")
+    private val historyKey = NamespacedKey("pfauprotect", "creative_history")
 
-    private fun read(chunk: Chunk): IntArray = chunk.persistentDataContainer.get(key, PersistentDataType.INTEGER_ARRAY) ?: IntArray(0)
-
-    private fun write(chunk: Chunk, marks: IntArray) {
+    private fun read(chunk: Chunk): Marks {
         val data = chunk.persistentDataContainer
-        if (marks.isEmpty()) data.remove(key) else data.set(key, PersistentDataType.INTEGER_ARRAY, marks)
+        val at = data.get(key, PersistentDataType.INTEGER_ARRAY) ?: IntArray(0)
+        val from = data.get(fromKey, PersistentDataType.LONG_ARRAY) ?: LongArray(0)
+        return Marks(
+            at,
+            if (from.size == at.size) from else from.copyOf(at.size),
+            data.get(historyKey, PersistentDataType.LONG_ARRAY) ?: LongArray(0),
+        )
+    }
+
+    private fun write(chunk: Chunk, marks: Marks, now: Long) {
+        val data = chunk.persistentDataContainer
+        val days = Settings.marksHistoryDays
+        val history = prunedHistory(marks.history, if (days > 0) now - days * DAY_MILLIS else 0)
+        if (marks.at.isEmpty()) {
+            data.remove(key)
+            data.remove(fromKey)
+        } else {
+            data.set(key, PersistentDataType.INTEGER_ARRAY, marks.at)
+            data.set(fromKey, PersistentDataType.LONG_ARRAY, marks.from)
+        }
+        if (history.isEmpty()) data.remove(historyKey) else data.set(historyKey, PersistentDataType.LONG_ARRAY, history)
     }
 
     private fun packed(block: Block) = packMark(block.x, block.y, block.z, block.world.minHeight)
 
     /** A mark counts only while something stands there that is not air or a liquid; a stale one is cleared when met. */
     fun marked(block: Block): Boolean {
-        val chunk = block.chunk
-        val marks = read(chunk)
-        val at = packed(block)
         // Kept sorted: a chunk built full in creative holds tens of thousands, and a blast asks about hundreds.
         // ponytail: every read still copies the array out of the PDC; a per-chunk cache if blasts on big builds lag.
-        if (marks.binarySearch(at) < 0) return false
+        val marks = read(block.chunk)
+        if (marks.at.binarySearch(packed(block)) < 0) return false
         val standing = !block.type.isAir && !block.isLiquid
         if (!standing) unmark(block)
         return standing
+    }
+
+    /** Whether the position was marked at time `at` (millis), however it stands now. */
+    fun markedAt(block: Block, at: Long): Boolean {
+        val marks = read(block.chunk)
+        return wasMarked(packed(block), at, marks.at, marks.from, marks.history)
     }
 
     fun mark(block: Block) {
         val chunk = block.chunk
         val marks = read(chunk)
         val at = packed(block)
-        val i = marks.binarySearch(at)
-        if (i < 0) write(chunk, marks.copyOfRange(0, -i - 1) + at + marks.copyOfRange(-i - 1, marks.size))
+        val i = marks.at.binarySearch(at)
+        if (i >= 0) return
+        val now = System.currentTimeMillis()
+        val p = -i - 1
+        write(
+            chunk,
+            Marks(
+                marks.at.copyOfRange(0, p) + at + marks.at.copyOfRange(p, marks.at.size),
+                marks.from.copyOfRange(0, p) + now + marks.from.copyOfRange(p, marks.from.size),
+                marks.history,
+            ),
+            now,
+        )
     }
 
     fun unmark(block: Block) {
         val chunk = block.chunk
         val marks = read(chunk)
-        val i = marks.binarySearch(packed(block))
-        if (i >= 0) write(chunk, marks.copyOfRange(0, i) + marks.copyOfRange(i + 1, marks.size))
+        val at = packed(block)
+        val i = marks.at.binarySearch(at)
+        if (i < 0) return
+        val now = System.currentTimeMillis()
+        // An interval that opened and closed in the same millisecond held nothing.
+        val closed = if (now > marks.from[i]) longArrayOf(at.toLong(), marks.from[i], now) else LongArray(0)
+        write(
+            chunk,
+            Marks(
+                marks.at.copyOfRange(0, i) + marks.at.copyOfRange(i + 1, marks.at.size),
+                marks.from.copyOfRange(0, i) + marks.from.copyOfRange(i + 1, marks.from.size),
+                marks.history + closed,
+            ),
+            now,
+        )
     }
 
     /** Whether the block, or the other half it stands with, is marked. */

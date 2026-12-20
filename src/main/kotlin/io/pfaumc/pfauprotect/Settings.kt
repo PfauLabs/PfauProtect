@@ -83,6 +83,8 @@ object Settings {
 
     @Volatile var marksExplosionsProtect = false
 
+    @Volatile var marksHistoryDays = 90
+
     @Volatile private var marksOn = MARK_RULES
 
     /** Whether the `creative.refuse.<rule>` flag is on: a restricted player is refused that. */
@@ -102,6 +104,7 @@ object Settings {
         marksEnabled = config.getBoolean("creative.marks.enabled", true)
         marksBreakCreativeOnly = config.getString("creative.marks.break", "no-drops").equals("creative-only", ignoreCase = true)
         marksExplosionsProtect = config.getString("creative.marks.explosions", "no-drops").equals("protect", ignoreCase = true)
+        marksHistoryDays = config.getInt("creative.marks.history-days", marksHistoryDays).coerceAtLeast(0)
         marksOn = MARK_RULES.filterTo(HashSet()) { config.getBoolean("creative.marks.$it", true) }
     }
 
