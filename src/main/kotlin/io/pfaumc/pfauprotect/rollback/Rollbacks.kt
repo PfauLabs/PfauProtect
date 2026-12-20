@@ -592,7 +592,8 @@ class ChunkRollback(
                     val wasMarked = returnsBlock && back != null &&
                         CreativeMarks.markedDuring(block, back.timestamp - MARK_SLACK_MILLIS, back.timestamp)
                     CreativeMarks.unmark(block, stamp)
-                    if (wasMarked) CreativeMarks.mark(block, stamp)
+                    // A millisecond after its rows: undoing this rollback asks up to their time and must not see it.
+                    if (wasMarked) CreativeMarks.mark(block, stamp + 1)
                 }
                 if (returnsBlock) restored(tally, plan)
             } catch (failure: Exception) {
