@@ -147,7 +147,8 @@ class CoreProtectImportTest : BothPlanes() {
             )
             // A second later only the new sign stands, dyed red (CoreProtect files Bukkit's RGB of the dye), and the text is its.
             c.createStatement().execute(
-                "INSERT INTO co_sign VALUES (${t + 5}, $ALICE, 1, 8, 64, 8, 1, 11546150, 1908001, 1, 0, 0, 'after', '', '', '', NULL, NULL, NULL, NULL)",
+                "INSERT INTO co_sign VALUES (${t + 5}, $ALICE, 1, 8, 64, 8, 1, 11546150, 1908001, 1, 0, 0, " +
+                    "'after', '', '', '', NULL, NULL, NULL, NULL)",
             )
             c.createStatement().execute("INSERT INTO co_chat VALUES ($t, $ALICE, 1, 0, 64, 0, 'hi all')")
             c.createStatement().execute("INSERT INTO co_command VALUES ($t, $ALICE, 1, 0, 64, 0, '/login secret')")
