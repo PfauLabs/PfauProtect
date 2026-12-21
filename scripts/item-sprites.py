@@ -1,7 +1,7 @@
 """Writes src/main/resources/item-sprites.txt: for every item, the atlas sprite a dialog can draw it with.
 
 The server has no textures, so the table is read once from the client jar of the game version the plugin
-is built for. Run it again when that version changes:  py -I scripts/item-sprites.py 26.3
+is built for. Run it again when that version changes:  py -I scripts/item-sprites.py 26.4.1
 """
 import io
 import json
@@ -121,4 +121,4 @@ def main(version):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "26.3")
+    main(sys.argv[1] if len(sys.argv) > 1 else "26.4.1")
