@@ -32,11 +32,13 @@ import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.Parked
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.SectionPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.IntArrayTag
 import net.minecraft.server.level.ServerLevel
@@ -124,7 +126,9 @@ import kotlin.math.sqrt
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.Settings
 import net.minecraft.server.level.ServerPlayer
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
@@ -170,6 +174,10 @@ internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
 // How long the chunks a rollback holds get to load before it gives up on them.
 private const val LOAD_MILLIS = 60_000L
 
+// How long a rollback waits for the mobs of the chunks it loaded to enter the world, and how often it looks.
+private const val ENTITY_LOAD_MILLIS = 10_000L
+private const val ENTITY_POLL_MILLIS = 50L
+
 // How long a rollback keeps its chunks after it is done, for the taking back queued behind it.
 private const val HOLD_LINGER_TICKS = 200L
 
@@ -193,9 +201,14 @@ private val HOLDS = AtomicLong()
 
 /**
  * The chunks one rollback works in, held loaded until it is done: each worked chunk and its neighbours,
- * which a block on its edge tells it changed.
+ * which a block on its edge tells it changed. [loose] ones are held too but never waited for: where a mob was
+ * unloaded is only a hint, waited for through the mob itself, and one that does not load stops no repair.
  */
-private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
+private class ChunkHold(
+    private val work: List<Pair<ServerLevel, ChunkPlan>>,
+    loose: List<Pair<ServerLevel, ChunkPlan>> = emptyList(),
+) {
+    private val held = work + loose
     private val id = HOLDS.incrementAndGet()
     // One step under full at the worked chunk is full one chunk around it.
     private val level = ChunkHolderManager.FULL_LOADED_TICKET_LEVEL - 1
@@ -203,7 +216,7 @@ private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
     /** False when the chunks did not load in time; the hold is released then. */
     fun take(): Boolean {
         try {
-            for ((world, chunk) in work) {
+            for ((world, chunk) in held) {
                 val holders = world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
                 holders.addTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
                 holders.processTicketUpdates(chunk.chunkX, chunk.chunkZ)
@@ -225,7 +238,7 @@ private class ChunkHold(private val work: List<Pair<ServerLevel, ChunkPlan>>) {
     }
 
     fun release() {
-        for ((world, chunk) in work) {
+        for ((world, chunk) in held) {
             world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
                 .removeTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
         }
@@ -1358,6 +1371,23 @@ class Rollbacks(
         }
     }
 
+    /**
+     * A chunk read from disk counts as loaded before its entities are in the world, so a parked mob whose chunk the
+     * hold just loaded is waited for, on the global region: looking an entity up by its UUID is a tick thread's
+     * business. One not there by then is taken as gone, as before.
+     */
+    private fun awaitEntities(uuids: List<UUID>) {
+        val until = System.currentTimeMillis() + ENTITY_LOAD_MILLIS
+        while (uuids.isNotEmpty() && System.currentTimeMillis() < until) {
+            val seen = CompletableFuture<Boolean>()
+            Bukkit.getGlobalRegionScheduler().execute(plugin) { seen.complete(uuids.all { Bukkit.getEntity(it) != null }) }
+            val left = until - System.currentTimeMillis()
+            // A global region that does not run in time, as while the server stops, ends the wait as well.
+            if (seen.completeOnTimeout(false, left.coerceAtLeast(1), TimeUnit.MILLISECONDS).get()) return
+            Thread.sleep(ENTITY_POLL_MILLIS)
+        }
+    }
+
     // Every loaded world, read at the positions the players' rows stand at.
     private fun everywhere(users: Set<UUID>, from: Long, now: Long, keeps: RowFilter): List<Reading> {
         val touched = reader.touchedBy(users, from, now)
@@ -1400,12 +1430,12 @@ class Rollbacks(
         // Where the piles to take back fell, held with the rest: a pile in a chunk nobody is near reads as gone,
         // and would be given out of nothing while it still lies there.
         val fell = hands.flatMap { it.piles } + plans.flatMap { plan -> plan.deaths.map { WorldBlock(plan.world, it.x, it.y, it.z) } }
-        val piles = if (!apply) emptyList() else fell
-            .mapNotNull { at -> (Bukkit.getWorld(at.world) as? CraftWorld)?.handle?.let { it to (at.x shr 4 to (at.z shr 4)) } }
-            .distinct()
-            .filter { (level, chunk) -> work.none { (l, w) -> l == level && w.chunkX == chunk.first && w.chunkZ == chunk.second } }
-            .map { (level, chunk) -> level to ChunkPlan(chunk.first, chunk.second, emptyList()) }
-        val hold = ChunkHold(work + piles)
+        val parked = parkedOf(work)
+        val strays = parked.map { (_, at) ->
+            val (world, chunk) = at
+            WorldBlock(world, SectionPos.sectionToBlockCoord(chunk.chunkX), 0, SectionPos.sectionToBlockCoord(chunk.chunkZ))
+        }
+        val hold = ChunkHold(work + beyond(work, if (apply) fell else emptyList()), beyond(work, strays))
         if (!hold.take()) {
             "Rollback refused: the chunks it works in did not load within ${LOAD_MILLIS / 1000} s.".let {
                 sender.say(it)
@@ -1415,6 +1445,7 @@ class Rollbacks(
             return
         }
         try {
+            awaitEntities(parked.map { it.first })
             // Only deaths or hands to give back for, and no place to touch: straight on to them.
             if (work.isEmpty()) run.finishing(run.freeing(release, hold)) else run.start(work, release, hold)
         } catch (failure: Throwable) {
@@ -1422,6 +1453,23 @@ class Rollbacks(
             throw failure
         }
     }
+
+    // Where a mob the rollback changes back or takes away was last unloaded: one led off through a portal and left
+    // where nobody is near is in no lookup by UUID, and would read as gone.
+    private fun parkedOf(work: List<Pair<ServerLevel, ChunkPlan>>): List<Pair<UUID, Pair<UUID, Parked>>> =
+        work.flatMap { (_, chunk) -> chunk.positions.flatMap { it.entities } }
+            .filter { it.oldest.kind != EntityKind.REMOVED && !it.removed }
+            .mapNotNull { plan -> blocks.parkedAt(plan.uuid)?.let { plan.uuid to it } }
+
+    // The chunks of these places the work does not hold already, once each.
+    private fun beyond(work: List<Pair<ServerLevel, ChunkPlan>>, places: List<WorldBlock>) = places
+        .mapNotNull { at ->
+            val level = (Bukkit.getWorld(at.world) as? CraftWorld)?.handle ?: return@mapNotNull null
+            level to (SectionPos.blockToSectionCoord(at.x) to SectionPos.blockToSectionCoord(at.z))
+        }
+        .distinct()
+        .filter { (level, chunk) -> work.none { (l, w) -> l == level && w.chunkX == chunk.first && w.chunkZ == chunk.second } }
+        .map { (level, chunk) -> level to ChunkPlan(chunk.first, chunk.second, emptyList()) }
 
     // The liquid left running, every chunk on its own region, once all of them are put back.
     private fun drainAll(work: List<Pair<ServerLevel, ChunkPlan>>, apply: Boolean, then: () -> Unit) {

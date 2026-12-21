@@ -100,7 +100,8 @@ data class ActorRows(
 // never was. A version 1 base gets its by-actor index built from its rows on first open; a version 2 base
 // simply has no entity rows yet. Anything before 4 gets its chunk-time index built the same way, and
 // anything before 5 gets its deaths filed under their victims, and anything before 6 its breaks under the block.
-private const val BLOCK_SCHEMA_VERSION = 6L
+// Anything before 7 has no mobs parked yet, and gets them as their chunks unload.
+private const val BLOCK_SCHEMA_VERSION = 7L
 private const val WITHOUT_BROKEN = 5L
 private const val WITHOUT_VICTIMS = 4L
 private const val INDEXED_FROM = 1L
@@ -123,6 +124,11 @@ private val BY_ACTOR_CF = "by_actor".toByteArray()
 private val ENTITIES_CF = "entities".toByteArray()
 private val BY_CHUNK_CF = "by_chunk".toByteArray()
 private val BY_BROKEN_CF = "by_broken".toByteArray()
+private val PARKED_CF = "parked".toByteArray()
+
+// Where the two last families stand in the list a base is opened with.
+private const val BROKEN_FAMILY = 6
+private const val PARKED_FAMILY = 7
 
 private val META_SCHEMA_KEY = "schema".toByteArray()
 private val META_EVENT_ID = "event_id".toByteArray()
@@ -188,6 +194,9 @@ class BlockLog(
     // Every block a player broke, again, under the state it was.
     val broken: BrokenBlocks
 
+    // Where in this world each mob a player had a hand in was last unloaded.
+    val parked: ParkedEntities
+
     private val queue = LinkedBlockingQueue<List<WorldChange>>()
     private val progress = WriterProgress("block", "changes", queue, BLOCK_BACKLOG_LIMIT) { it.size }
 
@@ -239,6 +248,7 @@ class BlockLog(
             ENTITIES_CF to rowsOptions,
             BY_CHUNK_CF to byActorOptions,
             BY_BROKEN_CF to byActorOptions,
+            PARKED_CF to metaOptions,
         ).map { (name, options) -> ColumnFamilyDescriptor(name, options) }
         // Each world load that retries a failed open would otherwise strand another set of natives.
         db = cleaningUpOnFailure({ closeOptions() }) { RocksDB.open(dbOptions, path, descriptors, cfHandles) }
@@ -247,8 +257,8 @@ class BlockLog(
         byActorCf = cfHandles[3]
         entitiesCf = cfHandles[4]
         byChunkCf = cfHandles[5]
-        // The last family of the list.
-        broken = BrokenBlocks(db, cfHandles.last(), rowsCf, shared.registries, dbLock) { !closed }
+        broken = BrokenBlocks(db, cfHandles[BROKEN_FAMILY], rowsCf, shared.registries, dbLock) { !closed }
+        parked = ParkedEntities(db, cfHandles[PARKED_FAMILY], writeOptions, dbLock) { !closed }
 
         cleaningUpOnFailure({ closeNatives() }) {
             if (stored == INDEXED_FROM) indexActors()
@@ -928,6 +938,15 @@ class BlockLogs(
     fun get(world: UUID): BlockLog? = logs[world]
 
     val worlds: Set<UUID> get() = logs.keys.toSet()
+
+    /** The world and chunk the mob was last unloaded in, of every world loaded: one led through a portal is in another. */
+    fun parkedAt(uuid: UUID): Pair<UUID, Parked>? =
+        logs.entries.mapNotNull { (world, log) -> log.parked.at(uuid)?.let { world to it } }.maxByOrNull { it.second.at }
+
+    /** The mobs loaded again at [at]: where they were last unloaded, in every world, says nothing any more. */
+    fun loaded(uuids: List<UUID>, at: Long) {
+        for (log in logs.values) log.parked.loaded(uuids, at)
+    }
 
     fun drain() {
         for (log in logs.values) log.drain()

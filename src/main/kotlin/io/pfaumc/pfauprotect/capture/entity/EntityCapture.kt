@@ -34,6 +34,7 @@ import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLine
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
+import io.pfaumc.pfauprotect.storage.Parked
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtIo
@@ -101,6 +102,8 @@ import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerShearEntityEvent
 import org.bukkit.event.player.PlayerUnleashEntityEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
+import org.bukkit.event.world.EntitiesLoadEvent
+import org.bukkit.event.world.EntitiesUnloadEvent
 import org.bukkit.persistence.PersistentDataType
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -678,6 +681,30 @@ class EntityCapture(
 
     private fun touch(entity: Entity) {
         if (entity !is Player) entity.persistentDataContainer.set(TOUCHED, PersistentDataType.BYTE, 1)
+    }
+
+    /**
+     * Where a mob a player had a hand in goes when its chunk unloads: one led off through a portal and left where
+     * nobody is near is in no lookup by UUID, and a rollback would take it for gone. A mob loaded when the server
+     * stops is not filed, the plugin being off before the worlds are saved, nor one in a world that unloads, its base
+     * closed before its chunks.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onEntitiesUnload(event: EntitiesUnloadEvent) {
+        val now = clock()
+        val parked = event.entities.filter { it !is Player && it.persistentDataContainer.has(TOUCHED) }
+            .map { Parked(it.uniqueId, event.chunk.x, event.chunk.z, now) }
+        if (parked.isEmpty()) return
+        val log = logs.get(event.world.uid) ?: return
+        offThread { log.parked.park(parked) }
+    }
+
+    // Loaded again, it is in the lookup by UUID, and where it was unloaded would only load a chunk it left.
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onEntitiesLoad(event: EntitiesLoadEvent) {
+        val now = clock()
+        val back = event.entities.filter { it !is Player && it.persistentDataContainer.has(TOUCHED) }.map { it.uniqueId }
+        if (back.isNotEmpty()) offThread { logs.loaded(back, now) }
     }
 
     /**

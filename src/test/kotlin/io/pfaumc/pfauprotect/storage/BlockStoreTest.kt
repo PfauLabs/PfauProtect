@@ -345,13 +345,13 @@ class BlockStoreTest : BothPlanes() {
         }
     }
 
-    private val everyBlockFamily = listOf("by_actor", "by_broken", "by_chunk", "default", "entities", "meta", "rows")
+    private val everyBlockFamily = listOf("by_actor", "by_broken", "by_chunk", "default", "entities", "meta", "parked", "rows")
 
     // Fails when the families change: bump the schema version, don't just edit the list.
     @Test
     fun `a fresh base is stamped with the version that matches its families`() {
         whileClosed { base ->
-            assertEquals(6L, storedSchemaOf(base))
+            assertEquals(7L, storedSchemaOf(base))
             assertEquals(everyBlockFamily, familiesOf(base).sorted())
         }
     }
@@ -438,7 +438,7 @@ class BlockStoreTest : BothPlanes() {
         }
 
         assertEquals(listOf(Triple<UUID?, Int, Int>(alice, 1, 1)), brokenOf("minecraft:diamond_ore"))
-        whileClosed { base -> assertEquals(6L, storedSchemaOf(base)) }
+        whileClosed { base -> assertEquals(7L, storedSchemaOf(base)) }
     }
 
     @Test
@@ -896,5 +896,32 @@ class BlockStoreTest : BothPlanes() {
         assertFalse(log.submit(listOf(placed(9, 64, 9))))
         log.drain()
         assertTrue(logs.open(world).rowsAt(9, 64, 9).isEmpty())
+    }
+
+    // A frog led off to the nether and left there: its newest unload names the nether chunk, and outlives a restart.
+    @Test
+    fun `a mob is found where it was last unloaded, in whichever world`() {
+        val frog = UUID.randomUUID()
+        val nether = UUID.randomUUID()
+        log.parked.park(listOf(Parked(frog, 1, 2, T0)))
+        logs.open(nether).parked.park(listOf(Parked(frog, -40, 7, T0 + 1)))
+
+        whileClosed { }
+
+        assertEquals(nether to Parked(frog, -40, 7, T0 + 1), logs.parkedAt(frog))
+        assertNull(logs.parkedAt(UUID.randomUUID()))
+    }
+
+    // Unloads and loads come from a pool in any order: the newer stands, and a mob loaded again has no entry.
+    @Test
+    fun `a mob loaded again lets go of where it was unloaded, unless it unloaded later`() {
+        val frog = UUID.randomUUID()
+        log.parked.park(listOf(Parked(frog, 5, 5, T0 + 10)))
+        log.parked.park(listOf(Parked(frog, 1, 1, T0)))
+        logs.loaded(listOf(frog), T0 + 5)
+        assertEquals(world to Parked(frog, 5, 5, T0 + 10), logs.parkedAt(frog))
+
+        logs.loaded(listOf(frog), T0 + 20)
+        assertNull(logs.parkedAt(frog))
     }
 }

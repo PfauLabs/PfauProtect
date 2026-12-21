@@ -51,7 +51,10 @@ cause, so a widened base needs no rebuild.
 **Block plane (`BlockStore.kt`, `BlockLogs`).** One RocksDB per world (`blocks/<uuid>`), opened and closed on
 world load and unload, with column families rows, meta, by_actor (every row that names an actor, keyed by the
 actor), entities, by_chunk and by_broken (`BrokenBlocks.kt`: every block a player broke, keyed by the state it was,
-the player's number as the value; schema 6, built from the rows on the first open of an older base). Block-state ids and block-entity payloads are interned in the shared ledger, and referenced
+the player's number as the value; schema 6, built from the rows on the first open of an older base) and parked
+(`ParkedEntities.kt`, schema 7: the chunk a mob a player had a hand in was last unloaded with, keyed by its UUID and
+written over at every unload; a rollback loads that chunk, of whichever world is newest, to find one led off and left
+where nobody is near). Block-state ids and block-entity payloads are interned in the shared ledger, and referenced
 data is written first so a block row never points at nothing.
 
 **Write path.**
