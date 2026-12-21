@@ -956,12 +956,15 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // `unbounded` takes the transaction even past the backlog limit: for rows that follow a change already made
     // that nothing would ever write again, as a creative stash swap.
     fun submit(transaction: List<Transfer>, unbounded: Boolean = false) {
-        // Once the writer is told to stop nobody takes the queue, and `drain` would wait for it in vain.
-        if (!running || transaction.isEmpty()) return
+        if (transaction.isEmpty()) return
         // A rollback's rows follow a world it has already changed: dropped, a second rollback would give
         // the same items back again.
         val bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK }
-        intake.withLock { if (progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet() }
+        intake.withLock {
+            // Once the writer is told to stop nobody takes the queue, and `drain` would wait for it in vain. Asked
+            // under the lock `close` stops it under, so nothing is queued after the writer last looked.
+            if (running && progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet()
+        }
     }
 
     /**
@@ -1487,7 +1490,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     // Reads run on any thread, so the native handles may only be freed once every reader has left.
     override fun close() {
-        running = false
+        intake.withLock { running = false }
         writerThread.join()
         dbLock.write {
             if (closed) return
@@ -1549,7 +1552,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun runWriter() = progress.run(
         db,
         stopping = { !running },
-        idle = { noteQueue.isEmpty() },
+        // The transaction queue too: one queued between the writer's last poll and the stop is still to be written.
+        idle = { noteQueue.isEmpty() && queue.isEmpty() },
         beforeEach = {
             val notes = heldNotes ?: ArrayList<NoteWrite>().also { noteQueue.drainTo(it) }
             if (notes.isNotEmpty()) {
