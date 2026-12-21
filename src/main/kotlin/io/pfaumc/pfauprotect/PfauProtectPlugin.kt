@@ -258,9 +258,9 @@ private class Uncovered(private val ledger: RocksItemLog) {
 
     fun submit(transfer: Transfer) = submit(listOf(transfer))
 
-    fun submit(transaction: List<Transfer>) {
+    fun submit(transaction: List<Transfer>, unbounded: Boolean = false) {
         for (transfer in transaction) tally(transfer)
-        ledger.submit(transaction)
+        ledger.submit(transaction, unbounded)
     }
 
     fun peek(): String? = format(LongAdder::sum)
@@ -384,11 +384,27 @@ class PfauProtectPlugin : JavaPlugin() {
             ledger.registries,
             origins,
             ledger,
-            ledger::slotBalances,
+            // After the writer caught up: a row handed to it before the slots were read (a stash swap of the session
+            // a rejoin follows, a pass at the quit) would be missing from the balances and booked a second time.
+            // A writer that does not catch up skips the reconciliation: balances without its queue would repair what the
+            // queue still holds, and both would be written once it recovers. The next join or close reconciles again.
+            booked = { holders, at ->
+                try {
+                    ledger.drain()
+                    ledger.slotBalances(holders, at)
+                } catch (behind: IllegalStateException) {
+                    logger.log(Level.WARNING, "reconciliation skipped: the ledger writer is behind", behind)
+                    null
+                }
+            },
             filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
+            stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
+            swapSink = { rows -> uncovered.submit(rows, unbounded = true) },
         ) { intent, qty ->
             unspentDrop(mechanisms, intent, qty) { server.getPlayer(it)?.gameMode == GameMode.CREATIVE }
         }
+        val stash = Stash(capture, codec)
+        val refusals = Refusals()
         val entities = EntityOrigins()
         val destruction = BlockDestructionListener(
             this, ledger.registries, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
@@ -437,7 +453,7 @@ class PfauProtectPlugin : JavaPlugin() {
             // A change to a world with no base open is dropped rather than journalled, so this goes after
             // the load handler and after the bases opened by hand. Against the other handlers of equal
             // priority the order is free: nothing it reads is written by any of them.
-            BlockCaptureListener(blocks, attribution, touches, ::onBlock),
+            BlockCaptureListener(blocks, attribution, touches, ::onBlock, ::restricted),
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),
@@ -449,6 +465,10 @@ class PfauProtectPlugin : JavaPlugin() {
             ProjectileListener(capture, codec, mechanisms, origins),
         )
         val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
+        val warnUnknownCreative = { entry: String ->
+            logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
+        }
+        val creativeModes = CreativeModes(this, stash, capture)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
@@ -474,7 +494,21 @@ class PfauProtectPlugin : JavaPlugin() {
             inspector,
             rollbacks.ghosts,
             ChatCapture(chat),
+            // After the capture's own join handler: the stash is swapped against the baseline it takes there.
+            creativeModes,
+            CreativeItems(allowedMaterials(Settings.creativeBlocks, warnUnknownCreative), refusals),
+            CreativeWorld(resolveMaterials(Settings.creativeUsable, warnUnknownCreative)),
+            CreativeEntities(),
+            CreativeMarking(refusals),
+            // After the destruction capture: it has read the states of a blast by the time this empties them.
+            CreativeBlast(),
+            CreativeMechanisms(),
         )
+        // A reload sees players no join event will come for. Through the join read all the same: a join that raced the
+        // enable may still be reading the ledger.
+        server.onlinePlayers.forEach { player ->
+            player.scheduler.run(this, { capture.afterJoinRead(player) { creativeModes.sync(player) } }, null)
+        }
         val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
         running.api = api
         server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)

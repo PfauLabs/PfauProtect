@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.storage
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.HolderType
@@ -340,6 +341,7 @@ object EntryCodec {
             HolderType.PLAYER_EQUIP -> PlayerEquip(playerUuid(r, names), slot())
             HolderType.PLAYER_CURSOR -> PlayerCursor(playerUuid(r, names))
             HolderType.PLAYER_ENDER -> PlayerEnder(playerUuid(r, names), slot())
+            HolderType.CREATIVE_STASH -> CreativeStash(playerUuid(r, names), slot())
             HolderType.MENU_SLOT -> MenuSlot(r.varInt(), slot())
             HolderType.CONTAINER -> readPosition(r, names).let { Container(it.world, it.x, it.y, it.z, slot()) }
 

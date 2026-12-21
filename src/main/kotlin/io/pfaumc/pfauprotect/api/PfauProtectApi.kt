@@ -97,7 +97,7 @@ data class LookupRequest(
 data class PlayerRef(val uuid: UUID, val name: String?)
 
 /**
- * One end of an item's movement. [type] is inventory, equipment, cursor, ender_chest, crafting, menu, container,
+ * One end of an item's movement. [type] is inventory, equipment, cursor, ender_chest, creative_stash, crafting, menu, container,
  * block, entity, ground, nested or void; [owner] is the player or entity it belongs to, the place is where it
  * stands.
  */

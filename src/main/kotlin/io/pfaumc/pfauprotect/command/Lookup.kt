@@ -47,6 +47,7 @@ import io.pfaumc.pfauprotect.rollback.quiet
 import io.pfaumc.pfauprotect.rollback.spot
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.storage.EntryPage
 import io.pfaumc.pfauprotect.model.Holder
@@ -139,6 +140,8 @@ private const val MAX_FETCH = 4096
 // How many rows of a container's position `action:steal` reads for who put it down.
 private const val PLACER_READ = 200
 
+private val PLACED_BY_PLAYER = setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_CREATIVE_PLACE, Cause.BLK_CP_PLACE)
+
 // Entity rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
 private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
 
@@ -205,7 +208,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     // A cause is only worth offering as a filter once something actually writes it: an empty answer
     // from a filter that sounds certain reads as "nothing happened there".
     BLOCK(BLOCK_CAUSES, "block", "blocks"),
-    BLOCK_PLACE(setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_CP_PLACE), "+block", "placed", "built"),
+    BLOCK_PLACE(PLACED_BY_PLAYER, "+block", "placed", "built"),
     BLOCK_BREAK(setOf(Cause.BLK_PLAYER_BREAK, Cause.BLK_CP_BREAK), "-block", "broke", "mined"),
     EXPLOSION(
         setOf(
@@ -1451,6 +1454,7 @@ private fun slotless(holder: Holder): String = when (holder) {
     is PlayerInv -> "inv ${holder.uuid}"
     is PlayerEquip -> "equip ${holder.uuid}"
     is PlayerEnder -> "ender ${holder.uuid}"
+    is CreativeStash -> "stash ${holder.uuid}"
     is Container -> "box ${holder.world} ${holder.x} ${holder.y} ${holder.z}"
     is MenuSlot -> "menu ${holder.menuType}"
     is EntitySlot -> "entity ${holder.uuid}"
@@ -1979,7 +1983,9 @@ class Lookups(
         }
         // A block put down drops nothing, so only the places they changed otherwise are read for what fell out.
         // A read of breaks asks for breaks alone, and the filter below drops every item row it would find.
-        val broken = placesOf(rows, { Triple(it.x, it.y, it.z) }, { it.timestamp }) { it.cause != Cause.BLK_PLAYER_PLACE }
+        val broken = placesOf(rows, { Triple(it.x, it.y, it.z) }, { it.timestamp }) {
+            it.cause != Cause.BLK_PLAYER_PLACE && it.cause != Cause.BLK_CREATIVE_PLACE
+        }
         val dropped = broken.takeUnless { reach.broken != null }.orEmpty().flatMap { (at, ts) ->
             holdersAt(world, at.first, at.second, at.third).flatMap { ledger.holderPage(it, ts, toTs, reverse = true, limit = LATER_READ).entries }
         }
@@ -2416,7 +2422,7 @@ class Lookups(
             Placements(rows, rows.size < PLACER_READ)
         }
         // Whoever put it down last before the withdrawal: a chest replaced later is somebody else's only from then on.
-        val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && (it.cause == Cause.BLK_PLAYER_PLACE || it.cause == Cause.BLK_CP_PLACE) }
+        val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
         if (placed == null && !read.complete) return false
         // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder) ?: return false
@@ -2706,10 +2712,15 @@ class Lookups(
         return runCatching { codec.decode(form, 1, null).get(DataComponents.CUSTOM_NAME)?.string }.getOrNull()
     }
 
+    private fun slotWords(holder: PlayerHolder): String = when (holder) {
+        is PlayerInv -> tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}")
+        is PlayerEquip -> tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}")
+        else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
+    }
+
     // The short name of each end of a movement; where exactly in it — the slot, the coordinates — on hover.
     private fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
-        is PlayerInv -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}"))
-        is PlayerEquip -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}"))
+        is PlayerInv, is PlayerEquip, is CreativeStash -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), slotWords(holder))
         is PlayerCursor -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("cursor", "курсор"))
         is PlayerEnder -> Ui.hover(
             Component.text().append(Ui.text(playerName(holder.uuid), Ui.WHO)).append(Ui.text(" · ", Ui.FAINT))
@@ -2801,6 +2812,7 @@ class Lookups(
         is PlayerEquip -> HolderRef("equipment", playerRef(holder.uuid), slot = holder.slot)
         is PlayerCursor -> HolderRef("cursor", playerRef(holder.uuid))
         is PlayerEnder -> HolderRef("ender_chest", playerRef(holder.uuid), slot = holder.slot)
+        is CreativeStash -> HolderRef("creative_stash", playerRef(holder.uuid), slot = holder.slot)
         is MenuSlot -> HolderRef("menu", slot = holder.slot)
         is Container -> if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)
         is WorldBlock -> if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)

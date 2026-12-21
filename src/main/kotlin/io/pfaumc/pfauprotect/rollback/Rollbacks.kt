@@ -99,6 +99,7 @@ import net.minecraft.world.level.block.ChiseledBookShelfBlock
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.storage.TagValueInput
 import net.kyori.adventure.text.Component
+import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
@@ -130,6 +131,17 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
+
+// How far before a restored row a creative mark still counts as the restored block's.
+// ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
+private const val MARK_SLACK_MILLIS = 2_000L
+
+/**
+ * The moments a creative mark of the block [back] changed is looked for in. Past the row by a millisecond unless a
+ * rollback wrote it: a rollback opens its own marks a millisecond after its rows so undoing it does not see them,
+ * and a row filed after it can be clamped to its time while the block it changed carried that mark.
+ */
+internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.timestamp + if (back.rollback) 0 else 1
 
 // The flags vanilla `/fill` places with: the client is told, and a container taken away takes what it
 // held with it instead of spilling it on the ground. The neighbours are told once everything is in.
@@ -569,6 +581,11 @@ class ChunkRollback(
             }
         }
         for ((pos, _) in drained) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+        // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
+        // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and
+        // undoing this rollback would see its own marks. ponytail: a row filed between this and the rollback's
+        // own still pushes them apart.
+        val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
         positions.forEachIndexed { i, plan ->
             val decision = decisions[i]
             if (!tally.count(plan, decision)) return@forEachIndexed
@@ -585,6 +602,19 @@ class ChunkRollback(
             try {
                 put(level, spots[i], target, back?.payloadBefore, keep = plan.refills.isEmpty())
                 touched[i] = true
+                if (decision.reshaped) {
+                    // A block the rollback changes loses its mark; one it puts back comes back marked when the position
+                    // was marked at any moment of the span that ends with the row whose state it restores (`back`;
+                    // null only when nothing is restored). A span, not the millisecond before: a mark and its row can
+                    // share a millisecond or sit a little apart, and a stored row's time may be clamped later than its
+                    // clock. Erring this way can only leave a survival block put back marked, never a creative one bare.
+                    val block = level.world.getBlockAt(plan.at.x, plan.at.y, plan.at.z)
+                    val wasMarked = returnsBlock && back != null &&
+                        markSpan(back).let { CreativeMarks.markedDuring(block, it.first, it.last) }
+                    CreativeMarks.unmark(block, stamp)
+                    // A millisecond after its rows: undoing this rollback asks up to their time and must not see it.
+                    if (wasMarked) CreativeMarks.mark(block, stamp + 1)
+                }
                 if (returnsBlock) restored(tally, plan)
             } catch (failure: Exception) {
                 tally.failed++
@@ -666,7 +696,7 @@ class ChunkRollback(
         seat(seats + aboard.filter { it.first in brought })
         for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.dropped
         if (!apply) return tally
-        val difference = rollbackDifference(world, actor, System.currentTimeMillis())
+        val difference = rollbackDifference(world, actor, stamp)
         // A position of the plan that was only doused is one row, written here with the rest of the plan.
         val dousedAt = doused.mapTo(HashSet()) { it.first }
         val pairedAt = paired.mapTo(HashSet()) { it.first }

@@ -137,6 +137,18 @@ enum class Cause(val id: Int) {
     CP_CONTAINER_REMOVE(0xB8),
     CP_ENTITY_KILLED(0xB9),
 
+    // Entering creative: the survival inventory moved into the stash, and back out of it on leaving.
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    CREATIVE_STASH(0xBA),
+
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    CREATIVE_UNSTASH(0xBB),
+
+    // A block a restricted creative player put down: it drops nothing when broken, and a rollback keeps that mark.
+    // Outside the block plane's range, which is full, and joined to BLOCK_CAUSES by hand.
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    BLK_CREATIVE_PLACE(0xBC),
+
     CRAFT_CONSUME(0x40),
     CRAFT_RESULT(0x41),
     CRAFT_REMAINDER(0x42),
@@ -317,7 +329,7 @@ enum class Cause(val id: Int) {
 // The block plane's whole range, so a filter can name it without listing every cause: 0xCA..0xEF, and
 // the block causes that were numbered outside it.
 val BLOCK_CAUSES: Set<Cause> = Cause.entries.filter { it.id in 0xCA..0xEF }.toSet() +
-    setOf(Cause.BLK_SIGN_EDIT, Cause.BLK_SHAPE, Cause.BLK_FIREBALL, Cause.BLK_LIQUID_FLOW, Cause.BLK_PLUGIN) +
+    setOf(Cause.BLK_SIGN_EDIT, Cause.BLK_SHAPE, Cause.BLK_FIREBALL, Cause.BLK_LIQUID_FLOW, Cause.BLK_PLUGIN, Cause.BLK_CREATIVE_PLACE) +
     Cause.entries.filter { it.name.startsWith("BLK_CP_") }
 
 // Every cause an import from CoreProtect writes, for `action:coreprotect`.

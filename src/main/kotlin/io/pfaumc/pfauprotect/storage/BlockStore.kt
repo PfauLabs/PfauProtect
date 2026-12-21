@@ -221,7 +221,10 @@ class BlockLog(
     private val dbLock = ReentrantReadWriteLock()
 
     private var nextEventId = 0L
-    private var lastTs = 0L
+    private val stamps = NewestStamp()
+
+    /** The newest time a row was filed at: a row submitted at this time or later is stored at its own time. */
+    val newestTimestamp: Long get() = stamps.newest
 
     init {
         RocksDB.loadLibrary()
@@ -262,7 +265,7 @@ class BlockLog(
             if (stored != null && stored <= WITHOUT_BROKEN) broken.rebuild(dir, writeOptions)
             if (stored != BLOCK_SCHEMA_VERSION) db.put(metaCf, META_SCHEMA_KEY, longBytes(BLOCK_SCHEMA_VERSION))
             nextEventId = db.readCounter(metaCf, META_EVENT_ID)
-            lastTs = db.readCounter(metaCf, META_LAST_TS)
+            stamps.restore(db.readCounter(metaCf, META_LAST_TS))
         }
     }
 
@@ -763,12 +766,12 @@ class BlockLog(
     // and newest time go back with it: kept, the retry would clamp its rows against themselves.
     private fun writeAll(submissions: List<List<WorldChange>>) {
         val eventIdBefore = nextEventId
-        val lastTsBefore = lastTs
+        val newestBefore = stamps.newest
         try {
             writeBatch(submissions)
         } catch (failure: Throwable) {
             nextEventId = eventIdBefore
-            lastTs = lastTsBefore
+            stamps.restore(newestBefore)
             throw failure
         }
     }
@@ -800,7 +803,7 @@ class BlockLog(
                     }
                 }
             }
-            batch.put(metaCf, META_LAST_TS, longBytes(lastTs))
+            batch.put(metaCf, META_LAST_TS, longBytes(stamps.newest))
             db.write(writeOptions, batch)
         }
     }
@@ -833,17 +836,10 @@ class BlockLog(
         ordinal: Int,
         batchTs: MutableMap<Triple<Int, Int, Int>, Long>,
     ) {
-        // Key order is time order, so a row filed late must not sort behind its position's newest.
-        // `lastTs` is the fast path, and it is persisted so a clock stepped back cannot skip the
-        // check after a restart.
         val here = Triple(change.x, change.y, change.z)
-        val ts = if (change.timestamp >= lastTs) {
-            change.timestamp
-        } else {
-            maxOf(change.timestamp, batchTs[here] ?: newestTsAt(change.x, change.y, change.z))
-        }
+        val ts = stamps.clamp(change.timestamp) { batchTs[here] ?: newestTsAt(change.x, change.y, change.z) }
         putChange(batch, change, eventId, ordinal, ts)
-        lastTs = maxOf(lastTs, ts)
+        stamps.filed(ts)
         batchTs[here] = ts
     }
 

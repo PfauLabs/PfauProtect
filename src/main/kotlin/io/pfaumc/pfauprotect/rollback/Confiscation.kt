@@ -1,6 +1,9 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.hasStash
+import io.pfaumc.pfauprotect.rewriteStash
+import io.pfaumc.pfauprotect.stashContents
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
@@ -10,6 +13,7 @@ import io.pfaumc.pfauprotect.capture.item.namedContents
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.withContents
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.PlayerInv
 import kotlin.jvm.optionals.getOrNull
@@ -42,6 +46,7 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
@@ -763,7 +768,11 @@ class Confiscations(
                     // they put it into.
                     val oweLater = { Bukkit.getAsyncScheduler().runNow(plugin) { oweAll() } }
                     player.scheduler.run(plugin, {
-                        fromPlayer(player, all, actor, sender, gone = gone, taken = taken) { item, left -> fromStashes(item, left, actor, sender, gone, taken) }
+                        capture.afterJoinRead(player, retired = { oweLater() }) {
+                            fromPlayer(player, all, actor, sender, gone = gone, taken = taken) { item, left ->
+                                fromStashes(item, left, actor, sender, gone, taken)
+                            }
+                        }
                     }) { oweLater() } ?: oweLater()
                 }
                 // Looking an entity up by its uuid is a tick thread's business, and the pile may lie in any
@@ -807,7 +816,11 @@ class Confiscations(
             owe()
             return
         }
-        val toThem = { made: Made -> online.scheduler.run(plugin, { toPlayer(online, formId, made, qty, actor, sender, slots, asOf) }) { owe() } ?: owe() }
+        val toThem = { made: Made ->
+            online.scheduler.run(plugin, {
+                capture.afterJoinRead(online, retired = { owe() }) { toPlayer(online, formId, made, qty, actor, sender, slots, asOf) }
+            }) { owe() } ?: owe()
+        }
         val plain = codec.decode(form, 1, null)
         if (asOf <= 0 || NestedItems.ownerOf(plain) == null) {
             toThem(Made(plain))
@@ -836,23 +849,66 @@ class Confiscations(
         player: Player, formId: Long, made: Made, qty: Int, actor: UUID?, sender: CommandSender?, slots: List<Int>, asOf: Long,
     ) {
         val form = ledger.form(formId) ?: return
-        val inventory = player.inventory
-        var rest = qty
-        // Back where it was first, while that slot is empty.
-        for (slot in slots.distinct()) {
-            if (rest == 0) break
-            if (slot !in 0 until inventory.size || inventory.getItem(slot)?.type?.isAir == false) continue
-            val n = minOf(rest, made.stack.maxStackSize)
-            inventory.setItem(slot, CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n)))
-            rest -= n
-        }
-        val left = if (rest == 0) 0 else inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }
+        // While a creative stash stands the slots hold the creative set, which leaving creative throws away: what is
+        // given goes into the stash instead, and its rows are written here (the pass sees no slot change).
+        val stashed = hasStash(player)
+        val left = if (stashed) toStash(player, made, qty, slots, actor) else fill(player.inventory, made, qty, slots)
         val added = qty - left
-        if (added > 0) capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = actor))
+        if (added > 0 && !stashed) capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = actor))
         if (added > 0 && made.restock.isNotEmpty()) sink(made.restock.map { it.row(System.currentTimeMillis(), actor) })
         if (left > 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }
         val message = "  gave back $added ${name(formId)} to ${player.name}" + if (left > 0) "; $left more at their next join." else "."
         tell(sender, message)
+    }
+
+    // Back where it was first, while that slot is empty, the rest wherever it fits. What did not fit.
+    private fun fill(inventory: Inventory, made: Made, qty: Int, slots: List<Int>): Int {
+        val free = { slot: Int -> slot in 0 until inventory.size && inventory.getItem(slot)?.type?.isAir != false }
+        val rest = intoFirstSlots(made, qty, slots, free, inventory::setItem)
+        if (rest == 0) return 0
+        return inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }
+    }
+
+    // Into the slots it was first in, while they are free. What is left.
+    private fun intoFirstSlots(made: Made, qty: Int, slots: List<Int>, free: (Int) -> Boolean, put: (Int, ItemStack) -> Unit): Int {
+        var rest = qty
+        for (slot in slots.distinct()) {
+            if (rest == 0) break
+            if (!free(slot)) continue
+            val n = minOf(rest, made.stack.maxStackSize)
+            put(slot, CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n)))
+            rest -= n
+        }
+        return rest
+    }
+
+    /**
+     * [fill] for a stash: the slots it was first in, armour and off-hand included, then the stash's storage through a
+     * stand-in filled the way the player's own storage would be. A row for what each stash slot gained. What did not fit.
+     */
+    private fun toStash(player: Player, made: Made, qty: Int, slots: List<Int>, actor: UUID?): Int {
+        val before = stashContents(player)
+        val after = before.toMutableList()
+        val free = { slot: Int -> slot in 0 until player.inventory.size && after.getOrNull(slot)?.type?.isAir != false }
+        var rest = intoFirstSlots(made, qty, slots, free) { slot, stack -> after[slot] = stack }
+        if (rest > 0) {
+            val storage = Bukkit.createInventory(null, player.inventory.storageContents.size)
+            for (i in 0 until storage.size) storage.setItem(i, after.getOrNull(i))
+            rest = storage.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(rest))).values.sumOf { it.amount }
+            for (i in 0 until storage.size) after[i] = storage.getItem(i)
+        }
+        val now = System.currentTimeMillis()
+        val rows = after.indices.mapNotNull { i ->
+            val encoded = codec.encodeOrNull(after[i]) ?: return@mapNotNull null
+            val gained = encoded.count - (codec.encodeOrNull(before.getOrNull(i))?.count ?: 0)
+            if (gained <= 0) return@mapNotNull null
+            Transfer(Cause.ROLLBACK, Void, CreativeStash(player.uniqueId, i), encoded.form, encoded.damage, gained, now, actor = actor)
+        }
+        if (rows.isNotEmpty()) {
+            rewriteStash(player, after)
+            sink(rows)
+        }
+        return rest
     }
 
     /**
@@ -977,18 +1033,22 @@ class Confiscations(
             return
         }
         val results = (need + conversion.inputsEach - 1) / conversion.inputsEach
+        // A carrier who leaves first keeps what they made: a debt names only the item, and their next join would take
+        // whatever of it they hold then instead of the result. Gone, which a restitution gives out of nothing.
         val beyond = { gone(item.formId, need) }
         player.scheduler.run(plugin, {
-            // On this thread the read is done when it returns, so what was found is known right after.
-            var got = 0
-            fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)), actor, sender, taken = { _, n -> got = n })
-            val covered = got * conversion.inputsEach
-            if (covered > need) give(player.uniqueId, item.formId, covered - need, actor, sender)
-            if (covered > 0) taken(item.formId, minOf(covered, need))
-            val rest = need - covered
-            if (rest > 0) {
-                val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1))
-                fromConversions(others, rest, actor, sender, gone, taken)
+            capture.afterJoinRead(player, retired = beyond) {
+                // On this thread the read is done when it returns, so what was found is known right after.
+                var got = 0
+                fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)), actor, sender, taken = { _, n -> got = n })
+                val covered = got * conversion.inputsEach
+                if (covered > need) give(player.uniqueId, item.formId, covered - need, actor, sender)
+                if (covered > 0) taken(item.formId, minOf(covered, need))
+                val rest = need - covered
+                if (rest > 0) {
+                    val others = Owed(item.taker, item.formId, rest, conversions = item.conversions.drop(1), since = item.since)
+                    fromConversions(others, rest, actor, sender, gone, taken)
+                }
             }
         }, beyond) ?: beyond()
     }
@@ -1022,8 +1082,21 @@ class Confiscations(
                 return n
             }
             val inventory = player.inventory
-            for (slot in 0 until inventory.size) seen += drain(inventory.getItem(slot)) { inventory.setItem(slot, it) }
-            seen += drain(player.itemOnCursor) { player.setItemOnCursor(it) }
+            // While a creative stash stands the survival items are in it and the slots hold worthless copies of
+            // the creative set: the stash is drained, and its rows are written directly (the pass sees no slots).
+            val stash = if (hasStash(player)) stashContents(player).toMutableList() else null
+            if (stash != null) {
+                for (index in stash.indices) {
+                    val damage = codec.encodeOrNull(stash[index])?.damage
+                    val n = drain(stash[index]) { stash[index] = it }
+                    if (n == 0) continue
+                    val from = CreativeStash(player.uniqueId, index)
+                    direct += Transfer(Cause.ROLLBACK, from, Void, form, damage, n, now, actor = actor)
+                }
+            } else {
+                for (slot in 0 until inventory.size) seen += drain(inventory.getItem(slot)) { inventory.setItem(slot, it) }
+                seen += drain(player.itemOnCursor) { player.setItemOnCursor(it) }
+            }
             val ender = player.enderChest
             for (slot in 0 until ender.size) {
                 val stack = ender.getItem(slot)
@@ -1037,8 +1110,13 @@ class Confiscations(
             // Put into a shulker box the thief carries: taken out of the box. Its contents are filed under the
             // box's own name, not the slot, and its form leaves them out, so the pass sees no change here
             // and the rows are written directly.
-            for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }
+            if (stash != null) {
+                for (index in stash.indices) left -= drainBox(stash[index], form, left, now, actor, direct) { stash[index] = it }
+            } else {
+                for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }
+            }
             for (slot in 0 until ender.size) left -= drainBox(ender.getItem(slot), form, left, now, actor, direct) { ender.setItem(slot, it) }
+            if (stash != null) rewriteStash(player, stash)
             if (seen > 0) capture.intend(player, Intent(Cause.ROLLBACK, to = Void, form = form, qty = seen, actor = actor))
             val got = item.qty - left
             if (got > 0) taken(item.formId, got)
@@ -1109,21 +1187,25 @@ class Confiscations(
                     null
                 }
             }
+            // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
+            // booked against the slots as they stood before them.
             player.scheduler.runDelayed(plugin, {
-                try {
-                    for ((actor, group) in owedItems.groupBy { it.actor }) {
-                        val (taking, giving) = group.partition { it.qty > 0 }
-                        fromPlayer(player, taking.map { trails.getValue(it) }, actor, null) { item, left ->
-                            fromStashes(item, left, actor, null, { _, _ -> }, { _, _ -> })
+                capture.afterJoinRead(player) {
+                    try {
+                        for ((actor, group) in owedItems.groupBy { it.actor }) {
+                            val (taking, giving) = group.partition { it.qty > 0 }
+                            fromPlayer(player, taking.map { trails.getValue(it) }, actor, null) { item, left ->
+                                fromStashes(item, left, actor, null, { _, _ -> }, { _, _ -> })
+                            }
+                            for (item in giving) {
+                                val made = madeFor[item] ?: continue
+                                toPlayer(player, item.formId, made, -item.qty, actor, null, item.slots, item.since)
+                            }
                         }
-                        for (item in giving) {
-                            val made = madeFor[item] ?: continue
-                            toPlayer(player, item.formId, made, -item.qty, actor, null, item.slots, item.since)
-                        }
+                        Bukkit.getAsyncScheduler().runNow(plugin) { ledger.forgive(owedItems - failed) }
+                    } catch (failure: Exception) {
+                        plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
                     }
-                    Bukkit.getAsyncScheduler().runNow(plugin) { ledger.forgive(owedItems - failed) }
-                } catch (failure: Exception) {
-                    plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
                 }
             }, null, JOIN_DELAY_TICKS)
         }

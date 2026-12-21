@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
@@ -85,6 +86,7 @@ import org.bukkit.inventory.SmithingTrimRecipe
 import org.bukkit.inventory.StonecutterInventory
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
@@ -525,11 +527,17 @@ class ContainerCaptureListener(
     private val registries: Registries,
     private val origins: SpawnOrigins,
     private val placed: PlacedForms,
-    // What the ledger books to every slot under these holders, from rows up to a moment.
-    private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>> = { _, _ -> emptyMap() },
+    // What the ledger books to every slot under these holders, from rows up to a moment; null when it cannot say yet,
+    // and nothing is reconciled then.
+    private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>>? = { _, _ -> emptyMap() },
     // Whether any row was filed under a holder up to a moment.
     private val filed: (Holder, Long) -> Boolean = { _, _ -> true },
     private val currentTick: () -> Int = Bukkit::getCurrentTick,
+    // The creative stash a player holds, by index; wired from the root so capture does not depend on `creative`.
+    private val stashOf: (Player) -> List<BukkitItemStack?> = { emptyList() },
+    // Where the rows of a `rewrite` go: taken even past the writer's backlog limit, since the slots have already
+    // changed and the baseline moves past them, so no pass would ever write them again.
+    private val swapSink: (List<Transfer>) -> Unit = sink,
     // What an intent asked for and the pass never found.
     private val unspent: (Intent, Int) -> Unit = { _, _ -> },
 ) : Listener {
@@ -544,6 +552,9 @@ class ContainerCaptureListener(
     // The container slot a drop key was just pressed over: the drop event the same click fires next no
     // longer knows where its item came from. Kept for that one event, and never past the next pass.
     private val droppingFrom = ConcurrentHashMap<UUID, Holder>()
+
+    // The join reconciliation still reading the ledger, per player: see `afterJoinRead`.
+    private val joinReads = ConcurrentHashMap<UUID, CompletableFuture<Unit>>()
 
     /** The only way an event may speak: it says why, the pass that follows says how much. */
     fun intend(player: Player, intent: Intent) {
@@ -564,12 +575,32 @@ class ContainerCaptureListener(
         val live = ownSlots(player)
         val at = System.currentTimeMillis()
         if (!plugin.isEnabled) return
+        val read = CompletableFuture<Unit>()
+        joinReads[player.uniqueId] = read
         plugin.server.asyncScheduler.runNow(plugin) {
-            val id = player.uniqueId
-            val own = ownHolders(id, craftingGrid = false)
-            written(loadDifferences(live, booked(own, at), at))
+            try {
+                val id = player.uniqueId
+                val own = ownHolders(id, craftingGrid = false)
+                booked(own, at)?.let { balances -> written(loadDifferences(live, balances, at)) }
+            } finally {
+                joinReads.remove(player.uniqueId, read)
+                read.complete(Unit)
+            }
         }
     }
+
+    /**
+     * Runs [action] on the player's region once the join's reconciliation has read the ledger, or at once when none
+     * is pending: a change of the slots filed before that read, in the join's millisecond or earlier by a clock
+     * stepped back, would be booked against the slots as they were before it. [retired] runs instead when the player
+     * leaves before that.
+     */
+    fun afterJoinRead(player: Player, retired: () -> Unit = {}, action: () -> Unit) {
+        val read = joinReads[player.uniqueId] ?: return action()
+        read.thenRun { player.scheduler.run(plugin, { action() }, { retired() }) ?: retired() }
+    }
+
+    fun joinReading(player: Player): Boolean = joinReads.containsKey(player.uniqueId)
 
     private fun written(rows: List<Transfer>) {
         if (rows.isNotEmpty()) sink(rows)
@@ -593,7 +624,7 @@ class ContainerCaptureListener(
         val at = System.currentTimeMillis()
         if (!plugin.isEnabled) return
         plugin.server.asyncScheduler.runDelayed(plugin, {
-            written(loadDifferences(live, booked(positions.toList(), at), at))
+            booked(positions.toList(), at)?.let { balances -> written(loadDifferences(live, balances, at)) }
         }, RECONCILE_DELAY_SECONDS, TimeUnit.SECONDS)
     }
 
@@ -606,7 +637,25 @@ class ContainerCaptureListener(
         slots.count(PlayerCursor(player.uniqueId), player.itemOnCursor)
         val ender = player.enderChest
         for (slot in 0 until ender.size) slots.count(PlayerEnder(player.uniqueId, slot), ender.getItem(slot))
+        stashOf(player).forEachIndexed { slot, stack -> slots.count(CreativeStash(player.uniqueId, slot), stack) }
         return slots
+    }
+
+    /**
+     * A change of the player's slots made by code, not by the player: the pass is run first so nothing pending
+     * is mistaken for it, `change` makes it and returns the rows that say what moved, and the new state becomes
+     * the baseline, so the next pass does not see the swap as a change nobody explained.
+     */
+    fun rewrite(player: Player, change: () -> List<Transfer>) {
+        // A player online since before the plugin came up has no baseline for the pass: taking one names the boxes
+        // the swap carries, so its rows are encoded under the names the slots end up with.
+        // The pass first either way: with no baseline it still drains the queued intents, which would otherwise
+        // explain a later, unrelated delta against the baseline taken below.
+        recompute(player)
+        if (baselines[player.uniqueId] == null) rebaseline(player)
+        val rows = change()
+        if (rows.isNotEmpty()) swapSink(rows)
+        rebaseline(player, naming = false)
     }
 
     // What a slot holds, added to its count by form: the ledger is compared without the wear.

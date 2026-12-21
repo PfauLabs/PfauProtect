@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
@@ -149,6 +150,7 @@ class CodecTest {
             PlayerEquip(alice, 3),
             PlayerCursor(playerB),
             PlayerEnder(playerB, 26),
+            CreativeStash(playerB, 41),
             Container(worldA, -1345, -61, 700, 5),
             Container(worldB, 134217727, 32767, -134217728, 0),
             WorldBlock(worldA, -1345, -61, 700),

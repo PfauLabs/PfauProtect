@@ -187,6 +187,11 @@ object Texts {
         r("The MCP add-on is off; config\\.yml turns it on\\.") to "MCP-аддон выключен; его включают в config.yml.",
         r("Your MCP token is revoked\\.") to "Твой MCP-токен отозван.",
         r("You have no MCP token to revoke\\.") to "У тебя нет MCP-токена для отзыва.",
+        // Creative
+        r("That is not available in creative mode\\.") to "Это недоступно в творческом режиме.",
+        r("That block is not available in creative mode\\.") to "Этот блок недоступен в творческом режиме.",
+        r("That command is not available in creative mode\\.") to "Эта команда недоступна в творческом режиме.",
+        r("That block can only be broken in creative mode\\.") to "Этот блок можно сломать только в творческом режиме.",
     )
 
     private val WORDS: List<Pair<Regex, String>> = listOf(

@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.DIRT
+import io.pfaumc.pfauprotect.Marks
 import io.pfaumc.pfauprotect.SOURCE_WATER
 import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.ServerRegistries
@@ -9,6 +10,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
+import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.likedOf
@@ -462,5 +464,15 @@ class RollbackRulesTest {
         assertEquals(2, stolen.getCompoundOrEmpty("Brain").getCompoundOrEmpty("memories").getIntOr("minecraft:walk_target", 0))
         followingAsBefore(stolen, allayFollowing(null, 1))
         assertNull(likedOf(stolen))
+    }
+
+    @Test
+    fun `a row clamped to a rollback's time still sees the mark that rollback opened`() {
+        val stamp = 10_000L
+        val marks = Marks(intArrayOf(7), longArrayOf(stamp + 1), LongArray(0))
+        val clamped = markSpan(Step(STONE, AIR, null, stamp))
+        val own = markSpan(Step(AIR, STONE, null, stamp, rollback = true))
+        assertTrue(marks.markedDuring(7, clamped.first, clamped.last))
+        assertFalse(marks.markedDuring(7, own.first, own.last))
     }
 }

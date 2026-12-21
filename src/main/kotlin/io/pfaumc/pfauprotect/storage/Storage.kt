@@ -609,14 +609,17 @@ internal class WriterProgress<T>(
         return true
     }
 
-    fun drain() {
+    fun drain(deadline: Long = System.nanoTime() + DRAIN_TIMEOUT_NANOS) {
         val target = submitted.get()
-        val deadline = System.nanoTime() + DRAIN_TIMEOUT_NANOS
-        while (written.get() < target) {
+        waitUntil(deadline) { target - written.get() }
+    }
+
+    /** Until [behind] comes to nothing: at once on a failing writer, and at [deadline] if it is still behind then. */
+    fun waitUntil(deadline: Long, behind: () -> Long) {
+        while (behind() > 0) {
             failIfFailing()
             check(System.nanoTime() < deadline) {
-                "$writer writer did not catch up in ${DRAIN_TIMEOUT_NANOS / 1_000_000} ms, " +
-                    "${target - written.get()} $unit are unwritten"
+                "$writer writer did not catch up in ${DRAIN_TIMEOUT_NANOS / 1_000_000} ms, ${behind()} $unit are unwritten"
             }
             Thread.sleep(1)
         }
@@ -830,6 +833,12 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // What the writer took off `noteQueue` and could not write yet; the writer's alone.
     private var heldNotes: List<NoteWrite>? = null
 
+    // Transactions alone, apart from `progress`, which counts notes too: see `drain`. Taken and counted under
+    // `intake`, so the count runs in queue order and a written count that reaches it covers every one before.
+    private val intake = java.util.concurrent.locks.ReentrantLock()
+    private val transactionsTaken = AtomicLong()
+    private val transactionsWritten = AtomicLong()
+
     val backlog: Long get() = progress.backlog
     val failing: Boolean get() = progress.failure != null
 
@@ -944,15 +953,31 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     fun submit(transfer: Transfer) = submit(listOf(transfer))
 
     /** Every movement in the list shares one `tx_id`, which is what carries a graph walk across `Void`. */
-    fun submit(transaction: List<Transfer>) {
-        // Once the writer is told to stop nobody takes the queue, and `drain` would wait for it in vain.
-        if (!running || transaction.isEmpty()) return
+    // `unbounded` takes the transaction even past the backlog limit: for rows that follow a change already made
+    // that nothing would ever write again, as a creative stash swap.
+    fun submit(transaction: List<Transfer>, unbounded: Boolean = false) {
+        if (transaction.isEmpty()) return
         // A rollback's rows follow a world it has already changed: dropped, a second rollback would give
         // the same items back again.
-        progress.offer(queue, transaction, transaction.size, bounded = transaction.none { it.cause == Cause.ROLLBACK })
+        val bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK }
+        intake.withLock {
+            // Once the writer is told to stop nobody takes the queue, and `drain` would wait for it in vain. Asked
+            // under the lock `close` stops it under, so nothing is queued after the writer last looked.
+            if (running && progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet()
+        }
     }
 
-    fun drain() = progress.drain()
+    /**
+     * Returns once everything submitted before the call is written. The writer's own count takes notes along with
+     * transactions, and it writes notes ahead of them: a note filed after the call can fill the count while a
+     * transaction filed before is still queued, so the transactions are waited for by their own count as well.
+     */
+    fun drain() {
+        val transactions = transactionsTaken.get()
+        val deadline = System.nanoTime() + DRAIN_TIMEOUT_NANOS
+        progress.drain(deadline)
+        progress.waitUntil(deadline) { transactions - transactionsWritten.get() }
+    }
 
     fun holderEntries(holder: Holder, fromTs: Long, toTs: Long, limit: Int = 100): List<LedgerEntry> =
         holderPage(holder, fromTs, toTs, limit = limit).entries
@@ -1465,7 +1490,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     // Reads run on any thread, so the native handles may only be freed once every reader has left.
     override fun close() {
-        running = false
+        intake.withLock { running = false }
         writerThread.join()
         dbLock.write {
             if (closed) return
@@ -1527,7 +1552,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun runWriter() = progress.run(
         db,
         stopping = { !running },
-        idle = { noteQueue.isEmpty() },
+        // The transaction queue too: one queued between the writer's last poll and the stop is still to be written.
+        idle = { noteQueue.isEmpty() && queue.isEmpty() },
         beforeEach = {
             val notes = heldNotes ?: ArrayList<NoteWrite>().also { noteQueue.drainTo(it) }
             if (notes.isNotEmpty()) {
@@ -1537,7 +1563,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 progress.written.addAndGet(notes.size.toLong())
             }
         },
-    ) { writing.withLock { writeAll(it) } }
+    ) { batch ->
+        writing.withLock { writeAll(batch) }
+        transactionsWritten.addAndGet(batch.size.toLong())
+    }
 
     // Stands in, in tests, for a disk that refuses the batch.
     @Volatile

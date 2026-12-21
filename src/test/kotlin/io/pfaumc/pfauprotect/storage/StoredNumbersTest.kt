@@ -115,6 +115,9 @@ class StoredNumbersTest {
                 "CP_CONTAINER_ADD" to 0xB7,
                 "CP_CONTAINER_REMOVE" to 0xB8,
                 "CP_ENTITY_KILLED" to 0xB9,
+                "CREATIVE_STASH" to 0xBA,
+                "CREATIVE_UNSTASH" to 0xBB,
+                "BLK_CREATIVE_PLACE" to 0xBC,
                 "CRAFT_CONSUME" to 0x40,
                 "CRAFT_RESULT" to 0x41,
                 "CRAFT_REMAINDER" to 0x42,
@@ -266,6 +269,7 @@ class StoredNumbersTest {
                 "NESTED" to 8,
                 "VOID" to 9,
                 "WORLD_BLOCK" to 10,
+                "CREATIVE_STASH" to 11,
                 "SPOT_TAG" to 0xF0,
             ),
             HolderType::class.java.declaredFields

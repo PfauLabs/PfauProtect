@@ -169,7 +169,8 @@ internal fun passing(state: String): Boolean = blockNameOf(state) in FIRES || fl
 internal fun backAsAir(state: String): Boolean = passing(state) || blockNameOf(state) == "minecraft:moving_piston"
 
 /** One row of a position read backwards: the position went from `before` to `after`. */
-class Step(val before: String, val after: String, val payloadBefore: ByteArray?)
+/** One row of a position; [rollback] when a rollback wrote it, whose creative marks open a millisecond after it. */
+class Step(val before: String, val after: String, val payloadBefore: ByteArray?, val timestamp: Long = 0, val rollback: Boolean = false)
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
 class Settled(val back: Step?, val conflict: Boolean)
@@ -358,7 +359,8 @@ private class Collected(private val keeps: RowFilter) {
         for (row in blocks) when {
             keeps.keeps(row) -> if (row.cause != Cause.BLK_LIQUID_FLOW) {
                 rows += row
-                movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to (row.cause == Cause.BLK_PLAYER_PLACE)
+                val placing = row.cause == Cause.BLK_PLAYER_PLACE || row.cause == Cause.BLK_CREATIVE_PLACE
+                movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to placing
             }
             passable(row) -> nature += row
             else -> foreign += row
@@ -629,7 +631,8 @@ class RollbackReader(
                 continue
             }
             if (primed(row, before)) continue
-            steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += Step(before, after, payload)
+            val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK)
+            steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += step
         }
         val refills = HashMap<WorldBlock, MutableList<Refill>>()
         for (entry in entries.sortedWith(compareByDescending<LedgerEntry> { it.txId }.thenByDescending { it.ordinal })) {
