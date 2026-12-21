@@ -17,9 +17,10 @@ internal class NewestStamp {
     }
 
     /** The time a row of [timestamp] is stored at; [held] is the newest its position already holds. */
-    fun stamp(timestamp: Long, held: () -> Long): Long {
-        val stored = if (timestamp >= newest) timestamp else maxOf(timestamp, held())
-        newest = maxOf(newest, stored)
-        return stored
+    fun clamp(timestamp: Long, held: () -> Long): Long = if (timestamp >= newest) timestamp else maxOf(timestamp, held())
+
+    /** Once a row is in the batch: a row refused is not filed, and its time must not count as filed. */
+    fun filed(timestamp: Long) {
+        newest = maxOf(newest, timestamp)
     }
 }

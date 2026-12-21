@@ -605,6 +605,15 @@ class BlockStoreTest : BothPlanes() {
         assertEquals(stateOf(DIRT), log.rowsAt(4, 64, 1).single().stateAfter)
     }
 
+    // A rollback stamps its marks past this time: one counted from a refused row would not match any row.
+    @Test
+    fun `a refused change does not move the newest filed time`() {
+        log.submit(listOf(placed(1, 64, 1, ts = T0), placed(2, 64, 1, before = null, ts = T0 + 500)))
+        log.drain()
+
+        assertEquals(T0, log.newestTimestamp)
+    }
+
     @Test
     fun `a position answers with its own rows and a chunk with every position in it`() {
         log.submit(

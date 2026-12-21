@@ -837,8 +837,9 @@ class BlockLog(
         batchTs: MutableMap<Triple<Int, Int, Int>, Long>,
     ) {
         val here = Triple(change.x, change.y, change.z)
-        val ts = stamps.stamp(change.timestamp) { batchTs[here] ?: newestTsAt(change.x, change.y, change.z) }
+        val ts = stamps.clamp(change.timestamp) { batchTs[here] ?: newestTsAt(change.x, change.y, change.z) }
         putChange(batch, change, eventId, ordinal, ts)
+        stamps.filed(ts)
         batchTs[here] = ts
     }
 
