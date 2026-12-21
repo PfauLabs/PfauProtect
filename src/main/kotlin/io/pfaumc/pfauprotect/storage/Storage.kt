@@ -609,14 +609,17 @@ internal class WriterProgress<T>(
         return true
     }
 
-    fun drain() {
+    fun drain(deadline: Long = System.nanoTime() + DRAIN_TIMEOUT_NANOS) {
         val target = submitted.get()
-        val deadline = System.nanoTime() + DRAIN_TIMEOUT_NANOS
-        while (written.get() < target) {
+        waitUntil(deadline) { target - written.get() }
+    }
+
+    /** Until [behind] comes to nothing: at once on a failing writer, and at [deadline] if it is still behind then. */
+    fun waitUntil(deadline: Long, behind: () -> Long) {
+        while (behind() > 0) {
             failIfFailing()
             check(System.nanoTime() < deadline) {
-                "$writer writer did not catch up in ${DRAIN_TIMEOUT_NANOS / 1_000_000} ms, " +
-                    "${target - written.get()} $unit are unwritten"
+                "$writer writer did not catch up in ${DRAIN_TIMEOUT_NANOS / 1_000_000} ms, ${behind()} $unit are unwritten"
             }
             Thread.sleep(1)
         }
@@ -830,7 +833,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // What the writer took off `noteQueue` and could not write yet; the writer's alone.
     private var heldNotes: List<NoteWrite>? = null
 
-    // Transactions alone, apart from `progress`, which counts notes too: see `drain`.
+    // Transactions alone, apart from `progress`, which counts notes too: see `drain`. Taken and counted under
+    // `intake`, so the count runs in queue order and a written count that reaches it covers every one before.
+    private val intake = java.util.concurrent.locks.ReentrantLock()
     private val transactionsTaken = AtomicLong()
     private val transactionsWritten = AtomicLong()
 
@@ -956,7 +961,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // A rollback's rows follow a world it has already changed: dropped, a second rollback would give
         // the same items back again.
         val bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK }
-        if (progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet()
+        intake.withLock { if (progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet() }
     }
 
     /**
@@ -966,8 +971,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
      */
     fun drain() {
         val transactions = transactionsTaken.get()
-        progress.drain()
-        while (transactionsWritten.get() < transactions) progress.drain()
+        val deadline = System.nanoTime() + DRAIN_TIMEOUT_NANOS
+        progress.drain(deadline)
+        progress.waitUntil(deadline) { transactions - transactionsWritten.get() }
     }
 
     fun holderEntries(holder: Holder, fromTs: Long, toTs: Long, limit: Int = 100): List<LedgerEntry> =
