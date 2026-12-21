@@ -535,6 +535,9 @@ class ContainerCaptureListener(
     private val currentTick: () -> Int = Bukkit::getCurrentTick,
     // The creative stash a player holds, by index; wired from the root so capture does not depend on `creative`.
     private val stashOf: (Player) -> List<BukkitItemStack?> = { emptyList() },
+    // Where the rows of a `rewrite` go: taken even past the writer's backlog limit, since the slots have already
+    // changed and the baseline moves past them, so no pass would ever write them again.
+    private val swapSink: (List<Transfer>) -> Unit = sink,
     // What an intent asked for and the pass never found.
     private val unspent: (Intent, Int) -> Unit = { _, _ -> },
 ) : Listener {
@@ -651,7 +654,7 @@ class ContainerCaptureListener(
         recompute(player)
         if (baselines[player.uniqueId] == null) rebaseline(player)
         val rows = change()
-        if (rows.isNotEmpty()) sink(rows)
+        if (rows.isNotEmpty()) swapSink(rows)
         rebaseline(player, naming = false)
     }
 

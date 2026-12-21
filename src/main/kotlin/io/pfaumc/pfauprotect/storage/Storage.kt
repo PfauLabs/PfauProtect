@@ -93,10 +93,6 @@ class OwedItem(
 private const val SCHEMA_VERSION = 9L
 private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
 
-// Rows the writer takes even past its backlog limit: each follows a change already made that nothing writes again.
-// A swap out of creative carries its CREATIVE_SET rows in the same transaction, which goes in whole.
-private val UNDROPPABLE = setOf(Cause.ROLLBACK, Cause.CREATIVE_STASH, Cause.CREATIVE_UNSTASH)
-
 // How many times a giving back is followed to the giving back of itself: a rollback, its undo, the
 // undo of that. Past this a posting is taken as given back, which is the side that cannot mint items.
 internal const val MAX_UNDO_DEPTH = 16
@@ -948,13 +944,14 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     fun submit(transfer: Transfer) = submit(listOf(transfer))
 
     /** Every movement in the list shares one `tx_id`, which is what carries a graph walk across `Void`. */
-    fun submit(transaction: List<Transfer>) {
+    // `unbounded` takes the transaction even past the backlog limit: for rows that follow a change already made
+    // that nothing would ever write again, as a creative stash swap.
+    fun submit(transaction: List<Transfer>, unbounded: Boolean = false) {
         // Once the writer is told to stop nobody takes the queue, and `drain` would wait for it in vain.
         if (!running || transaction.isEmpty()) return
         // A rollback's rows follow a world it has already changed: dropped, a second rollback would give
-        // the same items back again. So do a creative stash swap's: the slots and the stash have already
-        // moved, and nothing would ever write the move again.
-        progress.offer(queue, transaction, transaction.size, bounded = transaction.none { it.cause in UNDROPPABLE })
+        // the same items back again.
+        progress.offer(queue, transaction, transaction.size, bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK })
     }
 
     fun drain() = progress.drain()

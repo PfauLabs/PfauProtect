@@ -258,9 +258,9 @@ private class Uncovered(private val ledger: RocksItemLog) {
 
     fun submit(transfer: Transfer) = submit(listOf(transfer))
 
-    fun submit(transaction: List<Transfer>) {
+    fun submit(transaction: List<Transfer>, unbounded: Boolean = false) {
         for (transfer in transaction) tally(transfer)
-        ledger.submit(transaction)
+        ledger.submit(transaction, unbounded)
     }
 
     fun peek(): String? = format(LongAdder::sum)
@@ -399,6 +399,7 @@ class PfauProtectPlugin : JavaPlugin() {
             },
             filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
             stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
+            swapSink = { rows -> uncovered.submit(rows, unbounded = true) },
         ) { intent, qty ->
             unspentDrop(mechanisms, intent, qty) { server.getPlayer(it)?.gameMode == GameMode.CREATIVE }
         }
