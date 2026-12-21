@@ -830,6 +830,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // What the writer took off `noteQueue` and could not write yet; the writer's alone.
     private var heldNotes: List<NoteWrite>? = null
 
+    // Transactions alone, apart from `progress`, which counts notes too: see `drain`.
+    private val transactionsTaken = AtomicLong()
+    private val transactionsWritten = AtomicLong()
+
     val backlog: Long get() = progress.backlog
     val failing: Boolean get() = progress.failure != null
 
@@ -951,10 +955,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (!running || transaction.isEmpty()) return
         // A rollback's rows follow a world it has already changed: dropped, a second rollback would give
         // the same items back again.
-        progress.offer(queue, transaction, transaction.size, bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK })
+        val bounded = !unbounded && transaction.none { it.cause == Cause.ROLLBACK }
+        if (progress.offer(queue, transaction, transaction.size, bounded)) transactionsTaken.incrementAndGet()
     }
 
-    fun drain() = progress.drain()
+    /**
+     * Returns once everything submitted before the call is written. The writer's own count takes notes along with
+     * transactions, and it writes notes ahead of them: a note filed after the call can fill the count while a
+     * transaction filed before is still queued, so the transactions are waited for by their own count as well.
+     */
+    fun drain() {
+        val transactions = transactionsTaken.get()
+        progress.drain()
+        while (transactionsWritten.get() < transactions) progress.drain()
+    }
 
     fun holderEntries(holder: Holder, fromTs: Long, toTs: Long, limit: Int = 100): List<LedgerEntry> =
         holderPage(holder, fromTs, toTs, limit = limit).entries
@@ -1539,7 +1553,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 progress.written.addAndGet(notes.size.toLong())
             }
         },
-    ) { writing.withLock { writeAll(it) } }
+    ) { batch ->
+        writing.withLock { writeAll(batch) }
+        transactionsWritten.addAndGet(batch.size.toLong())
+    }
 
     // Stands in, in tests, for a disk that refuses the batch.
     @Volatile
