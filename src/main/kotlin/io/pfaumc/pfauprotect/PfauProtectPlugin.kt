@@ -504,8 +504,11 @@ class PfauProtectPlugin : JavaPlugin() {
             CreativeBlast(),
             CreativeMechanisms(),
         )
-        // A reload sees players no join event will come for.
-        server.onlinePlayers.forEach { player -> player.scheduler.run(this, { creativeModes.sync(player) }, null) }
+        // A reload sees players no join event will come for. Through the join read all the same: a join that raced the
+        // enable may still be reading the ledger.
+        server.onlinePlayers.forEach { player ->
+            player.scheduler.run(this, { capture.afterJoinRead(player) { creativeModes.sync(player) } }, null)
+        }
         val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
         running.api = api
         server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)
