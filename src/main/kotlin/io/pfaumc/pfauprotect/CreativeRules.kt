@@ -23,6 +23,8 @@ import org.bukkit.event.entity.PlayerLeashEntityEvent
 import org.bukkit.event.entity.ProjectileLaunchEvent
 import org.bukkit.event.hanging.HangingBreakByEntityEvent
 import org.bukkit.event.inventory.CraftItemEvent
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCreativeEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
@@ -117,9 +119,10 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         if (!restricted(player)) return
         val asked = event.cursor
         when {
-            // The client throwing a stack out of the creative screen.
             // Before the stash the slots still hold the survival inventory, and a creative copy of it would be stashed too.
-            event.slotType == InventoryType.SlotType.OUTSIDE || stashPending(player) -> event.isCancelled = true
+            stashPending(player) -> event.isCancelled = true
+            // The client throwing a stack out of the creative screen, unless dropping is allowed.
+            event.slotType == InventoryType.SlotType.OUTSIDE && Settings.refuses("drop") -> event.isCancelled = true
             asked.isEmpty -> Unit
             asked.type !in allowed -> {
                 event.isCancelled = true
@@ -128,6 +131,15 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
             // A fresh stack carries no container contents, block data, name or lore.
             else -> event.cursor = ItemStack(asked.type, asked.amount.coerceIn(1, asked.type.maxStackSize))
         }
+    }
+
+    // A middle-click clone puts a copy on the cursor, and before the stash the stash takes the cursor with the
+    // survival inventory: the copy would come back out of it.
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onClone(event: InventoryClickEvent) {
+        if (event.action != InventoryAction.CLONE_STACK) return
+        val player = event.whoClicked as? Player ?: return
+        if (stashPending(player)) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)

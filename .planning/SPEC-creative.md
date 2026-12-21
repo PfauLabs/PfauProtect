@@ -40,7 +40,11 @@ is denied**, and a mechanic that could move a marked block, or make something ou
   Then the join reconciliation and the periodic reconciliation balance, and `u:` lookups see the stash.
   Lookup draws the holder (beside `PlayerEnder` in `Lookup.kt`) as "creative stash" /
   "хранилище творчества".
-- Confiscation leaves the stash alone (the items come back into the inventory when creative ends).
+- While a stash stands the survival items are in it, so a rollback works on the stash, not on the creative slots:
+  confiscation takes what is owed out of the stash, and restitution puts what is given into it (the slot the item
+  was first in, armour and off-hand included, then the stash's storage). Both write `ROLLBACK` rows with a
+  `CreativeStash` end themselves, since no pass sees the stash. The items come back into the inventory when
+  creative ends.
 
 ## Item filter (what creative can hold)
 

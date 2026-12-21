@@ -4,6 +4,7 @@ import com.destroystokyo.paper.event.block.BlockDestroyEvent
 import io.papermc.paper.event.block.BlockBreakBlockEvent
 import io.papermc.paper.event.block.PlayerShearBlockEvent
 import io.pfaumc.pfauprotect.capture.block.otherHalfOf
+import io.pfaumc.pfauprotect.capture.item.placesBlock
 import org.bukkit.ExplosionResult
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -54,6 +55,9 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
     fun onPlace(event: BlockPlaceEvent) {
         // The same second refusal as the capture's: the item put the old block back.
         if (!event.canBuild()) return
+        // The server raises a placement for what an axe, wax or a flint does to a block in place too: the block
+        // is the same one, made of what it was made of, and keeps its mark.
+        if (!placesBlock(event.itemInHand.type)) return
         val placed = buildList {
             add(event.block)
             otherHalfOf(event.block)?.let(::add)
