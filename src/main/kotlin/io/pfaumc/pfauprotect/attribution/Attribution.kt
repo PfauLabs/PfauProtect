@@ -273,10 +273,11 @@ class Attribution(
 
     /**
      * Brittle ice cracked under a player, or shaken by ice that gave way under one. Apart from placements: ice
-     * somebody put down is no evidence of who cracked it.
+     * somebody put down is no evidence of who cracked it. A crack nobody answers for clears the note: whoever cracked
+     * the ice before is not behind what a wild mob wears through.
      */
-    fun cracked(at: WorldBlock, actor: UUID) {
-        cracks[at] = Note(actor, now())
+    fun cracked(at: WorldBlock, actor: UUID?) {
+        if (actor == null) cracks.remove(at) else cracks[at] = Note(actor, now())
     }
 
     // Ice that gave way takes its note along, so ice put back there later is cracked afresh.

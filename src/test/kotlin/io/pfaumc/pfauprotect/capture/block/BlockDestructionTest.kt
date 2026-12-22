@@ -576,6 +576,10 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(bob, crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }?.actor)
         val stander = crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }
         assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
+        // A wild mob that cracks Bob's ice further takes it off him.
+        attribution.cracked(beside, bob)
+        attribution.cracked(beside, null)
+        assertNull(crackedBy(attribution, beside, gone = true) { null })
         // Ice broken and put back is not the ice Bob cracked.
         attribution.cracked(cracked, bob)
         attribution.placed(cracked, "minecraft:brittle_ice[age=0]", alice)

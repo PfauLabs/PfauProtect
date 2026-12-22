@@ -1420,7 +1420,9 @@ class BlockDestructionListener(
         val cause = entityBlockCause(entity.type) ?: return
         // A mob dying under weaving leaves cobwebs: whoever killed it put them there, as far as anything can say.
         val killer = (entity as? LivingEntity)?.takeIf { it.isDead }?.killer?.let { Attributed(it.uniqueId) }
-        changed(block, block.blockData, event.blockData.asString, cause, behindChange(entity) ?: killer)
+        val by = behindChange(entity) ?: killer
+        if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), by.noted())
+        changed(block, block.blockData, event.blockData.asString, cause, by)
     }
 
     /**
