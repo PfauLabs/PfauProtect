@@ -35,7 +35,6 @@ import net.minecraft.core.Direction
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.CrackingIceBlock
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
@@ -554,38 +553,32 @@ class BlockDestructionTest : BothPlanes() {
     }
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
-    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too, over the
-    // placement of whoever put it down. With no note, whoever stands on the ice is only present, and said so.
+    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
+    // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
-        val ice = { age: Int -> Blocks.BRITTLE_ICE.defaultBlockState().setValue(CrackingIceBlock.AGE, age).asBlockData() }
         val cracked = WorldBlock(world, 5, 64, 5)
-        // What the last crack under Bob notes.
-        attribution.placed(cracked, ice(3).asString, bob)
-
-        // Alice put down the ice next to it a moment ago.
         val beside = WorldBlock(world, 6, 64, 5)
-        attribution.placed(beside, ice(0).asString, alice)
+        attribution.placed(beside, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, beside, gone = false) { null })
 
-        val by = crackedBy(attribution, cracked, ice(3).asString) { null }
+        attribution.cracked(cracked, bob)
+        val by = crackedBy(attribution, cracked, gone = true) { null }
         assertEquals(bob, by?.actor)
-        shook(attribution, by, listOf(beside to ice(0).asString))
-        // What filing the fade notes: air where the ice was.
-        attribution.placed(cracked, "minecraft:air", bob)
-        assertEquals(bob, crackedBy(attribution, beside, ice(0).asString) { null }?.actor)
+        shook(attribution, by, listOf(beside))
+        assertEquals(bob, crackedBy(attribution, beside, gone = false) { null }?.actor)
+        // The note went with the ice that gave way.
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
 
         // Alice only stands on Bob's crack when it gives way: the crack is evidence, her presence is not.
-        attribution.placed(cracked, ice(3).asString, bob)
-        assertEquals(bob, crackedBy(attribution, cracked, ice(3).asString) { Attributed(alice, Confidence.NEARBY) }?.actor)
-
-        val untouched = WorldBlock(world, 20, 64, 20)
-        assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
-        val stander = crackedBy(attribution, untouched, ice(3).asString) { Attributed(alice, Confidence.NEARBY) }
+        attribution.cracked(cracked, bob)
+        assertEquals(bob, crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }?.actor)
+        val stander = crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }
         assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
-        // Presence is not noted, so it neither sticks to this ice nor shakes onto the ice next to it.
-        assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
-        shook(attribution, stander, listOf(WorldBlock(world, 20, 64, 21) to ice(0).asString))
-        assertNull(crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(0).asString) { null })
+        // Presence is not noted, so it does not shake onto the ice next to it.
+        val far = WorldBlock(world, 20, 64, 21)
+        shook(attribution, stander, listOf(far))
+        assertNull(crackedBy(attribution, far, gone = false) { null })
     }
 }

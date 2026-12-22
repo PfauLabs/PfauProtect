@@ -149,6 +149,7 @@ class Attribution(
     private val flights = Notes<UUID, Flight>(FLIGHT_MILLIS, now)
     private val felled = Notes<WorldBlock, Note>(FELLED_MILLIS, now)
     private val kills = Notes<WorldBlock, Note>(KILL_MILLIS, now)
+    private val cracks = Notes<WorldBlock, Note>(NOTE_MILLIS, now)
 
     /**
      * `state` is what was put down, and a note answers for that block and no other. A break notes the
@@ -268,6 +269,17 @@ class Attribution(
         kills[at] = Note(actor, now())
     }
 
+    /**
+     * Brittle ice cracked under a player, or shaken by ice that gave way under one. Apart from placements: ice
+     * somebody put down is no evidence of who cracked it.
+     */
+    fun cracked(at: WorldBlock, actor: UUID) {
+        cracks[at] = Note(actor, now())
+    }
+
+    // Ice that gave way takes its note along, so ice put back there later is cracked afresh.
+    fun crackerAt(at: WorldBlock, gone: Boolean): Attributed? = (if (gone) cracks.remove(at) else cracks[at])?.let { Attributed(it.actor) }
+
     fun killerNear(at: WorldBlock, reach: Int): Attributed? =
         kills.fresh()
             .filter { (where, _) ->
@@ -342,6 +354,7 @@ class Attribution(
         placements.sweep()
         flights.sweep()
         felled.sweep()
+        cracks.sweep()
     }
 
     private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String? = null): Note? {

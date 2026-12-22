@@ -745,12 +745,11 @@ internal fun handMade(before: String, after: String): Boolean {
  * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
  * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
  * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
- * left on it. A note of a face is not asked: it may be a placement. With no note, whoever stands on it is only
- * present, not seen to break it, and is handed over as such.
+ * left on it. With no note, whoever stands on it is only present, not seen to break it, and is handed over as such.
  */
-internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? {
-    val by = attribution.placerAt(at, standing) ?: standingOn() ?: return null
-    by.noted()?.let { attribution.placed(at, standing, it) }
+internal fun crackedBy(attribution: Attribution, at: WorldBlock, gone: Boolean, standingOn: () -> Attributed?): Attributed? {
+    val by = attribution.crackerAt(at, gone) ?: standingOn() ?: return null
+    if (!gone) by.noted()?.let { attribution.cracked(at, it) }
     return by
 }
 
@@ -759,12 +758,11 @@ private const val FOOT_REACH = 0.1
 
 /**
  * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
- * whoever wore this one through, over any note of its own: a block somebody put down a moment ago would otherwise
- * lend its placer to the crack.
+ * whoever wore this one through.
  */
-internal fun shook(attribution: Attribution, by: Attributed?, around: List<Pair<WorldBlock, String>>) {
+internal fun shook(attribution: Attribution, by: Attributed?, around: List<WorldBlock>) {
     val actor = by.noted() ?: return
-    for ((at, state) in around) attribution.placed(at, state, actor)
+    for (at in around) attribution.cracked(at, actor)
 }
 
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
@@ -1285,10 +1283,10 @@ class BlockDestructionListener(
     private fun brittleIceFaded(block: Block, gone: Boolean): Attributed? {
         val standers = if (gone) livingOn(block) else emptyList()
         val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId, Confidence.NEARBY) }
-        val by = crackedBy(attribution, positionOf(block), block.blockData.asString) { player }
+        val by = crackedBy(attribution, positionOf(block), gone) { player }
         if (standers.isNotEmpty()) {
             val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
-            shook(attribution, by, around.map { positionOf(it) to it.blockData.asString })
+            shook(attribution, by, around.map(::positionOf))
         }
         return by
     }
@@ -1406,7 +1404,7 @@ class BlockDestructionListener(
             if (!handMade(block.blockData.asString, after)) return
             val by = entity.witnessed()
             // Brittle ice cracked underfoot gives way at the last crack with no name on it: see crackedBy.
-            if (block.type == Material.BRITTLE_ICE) attribution.placed(positionOf(block), after, entity.uniqueId)
+            if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
                 codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
