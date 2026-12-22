@@ -35,6 +35,7 @@ import net.minecraft.core.Direction
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.CrackingIceBlock
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
@@ -553,20 +554,26 @@ class BlockDestructionTest : BothPlanes() {
     }
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
-    // to it name nobody; the crack's note puts both on Bob. Ice worn through long after is on whoever stands on it.
+    // to it name nobody: the crack's note puts the fade on Bob, and the removal filing it notes puts the shaken ice on
+    // him too. Ice worn through long after is on whoever stands on it, as a guess.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
+        val ice = { age: Int -> Blocks.BRITTLE_ICE.defaultBlockState().setValue(CrackingIceBlock.AGE, age).asBlockData() }
         val cracked = WorldBlock(world, 5, 64, 5)
-        attribution.placed(cracked, "minecraft:brittle_ice[age=3]", bob)
+        // What the last crack under Bob notes.
+        attribution.placed(cracked, ice(3).asString, bob)
 
-        assertEquals(bob, crackedBy(attribution, cracked, "minecraft:brittle_ice[age=3]") { null }?.actor)
-        assertEquals(bob, crackedBy(attribution, WorldBlock(world, 6, 64, 5), "minecraft:brittle_ice[age=0]") { null }?.actor)
+        assertEquals(bob, crackedBy(attribution, cracked, ice(3).asString) { null }?.actor)
+        // What filing the fade notes: the removal, and air standing where the ice was.
+        attribution.removed(cracked, bob)
+        attribution.placed(cracked, "minecraft:air", bob)
+        assertEquals(bob, crackedBy(attribution, WorldBlock(world, 6, 64, 5), ice(0).asString) { null }?.actor)
 
         val untouched = WorldBlock(world, 20, 64, 20)
-        assertNull(crackedBy(attribution, untouched, "minecraft:brittle_ice[age=3]") { null })
-        val stander = Attributed(alice, Confidence.FACT)
-        assertEquals(alice, crackedBy(attribution, untouched, "minecraft:brittle_ice[age=3]") { stander }?.actor)
-        assertEquals(alice, crackedBy(attribution, WorldBlock(world, 20, 64, 21), "minecraft:brittle_ice[age=1]") { null }?.actor)
+        assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
+        val stander = crackedBy(attribution, untouched, ice(3).asString) { Attributed(alice) }
+        assertEquals(alice to Confidence.INFERRED, stander?.let { it.actor to it.confidence })
+        assertEquals(alice, crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(1).asString) { null }?.actor)
     }
 }

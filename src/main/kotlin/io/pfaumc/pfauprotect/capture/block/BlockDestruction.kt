@@ -67,6 +67,7 @@ import net.minecraft.world.level.material.FlowingFluid
 import net.minecraft.world.level.material.PushReaction
 import org.bukkit.Bukkit
 import org.bukkit.ExplosionResult
+import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
@@ -742,12 +743,16 @@ internal fun handMade(before: String, after: String): Boolean {
 
 /**
  * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
- * fades the ice away and shakes a crack into the ice around it, and none of that names anybody. The note carries
- * from the crack to the fade and on to the neighbours, as a flow's does. Ice worn through after the note ran out
- * is on whoever stands on it, since their step is what broke it; that find is noted too, for the neighbours.
+ * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
+ * The fade takes the crack's note, here or on a face. The ice it shook finds the removal the fade just noted beside
+ * it, since filing the fade notes the position as air and a note of air lends nothing to ice. Ice worn through after
+ * the note ran out is on whoever stands on it, as a guess: their step is what broke it.
  */
-internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? =
-    attribution.carriedTo(at, standing) ?: standingOn()?.also { by -> by.noted()?.let { attribution.placed(at, standing, it) } }
+internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? {
+    val by = attribution.carriedTo(at, standing) ?: attribution.supportRemoverAt(at) ?: standingOn() ?: return null
+    by.noted()?.let { attribution.placed(at, standing, it) }
+    return by
+}
 
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
 // shut the position to every later touch.
@@ -1266,12 +1271,12 @@ class BlockDestructionListener(
         changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by)
     }
 
-    // The player whose feet stand on this block: brittle ice gives way under the step of whoever is on it.
+    // A player standing on this block, whose step brittle ice gives way under. Nobody saw the step itself, so a guess.
     private fun playerOn(block: Block): Attributed? = block.world
         .getNearbyEntities(BoundingBox.of(block).shift(0.0, 1.0, 0.0)) {
-            it is Player && it.location.block.getRelative(BlockFace.DOWN) == block
+            it is Player && it.gameMode != GameMode.SPECTATOR && !it.isFlying && it.location.block.getRelative(BlockFace.DOWN) == block
         }
-        .firstOrNull()?.witnessed()
+        .firstOrNull()?.let { Attributed(it.uniqueId) }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onGrow(event: BlockGrowEvent) {
