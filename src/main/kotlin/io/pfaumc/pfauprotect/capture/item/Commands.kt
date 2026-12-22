@@ -31,8 +31,7 @@ internal fun commandWords(line: String): List<String> {
     val words = line.trim().removePrefix("/").split(' ').filter { it.isNotEmpty() }
     if (words.isEmpty()) return words
     val named = listOf(commandName(words[0])) + words.drop(1)
-    if (named[0] != "execute") return named
-    val run = named.lastIndexOf("run")
+    val run = if (named[0] == "execute") named.lastIndexOf("run") else -1
     return if (run < 0) named else commandWords(named.drop(run + 1).joinToString(" "))
 }
 
@@ -112,7 +111,12 @@ class CommandListener(
         }
     }
 
-    private fun parse(item: String) = runCatching { codec.encodeOrNull(Bukkit.getItemFactory().createItemStack(item)) }.getOrNull()
+    // createItemStack refuses an item string it cannot parse with IllegalArgumentException.
+    private fun parse(item: String) = try {
+        Bukkit.getItemFactory().createItemStack(item)
+    } catch (_: IllegalArgumentException) {
+        null
+    }?.let(codec::encodeOrNull)
 
     // A selector is not resolved here, that reads entities off their own thread, so anything but a plain
     // @s (under `execute as` even that) names every player online. Over-naming is harmless: a reason left

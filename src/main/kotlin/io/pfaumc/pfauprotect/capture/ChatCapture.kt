@@ -56,7 +56,7 @@ class ChatCapture(private val log: ChatLog) : Listener {
         // As the players saw it: as the chat plugin left it, or, where nobody touched it, without the prefix the way
         // the chat plugin takes it off.
         val now = plain(event.message())
-        val text = if (kind == ChatKind.CHAT_GLOBAL && now == note!!.raw) now.removePrefix(note.prefix).trimStart() else now
+        val text = if (note != null && kind == ChatKind.CHAT_GLOBAL && now == note.raw) now.removePrefix(note.prefix).trimStart() else now
         log.submit(ChatLine(System.currentTimeMillis(), kind, event.player.uniqueId, text))
     }
 

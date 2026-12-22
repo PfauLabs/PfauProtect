@@ -22,6 +22,7 @@ import org.bukkit.event.inventory.InventoryPickupItemEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
 import org.bukkit.NamespacedKey
+import org.bukkit.Material
 import org.bukkit.block.Hopper
 import org.bukkit.entity.minecart.HopperMinecart
 import org.bukkit.event.block.BlockPlaceEvent
@@ -73,17 +74,18 @@ object Placement {
     }
 
     private fun capacity(destination: NmsContainer, slot: Int, stack: NmsItemStack, face: Direction?): Int {
-        if (!destination.canPlaceItem(slot, stack)) return 0
-        if (destination is WorldlyContainer && face != null &&
-            !destination.canPlaceItemThroughFace(slot, stack, face)
-        ) {
-            return 0
-        }
+        if (refuses(destination, slot, stack, face)) return 0
         val current = destination.getItem(slot)
-        if (current.isEmpty) return destination.maxStackSize
-        if (!NmsItemStack.isSameItemSameComponents(current, stack)) return 0
-        return minOf(stack.maxStackSize, destination.maxStackSize) - current.count
+        return when {
+            current.isEmpty -> destination.maxStackSize
+            !NmsItemStack.isSameItemSameComponents(current, stack) -> 0
+            else -> minOf(stack.maxStackSize, destination.maxStackSize) - current.count
+        }
     }
+
+    private fun refuses(destination: NmsContainer, slot: Int, stack: NmsItemStack, face: Direction?) =
+        !destination.canPlaceItem(slot, stack) ||
+            destination is WorldlyContainer && face != null && !destination.canPlaceItemThroughFace(slot, stack, face)
 
     // A container with faces takes and gives through the slots of one face only: a hopper under a
     // furnace reaches its output, one at its side reaches its fuel.
@@ -156,6 +158,7 @@ class MechanismCaptureListener(
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlaceHopper(event: BlockPlaceEvent) {
+        if (event.blockPlaced.type != Material.HOPPER) return
         val hopper = event.blockPlaced.getState(false) as? Hopper ?: return
         hopper.persistentDataContainer.set(PLACED_BY, PersistentDataType.STRING, event.player.uniqueId.toString())
     }

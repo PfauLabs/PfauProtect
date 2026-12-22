@@ -6,14 +6,11 @@
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
     <ID>ComplexCondition:BlockDestruction.kt:PistonCycles$move != null &amp;&amp; run != null &amp;&amp; pauses.get() == 0 &amp;&amp; run.repeats(move)</ID>
     <ID>ComplexCondition:CoreProtectImport.kt:CoreProtectImport$open != null &amp;&amp; open.user == row.user &amp;&amp; open.time == row.time &amp;&amp; open.wid == row.wid</ID>
-    <ID>ComplexCondition:EntityCapture.kt:EntityCapture$entity !is Hanging &amp;&amp; entity !is Minecart &amp;&amp; entity !is Boat &amp;&amp; entity !is EnderCrystal</ID>
-    <ID>ComplexCondition:EntityCapture.kt:EntityCapture$striker == LIGHTNING || striker == owner || (owner == null &amp;&amp; victim.customName() == null)</ID>
     <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; hit != null &amp;&amp; first != null &amp;&amp; first.victim == hit.victim &amp;&amp; first.confidence == hit.confidence &amp;&amp; run.first.kind == line.kind &amp;&amp; run.first.player == line.player &amp;&amp; run.first.text == line.text &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
     <ID>ComplexCondition:Lookup.kt:!crossing.containers &amp;&amp; (other is Container || other is PlayerEnder || other is MenuSlot)</ID>
     <ID>ComplexCondition:Lookup.kt:RowFilter$!(kind || caused(cause)) || amount != null || event != null &amp;&amp; eventId != event</ID>
     <ID>ComplexCondition:Lookup.kt:RowFilter$actions != null &amp;&amp; !(rollback &amp;&amp; shape) &amp;&amp; actions.none { group -&gt; group.all(seen.acts) }</ID>
     <ID>ComplexCondition:Lookup.kt:date == null &amp;&amp; clock == null || parts.size == 2 &amp;&amp; (date == null || clock == null)</ID>
-    <ID>ComplexCondition:MobItems.kt:MobItemListener$entity is Player || entity is AbstractArrow || entity is FallingBlock &amp;&amp; !entity.isValid</ID>
     <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; (checked &gt; 0 || unrecorded &gt; 0 || settling &gt; 0))</ID>
     <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; checked &gt; 0)</ID>
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
@@ -27,7 +24,6 @@
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:PistonCycles$@Synchronized fun move: List&lt;() -&gt; Unit&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockMechanisms.kt:internal fun dispenseChanges: List&lt;SlotChange&gt;</ID>
     <ID>CyclomaticComplexMethod:Codec.kt:EntryCodec$private fun readHolder: Holder</ID>
-    <ID>CyclomaticComplexMethod:CommandBrackets.kt:CommandBrackets$private fun areasOf: List&lt;Area&gt;?</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$fun take</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun fromPlayer</ID>
@@ -35,16 +31,12 @@
     <ID>CyclomaticComplexMethod:Confiscation.kt:internal fun handMoves: List&lt;HandMove&gt;?</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:internal fun owedFor: List&lt;Owed&gt;</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onClick</ID>
-    <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$private fun pass</ID>
-    <ID>CyclomaticComplexMethod:ContainerCapture.kt:Netting$fun diff: List&lt;Edge&gt;</ID>
     <ID>CyclomaticComplexMethod:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun &lt;T : CpRow&gt; walk</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun changesOf: List&lt;WorldChange&gt;</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun importContainers</ID>
-    <ID>CyclomaticComplexMethod:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>CyclomaticComplexMethod:Holders.kt:HolderListener$@EventHandler(priority = EventPriority.MONITOR) fun onBlockUse</ID>
-    <ID>CyclomaticComplexMethod:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:internal fun useCause: Cause?</ID>
@@ -61,10 +53,8 @@
     <ID>CyclomaticComplexMethod:Lookup.kt:private fun endOrNull: End?</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun run: Any</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun words: String</ID>
-    <ID>CyclomaticComplexMethod:MobInventories.kt:internal fun explainPocket: List&lt;Pair&lt;SlotChange, PocketLabel?&gt;&gt;</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
-    <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$private fun summoned</ID>
     <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun chat: Int</ID>
     <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun checkPlanes: Boolean</ID>
@@ -175,11 +165,9 @@
     <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpSign</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture$private fun changedSince</ID>
-    <ID>LongParameterList:EntityCapture.kt:EntityCapture$private fun hit</ID>
     <ID>LongParameterList:Ghosts.kt:internal fun nearest: List&lt;Ghost&gt;</ID>
     <ID>LongParameterList:Intents.kt:Intent</ID>
     <ID>LongParameterList:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
-    <ID>LongParameterList:Intents.kt:Intents$private fun pick: Int</ID>
     <ID>LongParameterList:Lookup.kt:Line</ID>
     <ID>LongParameterList:Lookup.kt:Lookups$private fun answer</ID>
     <ID>LongParameterList:Lookup.kt:Lookups$private fun holderRows: EntryPage</ID>
@@ -225,17 +213,11 @@
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:Confiscations$for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:ContainerCapture.kt:ContainerCaptureListener$for</ID>
-    <ID>LoopWithTooManyJumpStatements:ContainerCapture.kt:Netting$for</ID>
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$for</ID>
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$while</ID>
     <ID>LoopWithTooManyJumpStatements:Ghosts.kt:Ghosts$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Intents.kt:Intents$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Intents.kt:Intents$while</ID>
     <ID>LoopWithTooManyJumpStatements:Lookup.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Lookup.kt:while</ID>
-    <ID>LoopWithTooManyJumpStatements:MobInventories.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:MobItems.kt:MobItemListener$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:RollbackReader$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Redstone.kt:for</ID>
@@ -511,8 +493,6 @@
     <ID>MagicNumber:Codec.kt:Zcode$6</ID>
     <ID>MagicNumber:Codec.kt:Zcode$7</ID>
     <ID>MagicNumber:Codec.kt:Zcode$8</ID>
-    <ID>MagicNumber:CommandBrackets.kt:Area$4</ID>
-    <ID>MagicNumber:CommandBrackets.kt:CommandBrackets$4</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$10</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$1000</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$11</ID>
@@ -534,7 +514,6 @@
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$32</ID>
     <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$0xFF</ID>
     <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$11</ID>
-    <ID>MagicNumber:EntityCapture.kt:EntityCapture$16.0</ID>
     <ID>MagicNumber:Ghosts.kt:0.5</ID>
     <ID>MagicNumber:Ghosts.kt:4</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$54</ID>
@@ -555,8 +534,6 @@
     <ID>MagicNumber:McpServer.kt:McpServer$413</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$500</ID>
     <ID>MagicNumber:McpTools.kt:McpTools$60_000</ID>
-    <ID>MagicNumber:MobInventories.kt:12</ID>
-    <ID>MagicNumber:MobInventories.kt:3</ID>
     <ID>MagicNumber:Model.kt:Confidence.AGGRO$3</ID>
     <ID>MagicNumber:Model.kt:EntityKind.DROPPED$4</ID>
     <ID>MagicNumber:Model.kt:EntityKind.MOVED$3</ID>
@@ -721,8 +698,6 @@
     <ID>MaxLineLength:McpTools.kt:runCatching { it.asJsonPrimitive.asNumber.toInt().takeIf { n -&gt; n.toDouble() == it.asDouble } }.getOrNull() ?: throw BadArguments("$key must be a whole number")</ID>
     <ID>MaxLineLength:Metrics.kt:MetricsEndpoint$GaugeWithCallback.builder().name("pfauprotect_writer_failing").help("1 while a base's writer cannot write and holds what it was handed")</ID>
     <ID>MaxLineLength:Metrics.kt:return Files.walk(dir).use { paths -&gt; paths.filter { Files.isRegularFile(it) }.mapToLong { runCatching { Files.size(it) }.getOrDefault(0) }.sum() }</ID>
-    <ID>MaxLineLength:MobInventories.kt:internal</ID>
-    <ID>MaxLineLength:MobItems.kt:MobItemListener$val slot = org.bukkit.inventory.EquipmentSlot.entries.firstOrNull { mob.canUseEquipmentSlot(it) &amp;&amp; gear.getItem(it) == event.item } ?: return</ID>
     <ID>MaxLineLength:NestedItems.kt:for ((index, child) in NestedItems.contents(box)) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)</ID>
     <ID>MaxLineLength:NestedItems.kt:val held = forms.entries.filter { it.value.then &gt; 0 }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index &lt; ItemContainerContents.MAX_SIZE }</ID>
     <ID>MaxLineLength:PfauProtectApi.kt:ChatRequest$*</ID>
@@ -761,10 +736,8 @@
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ pile.itemStack = it }</ID>
     <ID>NoNameShadowing:Confiscation.kt:{ it.taker is Lying }</ID>
-    <ID>NoNameShadowing:ContainerCapture.kt:ContainerCaptureListener${ !filed(Nested(it, 0), at) }</ID>
     <ID>NoNameShadowing:Ghosts.kt:Ghosts${ it.at }</ID>
     <ID>NoNameShadowing:ItemForms.kt:ItemFormCodec${ builder.remove(it) }</ID>
-    <ID>NoNameShadowing:MobInventories.kt:{ it &gt; 0 }</ID>
     <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin$text</ID>
     <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin${ checkLedger(ledger, 1, it) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
@@ -794,8 +767,6 @@
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$private fun smelted</ID>
     <ID>ReturnCount:BlockStore.kt:BlockLog$fun submit: Boolean</ID>
-    <ID>ReturnCount:CommandBrackets.kt:CommandBrackets.Bracketed$override fun run: Int</ID>
-    <ID>ReturnCount:Commands.kt:internal fun commandWords: List&lt;String&gt;</ID>
     <ID>ReturnCount:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onBlockPlace</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDropItem</ID>
@@ -803,7 +774,6 @@
     <ID>ReturnCount:ContainerCapture.kt:internal fun containerHolders: ((Int) -&gt; Holder)?</ID>
     <ID>ReturnCount:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
     <ID>ReturnCount:CoreProtectSource.kt:CoreProtectSource$fun skipFrom: Long?</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR) fun onRemoveFromWorld</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPlayerHit</ID>
@@ -830,11 +800,6 @@
     <ID>ReturnCount:McpServer.kt:McpServer$private fun handle</ID>
     <ID>ReturnCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>ReturnCount:MechanismCapture.kt:MechanismCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:MechanismCapture.kt:Placement$private fun capacity: Int</ID>
-    <ID>ReturnCount:MobInventories.kt:MobInventories$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
-    <ID>ReturnCount:MobItems.kt:MobItemListener$private fun summoned</ID>
-    <ID>ReturnCount:MobItems.kt:internal fun claimHeld: Int?</ID>
     <ID>ReturnCount:NestedItems.kt:NestedItems$fun contents: List&lt;Pair&lt;Int, ItemStack&gt;&gt;</ID>
     <ID>ReturnCount:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>ReturnCount:PfauProtectPlugin.kt:PfauProtectPlugin$private fun teleportToPlayer: Int</ID>
@@ -868,9 +833,6 @@
     <ID>ReturnCount:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$private fun blaster: UUID?</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$private fun nameBox</ID>
     <ID>SpreadOperator:Lookup.kt:(Ui.text("[?]", Ui.WHO), *legendLines(query.hide, query.teleports, query.rollbacks))</ID>
     <ID>SpreadOperator:Lookup.kt:Lookups$(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)</ID>
     <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back)</ID>
@@ -943,11 +905,7 @@
     <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.until!!</ID>
     <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$note.at!!</ID>
     <ID>UnsafeCallOnNullableType:BlockStore.kt:BlockLog$seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -&gt; old + 1 }!!</ID>
-    <ID>UnsafeCallOnNullableType:ChatCapture.kt:ChatCapture$note!!</ID>
     <ID>UnsafeCallOnNullableType:CopperGolems.kt:CopperGolemListener$before!!</ID>
-    <ID>UnsafeCallOnNullableType:EntityCapture.kt:theirs.get(key)!!</ID>
-    <ID>UnsafeCallOnNullableType:Intents.kt:Intents$intent.from!!</ID>
-    <ID>UnsafeCallOnNullableType:Intents.kt:Intents$intent.to!!</ID>
     <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Lookup.kt:CLOCK.matchEntire(clock!!)!!</ID>
     <ID>UnsafeCallOnNullableType:Lookup.kt:clock!!</ID>

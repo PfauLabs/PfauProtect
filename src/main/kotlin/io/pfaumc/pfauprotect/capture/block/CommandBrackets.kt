@@ -7,6 +7,7 @@ import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.tree.CommandNode
+import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -38,6 +39,9 @@ import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 // The commands that rewrite blocks. `/data`, `/item` and `/loot` are not registered on Canvas at all.
 private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place")
 
+// A block coordinate shifted right by this is its chunk's.
+private const val CHUNK_SHIFT = 4
+
 // A physics update from a fill spills over, and the server itself loads this much around the area.
 private const val HOP_BUFFER_CHUNKS = 2
 
@@ -61,7 +65,12 @@ internal class Area(
 ) {
     val volume: Long get() = (maxX - minX + 1).toLong() * (maxY - minY + 1) * (maxZ - minZ + 1)
 
-    fun owned() = TickThread.isTickThreadFor(level, minX shr 4, minZ shr 4, maxX shr 4, maxZ shr 4)
+    val minChunkX: Int get() = minX shr CHUNK_SHIFT
+    val minChunkZ: Int get() = minZ shr CHUNK_SHIFT
+    private val maxChunkX: Int get() = maxX shr CHUNK_SHIFT
+    private val maxChunkZ: Int get() = maxZ shr CHUNK_SHIFT
+
+    fun owned() = TickThread.isTickThreadFor(level, minChunkX, minChunkZ, maxChunkX, maxChunkZ)
 
     // x outermost and z innermost: a read and the settle after it pair positions by this order.
     inline fun forEachPosition(action: (x: Int, y: Int, z: Int) -> Unit) {
@@ -69,8 +78,8 @@ internal class Area(
     }
 
     fun onRegion(task: () -> Unit) = level.`canvas$loadOrRunAtChunksAsync`(
-        (minX shr 4) - HOP_BUFFER_CHUNKS, (maxX shr 4) + HOP_BUFFER_CHUNKS,
-        (minZ shr 4) - HOP_BUFFER_CHUNKS, (maxZ shr 4) + HOP_BUFFER_CHUNKS,
+        minChunkX - HOP_BUFFER_CHUNKS, maxChunkX + HOP_BUFFER_CHUNKS,
+        minChunkZ - HOP_BUFFER_CHUNKS, maxChunkZ + HOP_BUFFER_CHUNKS,
         Priority.NORMAL,
     ) { task() }
 
@@ -192,7 +201,7 @@ class CommandBrackets(
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
-            val areas = runCatching { areasOf(name, context) }.getOrNull()
+            val areas = argumentOrNull({ Debug.log { "/$name is not bracketed: ${it.message}" } }) { areasOf(name, context) }
             if (areas.isNullOrEmpty() || areas.any { it.volume > MAX_BRACKET_BLOCKS }) return original.run(context)
             val source = context.source
             val actor = (source.entity as? ServerPlayer)?.uuid
@@ -200,9 +209,12 @@ class CommandBrackets(
             // Run here when nothing has to hop: the count of a fill is what `execute store` and a
             // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
             // before the command has run.
-            if (areas.all { it.owned() }) return bracket(areas, kind, actor, source, rethrow = true) { original.run(context) }
-            areas.first().onRegion { bracket(areas, kind, actor, source) { original.run(context) } }
-            return Command.SINGLE_SUCCESS
+            return if (areas.all { it.owned() }) {
+                bracket(areas, kind, actor, source, rethrow = true) { original.run(context) }
+            } else {
+                areas.first().onRegion { bracket(areas, kind, actor, source) { original.run(context) } }
+                Command.SINGLE_SUCCESS
+            }
         }
 
         private fun bracket(
@@ -234,38 +246,56 @@ class CommandBrackets(
         }
     }
 
+    // An argument the command did not give, or one the parser would have refused. Optional arguments are
+    // absent in ordinary commands, so only a caller that expects one reports through `refused`.
+    private inline fun <T> argumentOrNull(refused: (Exception) -> Unit = {}, read: () -> T): T? = try {
+        read()
+    } catch (e: CommandSyntaxException) {
+        refused(e)
+        null
+    } catch (e: IllegalArgumentException) {
+        refused(e)
+        null
+    }
+
     private fun areasOf(name: String, context: CommandContext<CommandSourceStack>): List<Area>? {
-        val source = context.source
-        val level = source.level
+        val level = context.source.level
         return when (name) {
             "setblock" -> BlockPosArgument.getBlockPos(context, "pos").let { listOf(Area.of(level, it, it)) }
             "fill" -> listOf(Area.of(level, BlockPosArgument.getBlockPos(context, "from"), BlockPosArgument.getBlockPos(context, "to")))
-            "clone" -> {
-                val from = runCatching { DimensionArgument.getDimension(context, "sourceDimension") }.getOrNull() ?: level
-                val to = runCatching { DimensionArgument.getDimension(context, "targetDimension") }.getOrNull() ?: from
-                val begin = BlockPosArgument.getBlockPos(context, "begin")
-                val end = BlockPosArgument.getBlockPos(context, "end")
-                val copied = Area.of(from, begin, end)
-                val destination = BlockPosArgument.getBlockPos(context, "destination")
-                val target = Area.of(
-                    to, destination,
-                    destination.offset(copied.maxX - copied.minX, copied.maxY - copied.minY, copied.maxZ - copied.minZ),
-                )
-                listOf(copied, target)
-            }
-            "place" -> {
-                val what = context.nodes.getOrNull(1)?.node?.name ?: return null
-                val at = runCatching { BlockPosArgument.getBlockPos(context, if (what == "jigsaw") "position" else "pos") }
-                    .getOrNull() ?: BlockPos.containing(source.position)
-                val reach = when (what) {
-                    "feature" -> PLACE_FEATURE_REACH
-                    "template" -> PLACE_TEMPLATE_REACH
-                    else -> PLACE_STRUCTURE_REACH
-                }
-                listOf(Area.around(level, at, reach))
-            }
+            "clone" -> cloneAreas(context)
+            "place" -> placeAreas(context)
             else -> null
         }
+    }
+
+    // The area read and the area written, by the dimensions it names, else the one the command runs in.
+    private fun cloneAreas(context: CommandContext<CommandSourceStack>): List<Area> {
+        val level = context.source.level
+        val from = argumentOrNull { DimensionArgument.getDimension(context, "sourceDimension") } ?: level
+        val to = argumentOrNull { DimensionArgument.getDimension(context, "targetDimension") } ?: from
+        val begin = BlockPosArgument.getBlockPos(context, "begin")
+        val end = BlockPosArgument.getBlockPos(context, "end")
+        val copied = Area.of(from, begin, end)
+        val destination = BlockPosArgument.getBlockPos(context, "destination")
+        val target = Area.of(
+            to, destination,
+            destination.offset(copied.maxX - copied.minX, copied.maxY - copied.minY, copied.maxZ - copied.minZ),
+        )
+        return listOf(copied, target)
+    }
+
+    // Guessed around where it places, by what it places; null when the command names nothing placeable.
+    private fun placeAreas(context: CommandContext<CommandSourceStack>): List<Area>? {
+        val what = context.nodes.getOrNull(1)?.node?.name ?: return null
+        val at = argumentOrNull { BlockPosArgument.getBlockPos(context, if (what == "jigsaw") "position" else "pos") }
+            ?: BlockPos.containing(context.source.position)
+        val reach = when (what) {
+            "feature" -> PLACE_FEATURE_REACH
+            "template" -> PLACE_TEMPLATE_REACH
+            else -> PLACE_STRUCTURE_REACH
+        }
+        return listOf(Area.around(context.source.level, at, reach))
     }
 
     private fun read(area: Area): Array<Standing> {
@@ -288,7 +318,7 @@ class CommandBrackets(
         // The server may finish the write a tick after the call that asked for it; read again once.
         if (difference.rows.isEmpty()) {
             if (retry && plugin.isEnabled) {
-                Bukkit.getRegionScheduler().runDelayed(plugin, area.level.world, area.minX shr 4, area.minZ shr 4, {
+                Bukkit.getRegionScheduler().runDelayed(plugin, area.level.world, area.minChunkX, area.minChunkZ, {
                     settle(area, before, kind, actor, retry = false)
                 }, 1)
             }

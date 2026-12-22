@@ -189,6 +189,16 @@ object Netting {
     ): List<Edge> {
         val losses = ArrayList<Delta>()
         val gains = ArrayList<Delta>()
+        splitChanges(before, after, losses, gains)
+
+        claim(losses, intents, player, carried, loss = true)
+        claim(gains, intents, player, carried, loss = false)
+
+        return pairUp(losses, gains, unpaired)
+    }
+
+    // What each holder lost and gained between the two snapshots.
+    private fun splitChanges(before: Snapshot, after: Snapshot, losses: MutableList<Delta>, gains: MutableList<Delta>) {
         val holders = before.stacks.keys + after.stacks.keys
         for (holder in holders) {
             // A row filed under a container item can only have moved while the container itself was
@@ -215,10 +225,10 @@ object Netting {
                 }
             }
         }
+    }
 
-        claim(losses, intents, player, carried, loss = true)
-        claim(gains, intents, player, carried, loss = false)
-
+    // Each loss is paired with gains of its form, in order; what is left of either faces Void.
+    private fun pairUp(losses: List<Delta>, gains: List<Delta>, unpaired: Set<Holder>): List<Edge> {
         val waiting = HashMap<FormKey, ArrayDeque<Delta>>()
         for (gain in gains) {
             if (gain.pairable > 0 && gain.holder !in unpaired) waiting.getOrPut(gain.form) { ArrayDeque() }.addLast(gain)
@@ -253,14 +263,15 @@ object Netting {
     // arrival order, a free intent could take the one slot such an intent is pinned to.
     private fun claim(deltas: List<Delta>, intents: List<Intent>, player: UUID?, carried: (Nested) -> Boolean, loss: Boolean) {
         for (intent in intents.sortedByDescending { it.recorded }) {
-            if (!intent.aims(loss)) continue
-            var left = intent.qty ?: Int.MAX_VALUE
-            for (delta in deltas) {
-                if (left <= 0) break
-                if (delta.pairable <= 0 || !intent.explains(delta.holder, delta.form.form, player, carried)) continue
-                val qty = minOf(delta.pairable, left)
-                delta.claimed += qty
-                left -= qty
+            if (intent.aims(loss)) {
+                var left = intent.qty ?: Int.MAX_VALUE
+                for (delta in deltas) {
+                    if (left > 0 && delta.pairable > 0 && intent.explains(delta.holder, delta.form.form, player, carried)) {
+                        val qty = minOf(delta.pairable, left)
+                        delta.claimed += qty
+                        left -= qty
+                    }
+                }
             }
         }
     }
@@ -376,15 +387,9 @@ internal fun shiftOf(top: Inventory): Shift? = when (top) {
     else -> null
 }
 
-// A block or an entity that is not the player changes its own slots: a furnace smelts, a stand brews,
-// a hopper fills the chest that is open, another player takes from it. Each of those is written by its
-// own listener, and the pass that saw the window change would write it a second time, as a movement out
-// of nowhere, and put the container's balance out by exactly that much. Another player rearranging the
-// chest both have open shows up here as a movement between two of its slots, written once more with no
-// actor: the player's own rearranging never does, since a pass runs before every click and each click
-// goes through the cursor or their slots. Only block containers: a crafting table's grid is an
-// EntitySlot of the player, and the recipe book rearranges it with no click. Only a transformation is
-// the player's own business on such a slot, and it is the one case that names a shift.
+// Slots another actor changes (a furnace, a hopper, a second viewer of the chest) are written by their own listeners;
+// the pass would book them again as a movement out of nowhere. Only block containers: the recipe book rearranges a
+// crafting grid with no click. Only a transformation is the player's own business on such a slot, and it names a shift.
 // ponytail: a server plugin that cancels a click and sorts the chest itself loses its rows here (the
 // close-time check then books the drift); none runs on vanilla. Tell viewers apart if one ever does.
 internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?): List<Move> {
@@ -719,23 +724,24 @@ class ContainerCaptureListener(
         val timestamp = System.currentTimeMillis()
         for (slot in 0 until inventory.size) {
             val found = codec.stackOf(inventory.getItem(slot)) ?: continue
-            val left = pending[found.key] ?: continue
+            val left = pending[found.key] ?: 0
             val qty = minOf(left, found.count)
-            if (qty <= 0) continue
-            pending[found.key] = left - qty
-            sink(
-                listOf(
-                    Transfer(
-                        cause = Cause.LOOT_GENERATE,
-                        from = Void,
-                        to = containerAt(block, slot),
-                        key = found.key,
-                        qty = qty,
-                        timestamp = timestamp,
-                        actor = actor,
+            if (qty > 0) {
+                pending[found.key] = left - qty
+                sink(
+                    listOf(
+                        Transfer(
+                            cause = Cause.LOOT_GENERATE,
+                            from = Void,
+                            to = containerAt(block, slot),
+                            key = found.key,
+                            qty = qty,
+                            timestamp = timestamp,
+                            actor = actor,
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
     }
 
@@ -893,11 +899,8 @@ class ContainerCaptureListener(
         val encoded = codec.encodeOrNull(drop.itemStack) ?: return
         // Every branch writes this birth, as a row here or from the slot the pass sees it leave.
         origins.accounted(drop.uniqueId, encoded.count)
-        // A player who leaves holding something on the cursor has it dropped for them, and that happens
-        // after the quit event: the pass is already gone, the intent would be left for nobody and the
-        // funnel silenced on a promise nothing can keep, so the item would leave no trace at either
-        // end. Whether the pass can still run is exactly whether the player still has a line of
-        // reference, so the row is written here instead, naming the cursor it came off.
+        // A cursor stack dropped for a player who is quitting comes after the quit event: no pass will run, so an
+        // intent would never be taken. Written here instead, naming the cursor.
         if (baselines[player.uniqueId] == null) {
             sink(
                 listOf(
@@ -996,26 +999,34 @@ class ContainerCaptureListener(
             val encoded = codec.encodeOrNull(dropped) ?: continue
             var need = encoded.count
             for (slot in slots) {
-                if (need <= 0) break
-                if (slot.left <= 0 || slot.key != encoded.key) continue
-                val qty = minOf(need, slot.left)
-                slot.left -= qty
-                need -= qty
-                // Named under the player, so the death's own row can say what fell out of them.
-                origins.expect(slot.holder, Cause.DEATH_DROP, encoded.key, spot, qty, tag = player.uniqueId)
-                written += Intent(
-                    cause = Cause.DEATH_DROP,
-                    form = encoded.key.form,
-                    qty = qty,
-                    recorded = true,
-                    holder = slot.holder,
-                )
+                // Once nothing is needed, the slots left are not asked: each match below leaves a note.
+                if (need > 0 && slot.left > 0 && slot.key == encoded.key) {
+                    val qty = minOf(need, slot.left)
+                    slot.left -= qty
+                    need -= qty
+                    // Named under the player, so the death's own row can say what fell out of them.
+                    origins.expect(slot.holder, Cause.DEATH_DROP, encoded.key, spot, qty, tag = player.uniqueId)
+                    written += Intent(
+                        cause = Cause.DEATH_DROP,
+                        form = encoded.key.form,
+                        qty = qty,
+                        recorded = true,
+                        holder = slot.holder,
+                    )
+                }
             }
         }
-        if (!event.keepInventory) {
-            val timestamp = System.currentTimeMillis()
-            for (slot in slots) {
-                if (slot.left <= 0 || !slot.vanishing) continue
+        if (!event.keepInventory) written += destroyVanishing(slots)
+        for (note in written) intents.add(player.uniqueId, note)
+        scheduleRecompute(player)
+    }
+
+    // What the curse of vanishing took is written on the spot, and a note keeps the pass from writing it again.
+    private fun destroyVanishing(slots: List<Held>): List<Intent> {
+        val timestamp = System.currentTimeMillis()
+        val notes = ArrayList<Intent>()
+        for (slot in slots) {
+            if (slot.left > 0 && slot.vanishing) {
                 sink(
                     listOf(
                         Transfer(
@@ -1028,7 +1039,7 @@ class ContainerCaptureListener(
                         ),
                     ),
                 )
-                written += Intent(
+                notes += Intent(
                     cause = Cause.DEATH_DESTROY_VANISHING,
                     form = slot.key.form,
                     qty = slot.left,
@@ -1037,8 +1048,7 @@ class ContainerCaptureListener(
                 )
             }
         }
-        for (note in written) intents.add(player.uniqueId, note)
-        scheduleRecompute(player)
+        return notes
     }
 
     private fun heldAtDeath(player: Player): List<Held> {
@@ -1046,8 +1056,7 @@ class ContainerCaptureListener(
         val holders = playerHolders(player.uniqueId, inventory)
         val held = ArrayList<Held>(inventory.size)
         for (slot in 0 until inventory.size) {
-            val live = nmsView(inventory.getItem(slot) ?: continue)
-            if (live.isEmpty) continue
+            val live = inventory.getItem(slot)?.let(::nmsView)?.takeIf { !it.isEmpty } ?: continue
             val encoded = codec.encode(live)
             val vanishing = EnchantmentHelper.has(live, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)
             held += Held(holders(slot), encoded.key, vanishing, encoded.count)
@@ -1259,7 +1268,7 @@ class ContainerCaptureListener(
             // A closed ledger answers nothing was filed, which is no answer.
             if (!plugin.isEnabled) return@runNow
             try {
-                written(contentsRows(seen, owners.filterTo(HashSet()) { !filed(Nested(it, 0), at) }, at))
+                written(contentsRows(seen, owners.filterTo(HashSet()) { owner -> !filed(Nested(owner, 0), at) }, at))
             } catch (failure: Exception) {
                 // Asked again at the next sight rather than never.
                 asked.removeAll(owners)

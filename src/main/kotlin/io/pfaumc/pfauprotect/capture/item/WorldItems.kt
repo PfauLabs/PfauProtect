@@ -23,6 +23,7 @@ import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import java.util.UUID
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Item
 import org.bukkit.entity.Player
@@ -38,6 +39,7 @@ import org.bukkit.event.entity.ItemMergeEvent
 import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.entity.CreatureSpawnEvent
 import net.minecraft.world.item.ItemStack as NmsItemStack
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 // There is no cause for the end of an item that nobody can name, so the cause for its unnamed
 // beginning stands on the other side of the row instead. Deliberately written as a guess: an end
@@ -167,12 +169,11 @@ class WorldItemListener(
             ghosts += entity.uniqueId
             return
         }
-        val spot = spotOf(entity.location)
-        nameBox(entity, spot)
-        val encoded = codec.encodeOrNull(entity.itemStack) ?: return
+        val at = entity.location
+        val spot = spotOf(at)
+        val encoded = codec.encodeOrNull(nameBox(entity, entity.itemStack, spot)) ?: return
         val unexplained = encoded.count - origins.claim(entity.uniqueId, spot, encoded.key, encoded.count, entity.thrower)
         // What a block command broke while it ran, or an item a command summoned outright.
-        val at = entity.location
         val command = CommandBirths.at(entity.world.uid, at.x, at.y, at.z)
         val summoned = entity.entitySpawnReason == CreatureSpawnEvent.SpawnReason.COMMAND
         pending.add(
@@ -191,26 +192,26 @@ class WorldItemListener(
     // item died of is still on it when it is removed.
     private fun blaster(item: Item): UUID? {
         val source = (item.lastDamageCause as? EntityDamageByEntityEvent)?.damager ?: return null
-        litBy(source)?.let { return it.uniqueId }
-        if (source.type == EntityType.TNT) {
-            val at = positionOf(source.location.block)
-            attribution.placerAt(at, BlockDestructionListener.TNT)?.let { return it.actor }
-        }
-        return entities.summonerOf(firedBy(source)).culprit()
+        return litBy(source)?.uniqueId ?: tntPlacer(source) ?: entities.summonerOf(firedBy(source)).culprit()
+    }
+
+    private fun tntPlacer(source: Entity): UUID? {
+        if (source.type != EntityType.TNT) return null
+        return attribution.placerAt(positionOf(source.location.block), BlockDestructionListener.TNT)?.actor
     }
 
     // A box that fell out of a block something other than a hand broke is given the name its contents
     // were packed under before its form is read, or it would not match the form its drop was expected
     // under and its contents would belong to no item at all. A name it already carries is overwritten:
     // it is the one from its last life, and the contents were packed under the position's.
-    private fun nameBox(entity: Item, spot: Spot) {
-        val held = nmsView(entity.itemStack)
-        if (!NestedItems.isShulkerBox(held)) return
-        val owner = origins.ownerFor(held, spot) ?: return
-        if (NestedItems.ownerOf(held) == owner) return
+    // Returns the stack the item holds from now on: the marked copy when the box was just named.
+    private fun nameBox(entity: Item, current: BukkitItemStack, spot: Spot): BukkitItemStack {
+        val held = nmsView(current)
+        val owner = if (NestedItems.isShulkerBox(held)) origins.ownerFor(held, spot) else null
+        if (owner == null || NestedItems.ownerOf(held) == owner) return current
         val stack = held.copy()
         NestedItems.mark(stack, owner)
-        entity.itemStack = CraftItemStack.asBukkitCopy(stack)
+        return CraftItemStack.asBukkitCopy(stack).also { entity.itemStack = it }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -298,20 +299,19 @@ class WorldItemListener(
                     spot = item.location.toWorldBlock(),
                 ),
             )
-            return
+        } else if (!carriesInventory(picker)) {
+            // A mob with a pocket is read by its pocket, where most of what it picks up goes.
+            val slot = equipmentSlotOf(picker, stack)
+            // Whatever it does with the item later — drops it, dies holding it, trades it — has to come
+            // out of this slot, so the mob remembers what went in.
+            bookHeld(picker, slot, encoded.form)
+            pending.add(
+                ItemEntityRef(item.uniqueId),
+                EntitySlot(picker.uniqueId, slot),
+                Cause.ITEM_PICKUP_BY_MOB,
+                encoded.key,
+                encoded.count - event.remaining,
+            )
         }
-        // A mob with a pocket is read by its pocket, where most of what it picks up goes.
-        if (carriesInventory(picker)) return
-        val slot = equipmentSlotOf(picker, stack)
-        // Whatever it does with the item later — drops it, dies holding it, trades it — has to come
-        // out of this slot, so the mob remembers what went in.
-        bookHeld(picker, slot, encoded.form)
-        pending.add(
-            ItemEntityRef(item.uniqueId),
-            EntitySlot(picker.uniqueId, slot),
-            Cause.ITEM_PICKUP_BY_MOB,
-            encoded.key,
-            encoded.count - event.remaining,
-        )
     }
 }

@@ -200,27 +200,27 @@
         <error line="786" column="14" source="standard:trailing-comma-on-call-site" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/block/CommandBrackets.kt">
-        <error line="59" column="20" source="standard:parameter-list-wrapping" />
-        <error line="59" column="35" source="standard:parameter-list-wrapping" />
-        <error line="60" column="20" source="standard:parameter-list-wrapping" />
-        <error line="60" column="35" source="standard:parameter-list-wrapping" />
-        <error line="72" column="43" source="standard:argument-list-wrapping" />
-        <error line="73" column="43" source="standard:argument-list-wrapping" />
-        <error line="80" column="30" source="standard:argument-list-wrapping" />
-        <error line="80" column="66" source="standard:argument-list-wrapping" />
-        <error line="81" column="30" source="standard:argument-list-wrapping" />
-        <error line="81" column="66" source="standard:argument-list-wrapping" />
-        <error line="251" column="25" source="standard:argument-list-wrapping" />
+        <error line="63" column="20" source="standard:parameter-list-wrapping" />
+        <error line="63" column="35" source="standard:parameter-list-wrapping" />
+        <error line="64" column="20" source="standard:parameter-list-wrapping" />
+        <error line="64" column="35" source="standard:parameter-list-wrapping" />
+        <error line="81" column="40" source="standard:argument-list-wrapping" />
+        <error line="82" column="40" source="standard:argument-list-wrapping" />
+        <error line="89" column="30" source="standard:argument-list-wrapping" />
+        <error line="89" column="66" source="standard:argument-list-wrapping" />
+        <error line="90" column="30" source="standard:argument-list-wrapping" />
+        <error line="90" column="66" source="standard:argument-list-wrapping" />
+        <error line="282" column="17" source="standard:argument-list-wrapping" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/block/MechanismCapture.kt">
         <error line="2" column="1" source="standard:import-ordering" />
-        <error line="146" column="18" source="standard:trailing-comma-on-call-site" />
-        <error line="224" column="9" source="standard:function-signature" />
-        <error line="225" column="9" source="standard:function-signature" />
-        <error line="226" column="9" source="standard:function-signature" />
+        <error line="148" column="18" source="standard:trailing-comma-on-call-site" />
         <error line="227" column="9" source="standard:function-signature" />
         <error line="228" column="9" source="standard:function-signature" />
-        <error line="228" column="22" source="standard:function-signature" />
+        <error line="229" column="9" source="standard:function-signature" />
+        <error line="230" column="9" source="standard:function-signature" />
+        <error line="231" column="9" source="standard:function-signature" />
+        <error line="231" column="22" source="standard:function-signature" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/CommandBirths.kt">
         <error line="3" column="1" source="standard:import-ordering" />
@@ -318,7 +318,7 @@
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/Intents.kt">
         <error line="2" column="1" source="standard:import-ordering" />
-        <error line="84" column="39" source="standard:function-signature" />
+        <error line="79" column="39" source="standard:function-signature" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/ItemUse.kt">
         <error line="2" column="1" source="standard:import-ordering" />
@@ -326,36 +326,27 @@
         <error line="182" column="11" source="standard:multiline-if-else" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/MobInventories.kt">
-        <error line="152" column="35" source="standard:function-signature" />
-        <error line="235" column="53" source="standard:function-signature" />
-        <error line="236" column="37" source="standard:multiline-if-else" />
-        <error line="237" column="14" source="standard:multiline-if-else" />
-        <error line="240" column="32" source="standard:multiline-if-else" />
-        <error line="241" column="14" source="standard:multiline-if-else" />
-        <error line="309" column="9" source="standard:function-signature" />
-        <error line="310" column="9" source="standard:function-signature" />
-        <error line="311" column="9" source="standard:function-signature" />
-        <error line="312" column="9" source="standard:function-signature" />
-        <error line="313" column="9" source="standard:function-signature" />
-        <error line="313" column="22" source="standard:function-signature" />
-        <error line="370" column="14" source="standard:wrapping" />
-        <error line="379" column="9" source="standard:wrapping" />
-        <error line="426" column="1" source="standard:max-line-length" />
-        <error line="426" column="23" source="standard:parameter-list-wrapping" />
-        <error line="426" column="23" source="standard:function-signature" />
-        <error line="426" column="81" source="standard:parameter-list-wrapping" />
-        <error line="426" column="81" source="standard:function-signature" />
-        <error line="426" column="136" source="standard:parameter-list-wrapping" />
-        <error line="426" column="136" source="standard:function-signature" />
-        <error line="426" column="148" source="standard:function-signature" />
+        <error line="161" column="35" source="standard:function-signature" />
+        <error line="248" column="53" source="standard:function-signature" />
+        <error line="249" column="37" source="standard:multiline-if-else" />
+        <error line="250" column="14" source="standard:multiline-if-else" />
+        <error line="253" column="32" source="standard:multiline-if-else" />
+        <error line="254" column="14" source="standard:multiline-if-else" />
+        <error line="322" column="9" source="standard:function-signature" />
+        <error line="323" column="9" source="standard:function-signature" />
+        <error line="324" column="9" source="standard:function-signature" />
+        <error line="325" column="9" source="standard:function-signature" />
+        <error line="326" column="9" source="standard:function-signature" />
+        <error line="326" column="22" source="standard:function-signature" />
+        <error line="383" column="14" source="standard:wrapping" />
+        <error line="392" column="9" source="standard:wrapping" />
+        <error line="439" column="72" source="standard:function-signature" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/MobItems.kt">
         <error line="2" column="1" source="standard:import-ordering" />
         <error line="140" column="76" source="standard:function-signature" />
-        <error line="240" column="1" source="standard:max-line-length" />
-        <error line="240" column="76" source="standard:wrapping" />
-        <error line="419" column="9" source="standard:spacing-between-declarations-with-comments" />
-        <error line="488" column="114" source="standard:trailing-comma-on-declaration-site" />
+        <error line="427" column="9" source="standard:spacing-between-declarations-with-comments" />
+        <error line="513" column="110" source="standard:trailing-comma-on-declaration-site" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/NestedItems.kt">
         <error line="2" column="1" source="standard:import-ordering" />
@@ -397,14 +388,14 @@
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/item/WorldItems.kt">
         <error line="2" column="1" source="standard:import-ordering" />
-        <error line="61" column="5" source="standard:function-signature" />
-        <error line="62" column="5" source="standard:function-signature" />
         <error line="63" column="5" source="standard:function-signature" />
-        <error line="63" column="17" source="standard:function-signature" />
-        <error line="64" column="30" source="standard:function-signature" />
-        <error line="80" column="29" source="standard:multiline-if-else" />
-        <error line="81" column="18" source="standard:multiline-if-else" />
-        <error line="101" column="69" source="standard:function-signature" />
+        <error line="64" column="5" source="standard:function-signature" />
+        <error line="65" column="5" source="standard:function-signature" />
+        <error line="65" column="17" source="standard:function-signature" />
+        <error line="66" column="30" source="standard:function-signature" />
+        <error line="82" column="29" source="standard:multiline-if-else" />
+        <error line="83" column="18" source="standard:multiline-if-else" />
+        <error line="103" column="69" source="standard:function-signature" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/command/Contents.kt">
         <error line="3" column="1" source="standard:import-ordering" />

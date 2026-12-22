@@ -112,6 +112,7 @@ import java.io.DataOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.floor
 import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.entity.animal.allay.Allay as NmsAllay
 import net.minecraft.world.entity.player.Player as NmsPlayer
@@ -130,6 +131,9 @@ private const val BURN_MILLIS = 20_000L
 
 // A fight is many blows: one row stands for a striker's blows on one mob for this long.
 private const val HURT_MILLIS = 60_000L
+
+// How far from a broken leash knot a tied mob is looked for.
+private const val LEASH_SCAN_BLOCKS = 16.0
 
 // The ways of dying that a place deals out, and that a player changing the place can therefore be behind.
 private val BY_PLACE = setOf(
@@ -263,7 +267,7 @@ internal fun keepingOthersMarks(before: CompoundTag, now: CompoundTag): Compound
     val ours = (before.get("BukkitValues") as? CompoundTag)?.copy() ?: CompoundTag()
     for (key in ours.keySet().toList()) if (!key.startsWith(OWN_KEYS)) ours.remove(key)
     (now.get("BukkitValues") as? CompoundTag)?.let { theirs ->
-        for (key in theirs.keySet()) if (!key.startsWith(OWN_KEYS)) ours.put(key, theirs.get(key)!!.copy())
+        for (key in theirs.keySet()) if (!key.startsWith(OWN_KEYS)) theirs.get(key)?.let { ours.put(key, it.copy()) }
     }
     return before.copy().also { if (ours.isEmpty) it.remove("BukkitValues") else it.put("BukkitValues", ours) }
 }
@@ -398,14 +402,23 @@ class EntityCapture(
     fun onHurt(event: EntityDamageByEntityEvent) {
         val victim = event.entity as? LivingEntity ?: return
         if (victim is Player || event.finalDamage <= 0 || event.finalDamage >= victim.health) return
+        val owner = (victim as? Tameable)?.owner?.uniqueId
+        if (owner == null && victim.customName() == null) return
         val by = byEntity(event.damager, Cause.ENTITY_HURT).by ?: return
         val striker = by.culprit() ?: return
-        val owner = (victim as? Tameable)?.owner?.uniqueId
-        if (striker == LIGHTNING || striker == owner || (owner == null && victim.customName() == null)) return
+        if (striker == LIGHTNING || striker == owner) return
         val now = System.currentTimeMillis()
+        if (hurtRecently(striker, victim, now)) return
+        writeHurt(victim, by, striker, now)
+    }
+
+    // One row stands for a striker's blows on one mob for [HURT_MILLIS].
+    private fun hurtRecently(striker: UUID, victim: Entity, now: Long): Boolean {
         if (hurt.size > SEEN_CAP && sweepDue(hurtSwept, now)) hurt.values.removeIf { now - it > HURT_MILLIS }
-        val key = striker to victim.uniqueId
-        if (hurt[key]?.let { now - it < HURT_MILLIS } == true) return
+        return hurt[striker to victim.uniqueId]?.let { now - it < HURT_MILLIS } == true
+    }
+
+    private fun writeHurt(victim: LivingEntity, by: Attributed, striker: UUID, now: Long) {
         val log = logs.get(victim.world.uid) ?: return
         touch(victim)
         // Read before the blow lands: the event comes first. Written now, not a tick on: only the health before
@@ -419,7 +432,7 @@ class EntityCapture(
             ),
         )
         // Only a written row stands for the next minute of blows.
-        if (written) hurt[key] = now
+        if (written) hurt[striker to victim.uniqueId] = now
     }
 
     /**
@@ -671,12 +684,13 @@ class EntityCapture(
 
     // The crowd is only counted for a mob that might be one of it.
     private fun worthAlone(entity: Entity, touched: Boolean, crammed: Boolean = false): Boolean {
+        val keeps = keepsItsPlace((entity as CraftEntity).handle)
         val crowd = when {
-            touched -> 0
+            touched || !keeps -> 0
             crammed -> Settings.crowd
             else -> entity.location.chunk.entities.count { it.type == entity.type }
         }
-        return worthRecording(touched, keepsItsPlace((entity as CraftEntity).handle), crowd)
+        return worthRecording(touched, keeps, crowd)
     }
 
     private fun touch(entity: Entity) {
@@ -692,8 +706,12 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onEntitiesUnload(event: EntitiesUnloadEvent) {
         val now = clock()
-        val parked = event.entities.filter { it !is Player && it.persistentDataContainer.has(TOUCHED) }
-            .map { Parked(it.uniqueId, event.chunk.x, event.chunk.z, now) }
+        val parked = ArrayList<Parked>()
+        for (entity in event.entities) {
+            if (entity !is Player && entity.persistentDataContainer.has(TOUCHED)) {
+                parked += Parked(entity.uniqueId, event.chunk.x, event.chunk.z, now)
+            }
+        }
         if (parked.isEmpty()) return
         val log = logs.get(event.world.uid) ?: return
         offThread { log.parked.park(parked) }
@@ -703,7 +721,10 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onEntitiesLoad(event: EntitiesLoadEvent) {
         val now = clock()
-        val back = event.entities.filter { it !is Player && it.persistentDataContainer.has(TOUCHED) }.map { it.uniqueId }
+        val back = ArrayList<UUID>()
+        for (entity in event.entities) {
+            if (entity !is Player && entity.persistentDataContainer.has(TOUCHED)) back += entity.uniqueId
+        }
         if (back.isNotEmpty()) offThread { logs.loaded(back, now) }
     }
 
@@ -734,7 +755,7 @@ class EntityCapture(
         if (hanging is LeashHitch && by != null) {
             // ponytail: a lead snaps past 12 blocks; a server that raised Paper's max-leash-distance past 16 loses
             // the farthest mobs here, read the setting if one ever does.
-            for (mob in hanging.getNearbyEntities(16.0, 16.0, 16.0)) {
+            for (mob in hanging.getNearbyEntities(LEASH_SCAN_BLOCKS, LEASH_SCAN_BLOCKS, LEASH_SCAN_BLOCKS)) {
                 if ((mob as? Leashable)?.takeIf { it.isLeashed }?.leashHolder == hanging) untied(mob, by)
             }
         }
@@ -753,11 +774,11 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onRemoveFromWorld(event: EntityRemoveFromWorldEvent) {
         val entity = event.entity
-        if (entity is LivingEntity) return
-        if (entity !is Hanging && entity !is Minecart && entity !is Boat && entity !is EnderCrystal) return
-        if ((entity as CraftEntity).handle.removalReason !in GONE) return
+        if (entity is LivingEntity || !isFrameOrVehicle(entity) || (entity as CraftEntity).handle.removalReason !in GONE) return
         removed(entity, culpritOf(entity, Cause.ENTITY_BROKEN))
     }
+
+    private fun isFrameOrVehicle(entity: Entity) = entity is Hanging || entity is Minecart || entity is Boat || entity is EnderCrystal
 
     /**
      * Every player's death: where, by whom, and what fell out of them. The drops are the item plane's, slot
@@ -773,11 +794,11 @@ class EntityCapture(
         val block = victim.location.block
         val now = System.currentTimeMillis()
         val death = deathOf(event.damageSource)
+        val cause = if (killer == null) Cause.PLAYER_DIED else culprit.cause
         later(victim.location) {
             log.submit(
                 EntityChange(
-                    block.x, block.y, block.z, EntityKind.PLAYER_DIED,
-                    if (killer == null) Cause.PLAYER_DIED else culprit.cause, "minecraft:player", victim.uniqueId,
+                    block.x, block.y, block.z, EntityKind.PLAYER_DIED, cause, "minecraft:player", victim.uniqueId,
                     now, if (killer == null) Confidence.FACT else culprit.by?.confidence ?: Confidence.FACT, killer,
                     drops = origins.droppedFor(victim.uniqueId), death = death.first, via = death.second,
                 ),
@@ -797,7 +818,7 @@ class EntityCapture(
         val by = byEntity(damager, Cause.PLAYER_KILLED).by ?: return
         val attacker = by.culprit() ?: return
         if (attacker == victim.uniqueId || attacker == LIGHTNING) return
-        hit(ChatKind.HIT, victim, weaponOf(damager), attacker, by, event.finalDamage)
+        hit(ChatKind.HIT, victim, weaponOf(damager), by, event.finalDamage)
     }
 
     // A blow by hand is dealt within reach, so the hand that dealt it is on this region as well.
@@ -807,11 +828,12 @@ class EntityCapture(
         typeOf(damager)
     }
 
-    private fun hit(kind: ChatKind, victim: Player, weapon: String, attacker: UUID, by: Attributed, damage: Double) {
+    // `by` is one a caller already took a culprit from, so its actor is the one who struck.
+    private fun hit(kind: ChatKind, victim: Player, weapon: String, by: Attributed, damage: Double) {
         val at = victim.location
         hits(
             ChatLine(
-                System.currentTimeMillis(), kind, attacker, weapon, at.world.name, at.blockX, at.blockY, at.blockZ,
+                System.currentTimeMillis(), kind, by.actor, weapon, at.world.name, at.blockX, at.blockY, at.blockZ,
                 Hit(victim.uniqueId, damage.toFloat(), by.confidence),
             ),
         )
@@ -840,7 +862,7 @@ class EntityCapture(
             DamageCause.LAVA -> "minecraft:lava"
             else -> victim.lastDamageCause?.cause?.name?.lowercase().orEmpty()
         }
-        hit(ChatKind.TOTEM, victim, weapon, striker, by, 0.0)
+        hit(ChatKind.TOTEM, victim, weapon, by, 0.0)
         val log = logs.get(victim.world.uid) ?: return
         val block = victim.location.block
         val now = System.currentTimeMillis()
@@ -1025,8 +1047,8 @@ class EntityCapture(
             for (dy in listOf(0, 1, -1)) add(WorldBlock(world, block.x, block.y + dy, block.z))
             if (cause == DamageCause.FALL) {
                 // Still the height it fell from: the game clears it only once the fall has hurt.
-                val floor = kotlin.math.floor(entity.location.y + entity.fallDistance).toInt() - 1
-                for (dx in -1..1) for (dz in -1..1) add(WorldBlock(world, block.x + dx, floor, block.z + dz))
+                val ground = floor(entity.location.y + entity.fallDistance).toInt() - 1
+                for (dx in -1..1) for (dz in -1..1) add(WorldBlock(world, block.x + dx, ground, block.z + dz))
             }
         }
     }
