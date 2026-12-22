@@ -44,11 +44,9 @@ import io.pfaumc.pfauprotect.capture.item.ProjectileListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
-import io.pfaumc.pfauprotect.check.Overdraft
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.Reconciliation
-import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
-import io.pfaumc.pfauprotect.command.ChatRun
+import io.pfaumc.pfauprotect.check.SelfChecks
 import io.pfaumc.pfauprotect.command.DIALOG_KEY
 import io.pfaumc.pfauprotect.command.Inspector
 import io.pfaumc.pfauprotect.command.LookupArgument
@@ -59,17 +57,18 @@ import io.pfaumc.pfauprotect.command.MAX_LIMIT
 import io.pfaumc.pfauprotect.command.MAX_PAGE
 import io.pfaumc.pfauprotect.command.ROWS_KEY
 import io.pfaumc.pfauprotect.command.askedBy
-import io.pfaumc.pfauprotect.command.chatPlayers
-import io.pfaumc.pfauprotect.command.durationOrNull
+import io.pfaumc.pfauprotect.command.chatLookup
+import io.pfaumc.pfauprotect.command.importRefusal
 import io.pfaumc.pfauprotect.command.lookupTargetAt
 import io.pfaumc.pfauprotect.command.mayTeleport
 import io.pfaumc.pfauprotect.command.offThread
 import io.pfaumc.pfauprotect.command.openContents
 import io.pfaumc.pfauprotect.command.pageRows
 import io.pfaumc.pfauprotect.command.placeText
-import io.pfaumc.pfauprotect.command.readChat
+import io.pfaumc.pfauprotect.command.purgeHistory
 import io.pfaumc.pfauprotect.command.readsInDialog
-import io.pfaumc.pfauprotect.command.showPage
+import io.pfaumc.pfauprotect.command.runSelfChecks
+import io.pfaumc.pfauprotect.command.showStatus
 import io.pfaumc.pfauprotect.command.showXray
 import io.pfaumc.pfauprotect.command.targetOr
 import io.pfaumc.pfauprotect.importer.CoreProtectImport
@@ -87,8 +86,6 @@ import io.pfaumc.pfauprotect.rollback.Rollbacks
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.storage.BookEdit
-import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.LEDGER_BACKLOG_LIMIT
@@ -99,7 +96,6 @@ import io.pfaumc.pfauprotect.storage.cleaningUpOnFailure
 import io.pfaumc.pfauprotect.storage.fillTypeRegistries
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
-import net.kyori.adventure.text.format.TextColor
 import net.minecraft.server.MinecraftServer
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -120,7 +116,6 @@ import org.bukkit.plugin.java.JavaPlugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -133,14 +128,11 @@ internal const val TARGET_RANGE = 6
 // What `near` covers when nobody says: enough to take in the room you are standing in, and small
 // enough that a busy area still answers with the change you came to look at.
 private const val NEAR_RADIUS = 5
-private const val SWEEP_ENTRIES = 2000
 private const val SWEEP_MINUTES = 5L
-private const val SWEEP_GAPS_LOGGED = 5
 private const val NOTE_MINUTES = 5L
 
 // How long a rollback waits for the clocks to file what they held back: a tick or two, unless a region lags.
 private const val HELD_WAIT_SECONDS = 2L
-private const val PLANE_POSTINGS = 2000
 private const val PLANE_MINUTES = 10L
 private const val RECONCILE_MINUTES = 30L
 
@@ -240,9 +232,6 @@ private val HELP = listOf(
     ),
 )
 
-// The youngest history a purge may delete: a day, so a rollback of today always has its rows.
-private const val PURGE_MIN_SECONDS = 86_400L
-
 // How long a shutdown waits for an import to put down the page it is writing.
 private const val IMPORT_STOP_MILLIS = 60_000L
 
@@ -254,7 +243,7 @@ private const val VERIFY_ROUNDS = 50
 // A row written with INFERRED is a movement nobody explained: a loss the pass found no gain for, or a
 // birth no mechanism claimed. Counted by cause, that is the cheapest measure there is of how much of
 // the game the capture still cannot see, and the only one that keeps working on a live server.
-private class Uncovered(private val ledger: RocksItemLog) {
+internal class Uncovered(private val ledger: RocksItemLog) {
     private val counts = ConcurrentHashMap<Cause, LongAdder>()
 
     fun submit(transfer: Transfer) = submit(listOf(transfer))
@@ -305,7 +294,7 @@ private class WorldBaseListener(private val blocks: BlockLogs) : Listener {
 
 // Everything the plugin owns while it is enabled. One field rather than one per part, so there is no
 // state where half of them are up: either the ledger is open and all of this stands, or none of it does.
-private class Running(
+internal class Running(
     val ledger: RocksItemLog,
     val blocks: BlockLogs,
     val uncovered: Uncovered,
@@ -316,7 +305,7 @@ private class Running(
     val lookups: Lookups,
     val inspector: Inspector,
     val reconciliation: Reconciliation,
-    val planes: PlaneSync,
+    val checks: SelfChecks,
     val rollbacks: Rollbacks,
     val chat: ChatLog,
     // Set once the rest stands, closed before the bases.
@@ -335,10 +324,6 @@ private class Running(
 
 class PfauProtectPlugin : JavaPlugin() {
     private var running: Running? = null
-
-    // An overdrawn position shows up on every pass until new rows change its sums, so the periodic pass
-    // names each overdraft once a start: what it names after the first cycle is news.
-    private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
 
     override fun onEnable() {
         Debug.sink = logger::info
@@ -440,9 +425,16 @@ class PfauProtectPlugin : JavaPlugin() {
             this, ledger, blocks, lookups, chunkRollback, confiscations, codec,
             holdStill = { fileHeld(pistons) }, letGo = pistons::resume,
         )
+        val checks = SelfChecks(
+            ledger,
+            PlaneSync(ledger, blocks),
+            logger,
+            worldName = { server.getWorld(it)?.name ?: it.toString() },
+            placeOf = { at, hide -> placeText(at.world, at.x, at.y, at.z, hide) },
+        )
         val running = Running(
             ledger, blocks, uncovered, codec, capture, mechanisms, origins,
-            lookups, inspector, Reconciliation(ledger), PlaneSync(ledger, blocks), rollbacks, chat,
+            lookups, inspector, Reconciliation(ledger), checks, rollbacks, chat,
         )
         this.running = running
         ledger.registries.batched { fillTypeRegistries(ledger.registries) }
@@ -527,11 +519,9 @@ class PfauProtectPlugin : JavaPlugin() {
             energy.sweep()
             nudges.sweep()
         }
-        every(SWEEP_MINUTES) { Metrics.checks.labelValues("sweep").startTimer().use { logPass { checkLedger(ledger, 1, it) } } }
+        every(SWEEP_MINUTES) { Metrics.checks.labelValues("sweep").startTimer().use { checks.logLedgerPass() } }
         every(PLANE_MINUTES) {
-            if (isEnabled) {
-                Metrics.checks.labelValues("planes").startTimer().use { logPass { say -> checkPlanes(running.planes, 1, false, say) } }
-            }
+            if (isEnabled) Metrics.checks.labelValues("planes").startTimer().use { running.checks.logPlanePass() }
         }
         every(RECONCILE_MINUTES) { reconcileEveryone() }
         every(1, TimeUnit.DAYS) { reportUncovered(uncovered) }
@@ -683,121 +673,6 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun reportUncovered(uncovered: Uncovered) {
         val tally = uncovered.takeTally() ?: return
         logger.info("movements the capture could not explain: $tally")
-    }
-
-    // A periodic pass that found something is a warning; a clean one is only the news that it came round.
-    private fun logPass(pass: ((Phrase) -> Unit) -> Boolean) {
-        val lines = ArrayList<String>()
-        val level = if (pass { lines += it.en }) Level.WARNING else Level.INFO
-        for (line in lines) logger.log(level, line)
-    }
-
-    // A gap means one end of a movement was written and the other was not, which is a hole in the
-    // capture rather than anything a player did. The periodic pass is one round, reported as it is found
-    // rather than once the ledger is already being read in anger; /pp verify runs rounds to the end.
-    // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
-    private fun checkLedger(ledger: RocksItemLog, rounds: Int, say: (Phrase) -> Unit, hide: Boolean = false): Boolean {
-        val reports = inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES) }
-        val checked = reports.sumOf { it.checked }
-        val unreadable = reports.sumOf { it.unreadable }
-        val gaps = reports.flatMap { it.gaps }
-        val reachedEnd = reports.last().reachedEnd
-        // Rows this build cannot decode are not rows without gaps. Left unsaid, a ledger that has
-        // become unreadable would keep reporting clean passes.
-        val found = gaps.isNotEmpty() || unreadable > 0
-        val whole = rounds > 1
-        if (!whole && !found && !(reachedEnd && checked > 0)) return false
-        say(
-            Phrase(
-                "Transaction invariant: $checked entries, ${gaps.size} gaps, $unreadable unreadable.",
-                "Инвариант транзакций: записей $checked, разрывов ${gaps.size}, нечитаемых $unreadable.",
-            ),
-        )
-        // One line for a hidden reader, not a line per gap that says nothing; the gaps themselves go to the log.
-        if (hide && gaps.isNotEmpty()) {
-            say(Phrase("  ${gaps.size} gaps, see the server log", "  разрывов: ${gaps.size}, смотри лог сервера"))
-        }
-        sayGaps(gaps, if (hide) { line: Phrase -> logger.warning(line.en) } else say) { Phrase("  gap: $it", "  разрыв: $it") }
-        if (whole && !reachedEnd) say(Texts.roundLimit)
-        return found
-    }
-
-    // A position where the two planes disagree is a change that reached one of them and not the other,
-    // which from inside either plane on its own reads as perfectly consistent.
-    private fun checkPlanes(planes: PlaneSync, rounds: Int, judgeRecent: Boolean, say: (Phrase) -> Unit, hide: Boolean = false): Boolean {
-        // Reading as though a settle window's worth of time had already passed is what lets a position
-        // touched a moment ago be judged at all.
-        val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
-        val reports = inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now) }
-        val checked = reports.sumOf { it.checked }
-        val unrecorded = reports.sumOf { it.unrecorded }
-        val settling = reports.sumOf { it.settling }
-        val unreadable = reports.sumOf { it.unreadable }
-        val overdrawn = reports.flatMap { it.overdrawn }
-        val gaps = reports.flatMap { it.gaps }
-        val reachedEnd = reports.last().reachedEnd
-        // Positions this build cannot read are not positions that agree, and overdrawn ones (the item plane
-        // took items out of a position it was never told held any) are as much a hole as a gap.
-        val found = gaps.isNotEmpty() || unreadable > 0 || overdrawn.isNotEmpty()
-        val whole = rounds > 1
-        // A last page of nothing but positions too fresh to judge is still the end of the cycle; a
-        // busy piston clock keeps its own positions fresh for ever, and staying quiet then read as a
-        // cursor that never came round.
-        if (!whole && !found && !(reachedEnd && (checked > 0 || unrecorded > 0 || settling > 0))) return false
-        say(
-            Phrase(
-                "Two planes: $checked positions compared, ${gaps.size} gaps, ${overdrawn.size} overdrawn, " +
-                    "$unrecorded the block plane never recorded, $settling too recent to judge, " +
-                    "$unreadable unreadable.",
-                "Две плоскости: сравнено позиций $checked, разрывов ${gaps.size}, перерасходов ${overdrawn.size}, " +
-                    "не записано плоскостью блоков $unrecorded, слишком свежих $settling, нечитаемых $unreadable.",
-            ),
-        )
-        fun world(at: WorldBlock) = server.getWorld(at.world)?.name ?: at.world.toString()
-        fun spot(at: WorldBlock) = placeText(at.world, at.x, at.y, at.z, hide)
-        sayGaps(gaps, say) { gap ->
-            Phrase(
-                "  gap in ${world(gap.at)} at ${spot(gap.at)}: ${gap.standing} stands there, " +
-                    "the item plane holds ${gap.fact} confirmed and ${gap.inferred} inferred",
-                "  разрыв в ${world(gap.at)} на ${spot(gap.at)}: стоит ${gap.standing}, " +
-                    "в плоскости предметов подтверждённых ${gap.fact} и выведенных ${gap.inferred}",
-            )
-        }
-        fun overdraft(it: Overdraft) = Phrase(
-            "  overdrawn in ${world(it.at)} at ${spot(it.at)}: the item plane holds ${it.fact} confirmed and ${it.inferred} inferred",
-            "  перерасход в ${world(it.at)} на ${spot(it.at)}: в плоскости предметов подтверждённых ${it.fact} и выведенных ${it.inferred}",
-        )
-        // A single round is the periodic pass, which names each position once rather than every pass.
-        if (whole) {
-            sayGaps(overdrawn, say, ::overdraft)
-        } else {
-            // A few a pass, so a start facing many still names every one without flooding the log.
-            for (fresh in overdrawn.filter { it !in overdraftsNamed }.take(SWEEP_GAPS_LOGGED)) {
-                overdraftsNamed += fresh
-                say(overdraft(fresh))
-            }
-        }
-        if (whole && settling > 0 && !judgeRecent) {
-            say(
-                Phrase(
-                    "  $settling positions were touched too recently; 'verify recent' judges them too.",
-                    "  позиций, тронутых слишком недавно: $settling; их проверяет и 'verify recent'.",
-                ),
-            )
-        }
-        if (whole && !reachedEnd) say(Texts.roundLimit)
-        return found
-    }
-
-    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, round: () -> R): List<R> =
-        buildList { do add(round()) while (size < rounds && !reachedEnd(last())) }
-
-    private inline fun <T> sayGaps(gaps: List<T>, say: (Phrase) -> Unit, line: (T) -> Phrase) {
-        for (gap in gaps.take(SWEEP_GAPS_LOGGED)) say(line(gap))
-        if (gaps.size > SWEEP_GAPS_LOGGED) {
-            val more = gaps.size - SWEEP_GAPS_LOGGED
-            say(Phrase("  ... and $more more", "  ... и ещё $more"))
-        }
     }
 
     // With the move event switched off the server stops telling anyone that a hopper moved anything,
@@ -1136,13 +1011,34 @@ class PfauProtectPlugin : JavaPlugin() {
     }
 
     // Inline so that a refusal inside `action` can return its own 0 from the handler.
-    private inline fun withRunning(source: CommandSourceStack, action: (Running, CommandSender) -> Unit): Int {
+    private inline fun withRunning(source: CommandSourceStack, action: (Running, CommandSender) -> Unit): Int =
+        answering(source) { running, sender ->
+            action(running, sender)
+            Command.SINGLE_SUCCESS
+        }
+
+    // For an action that tells its own result: the executor's return value.
+    private inline fun answering(source: CommandSourceStack, action: (Running, CommandSender) -> Int): Int {
         val running = this.running ?: run {
             source.sender.say(tr("The ledger is not open.", "Журнал не открыт."))
             return 0
         }
-        action(running, source.sender)
-        return Command.SINGLE_SUCCESS
+        return action(running, source.sender)
+    }
+
+    private fun purge(source: CommandSourceStack, age: String, confirm: Boolean): Int =
+        answering(source) { running, sender -> purgeHistory(running, sender, age, confirm) }
+
+    private fun status(source: CommandSourceStack): Int = withRunning(source) { running, sender -> showStatus(running, sender) }
+
+    private fun chat(source: CommandSourceStack, query: LookupQuery): Int =
+        withRunning(source) { running, sender -> chatLookup(running.lookups, running.chat, sender, query) }
+
+    private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
+        runSelfChecks(running, sender) { say, hide ->
+            running.checks.checkLedger(VERIFY_ROUNDS, say, hide)
+            running.checks.checkPlanes(VERIFY_ROUNDS, judgeRecent, say, hide)
+        }
     }
 
     private fun reconcileNode(literal: String) = gated(literal, RECONCILE_PERMISSION)
@@ -1210,69 +1106,6 @@ class PfauProtectPlugin : JavaPlugin() {
         }
     }
 
-    private fun purge(source: CommandSourceStack, age: String, confirm: Boolean): Int = withRunning(source) { running, sender ->
-        val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
-        if (seconds == null || running.rollbacks.runningSince() != null) {
-            sender.say(purgeRefusal(seconds))
-            return 0
-        }
-        sender.say(purgeStarting(age, confirm))
-        offThread(
-            sender,
-            "the purge failed",
-            tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
-        ) {
-            val cutoff = System.currentTimeMillis() - seconds * 1000
-            running.drainAll()
-            val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
-            var rows = 0
-            var entities = 0
-            for (world in running.blocks.worlds) {
-                val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
-                rows += r
-                entities += e
-            }
-            val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
-            sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
-        }
-    }
-
-    // What stops a purge before it starts: an age that is no age, or else a rollback that is running.
-    private fun purgeRefusal(seconds: Long?) = if (seconds == null) {
-        tr(
-            "Purge refused: give an age of at least a day, for example 90d.",
-            "Очистка отклонена: укажи возраст не меньше дня, например 90d.",
-        )
-    } else {
-        tr("Purge refused: a rollback is running.", "Очистка отклонена: идёт откат.")
-    }
-
-    private fun purgeStarting(age: String, confirm: Boolean) = if (confirm) {
-        tr("Purging everything older than $age; this walks the whole journal.", "Удаляю всё старше $age; это проход по всему журналу.")
-    } else {
-        tr("Counting what a purge of everything older than $age would delete.", "Считаю, что удалит очистка всего старше $age.")
-    }
-
-    private class PurgeCounts(val items: Number, val blocks: Number, val entities: Number, val chat: Number, val openings: Number)
-
-    private fun purged(confirm: Boolean, age: String, counts: PurgeCounts): String = with(counts) {
-        if (confirm) {
-            tr(
-                "Purged $items item rows, $blocks block rows, $entities entity rows, $chat chat lines; " +
-                    "$openings opening balances written.",
-                "Удалено строк: предметов $items, блоков $blocks, сущностей $entities, чата $chat; " +
-                    "записано начальных остатков: $openings.",
-            )
-        } else {
-            tr(
-                "A purge would delete $items item rows, $blocks block rows, $entities entity rows, $chat chat lines; " +
-                    "$openings opening balances to write. /pp purge $age confirm runs it.",
-                "Очистка удалит строк: предметов $items, блоков $blocks, сущностей $entities, чата $chat; " +
-                    "запишет начальных остатков: $openings. /pp purge $age confirm запустит её.",
-            )
-        }
-    }
-
     private fun importStart(source: CommandSourceStack, until: String, from: String, path: String): Int = withRunning(
         source,
     ) { running, sender ->
@@ -1327,23 +1160,6 @@ class PfauProtectPlugin : JavaPlugin() {
                 "Импортирую историю CoreProtect старше $until из $path; '/pp import status' покажет, докуда дошло.",
             ),
         )
-    }
-
-    // Everything from where this journal begins is in it already; brought over again it would be here twice.
-    private fun importRefusal(moment: Long, journalStart: Long?, from: String, path: String): String? = when {
-        journalStart != null && moment > journalStart -> {
-            val begins = Instant.ofEpochMilli(journalStart)
-            tr(
-                "Import refused: this journal begins at $begins; until may not be later.",
-                "Импорт отклонён: этот журнал начинается в $begins; 'until' не может быть позже.",
-            )
-        }
-        from != "copy" && from != "live" -> tr(
-            "Import refused: say copy for a copy of the file, live for the file CoreProtect writes.",
-            "Импорт отклонён: укажи 'copy' для копии файла или 'live' для файла, в который пишет CoreProtect.",
-        )
-        !Files.isRegularFile(Path.of(path)) -> tr("Import refused: there is no file $path.", "Импорт отклонён: файла $path нет.")
-        else -> null
     }
 
     private fun importStatus(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
@@ -1421,125 +1237,6 @@ class PfauProtectPlugin : JavaPlugin() {
         }
     }
 
-    private fun chat(source: CommandSourceStack, query: LookupQuery): Int = withRunning(source) { running, sender ->
-        // Read here: the lines are drawn off the region threads, where the Bukkit API is not asked.
-        val asked = query.askedBy(sender)
-        offThread(sender, "the chat lookup failed", Texts.chatFailed) {
-            running.lookups.resolveAll(sender, chatPlayers(asked)) ?: return@offThread
-            val read = readChat(running.chat, asked, running.lookups.chatFilter(asked))
-            val runs = read.runs
-            val lines = runs.drop(asked.limit * (asked.page - 1)).take(asked.limit)
-            if (lines.isEmpty()) return@offThread sender.say(Texts.nothingSaid)
-            val drawn = lines.map { run ->
-                val line = run.first
-                val who = when (line.hit?.confidence) {
-                    Confidence.INFERRED -> Ui.hover(
-                        Ui.text("${nameOrId(line.player)}?", Ui.WHO),
-                        tr("worked out, not seen", "вычислено, не видели напрямую"),
-                    )
-                    Confidence.AGGRO -> Ui.hover(
-                        Ui.text("${nameOrId(line.player)}*", Ui.WHO),
-                        tr("a creeper went off at them; they did not light it", "крипер взорвался на нём, сам не поджигал"),
-                    )
-                    else -> Ui.text(nameOrId(line.player), Ui.WHO)
-                }
-                val what = when (line.kind) {
-                    ChatKind.CHAT -> Ui.text(": " + line.text)
-                    ChatKind.CHAT_GLOBAL -> half(" G", Ui.CHANGED, tr("global chat", "глобальный чат"), line.text)
-                    ChatKind.CHAT_LOCAL -> half(" L", Ui.MUTED, tr("local chat", "локальный чат"), line.text)
-                    // A teleport link clicked before the setting was turned on left numbers in the journal.
-                    ChatKind.COMMAND -> Ui.text(" " + if (asked.hide) Places.redactTeleport(line.text) else line.text, Ui.CHANGED)
-                    ChatKind.JOIN -> Ui.text(tr(" joined", " · вход"), Ui.GAINED)
-                    ChatKind.QUIT -> Ui.text(tr(" left", " · выход"), Ui.MUTED)
-                    ChatKind.HIT, ChatKind.TOTEM -> hitOf(run)
-                    ChatKind.BOOK -> bookOf(line.text)
-                    // Brought over from CoreProtect, which knew no halves of chat: marked, so nobody takes them for ours.
-                    ChatKind.CP_CHAT -> half(" CP", Ui.MUTED, tr("chat, from CoreProtect", "чат, из CoreProtect"), line.text)
-                    ChatKind.CP_COMMAND -> Component.text().append(
-                        cpMark(),
-                    ).append(Ui.text(" " + if (asked.hide) Places.redactTeleport(line.text) else line.text, Ui.CHANGED)).build()
-                    ChatKind.CP_JOIN -> Component.text().append(cpMark()).append(Ui.text(tr(" joined", " · вход"), Ui.GAINED)).build()
-                    ChatKind.CP_QUIT -> Component.text().append(cpMark()).append(Ui.text(tr(" left", " · выход"), Ui.MUTED)).build()
-                }
-                // A run reads at its first hit: who started is what it is looked up for. The place goes first, as on
-                // a lookup's lines.
-                val out = Component.text().append(Ui.text(" "))
-                if (line.world.isNotEmpty()) {
-                    out.append(
-                        Ui.place(line.world, line.x, line.y, line.z, asked.teleports, asked.hide),
-                    ).append(Ui.text(" "))
-                }
-                out.append(Ui.ago(run.oldest)).append(Ui.text("  ")).append(who).append(what).build()
-            }
-            showPage(
-                sender,
-                asked,
-                Ui.text(tr("chat and commands", "чат и команды")),
-                drawn,
-                emptyList(),
-                back = asked.pageCommand("chat", asked.page - 1).takeIf { asked.page > 1 },
-                forward = asked.pageCommand("chat", asked.page + 1).takeIf { runs.size > asked.limit * asked.page },
-                // A read that stopped at its cap may have left older lines behind it, so the page is not called the last.
-                more = runs.size > asked.limit * asked.page || read.cut,
-            )
-        }
-    }
-
-    // " G: text": the half of chat a line was said in, named on the hover.
-    private fun cpMark(): Component = Ui.hover(Ui.text(" CP", Ui.MUTED), tr("from CoreProtect", "из CoreProtect"))
-
-    private fun half(mark: String, color: TextColor, name: String, text: String): Component =
-        Component.text().append(Ui.hover(Ui.text(mark, color), name)).append(Ui.text(": $text")).build()
-
-    // " ✎ #3f2a1c signed «Title» p. 2, 5": the book, the title it was signed under, the pages changed, and on the
-    // hover each of them as it was and as it became.
-    private fun bookOf(text: String): Component {
-        val edit = BookEdit.of(text) ?: return Ui.text(" ✎", Ui.CHANGED)
-        val out = Component.text().append(Ui.text(" ✎ ", Ui.CHANGED)).append(Ui.text(edit.book.ifEmpty { tr("book", "книга") }, Ui.MUTED))
-        edit.title?.let { out.append(Ui.text(tr(" signed «$it»", " подписал «$it»"), Ui.GAINED)) }
-        if (edit.pages.isNotEmpty()) {
-            // The hover goes out in the page's packet: a rewritten hundred-page book is cut short there, kept whole in the log.
-            fun short(text: String) = if (text.length <= HOVER_PAGE_CHARS) text.ifEmpty { "∅" } else text.take(HOVER_PAGE_CHARS) + "…"
-            val pages = edit.pages.take(HOVER_PAGES).flatMap { page ->
-                listOf(tr("page ${page.number}:", "стр. ${page.number}:"), "− " + short(page.before), "+ " + short(page.after))
-            } + listOfNotNull(
-                tr("and ${edit.pages.size - HOVER_PAGES} more pages", "и ещё страниц: ${edit.pages.size - HOVER_PAGES}").takeIf {
-                    edit.pages.size > HOVER_PAGES
-                },
-            )
-            val numbers = tr(" p. ", " стр. ") + edit.pages.joinToString(", ") { it.number.toString() }
-            out.append(Ui.hover(Ui.text(numbers, Ui.CHANGED), *pages.toTypedArray()))
-        }
-        return out.build()
-    }
-
-    // " ⚔ Bob  netherite sword  7.0 ×3": whom, with what, how much after armour all told.
-    private fun hitOf(run: ChatRun): Component {
-        val hit = run.first.hit ?: return Component.empty()
-        val out = Component.text()
-            .append(Ui.hover(Ui.text(" ⚔ ", Ui.LOST), tr("hit", "удар")))
-            .append(Ui.text(nameOrId(hit.victim), Ui.WHO))
-        if (run.first.text.isNotEmpty()) out.append(Ui.text("  ")).append(Ui.any(run.first.text))
-        // A totem line follows the hit that cost it, whose damage that line already shows.
-        if (run.first.kind != ChatKind.TOTEM) {
-            out.append(
-                Ui.text("  "),
-            ).append(
-                Ui.hover(Ui.text(String.format(Locale.ROOT, "%.1f", run.damage), Ui.LOST), tr("damage after armour", "урон после брони")),
-            )
-        }
-        if (run.rows > 1) {
-            out.append(
-                Ui.hover(
-                    Ui.text(" ×${run.rows}", Ui.MUTED),
-                    tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"),
-                ),
-            )
-        }
-        if (run.first.kind == ChatKind.TOTEM) out.append(Ui.text(tr("  totem popped", "  сбит тотем"), Ui.LOST))
-        return out.build()
-    }
-
     // How many lines this player's pages hold when no limit: is said, kept with them; bare, the config's again.
     private fun rows(source: CommandSourceStack, rows: Int?): Int {
         val player = source.executor as? Player ?: return 0
@@ -1585,76 +1282,6 @@ class PfauProtectPlugin : JavaPlugin() {
             },
         )
         return Command.SINGLE_SUCCESS
-    }
-
-    private fun status(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
-        offThread(
-            sender,
-            "the status failed",
-            tr("The status failed; the server log has the details.", "Состояние не удалось получить; подробности в логе сервера."),
-        ) {
-            val folder = dataFolder.toPath()
-            sender.sendMessage(Ui.text("PfauProtect ${pluginMeta.version} · " + tr("status", "состояние"), Ui.FAINT))
-            val ledgerSize = megabytes(folder.resolve("ledger"))
-            sender.say(
-                tr(
-                    "  ledger $ledgerSize, ${running.ledger.backlog} transfers waiting to be written",
-                    "  журнал предметов $ledgerSize, ждут записи перемещений: ${running.ledger.backlog}",
-                ),
-            )
-            for (world in server.worlds) {
-                val log = running.blocks.get(world.uid)
-                sender.say(
-                    if (log == null) {
-                        tr("  ${world.name}: not recorded (config.yml)", "  ${world.name}: не записывается (config.yml)")
-                    } else {
-                        val size = megabytes(folder.resolve("blocks").resolve(world.uid.toString()))
-                        tr(
-                            "  ${world.name}: $size, ${log.backlog} changes waiting to be written",
-                            "  ${world.name}: $size, ждут записи изменений: ${log.backlog}",
-                        )
-                    },
-                )
-            }
-            val unexplained = running.uncovered.peek()
-            sender.say(
-                if (unexplained == null) {
-                    tr("  unexplained since the last report: nothing", "  необъяснённое с прошлого отчёта: ничего")
-                } else {
-                    tr("  unexplained since the last report: $unexplained", "  необъяснённое с прошлого отчёта: $unexplained")
-                },
-            )
-            for (warning in running.ledger.registries.fillPhrases()) sender.say("  " + warning.text)
-            val since = running.rollbacks.runningSince()
-            if (since == null) {
-                sender.say(tr("  rollback: none running", "  откат: не идёт"))
-            } else {
-                val seconds = (System.currentTimeMillis() - since) / 1000
-                sender.say(tr("  rollback: one running for $seconds s", "  откат: идёт уже $seconds с"))
-            }
-        }
-    }
-
-    private fun megabytes(dir: Path): String = "%.1f MB".format(Locale.ROOT, bytesUnder(dir) / 1_048_576.0)
-
-    // Waits for every writer first, so a hand-run check does not report the last thing done as a finding.
-    private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
-        sender.say(
-            tr(
-                "Running both self-checks to the end; this reads the whole journal.",
-                "Запускаю обе самопроверки до конца; это читает весь журнал.",
-            ),
-        )
-        offThread(
-            sender,
-            "the self-checks failed",
-            tr("The self-checks failed; the server log has the details.", "Самопроверки не удались; подробности в логе сервера."),
-        ) {
-            running.drainAll()
-            val hide = Places.hidden(sender)
-            checkLedger(running.ledger, VERIFY_ROUNDS, { sender.say(it.text) }, hide)
-            checkPlanes(running.planes, VERIFY_ROUNDS, judgeRecent, { sender.say(it.text) }, hide)
-        }
     }
 
     private fun reconcile(source: CommandSourceStack, target: Player?): Int = withRunning(source) { running, sender ->
@@ -1748,6 +1375,3 @@ class PfauProtectPlugin : JavaPlugin() {
 
     private fun listen(vararg listeners: Listener) = listeners.forEach { server.pluginManager.registerEvents(it, this) }
 }
-
-private const val HOVER_PAGES = 5
-private const val HOVER_PAGE_CHARS = 300

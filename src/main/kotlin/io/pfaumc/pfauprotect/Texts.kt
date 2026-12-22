@@ -35,10 +35,6 @@ object Texts {
         get() = tr("The chat lookup failed; the server log has the details.", "Поиск по чату не удался; подробности в логе сервера.")
     val nothingSaid get() = tr("Nothing said or run matches.", "Ничего сказанного или выполненного не найдено.")
     val teleportSpectatorOnly get() = tr("Teleport only works in spectator mode.", "Телепорт работает только в режиме наблюдателя.")
-    val roundLimit = Phrase(
-        "  stopped on the round limit; run it again to cover the rest.",
-        "  остановлено на пределе раундов; запусти ещё раз, чтобы пройти остальное.",
-    )
     val creativeRefused get() = tr("That is not available in creative mode.", "Это недоступно в творческом режиме.")
     val creativeBlockRefused get() = tr("That block is not available in creative mode.", "Этот блок недоступен в творческом режиме.")
 }
