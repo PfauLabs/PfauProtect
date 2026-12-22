@@ -744,14 +744,18 @@ internal fun handMade(before: String, after: String): Boolean {
 /**
  * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
  * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
- * The ice that gave way is on the player standing on it, whose step broke it, as a guess, else on its own crack's
- * note; the ice it shook takes the note [shook] left on it. A note of a face is not asked: it may be a placement.
+ * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
+ * left on it. A note of a face is not asked: it may be a placement. With no note, whoever stands on it is only
+ * present, not seen to break it, and is handed over as such.
  */
 internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? {
-    val by = standingOn() ?: attribution.placerAt(at, standing) ?: return null
+    val by = attribution.placerAt(at, standing) ?: standingOn() ?: return null
     by.noted()?.let { attribution.placed(at, standing, it) }
     return by
 }
+
+// How far over a block's top face feet still stand on it.
+private const val FOOT_REACH = 0.1
 
 /**
  * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
@@ -1280,7 +1284,7 @@ class BlockDestructionListener(
     // gave way from being shaken does not shake on.
     private fun brittleIceFaded(block: Block, gone: Boolean): Attributed? {
         val standers = if (gone) livingOn(block) else emptyList()
-        val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId) }
+        val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId, Confidence.NEARBY) }
         val by = crackedBy(attribution, positionOf(block), block.blockData.asString) { player }
         if (standers.isNotEmpty()) {
             val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
@@ -1289,12 +1293,14 @@ class BlockDestructionListener(
         return by
     }
 
-    // What stands on this block, edge included. Nobody saw the step, so whoever is there is a guess.
-    private fun livingOn(block: Block): List<Entity> = block.world
-        .getNearbyEntities(BoundingBox.of(block).shift(0.0, 1.0, 0.0)) {
+    // What stands on this block's top face, edge included; not what stands a level higher beside it.
+    private fun livingOn(block: Block): List<Entity> {
+        val top = block.y + 1.0
+        val face = BoundingBox(block.x.toDouble(), top, block.z.toDouble(), block.x + 1.0, top + FOOT_REACH, block.z + 1.0)
+        return block.world.getNearbyEntities(face) {
             it is LivingEntity && it.isOnGround && (it !is Player || it.gameMode != GameMode.SPECTATOR && !it.isFlying)
-        }
-        .toList()
+        }.toList()
+    }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onGrow(event: BlockGrowEvent) {

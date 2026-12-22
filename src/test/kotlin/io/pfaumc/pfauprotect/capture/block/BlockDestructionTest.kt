@@ -555,7 +555,7 @@ class BlockDestructionTest : BothPlanes() {
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
     // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too, over the
-    // placement of whoever put it down. Ice that gives way is on whoever stands on it, as a guess, before any note.
+    // placement of whoever put it down. With no note, whoever stands on the ice is only present, and said so.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
@@ -575,12 +575,17 @@ class BlockDestructionTest : BothPlanes() {
         attribution.placed(cracked, "minecraft:air", bob)
         assertEquals(bob, crackedBy(attribution, beside, ice(0).asString) { null }?.actor)
 
+        // Alice only stands on Bob's crack when it gives way: the crack is evidence, her presence is not.
+        attribution.placed(cracked, ice(3).asString, bob)
+        assertEquals(bob, crackedBy(attribution, cracked, ice(3).asString) { Attributed(alice, Confidence.NEARBY) }?.actor)
+
         val untouched = WorldBlock(world, 20, 64, 20)
         assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
-        val stander = crackedBy(attribution, untouched, ice(3).asString) { Attributed(alice) }
-        assertEquals(alice to Confidence.INFERRED, stander?.let { it.actor to it.confidence })
-        // Alice's ice next to it lends her nothing; Bob's crack gives way under Alice's own step and is hers.
-        assertNull(crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(3).asString) { null })
-        assertEquals(alice, crackedBy(attribution, cracked, ice(3).asString) { Attributed(alice) }?.actor)
+        val stander = crackedBy(attribution, untouched, ice(3).asString) { Attributed(alice, Confidence.NEARBY) }
+        assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
+        // Presence is not noted, so it neither sticks to this ice nor shakes onto the ice next to it.
+        assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
+        shook(attribution, stander, listOf(WorldBlock(world, 20, 64, 21) to ice(0).asString))
+        assertNull(crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(0).asString) { null })
     }
 }
