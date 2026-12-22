@@ -13,7 +13,6 @@
     <ID>ComplexCondition:Lookup.kt:RowFilter$!(kind || caused(cause)) || amount != null || event != null &amp;&amp; eventId != event</ID>
     <ID>ComplexCondition:Lookup.kt:RowFilter$actions != null &amp;&amp; !(rollback &amp;&amp; shape) &amp;&amp; actions.none { group -&gt; group.all(seen.acts) }</ID>
     <ID>ComplexCondition:Lookup.kt:date == null &amp;&amp; clock == null || parts.size == 2 &amp;&amp; (date == null || clock == null)</ID>
-    <ID>ComplexCondition:Lookup.kt:users.isNotEmpty() &amp;&amp; radius == null &amp;&amp; players.isEmpty() &amp;&amp; event == null</ID>
     <ID>ComplexCondition:MobItems.kt:MobItemListener$entity is Player || entity is AbstractArrow || entity is FallingBlock &amp;&amp; !entity.isValid</ID>
     <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; (checked &gt; 0 || unrecorded &gt; 0 || settling &gt; 0))</ID>
     <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; checked &gt; 0)</ID>
@@ -53,7 +52,6 @@
     <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun answer</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun draw: Component</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun findEverywhere: Found?</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun findPlayers: Found</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun holderRef: HolderRef</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun rowOf: LookupRow</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:fun parseLookupQuery: LookupQuery</ID>
@@ -647,7 +645,6 @@
     <ID>MaxLineLength:Confiscation.kt:moves += HandMove(player, false, listOf(followed(ledger, player, form, qty, fromTs, pileRows)), entries.map { marks.getValue(it.first) })</ID>
     <ID>MaxLineLength:Confiscation.kt:owed += if (out.counterparty == Void) listOf(Owed(Vanished(lead.uuid), formId, n)) else trace(out.counterparty, formId, n, rowsOf, hops + 1, spent)</ID>
     <ID>MaxLineLength:Confiscation.kt:return ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0)).filter { it.itemFormId == formId &amp;&amp; it.qty &lt; 0 &amp;&amp; it.counterparty in undone }.sumOf { -it.qty }</ID>
-    <ID>MaxLineLength:Contents.kt:val</ID>
     <ID>MaxLineLength:Contents.kt:val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))</ID>
     <ID>MaxLineLength:CopperGolems.kt:internal</ID>
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$"SELECT rowid, $SIGN_COLUMNS FROM co_sign WHERE wid = ? AND x = ? AND z = ? AND y = ? AND time &lt;= ? AND rowid &lt; ? ORDER BY time DESC, rowid DESC LIMIT 1"</ID>
@@ -667,7 +664,6 @@
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$origins.expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>MaxLineLength:Lookup.kt:// projectile's or a frame's, hence the check. An ender chest is a container (as is a station's menu slot) in CoreProtect's sense, not a hand.</ID>
     <ID>MaxLineLength:Lookup.kt:Action$INVENTORY_ADD : Action</ID>
     <ID>MaxLineLength:Lookup.kt:Action$INVENTORY_REMOVE : Action</ID>
     <ID>MaxLineLength:Lookup.kt:Action$ITEM_ADD : Action</ID>
@@ -713,7 +709,6 @@
     <ID>MaxLineLength:Lookup.kt:if (!hide) target else target.copy(label = (target.block?.let { "${it.substringAfter(':')} at " } ?: "") + Places.text(target.world, target.x, target.y, target.z))</ID>
     <ID>MaxLineLength:Lookup.kt:if (named != null) return LookupTarget(named.world!!, named.x, named.y, named.z, placeText(named.world, named.x, named.y, named.z, hide))</ID>
     <ID>MaxLineLength:Lookup.kt:m.groupValues[3].takeIf { it.isNotEmpty() }?.let { LocalDate.of(it.toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt()) }</ID>
-    <ID>MaxLineLength:Lookup.kt:query.copy(secondsBack = it.secondsBack, secondsUntil = it.secondsUntil, fromMillis = it.fromMillis, untilMillis = it.untilMillis)</ID>
     <ID>MaxLineLength:Lookup.kt:val</ID>
     <ID>MaxLineLength:Lookup.kt:val time = if (clock == null) null else CLOCK.matchEntire(clock)?.let { LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].ifEmpty { "0" }.toInt()) } ?: return null</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$if (text.length &lt;= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")</ID>
@@ -756,7 +751,6 @@
     <ID>MaxLineLength:Settings.kt:Settings$val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()</ID>
     <ID>MaxLineLength:Ui.kt:Ui$fun entity: Component</ID>
     <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
-    <ID>MaxLineLength:Ui.kt:Ui$val mark = teleport(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())</ID>
     <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
     <ID>NestedBlockDepth:BlockStore.kt:BlockLog$private fun writeBatch</ID>
@@ -884,8 +878,6 @@
     <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back, tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))</ID>
     <ID>SpreadOperator:Lookup.kt:Lookups$(subject, *details.toTypedArray())</ID>
     <ID>SpreadOperator:PfauProtectPlugin.kt:PfauProtectPlugin$(Ui.text(numbers, Ui.CHANGED), *pages.toTypedArray())</ID>
-    <ID>SpreadOperator:Ui.kt:Ui$( label, *if (hide) arrayOf(tr("Place code: the coordinates are hidden", "Код места: координаты скрыты")) else emptyArray(), tr("Click to copy", "Клик — скопировать"), )</ID>
-    <ID>SpreadOperator:Ui.kt:Ui$(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())</ID>
     <ID>ThrowsCount:Lookup.kt:fun parseLookupQuery: LookupQuery</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Exception</ID>
@@ -974,7 +966,6 @@
     <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$form(key.second)!!</ID>
     <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$transactionEntries(entry, Int.MAX_VALUE)!!</ID>
     <ID>UnsafeCallOnNullableType:Ui.kt:Ui$world!!</ID>
-    <ID>UnusedPrivateProperty:Places.kt:Places$private const val TAG_BITS = 16</ID>
     <ID>UnusedVariable:Redstone.kt:step</ID>
     <ID>UnusedVariable:Storage.kt:RocksItemLog$step</ID>
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: $used ids used, max ${ns.maxId}")</ID>
@@ -987,7 +978,6 @@
     <ID>UseOrEmpty:Lookup.kt:query.causes ?: emptySet()</ID>
     <ID>UseOrEmpty:Lookup.kt:target.block?.let { "${it.substringAfter(':')} at " } ?: ""</ID>
     <ID>UseOrEmpty:Redstone.kt:RedstoneListener$behind.distance?.let { " " + String.format(Locale.ROOT, "%.1f", it) } ?: ""</ID>
-    <ID>VariableNaming:Lookup.kt:Lookups$private val PLAYER_TYPE = "minecraft:player"</ID>
     <ID>WildcardImport:Verbs.kt:import io.pfaumc.pfauprotect.model.Cause.*</ID>
   </CurrentIssues>
 </SmellBaseline>

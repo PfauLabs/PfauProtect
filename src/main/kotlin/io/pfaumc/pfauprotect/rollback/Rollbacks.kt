@@ -1383,7 +1383,7 @@ class Rollbacks(
                     blocks.drain()
                     if (query.crosses) {
                         val spent = HashMap<Any, Int>()
-                        val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it.lowercase())?.crossing }
+                        val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it)?.crossing }
                         val inward = crossings.any { it.inward }
                         val outward = crossings.any { it.outward }
                         val read = users.map { handMoves(ledger, it, from, to, users, spent, inward, outward, keeps::keeps) }

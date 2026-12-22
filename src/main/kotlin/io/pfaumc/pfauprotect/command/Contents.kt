@@ -17,7 +17,6 @@ import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.`object`.ObjectContents
 import net.minecraft.core.HolderLookup
-import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.server.MinecraftServer
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.ItemStackWithSlot
@@ -93,11 +92,10 @@ internal object ItemSprites {
 private const val CELL_WIDTH = 34
 private const val CARD_WIDTH = 160
 
-private fun keyOf(stack: ItemStack) = BuiltInRegistries.ITEM.getKey(stack.item).toString()
-
 /** A cell's face: the sprite, or the item's name when it has no sprite, and how many. */
 private fun face(stack: ItemStack): Component {
-    val picture = ItemSprites.of(keyOf(stack))?.let { (atlas, sprite) -> Component.`object`(ObjectContents.sprite(Key.key(atlas), Key.key(sprite))) }
+    val picture = ItemSprites.of(keyOf(stack.item))
+        ?.let { (atlas, sprite) -> Component.`object`(ObjectContents.sprite(Key.key(atlas), Key.key(sprite))) }
         ?: CraftItemStack.asBukkitCopy(stack).effectiveName()
     val count = if (stack.count > 1) Ui.text(" ${stack.count}") else Component.empty()
     return Component.text().append(picture).append(count).build()

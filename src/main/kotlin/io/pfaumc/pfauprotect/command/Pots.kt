@@ -41,4 +41,4 @@ internal fun potFaces(bytes: ByteArray, registries: () -> HolderLookup.Provider)
         .ifEmpty { null }
 }
 
-private fun keyOf(item: Item) = BuiltInRegistries.ITEM.getKey(item).toString()
+internal fun keyOf(item: Item) = BuiltInRegistries.ITEM.getKey(item).toString()

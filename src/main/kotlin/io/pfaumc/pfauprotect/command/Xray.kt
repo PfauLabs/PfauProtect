@@ -140,7 +140,7 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
     val time = query.words.split(' ').filter { it.substringBefore(':', "").lowercase() in TIME_KEYS }
     val blocks = ores.getValue(group).joinToString(",")
     val lines = ranks.drop(query.limit * (query.page - 1)).take(query.limit).map { miner ->
-        val known = nameOrNull(miner.player)
+        val known = offlineName(miner.player)
         val name = known ?: miner.player.toString()
         val ore = miner.ores.getValue(group)
         val thin = miner.rock < Settings.xrayMinRock
@@ -165,11 +165,7 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
         title,
         lines,
         emptyList(),
-        back = pin?.let { pageOf(query, query.page - 1, it) }.takeIf { query.page > 1 },
-        forward = pin?.let { pageOf(query, query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page },
+        back = pin?.let { query.pageCommand("xray", query.page - 1, it) }.takeIf { query.page > 1 },
+        forward = pin?.let { query.pageCommand("xray", query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page },
     )
 }
-
-private fun pageOf(query: LookupQuery, page: Int, pin: String) = query.pageCommand("xray", page, pin)
-
-private fun nameOrNull(player: UUID): String? = runCatching { offlineName(player) }.getOrNull()

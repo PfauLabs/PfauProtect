@@ -31,7 +31,9 @@ object Ui {
 
     fun text(value: String, color: TextColor? = null): TextComponent = Component.text(value, color)
 
-    fun hover(component: Component, vararg lines: String): Component =
+    fun hover(component: Component, vararg lines: String): Component = hover(component, lines.asList())
+
+    fun hover(component: Component, lines: List<String>): Component =
         component.hoverEvent(HoverEvent.showText(Component.text(lines.joinToString("\n"))))
 
     /** How long ago, in its one largest unit; said in words with the date and time to the second when hovered. */
@@ -94,7 +96,8 @@ object Ui {
         val go = if (hide || !Settings.hideCoordinates) where else world?.let { Places.text(it, x, y, z) } ?: UNKNOWN_PLACE
         if (!clickable || go == UNKNOWN_PLACE) return copyable(text(if (hide) where else "$x $y $z", FAINT), where, hide)
         // A line has no room for the code beside ⌖: shift and click puts it into the chat box instead.
-        val mark = teleport(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())
+        val paste = tr("Shift+click: paste the code into chat", "Shift+клик: вставить код в чат").takeIf { hide }
+        val mark = teleport(text("⌖", MUTED), go, listOfNotNull(where, paste))
         return if (hide) mark.insertion(where) else mark
     }
 
@@ -115,13 +118,15 @@ object Ui {
     // off a chat screen by eye without a mistake, or the coordinates.
     private fun copyable(label: Component, value: String, hide: Boolean): Component = hover(
         label,
-        *if (hide) arrayOf(tr("Place code: the coordinates are hidden", "Код места: координаты скрыты")) else emptyArray(),
-        tr("Click to copy", "Клик — скопировать"),
+        listOfNotNull(
+            tr("Place code: the coordinates are hidden", "Код места: координаты скрыты").takeIf { hide },
+            tr("Click to copy", "Клик: скопировать"),
+        ),
     ).clickEvent(ClickEvent.copyToClipboard(value))
 
     // [go] is what /pp tp takes after the verb: a token, or "x y z world".
-    private fun teleport(label: Component, go: String, vararg hint: String): Component =
-        hover(label, *hint, tr("Click to teleport", "Клик — телепорт")).clickEvent(ClickEvent.runCommand("/pp tp $go"))
+    private fun teleport(label: Component, go: String, hint: List<String> = emptyList()): Component =
+        hover(label, hint + tr("Click to teleport", "Клик: телепорт")).clickEvent(ClickEvent.runCommand("/pp tp $go"))
 
     fun worldName(world: UUID): String = runCatching { Bukkit.getWorld(world)?.name }.getOrNull() ?: world.toString().take(8)
 
@@ -146,7 +151,7 @@ object Ui {
 
     fun entity(key: String): Component = game(key) { BuiltInRegistries.ENTITY_TYPE.getOptional(it).map { e -> e.descriptionId }.orElse(null) }
 
-    /** A key that may name an entity, an item or a block — what pressed a switch, what a kill was made with. */
+    /** A key that may name an entity, an item or a block: what pressed a switch, what a kill was made with. */
     fun any(key: String): Component = game(key) { id ->
         BuiltInRegistries.ENTITY_TYPE.getOptional(id).map { it.descriptionId }
             .or { BuiltInRegistries.ITEM.getOptional(id).map { it.descriptionId } }

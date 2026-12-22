@@ -38,7 +38,6 @@ object Places {
     private const val HALF_MASK = (1L shl HALF_BITS) - 1
     private const val HALF_BYTES = 5
 
-    private const val TAG_BITS = 16
     private const val XZ_BITS = 26
     private const val Y_BITS = 12
 
@@ -96,7 +95,7 @@ object Places {
         return String(text).chunked(GROUP).joinToString("-")
     }
 
-    fun decode(token: String, worlds: Collection<UUID> = loadedWorlds()): Place? {
+    fun decode(token: String, worlds: Collection<UUID> = loaded()): Place? {
         val text = normalize(token) ?: return null
         if (key == null) return null
         var cipher = BigInteger.ZERO
@@ -139,8 +138,6 @@ object Places {
     @Volatile internal var loaded: () -> Collection<UUID> = {
         runCatching { Bukkit.getWorlds().map { it.uid } }.getOrDefault(emptyList())
     }
-
-    private fun loadedWorlds(): Collection<UUID> = loaded()
 
     /**
      * [encode] for text a player reads: a position outside the packed ranges (never logged) gets a placeholder,

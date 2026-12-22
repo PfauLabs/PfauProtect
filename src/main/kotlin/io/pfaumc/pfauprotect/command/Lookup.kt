@@ -129,6 +129,7 @@ private const val GLOBAL_RADIUS = -1
 private const val VANILLA_NAMESPACE = "minecraft"
 
 private const val POT = "minecraft:decorated_pot"
+private const val PLAYER_TYPE = "minecraft:player"
 
 // The largest item form whose whole stack goes into a line's hover; a book of many written pages is many times this.
 private const val WHOLE_HOVER_BYTES = 2048
@@ -165,13 +166,11 @@ internal enum class Param(vararg val keys: String) {
     AMOUNT("amount", "qty"),
     EVENT("event", "ev"),
     FILTER("filter", "f"),
-    // A position of its own instead of where the command runs from: what the page buttons pin, so the
-    // next page is about the same place after the reader has walked off.
+    // A position of its own, which the page buttons pin so the next page stays about the same place.
     AT("at"),
-    // The moment the first page was read, which the page buttons pin: rows written since would shift every
-    // page under the reader, and « would show what was never on the page they left. Not offered to type.
+    // The moment the first page was read, pinned by the page buttons so later rows do not shift pages. Not offered to type.
     ASOF("asof"),
-    // Which part of a place the inspector asks about, `block` or `contents`; the page buttons keep it. Not offered to type.
+    // Which part of a place the inspector asks about; the page buttons keep it. Not offered to type.
     PART("part"),
     ;
 
@@ -187,7 +186,6 @@ internal enum class Param(vararg val keys: String) {
 
 // Same one-table rule as Param.
 internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val crossing: Crossing? = null) {
-    // Which way an item went across a player's hands, decided per row from both ends rather than by cause.
     INVENTORY(INVENTORY_CAUSES, "inventory", "inv", "inventories", crossing = Crossing(inward = true, outward = true, containers = true)),
     INVENTORY_ADD(INVENTORY_CAUSES, "+inventory", "+inv", "inventory+", "inv+", "+inventories", crossing = Crossing(inward = true, outward = false, containers = true)),
     INVENTORY_REMOVE(INVENTORY_CAUSES, "-inventory", "-inv", "inventory-", "inv-", "-inventories", crossing = Crossing(inward = false, outward = true, containers = true)),
@@ -203,8 +201,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     REMOVE(setOf(Cause.CONTAINER_REMOVE, Cause.CONTAINER_THROW, Cause.CP_CONTAINER_REMOVE), "-container", "withdraw", "withdraws", "withdrew"),
     LOOT(setOf(Cause.LOOT_GENERATE), "loot", "loot_generate"),
 
-    // One filter over every station rather than one per station: an investigator asks what became of
-    // an item, not which bench it happened at, and the cause on each row already says that.
+    // One filter over every station: the row's cause already says which bench.
     TRANSFORM(TRANSFORM_CAUSES, "transform", "transforms", "changed"),
     USE(USE_CAUSES, "use", "used", "spent"),
     PROJECTILE(PROJECTILE_CAUSES, "projectile", "projectiles", "shot"),
@@ -281,7 +278,6 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
         "drop", "drops", "dropped", "thrown",
     ),
     PICKUP(setOf(Cause.PICKUP, Cause.PROJ_PICKUP, Cause.ITEM_PICKUP_BY_MOB, Cause.ITEM_PICKUP_BY_MOB_INV), "pickup", "picked", "pickups"),
-    // What a player took out of a container somebody else put down.
     STEAL(setOf(Cause.CONTAINER_REMOVE, Cause.CONTAINER_THROW, Cause.CP_CONTAINER_REMOVE), "steal", "stolen", "theft"),
     HOPPER(
         setOf(
@@ -299,9 +295,8 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     ;
 
     /**
-     * The entity rows it takes by what became of the entity, whatever the cause: a frame an explosion broke
-     * is filed under the explosion's cause, one that fell with its wall under a break of its own, and both
-     * are an entity gone.
+     * The entity rows it takes by what became of the entity, whatever the cause: a frame an explosion broke and one
+     * that fell with its wall are both an entity gone.
      */
     val kinds: Set<EntityKind>
         get() = when (this) {
@@ -312,10 +307,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
             else -> emptySet()
         }
 
-    /**
-     * Which ways a click in a window counts for it ([boxedInto]: true put in, false taken out). A shift-click, a
-     * hotbar key or a double-click is filed as the click, and is a deposit or a withdrawal all the same.
-     */
+    /** Which ways a click in a window counts for it ([boxedInto]: true put in, false taken out). */
     val boxed: Set<Boolean>
         get() = when (this) {
             CONTAINER -> setOf(true, false)
@@ -334,7 +326,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     companion object {
         private val byKey = entries.flatMap { action -> action.keys.map { it to action } }.toMap()
         val names = entries.map { it.keys.first() }
-        fun of(key: String): Action? = byKey[key]
+        fun of(key: String): Action? = byKey[key.lowercase()]
     }
 }
 
@@ -347,8 +339,8 @@ internal class Crossing(val inward: Boolean, val outward: Boolean, val container
 private val INVENTORY_CAUSES: Set<Cause> =
     Cause.entries.filter { !it.name.startsWith("BLK_") }.toSet() - Cause.BLOCK_PLACE - Cause.PURGE_OPENING
 
-// The player whose hands a holder is, if it is: the crafting grid is their entity slot, which is also a
-// projectile's or a frame's, hence the check. An ender chest is a container (as is a station's menu slot) in CoreProtect's sense, not a hand.
+// The player whose hands a holder is, if it is. The crafting grid is their entity slot, which is also a
+// projectile's or a frame's, hence the check; an ender chest or a menu slot is a container, not a hand.
 private fun handsOf(holder: Holder, isPlayer: (UUID) -> Boolean): UUID? = when (holder) {
     is PlayerInv -> holder.uuid
     is PlayerEquip -> holder.uuid
@@ -370,7 +362,6 @@ internal fun crosses(entry: LedgerEntry, crossing: Crossing, isPlayer: (UUID) ->
     return crossing.outward && mine != null && yours != mine || crossing.inward && yours != null && mine != yours
 }
 
-// Every way one item becomes another, which is one question however many benches answer it.
 private val TRANSFORM_CAUSES = setOf(
     Cause.CRAFT_CONSUME, Cause.CRAFT_RESULT, Cause.CRAFT_REMAINDER, Cause.SMELT, Cause.BREW,
     Cause.ANVIL_COMBINE, Cause.GRINDSTONE, Cause.SMITHING_TRANSFORM, Cause.SMITHING_TRIM,
@@ -386,7 +377,6 @@ private val ENTITY_CAUSES = ENTITY_PLANE_CAUSES - Cause.TOTEM_CONSUME + setOf(
     Cause.NAME_TAG, Cause.LEASH_ATTACH, Cause.LEASH_DROP, Cause.GIVE_ITEM_TO_MOB, Cause.ARMOR_STAND_SWAP,
 )
 
-// Everything thrown, shot or launched, and what became of it after.
 private val PROJECTILE_CAUSES: Set<Cause> = Cause.entries.filter { it.id in 0x70..0x7F }.toSet() +
     setOf(Cause.CROSSBOW_LOAD, Cause.CROSSBOW_SHOOT)
 
@@ -405,8 +395,8 @@ private val LIMIT_EXAMPLES = listOf("10", "25", "50", "100")
 // Lazy because reading the material registry needs a running server, and parsing does not.
 private val ITEM_NAMES: List<String> by lazy { Material.entries.filter { it.isItem }.map { it.key.key } }
 
-// A block plane row names a block, and plenty of blocks are no item at all — fire, a liquid, a piston
-// head — so completion has to offer those too or the rows about them cannot be asked for.
+// A block plane row names a block, and plenty of blocks are no item (fire, a liquid, a piston head),
+// so completion offers those too or the rows about them cannot be asked for.
 private val BLOCK_NAMES: List<String> by lazy {
     Material.entries.filter { it.isBlock && !it.isItem }.map { it.key.key }
 }
@@ -427,21 +417,18 @@ internal const val GLOBAL_WALK = 4096
 // what it has and says the read stopped. A player's lookup reads a handful of holders, a box has BOX_STEPS.
 private const val HOLDER_STEPS = 50_000
 
-// How many positions and rows a radius lookup steps over in all, every chunk and plane together, before it
-// answers with what it has and says the read stopped; a box full of history costs a seek per position.
+// How many positions and rows a radius lookup steps over in all before it answers with what it has and says the read stopped.
 private const val BOX_STEPS = 250_000
 
 // How many later rows of a place a world-wide lookup reads for a rollback that gave a row back, or for what
 // fell out of a container broken there. A rollback further back than that behind a busy place goes unmarked.
 private const val LATER_READ = 32
 
-/** Which part of one place a lookup reads: the inspector asks a container for its block and its contents apart. */
 enum class Part(val word: String?) { ALL(null), BLOCK("block"), CONTENTS("contents") }
 
 data class LookupQuery(
     val users: List<String> = emptyList(),
-    // Whose own slots to read, rather than where. `users` narrows the rows of a place down to the
-    // ones a player is named on; this is the other question, what went through their hands.
+    // Whose own slots to read rather than where; `users` narrows the rows of a place.
     val players: List<String> = emptyList(),
     val included: List<String> = emptyList(),
     val excluded: List<String> = emptyList(),
@@ -453,8 +440,7 @@ data class LookupQuery(
     val secondsBack: Long? = null,
     // The near end of a span, `time:2h-1h`: how long ago it stops. Null is now.
     val secondsUntil: Long? = null,
-    // The same two ends when a clock time or a date was typed: absolute, so a page asked for later
-    // (with `asOf` moved) still covers the same window. They win over the seconds.
+    // Absolute ends for a clock time or a date, so a later page (with `asOf` moved) covers the same window. They win over the seconds.
     val fromMillis: Long? = null,
     val untilMillis: Long? = null,
     val radius: Int? = null,
@@ -476,42 +462,40 @@ data class LookupQuery(
     val atWorld: UUID? = null,
     // The words it was asked with, which the page buttons ask again.
     val words: String = "",
-    // Whether ⌖ may run /pp tp for the one asking: read where they asked, as the answer is written off it.
+    // The asker's permissions and choices, read where they asked as the answer is written off them: ⌖ may run /pp tp,
+    // places are tokens, ↶ may run /pp rollback, the page opens in a dialog.
     val teleports: Boolean = false,
-    // Whether places are written as tokens for them, read the same way.
     val hide: Boolean = false,
-    // Whether ↶ may run or type /pp rollback for them, read the same way.
     val rollbacks: Boolean = false,
-    // Whether the page opens in a dialog: the asker's choice, read where they asked like `teleports`.
     val dialog: Boolean = false,
-    // What "now" is for this answer: set when the first page is asked for and pinned by the page buttons.
+    // What "now" is for this answer: set when the first page is asked for, pinned by the page buttons.
     val asOf: Long? = null,
-    // Of a single place: its block, its contents, or both. A radius or a player ignores it.
+    // Of a single place; a radius or a player ignores it.
     val part: Part = Part.ALL,
-    // Asked by the inspector's click: every page in chat, whatever the reader chose for their lookups, as a window on
-    // every click would be in the way; and paged through /pp i, which needs no more than the inspector does. Which
-    // click it answers, so an arrow of an older one is refused; null for any other question.
+    // Asked by the inspector's click: every page in chat, paged through /pp i, and the click it answers so an
+    // arrow of an older one is refused; null for any other question.
     val click: Long? = null,
-    // Rows read per line of the page, null for the usual: four where runs fold, one under `all`. A lookup of one place
-    // or area raises it while what it read leaves the page short.
+    // Rows read per page line, null for the usual (4 where runs fold, 1 under `all`); a lookup of one place or area
+    // raises it while the page is short.
     val reach: Int? = null,
+    // Whether `radius` is global only because `user:` came without `r:`, which a tool about one place turns back into its place.
+    val impliedGlobal: Boolean = false,
 ) {
     val global: Boolean get() = radius == GLOBAL_RADIUS
 
     // Whether any action asked for is a direction across a player's hands, which has no block to roll back.
     val crosses: Boolean
-        get() = (actions + excluded).any { group -> allOf(group).any { Action.of(it.lowercase())?.crossing != null } }
+        get() = (actions + excluded).any { group -> allOf(group).any { Action.of(it)?.crossing != null } }
 
     // Every action a crossing and none left out: what a rollback of a player's hands takes.
     val handsOnly: Boolean
-        get() = actions.all { group -> allOf(group).all { Action.of(it.lowercase())?.crossing != null } } &&
-            excluded.none { group -> allOf(group).any { Action.of(it.lowercase())?.crossing != null } }
+        get() = actions.all { group -> allOf(group).all { Action.of(it)?.crossing != null } } &&
+            excluded.none { group -> allOf(group).any { Action.of(it)?.crossing != null } }
 
     val limit: Int get() = rows ?: DEFAULT_LIMIT
 
     val hasFrom: Boolean get() = secondsBack != null || fromMillis != null
 
-    // Whether the span stops before now.
     val hasUntil: Boolean get() = secondsUntil != null || untilMillis != null
 
     fun fromTs(now: Long = asOf ?: System.currentTimeMillis()): Long = fromMillis ?: secondsBack?.let { now - it * 1000 } ?: 0
@@ -522,8 +506,7 @@ data class LookupQuery(
         untilMillis?.let { until -> asOf?.let { minOf(until, it - 1) } ?: until }
             ?: secondsUntil?.let { now - it * 1000 } ?: asOf?.minus(1) ?: Long.MAX_VALUE
 
-    // Rows a page needs read: every page before it as well, since a read is newest first. Runs folded
-    // into one line each eat rows, so a folded page reads further.
+    // Rows a page needs read: every page before it as well, newest first; folded runs eat rows, so a folded page reads further.
     val wanted: Int get() = limit * page * (reach ?: if (all || count) 1 else GROUPED_READ)
 
     // How far a read goes so that the filters applied after it still leave `wanted` rows.
@@ -531,12 +514,11 @@ data class LookupQuery(
 
     /** The same question about the same place, at another page. */
     fun pageCommand(target: LookupTarget, page: Int): String? {
-        // The inspector's place is the one its reader clicked, kept for them: a place in the command would be a
-        // lookup anywhere for whoever may only inspect.
+        // The inspector's place is the one its reader clicked: a place in the command would be a lookup anywhere for
+        // whoever may only inspect.
         if (click != null) return "/pp i page $page $click"
-        // x,y,z carries no world, so a place in another world than the sender's is pinned by a token even for a
-        // reader who may see coordinates; with the setting on every reader's button carries one. A token that cannot
-        // be made has no button: coordinates would end up in the chat log, and a button without the pin reads where the reader stands then.
+        // x,y,z carries no world, so a place in another world than the sender's is pinned by a token. A token that cannot be
+        // made has no button: coordinates would end up in the chat log, and a button without the pin reads where the reader stands.
         return when (val token = Places.forCommand(target.world, target.x, target.y, target.z, hide || atWorld != null || event?.world != null)) {
             null -> pageCommand("l", page, "at:${target.x},${target.y},${target.z}")
             UNKNOWN_PLACE -> null
@@ -575,15 +557,14 @@ fun LookupQuery.targetOr(fallback: LookupTarget): LookupTarget {
 /** A place as a line says it: "x y z", or its token for someone who may not read coordinates. */
 internal fun placeText(world: UUID, x: Int, y: Int, z: Int, hide: Boolean) = if (hide) Places.text(world, x, y, z) else "$x $y $z"
 
-/** An event of a world's block plane, with where and when it happened, which is all a rollback of it reads. */
-// `world` is set where the event is read from a row, or where a token named it; a typed x,y,z leaves it to the command's world.
+/**
+ * An event of a world's block plane, with where and when it happened, which is all a rollback of it reads.
+ * `world` is set where the event is read from a row or named by a token; a typed x,y,z leaves it to the command's world.
+ */
 data class EventRef(val id: Long, val x: Int, val y: Int, val z: Int, val at: Long, val world: UUID? = null) {
     override fun toString() = "event:$id@$x,$y,$z@$at"
 
-    /**
-     * What a command or a line carries: the place as a [token] for someone who may not read coordinates, or to pin
-     * the world. Null when a token is due and cannot be made (a typed position names no world, or is out of range).
-     */
+    /** The place as a [token] for someone who may not read coordinates; null when a token is due and cannot be made. */
     fun text(token: Boolean): String? =
         if (!token) toString() else world?.let { Places.text(it, x, y, z) }?.takeIf { it != UNKNOWN_PLACE }?.let { "event:$id@$it@$at" }
 
@@ -629,9 +610,8 @@ fun chestTwinOf(block: Block): WorldBlock? {
     return WorldBlock(block.world.uid, at.x, at.y, at.z)
 }
 
-// Where the command was run from rather than what it was pointed at. The console, a command block and
-// `/execute positioned` all have a position and no line of sight, and neither does a player looking
-// at the sky.
+// Where the command was run from rather than what it was pointed at: the console, a command block and
+// `/execute positioned` have a position and no line of sight.
 fun lookupTargetAt(at: Location) =
     LookupTarget(at.world.uid, at.blockX, at.blockY, at.blockZ, "${at.blockX} ${at.blockY} ${at.blockZ}")
 
@@ -722,10 +702,8 @@ private val BAD_LIMIT = DynamicCommandExceptionType {
 fun parseLookupQuery(input: String, now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()), chat: Boolean = false): LookupQuery =
     parseLookupQuery(StringReader(input), now, chat)
 
-// Parsing walks the caller's reader instead of a copied string so that every exception carries the
-// real cursor: the client underlines the offending token rather than the whole argument.
-// `chat` for /pp chat, the one reader of the halves of chat: anywhere else they are refused, since neither plane has
-// rows of them, and a lookup would find nothing while a rollback, reading past them, undid more.
+// Walks the caller's reader so every exception carries the real cursor and the client underlines the offending token.
+// `chat` is for /pp chat: elsewhere the halves of chat are refused, since neither plane has rows of them.
 fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()), chat: Boolean = false): LookupQuery {
     var query = LookupQuery(words = reader.remaining)
     // The `time:` value as typed: `asof:` may come after it, and the moment it names is resolved against that.
@@ -736,9 +714,7 @@ fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.no
             // Page buttons ask again with `asof:` pinned: `t:14:00` typed at 13:59 is yesterday's, and must stay so at 14:01.
             val pinned = query.asOf?.let { Instant.ofEpochMilli(it).atZone(now.zone) } ?: now
             val timed = rawTime?.let { raw ->
-                timeSpanOrNull(raw, pinned)?.let {
-                    query.copy(secondsBack = it.secondsBack, secondsUntil = it.secondsUntil, fromMillis = it.fromMillis, untilMillis = it.untilMillis)
-                }
+                timeSpanOrNull(raw, pinned)?.let { query.withSpan(it) }
             } ?: query
             return timed.userEverywhere()
         }
@@ -788,7 +764,7 @@ fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.no
             Param.PLAYER -> query.copy(players = query.players + values(value))
             Param.TIME -> timeSpanOrNull(value, now)?.let {
                 rawTime = value
-                query.copy(secondsBack = it.secondsBack, secondsUntil = it.secondsUntil, fromMillis = it.fromMillis, untilMillis = it.untilMillis)
+                query.withSpan(it)
             } ?: fail(reader, BAD_TIME, value)
             Param.RADIUS -> query.copy(radius = radiusOrNull(value) ?: fail(reader, BAD_RADIUS, value))
             Param.ACTION -> {
@@ -803,7 +779,7 @@ fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.no
             Param.INCLUDE -> query.copy(included = query.included + values(value))
             // A theft is worked out by reading who put the container down, not from the row itself, so leaving
             // it out could only leave out every withdrawal.
-            Param.EXCLUDE -> if (value.split(',', '&').any { Action.of(it.lowercase()) == Action.STEAL }) {
+            Param.EXCLUDE -> if (value.split(',', '&').any { Action.of(it) == Action.STEAL }) {
                 fail(reader, STEAL_EXCLUDED, value)
             } else {
                 query.copy(excluded = query.excluded + values(value))
@@ -822,17 +798,21 @@ fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.no
     }
 }
 
-// CoreProtect reads `u:Name` without `r:` as everywhere, and admins coming from it ask that way; read as the
-// one block in sight it answers "nothing recorded" and the plugin looks broken. `player:` takes no radius at
-// all, and `event:` is one row already.
-private fun LookupQuery.userEverywhere() =
-    if (users.isNotEmpty() && radius == null && players.isEmpty() && event == null) copy(radius = GLOBAL_RADIUS) else this
+// CoreProtect reads `u:Name` without `r:` as everywhere; read as the one block in sight it answers "nothing recorded"
+// and the plugin looks broken. `player:` takes no radius, and `event:` is one row already.
+private fun LookupQuery.withSpan(span: TimeSpan) =
+    copy(secondsBack = span.secondsBack, secondsUntil = span.secondsUntil, fromMillis = span.fromMillis, untilMillis = span.untilMillis)
+
+private fun LookupQuery.userEverywhere(): LookupQuery {
+    val named = users.isNotEmpty() && players.isEmpty()
+    if (!named || radius != null || event != null) return this
+    return copy(radius = GLOBAL_RADIUS, impliedGlobal = true)
+}
 
 private fun fail(reader: StringReader, type: DynamicCommandExceptionType, value: String): Nothing =
     throw type.createWithContext(reader, value)
 
-// `,` is either, `&` is all of them in one row: `u:A&B,C` is a row with both A and B, or one with C. Each
-// element keeps its `&`, and whoever reads the list splits it with allOf.
+// `,` is either, `&` is all of them in one row (`u:A&B,C`); each element keeps its `&` and whoever reads the list splits it with allOf.
 private fun values(value: String): List<String> =
     value.split(',').map { allOf(it).joinToString("&") }.filter { it.isNotEmpty() }
 
@@ -843,7 +823,7 @@ private fun actions(reader: StringReader, valueStart: Int, value: String, chat: 
     var offset = valueStart
     for (name in value.split(',', '&')) {
         if (name.isNotBlank()) {
-            val action = Action.of(name.lowercase())
+            val action = Action.of(name)
             if (action == null || !chat && action in CHAT_ONLY) {
                 reader.cursor = offset
                 throw (if (action == null) BAD_ACTION else CHAT_ONLY_ACTION).createWithContext(reader, name)
@@ -944,23 +924,17 @@ private fun endOrNull(text: String, now: ZonedDateTime): End? {
     }
 }
 
-/**
- * A `time:` value: a span of durations as [spanOrNull] reads it, or clock times and dates (`14:00`, `03.11`,
- * `03.11_14:00`) in the server's zone, alone or mixed with durations. A lone date is its whole day, a lone
- * time runs up to now.
- */
+/** A `time:` value: durations as [spanOrNull] reads them, or clock times and dates in the server's zone, alone or mixed. */
 internal fun timeSpanOrNull(value: String, now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())): TimeSpan? {
     spanOrNull(value)?.let { (back, until) -> return TimeSpan(secondsBack = back, secondsUntil = until) }
     val ends = value.split('-').map { endOrNull(it, now) ?: return null }
     if (ends.size == 1) {
         val end = ends[0]
-        // A lone date is its day; a lone time runs up to now.
         return TimeSpan(fromMillis = end.at, untilMillis = end.nearAt.takeIf { end.wholeDay })
     }
     if (ends.size != 2) return null
-    // `t:00:24-00:29` at 00:27 runs to a minute still ahead, not from yesterday's 00:29: an end typed second that
-    // is ahead of now stays today when that keeps it after the first. `t:23:00-01:00` at 02:00 is unaffected,
-    // the one taken as yesterday being the first.
+    // `t:00:24-00:29` at 00:27 runs to a minute still ahead, not from yesterday's 00:29: an end typed second that is ahead of
+    // now stays today when that keeps it after the first.
     val second = ends[1].today?.takeIf { it.at > ends[0].at } ?: ends[1]
     if (ends[0].at == second.at) return null
     val (far, near) = listOf(ends[0], second).sortedBy { it.at }
@@ -995,10 +969,8 @@ private fun limitOrNull(value: String): Int? = value.toIntOrNull()?.takeIf { it 
 
 private fun playerOf(holder: Holder): UUID? = (holder as? PlayerHolder)?.uuid
 
-// A row names a player in three columns, not two: holding one end, standing at the other, or as the
-// actor behind a movement between two things that are neither. Breaking a block writes the block
-// losing its item to nowhere and the breaker only as the actor, so a filter that reads the two ends
-// alone hides exactly the rows an investigation of that player is looking for.
+// A row names a player in three columns: holding one end, standing at the other, or the actor behind a move.
+// Breaking a block writes the breaker only as the actor, so a filter reading the two ends hides exactly those rows.
 internal fun namesUser(entry: LedgerEntry, users: Set<UUID>): Boolean =
     playerOf(entry.holder) in users || playerOf(entry.counterparty) in users || entry.actor in users
 
@@ -1018,14 +990,9 @@ internal fun stateOf(ledger: RocksItemLog, id: Int): String =
     ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id) ?: "block state $id"
 
 /**
- * What a query keeps of the rows it read. A lookup and a rollback are asked with the same words and
- * have to mean the same rows by them: the lookup is how a rollback is read before it is run.
- *
- * A rollback holds two more rules. A player named by `user:` answers for what they did or what was
- * worked out to be theirs, never for having stood near it. And a rollback's own rows are left alone
- * unless asked for by name: a second, narrower rollback would otherwise undo the first one. A purge's
- * opening balances are never rolled back: they stand for what a holder held before the purge, not for
- * anything done in the window.
+ * What a query keeps of the rows it read: a lookup and a rollback mean the same rows by the same words. A rollback also reads
+ * `user:` as what they did, never as standing near it, and leaves rollback rows (a narrower rollback would undo the first)
+ * and purge openings alone unless asked for by name.
  */
 internal class RowFilter(
     private val ledger: RocksItemLog,
@@ -1047,21 +1014,20 @@ internal class RowFilter(
     internal val event = query.event?.id
     // Read only when some group joins actions with `&`, names a crossing or counts clicks one way, which a cause
     // cannot tell: otherwise `causes` and `kinds` already say it all.
-    private val actions = query.actions.map { group -> allOf(group).mapNotNull { Action.of(it.lowercase()) } }
+    private val actions = query.actions.map { group -> allOf(group).mapNotNull { Action.of(it) } }
         .takeIf { groups -> groups.any { it.size > 1 || it.any { action -> action.crossing != null || action.boxed.isNotEmpty() } } }
     private val included = query.included.map { group -> allOf(group).map(::normalizeItem) }
     private val excluded = query.excluded.map { group ->
         allOf(group).map { word ->
             val player = excludedPlayers[word.lowercase()]
-            Word(player, normalizeItem(word), Action.of(word.lowercase()).takeIf { player == null && word.lowercase() !in THING_NAMES })
+            Word(player, normalizeItem(word), Action.of(word).takeIf { player == null && word.lowercase() !in THING_NAMES })
         }
     }
     // Nothing but `about` narrows a row: most reads ask nothing of it, and it is asked of every row they walk.
     private val plain = users.isEmpty() && actions == null && included.isEmpty() && excluded.isEmpty()
 
-    // A word of `exclude:`: a player when one goes by it, else an item or a block, and an action only when it names
-    // no player and no thing. `e:tnt` leaves out the block and the item; every explosion would leave grief behind in
-    // a rollback, and `e:explosion` asks for that by a name nothing else has.
+    // A word of `exclude:`: a player when one goes by it, else an item or block, and an action only when it names neither:
+    // `e:tnt` must not drop every explosion from a rollback, `e:explosion` asks for that by a name nothing else has.
     private class Word(val player: UUID?, val item: String, val action: Action?)
 
     // A row as the word lists read it. `names` is asked about one player of a group with the group beside it,
@@ -1087,9 +1053,8 @@ internal class RowFilter(
         })
     }
 
-    // A row names a block rather than an item, so what the filter is about is either state it ran
-    // between; naming an item that no block is made of therefore hides the whole plane, which is what
-    // a reader asking for one item wants. `i:grass_block&dirt` is the one turned into the other.
+    // A row names a block rather than an item, so the filter is about either state it ran between; naming an item no block
+    // is made of hides the whole plane, which is what a reader asking for one item wants.
     fun keeps(row: BlockRow): Boolean {
         if (!keepsActed(row.cause, row.eventId, row.confidence)) return false
         if (plain) return true
@@ -1116,10 +1081,8 @@ internal class RowFilter(
         }
     }
 
-    // A neighbour's shape goes back with whatever went back beside it, so a rollback narrowed to fire or to
-    // explosions takes the shape rows too; undoing a rollback is the one reading that leaves them, since the
-    // rollback wrote none. A lookup shows them only when asked: there is one for every fence beside every
-    // block that changed.
+    // A neighbour's shape goes back with what went back beside it, so a narrowed rollback takes the shape rows too; undoing a
+    // rollback leaves them, since it wrote none. A lookup shows them only when asked: there is one for every fence beside a changed block.
     private fun caused(cause: Cause): Boolean {
         if (cause == Cause.BLK_SHAPE) {
             return if (rollback) causes?.contains(Cause.ROLLBACK) != true else all || causes?.contains(cause) == true
@@ -1129,8 +1092,7 @@ internal class RowFilter(
 }
 
 // A rollback reads by place and time, so the words that only shape a lookup's answer are not offered for it.
-// `chat` offers only what `/pp chat` reads: without it the client showed a bare <words>, which reads as asking for
-// the text of a message.
+// `chat` offers only what `/pp chat` reads: otherwise the client showed a bare <words>, which reads as asking for message text.
 class LookupArgument(
     private val rollback: Boolean = false,
     private val chat: Boolean = false,
@@ -1155,8 +1117,7 @@ class LookupArgument(
         val token = whole.substring(tokenStart)
         val colon = token.indexOf(':')
         if (colon < 0) {
-            // What is already said, under any of its spellings, is not offered again: the list shrinks to what is left.
-            // A list of names stays offered, as another of it adds to the first.
+            // What is already said, under any spelling, is not offered again, except lists of names: another name extends the first.
             val said = whole.substring(0, tokenStart).split(' ').map { it.lowercase() }
             val keys = said.mapNotNullTo(HashSet()) { word -> Param.of(word.substringBefore(':')).takeIf { ':' in word && it !in REPEATABLE } }
             return offer(builder, tokenStart, starts.filter { it !in said && Param.of(it.removeSuffix(":")) !in keys })
@@ -1206,9 +1167,8 @@ class LookupArgument(
     }
 }
 
-// A griefer is looked up after they have gone, so everyone who ever played is offered, not only who is on.
-// Listing the player files on every keystroke costs a big server, so the names who have been off are read
-// once a minute at most; who is on now is always offered.
+// A griefer is looked up after they have gone, so everyone who ever played is offered. Listing the player files on every
+// keystroke costs a big server, so the names who are off are read once a minute at most.
 private const val NAMES_MILLIS = 60_000L
 
 @Volatile private var offlineNames: Pair<Long, List<String>> = 0L to emptyList()
@@ -1242,25 +1202,19 @@ internal val BOXED = setOf(
     Cause.COLLECT_ALL, Cause.QUICK_CRAFT_DISTRIBUTE, Cause.CONTAINER_ADD, Cause.CONTAINER_REMOVE,
 )
 
-/**
- * Which way such a click took the item between a player's hands and a container: true put in, false taken out,
- * null for any other row. A shift-click into a chest is filed as the click, not as a deposit.
- */
+/** Which way a window click took the item between a player's hands and a container: true put in, false out, null otherwise. */
 internal fun boxedInto(entry: LedgerEntry): Boolean? {
     if (entry.cause !in BOXED) return null
     val (from, to) = if (entry.qty > 0) entry.counterparty to entry.holder else entry.holder to entry.counterparty
-    fun hands(holder: Holder) = holder is PlayerInv || holder is PlayerEquip || holder is PlayerCursor
     return when {
-        to is Container && hands(from) -> true
-        from is Container && hands(to) -> false
+        to is Container && handsOf(from) { false } != null -> true
+        from is Container && handsOf(to) { false } != null -> false
         else -> null
     }
 }
 
-// One line of an answer, from either plane, so the two read in the order things happened. `same` is what
-// a run of lines folds on: who did what to which thing, which way. `amount` is what a folded line adds
-// up — items, or one per block. `places` are where it happened, both ends of a movement, drawn by the answer
-// rather than the line, as a lookup of one place says it once in its heading.
+// One line of an answer, from either plane. `same` is what a run folds on; `amount` is what a folded line adds up (items, or
+// one per block); `places` are drawn by the answer, as a lookup of one place says it once in its heading.
 internal class Line(
     val timestamp: Long,
     val cause: Cause,
@@ -1281,12 +1235,10 @@ internal class Line(
     val draw: (amount: Int, rows: Int, hide: Boolean, twins: List<LedgerEntry>) -> Component,
 )
 
-// A run of the same thing within this long of each other reads as one line: forty blocks of one wall
-// broken in a minute are one act, and forty lines of it push everything else off the screen.
+// A run of the same thing within this long of each other reads as one line: forty blocks of one wall are one act.
 private const val FOLD_MILLIS = 60_000L
 
-// A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours; at a minute's gap each one was a
-// line of its own, pages of them. A different line in between still ends the run.
+// A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours: at a minute's gap each was a line of its own.
 private const val MACHINE_FOLD_MILLIS = 3_600_000L
 // Lazy: Action's constants read this file's sets, so building it while the file loads would meet Action half made.
 private val MACHINE_CAUSES by lazy {
@@ -1318,9 +1270,11 @@ private fun continues(run: Folded, line: Line): Boolean {
     return run.first.same == line.same && run.first.undone == line.undone && run.oldest - line.timestamp <= window
 }
 
-/** What a lookup found, before it is drawn: its lines, whether the read saw them all, its heading, a word aside. */
-// `walkedOut`: a box's read of the players' index ran out of its steps, which a deeper read would too.
-// `reach`: the [LookupQuery.reach] the lines were read with, which the page is cut by.
+/**
+ * What a lookup found, before it is drawn: its lines, whether the read saw them all, its heading, a word aside.
+ * `walkedOut`: a box's read of the players' index ran out of its steps, which a deeper read would too.
+ * `reach`: the [LookupQuery.reach] the lines were read with, which the page is cut by.
+ */
 internal data class Found(
     val lines: List<Line>,
     val complete: Boolean,
@@ -1331,6 +1285,13 @@ internal data class Found(
     val reach: Int? = null,
 )
 
+private val EntityKind.sign: String
+    get() = when (this) {
+        EntityKind.CREATED -> "+"
+        EntityKind.CHANGED, EntityKind.MOVED -> "~"
+        else -> "-"
+    }
+
 internal fun refuse(reason: String): Nothing = throw PfauProtectException(PfauProtectException.REFUSED, reason)
 
 internal fun refuse(phrase: Phrase): Nothing = throw PfauProtectException(PfauProtectException.REFUSED, phrase.en, phrase.ru)
@@ -1338,12 +1299,16 @@ internal fun refuse(phrase: Phrase): Nothing = throw PfauProtectException(PfauPr
 /** What a refusal says in chat, in the language config.yml names; the API takes its message. */
 internal fun PfauProtectException.chatText(): String = tr(message.orEmpty(), ru)
 
+// A stored form or payload is kept byte for byte and may not read on a later game version: the line goes without the
+// part that failed, and the reason is in the debug log.
+private inline fun <T> attempt(what: String, block: () -> T): T? =
+    runCatching(block).onFailure { Debug.log { "$what failed: $it" } }.getOrNull()
+
 internal fun uuidOrNull(word: String): UUID? = if (word.length == 36) runCatching { UUID.fromString(word) }.getOrNull() else null
 
 /** The runs of a page and whether there is a next one, of the lines `rolledback:` keeps. */
 internal class Paged(val runs: List<Folded>, val more: Boolean)
 
-// The lines `rolledback:` keeps, newest first, as pages fold them.
 internal fun shownOf(found: List<Line>, query: LookupQuery): List<Line> =
     (query.rolledBack?.let { wanted -> found.filter { it.undone == wanted } } ?: found).sortedByDescending { it.timestamp }
 
@@ -1357,7 +1322,6 @@ internal fun paged(found: List<Line>, query: LookupQuery): Paged {
 
 internal class ChatRun(val first: ChatLine, var rows: Int, var damage: Float, var oldest: Long)
 
-// The actions /pp chat reads, each as the lines it is.
 internal val CHAT_ACTIONS: Map<Action, (ChatLine) -> Boolean> = linkedMapOf(
     Action.PVP to { line -> line.kind.struck },
     Action.BOOK to { line -> line.kind == ChatKind.BOOK },
@@ -1371,18 +1335,14 @@ private val COREPROTECT_KINDS = setOf(ChatKind.CP_CHAT, ChatKind.CP_COMMAND, Cha
 // The halves of chat, which no plane has rows of: a lookup is not offered them.
 private val CHAT_ONLY = setOf(Action.GLOBAL, Action.LOCAL)
 
-/**
- * The groups of `action:` as /pp chat reads them, `,` either and `&` all of a group; empty when it names none.
- * Any other action names nothing in the chat log, and a group holding one never holds.
- */
+/** The groups of `action:` as /pp chat reads them: an action the chat log has nothing for makes its group never hold. */
 internal fun chatActionsOf(query: LookupQuery): List<List<(ChatLine) -> Boolean>> =
-    query.actions.map { group -> allOf(group).map { CHAT_ACTIONS[Action.of(it.lowercase())] ?: { _: ChatLine -> false } } }
+    query.actions.map { group -> allOf(group).map { CHAT_ACTIONS[Action.of(it)] ?: { _: ChatLine -> false } } }
 
 /**
  * What `/pp chat` keeps of the lines it reads. A hit is the victim's line as much as the attacker's: who hit Bob
  * is asked as `user:Bob`, and `user:A&B` is the fight between the two, whoever struck.
  */
-
 internal fun chatFilter(query: LookupQuery, idOf: (String) -> UUID?): (ChatLine) -> Boolean {
     fun named(player: UUID?): (ChatLine) -> Boolean = { player != null && (player == it.player || player == it.hit?.victim) }
     val users = query.users.map { group -> allOf(group).map { named(idOf(it)) } }
@@ -1394,7 +1354,7 @@ internal fun chatFilter(query: LookupQuery, idOf: (String) -> UUID?): (ChatLine)
             val player = idOf(word)
             when {
                 player != null -> named(player)
-                else -> CHAT_ACTIONS[Action.of(word.lowercase())] ?: { _: ChatLine -> false }
+                else -> CHAT_ACTIONS[Action.of(word)] ?: { _: ChatLine -> false }
             }
         }
     }
@@ -1408,11 +1368,10 @@ internal fun chatFilter(query: LookupQuery, idOf: (String) -> UUID?): (ChatLine)
 }
 
 /** The words of a `/pp chat` asking that have to be players: an action among `exclude:`'s may be one or not. */
-internal fun chatPlayers(query: LookupQuery): List<String> =
-    query.users + query.excluded.flatMap(::allOf).filter { Action.of(it.lowercase()) == null }
+internal fun chatPlayers(query: LookupQuery): List<String> = query.users + query.excluded.flatMap(::allOf).filter { Action.of(it) == null }
 
 // Hit after hit by one player on another with one thing folds like a lookup's run; a hit back breaks it,
-// which keeps who answered whom in the order it went.
+// keeping who answered whom in order.
 internal fun chatRuns(lines: List<ChatLine>, all: Boolean): List<ChatRun> {
     val out = ArrayList<ChatRun>()
     for (line in lines) {
@@ -1438,9 +1397,8 @@ private const val MAX_CHAT_READ = 4096
 /** The runs `/pp chat` read for a page and the ones before it; [cut] when the read stopped at its size, not the log's end. */
 internal class ChatRead(val runs: List<ChatRun>, val cut: Boolean)
 
-// A one-sided fight folds a whole read into a line or two, so the read goes on until the runs fill this page
-// and start the next, or the log runs out. Past the cap a run that long is the last page. `wanted` reads past
-// this page, which is how it knows there is a next one.
+// A one-sided fight folds a whole read into a line or two, so the read goes on until the runs fill this page and start the
+// next, or the log runs out; `wanted` reads past this page, which is how it knows there is a next one.
 internal fun readChat(chat: ChatLog, query: LookupQuery, keeps: (ChatLine) -> Boolean): ChatRead {
     // The first read is held to the cap as well: a far page would otherwise read the whole log in one go.
     var reading = query.wanted.coerceIn(1, MAX_CHAT_READ)
@@ -1475,13 +1433,10 @@ internal fun told(twins: List<LedgerEntry>): List<LedgerEntry> =
     twins.filterNot { it.holder.selfOfBlock() && it.counterparty.selfOfBlock() }.distinctBy { it.ref }
 
 /**
- * [items] without the rows of a change a line of [planes] already shows: the block's own item form written off or
- * put in, and what the same transaction dropped with no place of its own. A break was three lines, the stone gone,
- * the cobblestone on the ground and the block row, and read as three things done; they go into the block line's
- * hover ([Line.twins]) instead. Without the block row (a world whose block log is not open) the rows stay.
- * A container's contents spilt by the break are a transaction of their own and stay lines: they are what is looked for.
+ * [items] without the rows of a change a line of [planes] already shows (the block's own item form, and what the same
+ * transaction dropped with no place of its own): they go into the block line's hover. Only a block row `rolledback:` leaves
+ * on screen takes the rows: the two planes are marked apart.
  */
-// Only a block row `rolledback:` leaves on screen takes the rows: the two planes are marked apart.
 internal fun withTwins(items: List<Line>, planes: List<Line>, rolledBack: Boolean?): List<Line> {
     val blocks = planes.filter { it.source is BlockRow && (rolledBack == null || it.undone == rolledBack) }.groupBy { it.places.first() }
     // Per transaction, the block line of each position it changed. One transaction over a crater has many, and
@@ -1504,9 +1459,8 @@ internal fun withTwins(items: List<Line>, planes: List<Line>, rolledBack: Boolea
         val here = homes[entry.txId] ?: return@filterNot false
         val block = anchorsOf(entry).firstNotNullOfOrNull { here[it.first] }
             ?: here.values.singleOrNull()?.takeIf { line.places.isEmpty() && spread.getValue(entry.txId) <= 1 } ?: return@filterNot false
-        // The planes are marked apart: an item a rollback did not give back stays a line of its own, unmarked, rather
-        // than hide under a block line struck through, and `rolledback:` filters it as it is. The block's own item form
-        // is the block row's change whatever its mark.
+        // The planes are marked apart: an item a rollback did not give back stays a line of its own rather than hide under a
+        // struck-through block line. The block's own item form is the block row's change whatever its mark.
         val own = entry.holder.selfOfBlock() && entry.counterparty.selfOfBlock()
         if (!own && line.undone != block.undone) return@filterNot false
         block.twins += entry
@@ -1536,25 +1490,21 @@ private fun sign(text: String) = Ui.text(text, when (text) {
 
 private fun times(n: Int): Component = if (n > 1) Ui.text(" ×$n", Ui.MUTED) else Component.empty()
 
-// The parts of a line, two spaces apart, which is what keeps a line readable without columns.
 private fun row(vararg parts: Component?): Component =
     Component.join(JoinConfiguration.separator(Component.text("  ")), parts.filterNotNull().filter { it != Component.empty() })
 
-// A break debits the position and credits an item, but only the position end carries coordinates.
-// The transaction joins the two at a point read per shown row; a copy of every drop in the position
-// index would go stale once the item drifts, merges or is picked up.
+// A break debits the position and credits an item, but only the position end carries coordinates: the transaction joins
+// the two at a point read per shown row (a copy of every drop in the position index would go stale).
 internal fun wholeTransactions(ledger: RocksItemLog, entries: List<LedgerEntry>): List<LedgerEntry> {
     val shown = LinkedHashSet(entries)
-    // An ordinary movement names both of its ends on the single row the position holds, so its other
-    // half would print the same movement a second time, mirrored. What is worth pulling in is the
-    // posting no row on screen names at all.
+    // An ordinary movement names both ends on the one row the position holds, so its other half would print it again
+    // mirrored: only a posting no row on screen names is worth pulling in.
     val mirrors = entries.mapTo(HashSet()) { it.counterparty to it.holder }
     val asked = HashSet<Long>()
     for (entry in entries) {
         if (!asked.add(entry.txId)) continue
-        // A break is a handful of postings about one position and belongs on screen together. An
-        // explosion is one transaction over a whole crater, and pulling it in would answer a question
-        // about this position with thousands of rows about every other one.
+        // A break is a handful of postings about one position; an explosion is one transaction over a whole crater, and
+        // pulling it in would answer a question about this position with thousands of rows about every other one.
         val whole = ledger.transactionEntries(entry, NEIGHBOURLY_TRANSACTION) ?: continue
         whole.filterNotTo(shown) { (it.holder to it.counterparty) in mirrors }
     }
@@ -1602,11 +1552,7 @@ internal val ROWS_KEY = NamespacedKey("pfauprotect", "rows")
 internal fun pageRows(sender: CommandSender): Int =
     (sender as? Player)?.persistentDataContainer?.get(ROWS_KEY, PersistentDataType.INTEGER) ?: Settings.pageRows
 
-/**
- * The query as [sender] asked it, with what is read on their thread rather than off it, where the answer is
- * drawn, and with the moment it was asked. [LookupQuery.click] is the inspector's: chat, and the short default
- * page, as it answers every click.
- */
+/** The query as [sender] asked it: what is read on their thread rather than off it, and when. [LookupQuery.click] is the inspector's. */
 internal fun LookupQuery.askedBy(sender: CommandSender): LookupQuery = copy(
     teleports = canTeleport(sender),
     hide = Places.hidden(sender),
@@ -1625,10 +1571,8 @@ private const val BUTTON_WIDTH = 100
 private const val TEXT_PADDING = 4
 
 /**
- * One page of an answer. A player who reads pages in a dialog gets a window that stays up until closed,
- * where chat would scroll the page away, with the arrows as its buttons. Anyone else gets it line by line
- * in chat between two rules, the arrows in the lower. [back] and [forward] run the pages either side, null where there is none;
- * [place] is the one place the page is about.
+ * One page of an answer: a dialog for a player who reads in one (it stays up where chat would scroll the page away), else
+ * line by line in chat between two rules. [back] and [forward] run the pages either side, null where there is none.
  */
 internal fun showPage(
     sender: CommandSender,
@@ -1644,8 +1588,7 @@ internal fun showPage(
 ) {
     val paged = back != null || forward != null
     if (!query.dialog || sender !is Player) {
-        // A rule above and below, so a page stands apart from the chat around it; the place after the rule, where
-        // the eye finds it first.
+        // A rule above and below, so a page stands apart from the chat around it.
         val top =
             Component
                 .text()
@@ -1674,10 +1617,8 @@ internal fun showPage(
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, BUTTON_WIDTH, null)
     val heading = Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(title)
     if (paged) heading.append(Ui.text(" · ${tr("page", "стр.")} ${query.page}", Ui.MUTED))
-    // A window's title takes no click, so the place opens the body, where it does.
-    // One block rather than one per line: each block of a body is set apart by a gap that halves what a screen
-    // holds, and the arrows, which come right under the body, would be scrolled out of sight.
-    // The body centres each line, so the lines are padded to one width to start in one column.
+    // A window's title takes no click, so the place opens the body. One block rather than one per line: each block of a body
+    // is set apart by a gap that would scroll the arrows out of sight. The body centres each line, so lines are padded to one width.
     val rows = TextWidth.aligned(listOfNotNull(place) + lines + notes, sender.locale(), DIALOG_WIDTH - TEXT_PADDING * 2)
     val body = DialogBody.plainMessage(Component.join(JoinConfiguration.newlines(), rows), DIALOG_WIDTH)
     val base = DialogBase.builder(heading.build()).body(listOf(body)).build()
@@ -1692,10 +1633,9 @@ internal fun showPage(
     sender.showDialog(Dialog.create { it.empty().base(base).type(type) })
 }
 
-// A mark of its own after the line: a hover and a click put on the whole line show only between its parts, which
-// have their own. A window has no chat line to type the rollback into, so there it runs, which is only a preview
-// until /pp apply; in chat it is typed out to be looked at first.
-// No button where the token cannot be made: the command would carry coordinates into the chat log.
+// A mark of its own after the line: a hover and a click on the whole line show only between its parts. In a window the rollback
+// runs (a preview until /pp apply), in chat it is typed out. No button where the token cannot be made: coordinates would
+// reach the chat log.
 private fun undo(event: EventRef, dialog: Boolean, token: Boolean): Component? {
     val command = "/pp rollback ${event.text(token) ?: return null}"
     return Ui.hover(Ui.text("↶", Ui.MUTED), tr("Roll back this one event: a preview first", "Откатить это событие: сначала предпросмотр"))
@@ -1722,10 +1662,8 @@ private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): 
     tr("↶: roll this one event back", "↶: откатить это событие").takeIf { rollbacks },
 ).filterNotNull().toTypedArray()
 
-// The rule under a page, with the page in it, the arrows that go somewhere clickable, and the last page said to be
-// the last: no count of them is kept, as that would read every row. [more] is whether rows are left past this page,
-// which a page with no command for the next one can still have. The console is told the words to type; a player
-// gets the arrows whether or not /pp tp is theirs, as an arrow only asks the same lookup again.
+// The rule under a page, with the page in it, the arrows that go somewhere clickable, and the last page said to be the last (no
+// count is kept: it would read every row). [more] is whether rows are left past this page, which a page with no next command can have.
 private fun footer(page: Int, back: String?, forward: String?, player: Boolean, more: Boolean): Component {
     val last = if (more) "" else tr(", the last", ", последняя")
     val said = when {
@@ -1771,10 +1709,7 @@ class Lookups(
         }
     }
 
-    /**
-     * One entity's own story, for the inspector's click on it: what went in and out of its slots — a
-     * frame's item, a donkey's chest, a stand's armour — and its rows in the chunks around where it stands.
-     */
+    /** One entity's own story, for the inspector's click on it: its slots' rows and its rows in the chunks around where it stands. */
     fun entity(sender: CommandSender, entity: UUID, type: String, at: LookupTarget) {
         val short = entity.toString().take(8)
         val label = "$type $short"
@@ -1820,15 +1755,14 @@ class Lookups(
     }
 
     /**
-     * A place or an area, read until its lines fill this page and start the next, as byUsers and readChat do, or it
-     * read everything there is, ran out of steps, or reached [MAX_FETCH]. A hopper under a chest folds dozens of rows
-     * into each line, and a read of four rows a line left whole pages empty with older ones behind them.
-     * The item and the block reads stop each at its own depth, so the lines end where the first of them stopped
-     * ([Found.horizon]): below it one plane's lines stood without the other's, and the next page, read deeper, gained
-     * lines that pushed its runs past the cut, a row left out between the pages and another shown twice.
+     * A place or an area, read until its lines fill this page and start the next, or it read everything there is, ran out
+     * of steps, or reached [MAX_FETCH]: a hopper under a chest folds dozens of rows into each line. The item and the block
+     * reads stop each at its own depth, so the lines end where the first of them stopped ([Found.horizon]): below it one
+     * plane's lines stood without the other's, and the next, deeper page gained lines that pushed its runs past the cut.
+     *
+     * ponytail: each pass reads again from the newest row with steps of its own, so an area whose page stays short
+     * walks up to five times BOX_STEPS; a cursor kept between passes if that costs too much.
      */
-    // ponytail: each pass reads again from the newest row with steps of its own, so an area whose page stays short
-    // walks up to five times BOX_STEPS; a cursor kept between passes if that costs too much.
     private fun deepened(target: LookupTarget, query: LookupQuery): Found {
         val users = idsOf(query.users)
         var asked = query
@@ -1837,16 +1771,14 @@ class Lookups(
             val itemSteps = Steps(BOX_STEPS)
             val blockSteps = Steps(BOX_STEPS)
             val found = findAt(target, asked, users, itemSteps, blockSteps).copy(reach = asked.reach)
-            // Strictly newer: the rows of the very millisecond a read stopped in may be only partly read. And newer by
-            // the reach of withTwins as well: an item line just above where a read stopped may belong to a block row
-            // just below it, which a deeper read takes it into, moving every run after it.
+            // Strictly newer, and newer by the reach of withTwins too: an item line just above where a read stopped may
+            // belong to a block row just below it, which a deeper read takes it into, moving every run after it.
             val lines = found.lines.filter { it.timestamp > found.horizon + TWIN_MILLIS }
             val now = asked.reach ?: if (asked.all) 1 else GROUPED_READ
             val deeper = minOf(now * DEEPER, MAX_FETCH / (asked.limit * asked.page))
             val answer = when {
-                // A count is of what the read saw; a read that stopped nowhere short saw everything. An area walk out
-                // of steps says where only the plane read first stopped, and deeper it runs out the same: uncut, and
-                // not whole, as before the cut.
+                // A count is of what the read saw; a read that stopped nowhere short saw everything. An area walk out of
+                // steps says where only the plane read first stopped, and deeper it runs out the same.
                 asked.count || found.horizon == Long.MIN_VALUE || itemSteps.ranOut || blockSteps.ranOut -> found
                 folded(shownOf(lines, asked), asked.all).size > asked.limit * asked.page -> found.copy(lines = lines)
                 // At the read's end the lines are left uncut, and the answer says it is not whole, as byUsers does.
@@ -1861,8 +1793,7 @@ class Lookups(
     private fun findAt(target: LookupTarget, query: LookupQuery, users: Set<UUID>, itemSteps: Steps, blockSteps: Steps): Found {
         val (page, readCut) = read(target, query, itemSteps)
         val (items, itemCut) = itemLines(page.entries, query)
-        // The two planes are read apart and shown together: a position that was placed, blown up and
-        // flowed over has a row in each, and read as two lists the order they happened in is lost.
+        // The two planes are read apart and shown together: a position placed, blown up and flowed over has a row in each.
         val (changes, planesComplete, planeCut) = blockLines(target, query, blockSteps)
         val ranOut = itemSteps.ranOut || blockSteps.ranOut
         Debug.log {
@@ -1873,9 +1804,8 @@ class Lookups(
         val where = heading(target, query)
         val note = Texts.BLOCK_LOG_CLOSED_EN.takeIf { blocks.get(target.world) == null }
         val lines = withTwins(items, changes, query.rolledBack) + changes
-        // A walk of everyone's history in the box runs out of steps on a busy base long before it reaches a grief
-        // weeks old; the players' own index, cut to the box, reaches it. Only then: a player busy elsewhere has
-        // more index to step over than a quiet box has rows.
+        // A walk of everyone's history in the box runs out of steps on a busy base long before it reaches a grief weeks old;
+        // the players' own index, cut to the box, reaches it. Only then: a player busy elsewhere has more index to step over.
         val short = query.count || folded(shownOf(lines, query), query.all).size <= query.limit * query.page
         val byIndex = users.isNotEmpty() && query.radius != null && note == null
         if (ranOut && short && byIndex) {
@@ -1887,7 +1817,6 @@ class Lookups(
         return Found(lines, complete, where, note, horizon = maxOf(readCut, itemCut, planeCut))
     }
 
-    // What a place or an area is called above its lines. The coordinates come after, set apart by the heading.
     private fun heading(target: LookupTarget, query: LookupQuery): Component {
         val place = when {
             query.radius != null -> Ui.text(tr("radius ${query.radius} around", "радиус ${query.radius} вокруг"))
@@ -1899,9 +1828,8 @@ class Lookups(
     }
 
     /**
-     * The players' own index read of a box, [own], with the walk's [lines] beside it: the walk reads item rows that name
-     * a player only as their actor, which no index of theirs holds, and the index read runs out too for a player busy
-     * elsewhere. Rows of that kind past where the walk stopped are not read, so the answer is not whole.
+     * The players' own index read of a box, [own], with the walk's [lines] beside it: the walk reads item rows naming a player only as
+     * their actor, which no index of theirs holds. Rows of that kind past where the walk stopped are not read, so the answer is not whole.
      */
     private fun besideIndex(own: Found, lines: List<Line>, where: Component): Found {
         // A block line both found keeps what fell out of it in either: the index reads a place's drops only so deep.
@@ -1934,10 +1862,7 @@ class Lookups(
     // A movement, whichever of its two postings a read met: the place reads one end, the player's slots the other.
     private fun moveOf(entry: LedgerEntry): Any = listOf(entry.txId, setOf(entry.holder, entry.counterparty), entry.itemFormId, abs(entry.qty))
 
-    /**
-     * What the named players did in every world whose log is open, as [findEverywhere] reads one. An item row with
-     * no position is in each world's answer, and kept once.
-     */
+    /** What the named players did in every world whose log is open, as [findEverywhere] reads one. */
     internal fun findAllWorlds(query: LookupQuery): Found {
         val users = idsOf(query.users)
         val broken = brokenStates(ledger.registries, query)
@@ -1947,11 +1872,8 @@ class Lookups(
     }
 
     /**
-     * What the named players did in [worlds], read until the page is whole. Every source is read newest first
-     * and stops at its own depth, so below the newest row where one of them stopped, the others' lines stand
-     * without its own. A page shown from there gains lines on the next, deeper read, which pushes its runs past
-     * the next page's cut: whole minutes went missing between pages. So the lines end where the first source
-     * stopped, and the read goes deeper until they fill the page or the walk runs out, as [readChat] does.
+     * What the named players did in [worlds], read until the page is whole: every source stops at its own depth, so the lines end
+     * where the first of them stopped and the read goes deeper, as [readChat] does.
      */
     private fun byUsers(
         worlds: List<UUID>,
@@ -1971,8 +1893,7 @@ class Lookups(
             // Strictly newer: the rows of the very millisecond a read stopped in may be only partly read.
             val lines = all.filter { it.timestamp > horizon }
             if (!query.count && folded(shownOf(lines, query), query.all).size > query.limit * query.page) return Found(lines, read, heading)
-            // A count is of what the read saw; at the walk's end the lines are left uncut, and the answer says it is
-            // not whole.
+            // A count is of what the read saw; at the walk's end the lines are left uncut and the answer says it is not whole.
             // An index walk that ran out of its steps runs out at the same row deeper down.
             if (query.count || depth >= cap || found.any { it.walkedOut }) return Found(all, false, heading)
             depth = minOf(depth * 4, cap)
@@ -1980,12 +1901,10 @@ class Lookups(
     }
 
     /**
-     * Everything the named players did in this world, newest first: their own block and entity rows by the
-     * index of rows that name them, the containers they traded with by their own slots, [depth] rows of the
-     * former. The rest of each place's history is read only to see what a rollback has since given back. Item
-     * rows with no position (eating, crafting, rows from before drops had a spot) have no world, so they show
-     * in the answer of each world. [Found.horizon] is the newest row at which one of the reads stopped short.
-     * With a [box], only what happened inside it, and an item row with no place is in no box.
+     * Everything the named players did in this world, newest first: their own block and entity rows by the index ([depth] of them),
+     * the containers they traded with by their own slots; the rest of a place's history only for what a rollback gave back. Item rows
+     * with no position show in every world's answer. [Found.horizon] is the newest row at which a read stopped short. With a [box],
+     * only what happened inside it.
      */
     private fun findEverywhere(world: UUID, query: LookupQuery, users: Set<UUID>, depth: Int, reach: Reach): Found? {
         val log = blocks.get(world) ?: return null
@@ -2002,10 +1921,9 @@ class Lookups(
         val own = reach.broken?.let { states -> listOf(log.broken.rows(states, users, fromTs..toTs, depth + 1, keeps::keeps)) }
             ?: users.map { log.byActor(it, fromTs, toTs, depth + 1, walk, keeps::keeps, box, keeps::keeps) }
         val traders = if (reach.broken != null) emptySet() else users
-        // What they put in or took out names them on their own slots; what fell out of a container they broke
-        // names them only as its actor, on the container, so the places of their rows are read too.
-        // Drops, pickups and eating have no position at all, so they are kept when they left a player's own
-        // slots, as CoreProtect shows them; a click between two of one player's own slots is not that.
+        // What they put in or took out names them on their own slots; what fell out of a container they broke names them only
+        // as its actor, so the places of their rows are read too. Drops, pickups and eating have no position, so they are
+        // kept when they left a player's own slots, as CoreProtect shows them; a click between two of their own slots is not.
         fun own(holder: Holder) = (holder as? PlayerHolder)?.uuid ?: (holder as? EntitySlot)?.uuid?.takeIf { it in users }
         // The item reads go deeper with the block read, or a long folded run of item rows would hold the cut still.
         val itemDepth = maxOf(query.fetch, depth)
@@ -2034,9 +1952,8 @@ class Lookups(
         // an earlier page had and a later read left out shifts every run after it, and the page cut with them.
         fun <T> placesOf(found: List<T>, at: (T) -> Triple<Int, Int, Int>, ts: (T) -> Long, of: (T) -> Boolean = { true }) =
             found.filter(of).groupBy(at).mapValues { (_, here) -> here.minOf(ts) }
-        // A rollback row names whoever ran it, so the index of the one rolled back never leads to it; and one run
-        // after the window's end has put the row back all the same.
-        // A pinned page reads no rollback past its moment, or the marks, and the pages with them, would move.
+        // A rollback row names whoever ran it, so the index of the one rolled back never leads to it; and one run after the
+        // window's end has put the row back all the same. A pinned page reads no rollback past its moment, or the marks would move.
         val later = if (query.hasUntil) query.asOf?.minus(1) ?: Long.MAX_VALUE else toTs
         val undoes = undoesAt(log, placesOf(rows, { Triple(it.x, it.y, it.z) }, { it.timestamp }), later)
         val (entityUndoes, undoesComplete) = entityUndoesAt(log, placesOf(entities, { Triple(it.x, it.y, it.z) }, { it.timestamp }), later)
@@ -2079,11 +1996,7 @@ class Lookups(
         return reads.flatMap { read -> read.rows.filter { it.cause == Cause.ROLLBACK } } to reads.all { it.complete }
     }
 
-    /**
-     * What went through a player's own hands: their inventory, equipment, cursor, ender chest and the
-     * crafting grid, which the server books to the player as an entity. None of it has a position, so
-     * no radius reaches it, and the block plane has nothing to say about it.
-     */
+    /** What went through a player's own hands (inventory, equipment, cursor, ender chest, crafting grid), which has no position. */
     private fun findPlayers(query: LookupQuery): Found {
         // Answering anyway would read as narrowed to the area while nothing was narrowed.
         if (query.radius != null) {
@@ -2095,7 +2008,7 @@ class Lookups(
             )
         }
         val players = idsOf(query.players)
-        idsOf(query.users)
+        requireKnown(query.users)
         val holders = players.flatMap { ownHolders(it) }
         val page = holderRows(holders, query.fromTs(), query.toTs(), query)
         // `p:A&B` is what went between the two of them, the one's slots at one end and the other's at the other.
@@ -2106,25 +2019,21 @@ class Lookups(
             groups.any { group -> group.all { it == owner(entry.holder) || it == owner(entry.counterparty) } }
         }
         // Their deaths are no slot's business: each world's log files them under the victim.
-        val fromTs = query.fromTs()
-        val toTs = query.toTs()
         val keeps = rowFilter(query)
-        var complete = page.complete
         // Walking a player's whole index per world for `a:pickup` would find nothing and could only mark the
         // answer cut short. A kill is filed under its culprit's cause, an explosion or a fire too, so any cause
         // of the entity or block plane may name a death; `a:-entity` names deaths by kind with no cause.
         val wantsDeaths = query.causes?.any { it in ENTITY_PLANE_CAUSES || it in BLOCK_CAUSES } ?: true ||
             query.kinds.any { it == EntityKind.PLAYER_DIED || it == EntityKind.TOTEM_POPPED }
-        val deaths = if (!wantsDeaths) emptyList() else blocks.worlds.flatMap { world ->
-            val log = blocks.get(world) ?: return@flatMap emptyList()
-            players.flatMap { victim ->
-                val found = log.byActor(victim, fromTs, toTs, query.wanted + 1, GLOBAL_WALK, { false }) {
-                    (it.kind == EntityKind.PLAYER_DIED || it.kind == EntityKind.TOTEM_POPPED) && it.uuid == victim && keeps.keeps(it)
-                }
-                complete = complete && found.complete
-                planeLines(world, emptyList(), found.entities, keeps)
-            }
+        val died = { victim: UUID, row: EntityRow ->
+            (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED) && row.uuid == victim && keeps.keeps(row)
         }
+        val (deaths, walked) = if (wantsDeaths) {
+            deathsOf(players, query, died) { world, rows -> planeLines(world, emptyList(), rows, keeps) }
+        } else {
+            emptyList<Line>() to true
+        }
+        val complete = page.complete && walked
         val items = itemLines(between, query).first + deaths
         val who = query.players.joinToString(", ")
         return Found(items, complete, Ui.text(tr("what $who carried", "вещи $who")))
@@ -2135,6 +2044,11 @@ class Lookups(
     } catch (refused: PfauProtectException) {
         sender.say(refused.chatText())
         null
+    }
+
+    /** Throws the refusal for an unknown name, as [idsOf] does, where the ids themselves are not needed. */
+    internal fun requireKnown(names: List<String>) {
+        idsOf(names)
     }
 
     // Every name has to be known: dropping the one that was misspelt would answer about the rest as
@@ -2149,10 +2063,9 @@ class Lookups(
         return named.values.filterNotNull().toSet()
     }
 
-    // A read for a page is several times the page, and pulling in each row's other half is a read of its
-    // own, so only the rows the page can reach get theirs: one past it, which is how it knows there is a
-    // next one. A count is of everything read.
-    // With the time of the oldest row taken when that cut left rows out, Long.MIN_VALUE when it took them all.
+    // A read for a page is several times the page, and pulling in each row's other half is a read of its own, so only the rows
+    // the page can reach get theirs: one past it, which is how it knows there is a next one. A count is of everything read.
+    // Second is the time of the oldest row taken when that cut left rows out, Long.MIN_VALUE when it took them all.
     private fun itemLines(entries: List<LedgerEntry>, query: LookupQuery): Pair<List<Line>, Long> {
         val kept = filter(entries, query)
         val reachable = if (query.count) kept else kept.sortedByDescending { it.timestamp }.take(query.wanted + 1)
@@ -2194,9 +2107,8 @@ class Lookups(
         }
     }
 
-    // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. From the
-    // line of its death, or of a rollback that brought it back, the button reads its rows around that place. The place
-    // goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
+    // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. The place goes as a token
+    // whoever reads: a click lands in the chat log, which hidden readers see too.
     private fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
         val place = Places.text(world, row.x, row.y, row.z)
         if (rows > 1 || row.kind in NOT_A_STORY || place == UNKNOWN_PLACE) return null
@@ -2213,9 +2125,8 @@ class Lookups(
         target: LookupTarget,
         pages: Boolean = true,
     ) {
-        // A page about a place gives its coordinates in the heading, apart, in their own colour and the way there; an
-        // entity's story, where it stands now. One read world-wide only names its world; a player's hands are read in
-        // every world and name none.
+        // A page about a place gives its coordinates in the heading, apart; an entity's story, where it stands now. A
+        // world-wide read only names its world, and a player's hands are read in every world and name none.
         val place = if (query.global || query.players.isNotEmpty()) {
             null
         } else {
@@ -2235,9 +2146,8 @@ class Lookups(
         }
         val page = paged(found, query)
         val lines = page.runs
-        // Only one place reads as deep as its page asks, so only there does a larger limit: help, and only one the
-        // parser takes. A radius and a player's history stop at a budget of steps no limit: raises: a smaller radius
-        // (one of 2 or less is read by position), a narrower time: or user: is what leaves them less to step over.
+        // Only one place reads as deep as its page asks, so only there does a larger limit: help. A radius and a player's history
+        // stop at a budget of steps no limit: raises; a smaller radius, a narrower time: or user: leaves them less to step over.
         val wider = minOf(query.limit * 4, MAX_LIMIT)
         val deeper = query.radius == null && !query.global && query.players.isEmpty() && wider > query.limit
         val stopped = tr(
@@ -2257,7 +2167,7 @@ class Lookups(
                 tr("nothing matched, but ", "ничего не найдено, но ") + stopped
             }
             sender.sendMessage(
-                Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(placed).append(Ui.text(" — $why", Ui.MUTED)).build(),
+                Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(placed).append(Ui.text(" – $why", Ui.MUTED)).build(),
             )
             return
         }
@@ -2265,7 +2175,6 @@ class Lookups(
         // left only where it happened somewhere else, as the other end of a movement can.
         val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }
 
-        // Whether an event's command must carry a token rather than coordinates.
         fun pinned(event: EventRef) = query.hide || query.atWorld != null || event.elsewhere(target.world)
         val drawn = lines.map { run ->
             val line = run.first
@@ -2281,9 +2190,8 @@ class Lookups(
                 line.undone && sender is Player -> Ui.hover(out, *back)
                 else -> out
             }
-            // A player who may roll back clicks a single event's ↶ for it; the console cannot click and is given
-            // the event to type. A player who may not roll back gets neither: the event is of no use to them.
-            // A folded line is many events and has no one to give.
+            // A player who may roll back clicks a single event's ↶; the console cannot click and is given the event to type. A
+            // player who may not gets neither. A folded line is many events and has no one to give.
             val mark = when {
                 event == null -> null
                 // A command typed from here must keep the world a token pinned, even for a reader of coordinates, and
@@ -2329,7 +2237,7 @@ class Lookups(
             // A read cut short may have stopped before the rows asked for; "nothing" would clear whoever they name.
             val why = if (complete) tr("nothing recorded", "ничего не записано")
             else tr("nothing matched, but the read stopped early", "ничего не найдено, но чтение остановилось раньше")
-            sender.sendMessage(Component.text().append(where).append(Ui.text(" — $why", Ui.MUTED)).build())
+            sender.sendMessage(Component.text().append(where).append(Ui.text(" – $why", Ui.MUTED)).build())
             return
         }
         sender.sendMessage(Component.text().append(Ui.text(tr("Count of ${found.size} rows: ", "Сводка, строк ${found.size}: "), Ui.FAINT)).append(where).build())
@@ -2340,11 +2248,9 @@ class Lookups(
     }
 
     /**
-     * Block and entity plane lines, and whether the read saw all of its rows: one place's stops at a count before the
-     * filter runs, an area's once its page is full or [steps] run out, and a page cut there is not the last. Empty when
-     * the world's log is not open, which report() tells the reader.
+     * Block and entity plane lines, and whether the read saw all of its rows; third, the time of the oldest row read when it stopped
+     * short, Long.MIN_VALUE when it did not. Empty when the world's log is not open, which report() tells the reader.
      */
-    // Third, the time of the oldest row read when the read stopped short of the rest, Long.MIN_VALUE when it did not.
     private fun blockLines(target: LookupTarget, query: LookupQuery, steps: Steps): Triple<List<Line>, Boolean, Long> {
         val log = blocks.get(target.world) ?: return Triple(emptyList(), true, Long.MIN_VALUE)
         val fromTs = query.fromTs()
@@ -2396,10 +2302,8 @@ class Lookups(
             markedEntities(entities, laterEntities).filter { keeps.keeps(it.first) }.map { (row, back) -> lineOf(world, row, back) }
 
     /**
-     * Each row with a mark when a rollback since put back what it took: a later rollback row at its position
-     * that returned the state it replaced, as a rollback puts it back (a leaf counts its distance anew, a
-     * signal is off). Read among the rows at hand and [later], and before the filter, which under action:
-     * would have dropped the rollback rows.
+     * Each row with a mark when a rollback since put back what it took, as a rollback puts it (a leaf counts its distance anew, a
+     * signal is off). Read among the rows at hand and [later], and before the filter, which under action: would drop the rollback rows.
      */
     private fun marked(rows: List<BlockRow>, later: List<BlockRow> = emptyList()): List<Pair<BlockRow, Boolean>> {
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
@@ -2475,9 +2379,9 @@ class Lookups(
 
     // The question without its `steal` elements, or null when nothing else was asked for.
     private fun withoutSteal(query: LookupQuery): LookupQuery? {
-        val groups = query.actions.filter { group -> allOf(group).none { Action.of(it.lowercase()) == Action.STEAL } }
+        val groups = query.actions.filter { group -> allOf(group).none { Action.of(it) == Action.STEAL } }
         if (groups.isEmpty()) return null
-        val named = groups.flatMap(::allOf).mapNotNull { Action.of(it.lowercase()) }
+        val named = groups.flatMap(::allOf).mapNotNull { Action.of(it) }
         return query.copy(causes = named.flatMap { it.reads }.toSet(), kinds = named.flatMap { it.kinds }.toSet(), actions = groups, steal = false)
     }
 
@@ -2514,28 +2418,37 @@ class Lookups(
     internal fun chatFilter(query: LookupQuery): (ChatLine) -> Boolean = chatFilter(query, idOf)
 
     /**
-     * Players' deaths in every world, with their world, newest first, for the groups of `user:`: a death names its
-     * victim and whoever killed them, and `A&B` is a death of the one at the hands of the other. A death is filed
-     * under both, so each player's index finds it.
+     * Players' deaths in every world, with their world, newest first, for the groups of `user:`: `A&B` is a death of the
+     * one at the hands of the other.
      */
     internal fun deaths(query: LookupQuery): Pair<List<Pair<UUID, EntityRow>>, Boolean> {
         val groups = groupsOf(query.users)
-        val players = groups.flatten().toSet()
+        fun died(row: EntityRow) = row.kind == EntityKind.PLAYER_DIED && groups.any { g -> g.all { it == row.uuid || it == row.actor } }
+        val everyone = groups.flatten().toSet()
+        val (found, complete) = deathsOf(everyone, query, { _, row -> died(row) }) { world, rows -> rows.map { world to it } }
+        return found.distinctBy { (_, row) -> row.eventId to row.uuid }.sortedByDescending { it.second.timestamp } to complete
+    }
+
+    /** In every world whose log is open, what [keep] takes from each of [players]' index, made [lines]; and whether every walk finished. */
+    private fun <T> deathsOf(
+        players: Collection<UUID>,
+        query: LookupQuery,
+        keep: (UUID, EntityRow) -> Boolean,
+        lines: (UUID, List<EntityRow>) -> List<T>,
+    ): Pair<List<T>, Boolean> {
+        val fromTs = query.fromTs()
+        val toTs = query.toTs()
         var complete = true
         val found = blocks.worlds.flatMap { world ->
             val log = blocks.get(world) ?: return@flatMap emptyList()
             players.flatMap { player ->
-                val read = log.byActor(player, query.fromTs(), query.toTs(), query.wanted + 1, GLOBAL_WALK, { false }) { row ->
-                    row.kind == EntityKind.PLAYER_DIED && groups.any { group -> group.all { it == row.uuid || it == row.actor } }
-                }
+                val read = log.byActor(player, fromTs, toTs, query.wanted + 1, GLOBAL_WALK, { false }) { keep(player, it) }
                 complete = complete && read.complete
-                read.entities.map { world to it }
+                lines(world, read.entities)
             }
         }
-        return found.distinctBy { (_, row) -> row.eventId to row.uuid }.sortedByDescending { it.second.timestamp } to complete
+        return found to complete
     }
-
-    internal fun nameOfPlayer(uuid: UUID): String? = knownName(uuid)
 
     // The players of each `&` group; resolveAll has made sure by now that every name is known.
     private fun groupsOf(names: List<String>): List<Set<UUID>> = names.map { group -> allOf(group).mapNotNullTo(HashSet(), idOf) }
@@ -2577,9 +2490,8 @@ class Lookups(
         // an unrelated item created at the same instant, which is the very thing they exist to deny.
         val inPlace = if (entry.kind == Kind.MUTATE) arrayOf(tr("changed in place", "изменён на месте")) else emptyArray()
         val (from, to) = if (gained) entry.counterparty to entry.holder else entry.holder to entry.counterparty
-        // Between a player's hands and a container, whichever click did it, the line says only which way, as
-        // CoreProtect's added and removed do: the player is already named before it and the container by its
-        // place, and the click waits on the hover. Anything else keeps both of its ends.
+        // Between a player's hands and a container, whichever click did it, the line says only which way, as CoreProtect's
+        // added and removed do: the player is named before it and the container by its place, and the click waits on the hover.
         val into = boxedInto(entry)
         val worded = when (into) {
             null -> entry.cause
@@ -2634,9 +2546,8 @@ class Lookups(
         )
     }
 
-    // What came out of or went into the block with the change, a line each in its hover: the cobblestone of a stone.
-    // The block's own item form going or coming is the change itself. Both halves of a movement can be on screen, so
-    // a transaction counts the larger of what it gave and what it took.
+    // What came out of or went into the block with the change, a line each in its hover. Both halves of a movement can be on screen,
+    // so a transaction counts the larger of what it gave and what it took.
     private fun twinLines(twins: List<LedgerEntry>): List<Component> {
         val told = told(twins)
         if (told.isEmpty()) return emptyList()
@@ -2651,11 +2562,8 @@ class Lookups(
     }
 
     /**
-     * The name of a container a click on which shows what was inside: what it held as it went for a
-     * line of its going, what it held after for any other, and the other side when that one held nothing
-     * (a filled chest swapped for a sign). The hover keeps its lines and gains one. A folded ×N line stands
-     * for N containers and would show one of them as if it were all, so, like the rollback mark, it waits
-     * for #all.
+     * The name of a container a click on which shows what was inside: what it held as it went for a line of its going, what it held
+     * after for any other. A folded ×N line stands for N containers and, like the rollback mark, waits for #all.
      */
     private fun opens(subject: Component, before: Long?, after: Long?, gone: Boolean, rows: Int): Component {
         if (rows > 1) return subject
@@ -2669,11 +2577,7 @@ class Lookups(
     }
 
     private fun draw(row: EntityRow, rows: Int): Component {
-        val sign = when (row.kind) {
-            EntityKind.CREATED -> "+"
-            EntityKind.CHANGED, EntityKind.MOVED -> "~"
-            else -> "-"
-        }
+        val sign = row.kind.sign
         val subject = when (row.kind) {
             EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED -> Ui.text(playerName(row.uuid), Ui.WHO)
             EntityKind.DROPPED -> Ui.text(tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}"), Ui.THING)
@@ -2742,7 +2646,7 @@ class Lookups(
     // row then says what it always said rather than failing the whole answer.
     private fun signText(payloadId: Long): String? {
         val bytes = ledger.payload(payloadId) ?: return null
-        val tag = runCatching { nbtOf(bytes) }.getOrNull() ?: return null
+        val tag = attempt("reading payload $payloadId") { nbtOf(bytes) } ?: return null
         val sides = listOf("front_text", "back_text").mapNotNull { side ->
             val text = tag.get(side) ?: return@mapNotNull null
             SignText.CODEC.parse(NbtOps.INSTANCE, text).result().getOrNull()
@@ -2755,19 +2659,18 @@ class Lookups(
     private fun menuName(id: Int): String =
         ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
 
-    /** Type plus custom name: a named shulker box and a bare one are otherwise the same row. */
     /**
-     * An item's name and amount, its hover the whole stack when [whole], so the game draws what tells one from another:
-     * a pot's patterns, a book's enchantments, a tool's wear ([damage], kept apart from the form). Not for a reader
-     * coordinates are hidden from (a lodestone compass carries its lodestone's), nor for a folded line, whose rows may be
-     * worn differently, nor for a stack too big for a chat line (a written book of many pages).
+     * An item's name and amount (a named shulker box and a bare one are otherwise the same row), its hover the whole stack
+     * when [whole], so the game draws what tells one from another: a pot's patterns, a book's enchantments, a tool's wear
+     * ([damage], kept apart from the form). Not for a reader coordinates are hidden from (a lodestone compass carries its
+     * lodestone's), nor for a folded line, whose rows may be worn differently, nor for a stack too big for a chat line.
      */
     private fun item(itemFormId: Long, amount: Int, whole: Boolean, damage: Int? = null): Component {
         val key = itemKey(ledger, itemFormId) ?: return Ui.text("item form $itemFormId", Ui.THING)
         val shown = amount.coerceIn(1, 99)
         val form = ledger.form(itemFormId)
         // A form that will not decode still names its type, which is worth more than an error.
-        val stack = form?.let { runCatching { codec.decode(it, shown, damage) }.getOrNull() }
+        val stack = form?.let { attempt("decoding item form $itemFormId") { codec.decode(it, shown, damage) } }
         val out = Component.text().color(Ui.THING).append(Ui.item(key))
         stack?.get(DataComponents.CUSTOM_NAME)?.string?.let { out.append(Ui.text(" \"$it\"")) }
         out.append(times(amount))
@@ -2776,14 +2679,13 @@ class Lookups(
         val boxed = stack != null && stack.has(DataComponents.CONTAINER) && !stack.`is`(Items.DECORATED_POT)
         val holds = boxed || stack?.has(DataComponents.BUNDLE_CONTENTS) == true
         val fits = whole && !holds && (form?.size ?: 0) <= WHOLE_HOVER_BYTES
-        val full = stack?.takeIf { fits }?.let { runCatching { CraftItemStack.asBukkitCopy(it).asHoverEvent() }.getOrNull() }
-        return out.build().hoverEvent(full ?: runCatching { HoverEvent.showItem(Key.key(key), shown) }.getOrNull())
+        val full = stack?.takeIf { fits }?.let { attempt("hover of $itemFormId") { CraftItemStack.asBukkitCopy(it).asHoverEvent() } }
+        return out.build().hoverEvent(full ?: attempt("hover of item $key") { HoverEvent.showItem(Key.key(key), shown) })
     }
 
     private fun customName(itemFormId: Long): String? {
         val form = ledger.form(itemFormId) ?: return null
-        // A form that will not decode still names its type, which is worth more than an error.
-        return runCatching { codec.decode(form, 1, null).get(DataComponents.CUSTOM_NAME)?.string }.getOrNull()
+        return attempt("decoding item form $itemFormId") { codec.decode(form, 1, null).get(DataComponents.CUSTOM_NAME)?.string }
     }
 
     private fun slotWords(holder: PlayerHolder): String = when (holder) {
@@ -2792,7 +2694,7 @@ class Lookups(
         else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
     }
 
-    // The short name of each end of a movement; where exactly in it — the slot, the coordinates — on hover.
+    // The short name of each end of a movement; where exactly in it (the slot, the coordinates) is on hover.
     private fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
         is PlayerInv, is PlayerEquip, is CreativeStash -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), slotWords(holder))
         is PlayerCursor -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("cursor", "курсор"))
@@ -2855,11 +2757,7 @@ class Lookups(
                 row.copy(action = actionOf(change.sign), confidence = source.confidence.name.lowercase(), thing = change.from, thingAfter = change.to, via = pressed?.first)
             }
             is EntityRow -> {
-                val sign = when (source.kind) {
-                    EntityKind.CREATED -> "+"
-                    EntityKind.CHANGED, EntityKind.MOVED -> "~"
-                    else -> "-"
-                }
+                val sign = source.kind.sign
                 row.copy(
                     action = actionOf(sign), confidence = source.confidence.name.lowercase(), thing = source.type,
                     // Only a player's uuid is asked for a name: a mob's is looked up on disk and never found.
@@ -2870,8 +2768,6 @@ class Lookups(
             else -> row
         }
     }
-
-    private val PLAYER_TYPE = "minecraft:player"
 
     private fun actionOf(sign: String) = when (sign) {
         "+" -> "added"
@@ -2890,7 +2786,6 @@ class Lookups(
         is MenuSlot -> HolderRef("menu", slot = holder.slot)
         is Container -> if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)
         is WorldBlock -> if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)
-        // A crafting grid is the player's own entity slot.
         is EntitySlot -> HolderRef(if (knownName(holder.uuid) != null) "crafting" else "entity", playerRef(holder.uuid), slot = holder.slot)
         is ItemEntityRef -> HolderRef("ground", PlayerRef(holder.uuid, null))
         is Nested -> HolderRef("nested", slot = holder.index)
@@ -2901,7 +2796,7 @@ class Lookups(
     // ponytail: never evicted, so a rename shows after a restart; a timed cache if that matters.
     private val names = ConcurrentHashMap<UUID, String>()
 
-    private fun knownName(uuid: UUID): String? = names[uuid] ?: nameOf(uuid)?.also { names[uuid] = it }
+    internal fun knownName(uuid: UUID): String? = names[uuid] ?: nameOf(uuid)?.also { names[uuid] = it }
 
     private fun playerName(uuid: UUID): String = knownName(uuid) ?: uuid.toString()
 }

@@ -76,6 +76,9 @@ internal class Api(
     // A chat line names its world; a place token needs the id. Not a constructor parameter: `ask` stays the trailing lambda.
     internal var worldIdOf: (String) -> UUID? = { name -> Bukkit.getWorlds().firstOrNull { it.name == name }?.uid }
 
+    // The tests' stub plugin has no server: no world to ask there.
+    private val serverOf: () -> org.bukkit.Server? = { plugin.server }
+
     // Trusted code (no access) reads real coordinates. A caller whose permission cannot be told is treated as lacking it.
     private fun hidden(access: Access?) =
         Settings.hideCoordinates && access != null && ask(access, COORDINATES_PERMISSION) != true
@@ -118,7 +121,7 @@ internal class Api(
     fun lookupAs(request: LookupRequest, access: Access?, here: Boolean = false): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
         val parsed = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
-        val query = if (here && parsed.global && !GLOBAL_WORD.containsMatchIn(request.words)) parsed.copy(radius = null) else parsed
+        val query = if (here && parsed.impliedGlobal) parsed.copy(radius = null, impliedGlobal = false) else parsed
         val world = request.world ?: query.atWorld ?: query.event?.world?.takeIf { query.at == null } ?: refuse("A lookup needs a world.")
         val asked = query.targetOr(LookupTarget(world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
         val target = if (query.part != Part.BLOCK && query.radius == null) withTwin(asked) else asked
@@ -130,9 +133,7 @@ internal class Api(
      * loaded for it: that chest is read one half alone.
      */
     private fun withTwin(target: LookupTarget): LookupTarget {
-        // The tests' stub plugin has no server, whatever the annotation says: no world to ask there.
-        @Suppress("USELESS_ELVIS")
-        val server: org.bukkit.Server = plugin.server ?: return target
+        val server = serverOf() ?: return target
         val world = server.getWorld(target.world) ?: return target
         val found = CompletableFuture<LookupTarget>()
         // A plugin going down refuses the task, and a lagging region may not get to it: either way one half is read.
@@ -158,7 +159,7 @@ internal class Api(
     fun chatAs(request: ChatRequest, access: Access?): CompletableFuture<ChatPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
         val query = queryOf(request.words, request.since, request.until, chat = true).copy(hide = hidden(access))
-        lookups.idsOf(chatPlayers(query))
+        lookups.requireKnown(chatPlayers(query))
         val kinds = request.kinds.map { it.lowercase() }.toSet()
         val unknown = kinds - CHAT_KINDS
         if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
@@ -259,7 +260,7 @@ internal class Api(
         return if (hide) withToken(entry, world, row.x, row.y, row.z) else entry
     }
 
-    private fun player(uuid: UUID) = PlayerRef(uuid, lookups.nameOfPlayer(uuid))
+    private fun player(uuid: UUID) = PlayerRef(uuid, lookups.knownName(uuid))
 
     private fun <T> off(task: () -> T): CompletableFuture<T> = CompletableFuture.supplyAsync(task, threads)
 }
@@ -275,8 +276,6 @@ private const val TWIN_SECONDS = 2L
 private const val READ_MILLIS = 30 * 60_000L
 
 private const val LEFT = "The player left before the preview could start."
-
-private val GLOBAL_WORD = Regex("""\b(r|radius):global\b""", RegexOption.IGNORE_CASE)
 
 private val CHAT_KINDS = ChatKind.entries.map { it.name.lowercase() }.toSet() + "death"
 
