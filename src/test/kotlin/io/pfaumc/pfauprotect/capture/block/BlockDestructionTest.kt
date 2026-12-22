@@ -551,4 +551,22 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(Cause.BLK_FADE, row.cause)
         assertEquals(alice, row.actor)
     }
+
+    // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
+    // to it name nobody; the crack's note puts both on Bob. Ice worn through long after is on whoever stands on it.
+    @Test
+    fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
+        val attribution = Attribution(shared.registries, logs)
+        val cracked = WorldBlock(world, 5, 64, 5)
+        attribution.placed(cracked, "minecraft:brittle_ice[age=3]", bob)
+
+        assertEquals(bob, crackedBy(attribution, cracked, "minecraft:brittle_ice[age=3]") { null }?.actor)
+        assertEquals(bob, crackedBy(attribution, WorldBlock(world, 6, 64, 5), "minecraft:brittle_ice[age=0]") { null }?.actor)
+
+        val untouched = WorldBlock(world, 20, 64, 20)
+        assertNull(crackedBy(attribution, untouched, "minecraft:brittle_ice[age=3]") { null })
+        val stander = Attributed(alice, Confidence.FACT)
+        assertEquals(alice, crackedBy(attribution, untouched, "minecraft:brittle_ice[age=3]") { stander }?.actor)
+        assertEquals(alice, crackedBy(attribution, WorldBlock(world, 20, 64, 21), "minecraft:brittle_ice[age=1]") { null }?.actor)
+    }
 }

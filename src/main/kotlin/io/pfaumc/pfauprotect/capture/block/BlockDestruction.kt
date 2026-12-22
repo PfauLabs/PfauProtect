@@ -130,6 +130,7 @@ import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.world.PortalCreateEvent
 import org.bukkit.event.world.StructureGrowEvent
 import org.bukkit.plugin.Plugin
+import org.bukkit.util.BoundingBox
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -739,6 +740,15 @@ internal fun handMade(before: String, after: String): Boolean {
     }
 }
 
+/**
+ * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
+ * fades the ice away and shakes a crack into the ice around it, and none of that names anybody. The note carries
+ * from the crack to the fade and on to the neighbours, as a flow's does. Ice worn through after the note ran out
+ * is on whoever stands on it, since their step is what broke it; that find is noted too, for the neighbours.
+ */
+internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? =
+    attribution.carriedTo(at, standing) ?: standingOn()?.also { by -> by.noted()?.let { attribution.placed(at, standing, it) } }
+
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
 // shut the position to every later touch.
 private const val TOUCH_STALE_MILLIS = 5_000L
@@ -1248,8 +1258,20 @@ class BlockDestructionListener(
         // read-back comes round. That read-back files the burn, plank to air, on whoever lit it; a row of
         // the fade's own here would make it take the change as filed and leave the plank unaccounted for.
         if (blockNameOf(block.blockData.asString) in FIRES && readBacks.pending(positionOf(block))) return
-        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by = null)
+        val by = if (block.type == Material.BRITTLE_ICE) {
+            crackedBy(attribution, positionOf(block), block.blockData.asString) { playerOn(block) }
+        } else {
+            null
+        }
+        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by)
     }
+
+    // The player whose feet stand on this block: brittle ice gives way under the step of whoever is on it.
+    private fun playerOn(block: Block): Attributed? = block.world
+        .getNearbyEntities(BoundingBox.of(block).shift(0.0, 1.0, 0.0)) {
+            it is Player && it.location.block.getRelative(BlockFace.DOWN) == block
+        }
+        .firstOrNull()?.witnessed()
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onGrow(event: BlockGrowEvent) {
@@ -1354,6 +1376,8 @@ class BlockDestructionListener(
             val after = event.blockData.asString
             if (!handMade(block.blockData.asString, after)) return
             val by = entity.witnessed()
+            // Brittle ice cracked underfoot gives way at the last crack with no name on it: see crackedBy.
+            if (block.type == Material.BRITTLE_ICE) attribution.placed(positionOf(block), after, entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
                 codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
