@@ -44,9 +44,9 @@ import io.pfaumc.pfauprotect.capture.item.ProjectileListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
+import io.pfaumc.pfauprotect.check.Passes
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.Reconciliation
-import io.pfaumc.pfauprotect.check.SelfChecks
 import io.pfaumc.pfauprotect.command.DIALOG_KEY
 import io.pfaumc.pfauprotect.command.Inspector
 import io.pfaumc.pfauprotect.command.LookupArgument
@@ -305,7 +305,7 @@ internal class Running(
     val lookups: Lookups,
     val inspector: Inspector,
     val reconciliation: Reconciliation,
-    val checks: SelfChecks,
+    val checks: Passes,
     val rollbacks: Rollbacks,
     val chat: ChatLog,
     // Set once the rest stands, closed before the bases.
@@ -425,7 +425,7 @@ class PfauProtectPlugin : JavaPlugin() {
             this, ledger, blocks, lookups, chunkRollback, confiscations, codec,
             holdStill = { fileHeld(pistons) }, letGo = pistons::resume,
         )
-        val checks = SelfChecks(
+        val checks = Passes(
             ledger,
             PlaneSync(ledger, blocks),
             logger,
@@ -699,109 +699,17 @@ class PfauProtectPlugin : JavaPlugin() {
                 listOf("rollback", "rb") to ::rollbackNode,
             )
             for ((names, node) in aliased) for (name in names) root.then(node(name))
-            root.then(
-                gated("purge", PURGE_PERMISSION)
-                    .then(
-                        Commands.argument("age", StringArgumentType.word())
-                            .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = false) }
-                            .then(
-                                Commands.literal(
-                                    "confirm",
-                                ).executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = true) },
-                            ),
-                    ),
-            )
+            root.then(purgeNode())
             root.then(queryNode("chat", LOOKUP_PERMISSION, LookupArgument(chat = true), ::chat))
             root.then(queryNode("xray", LOOKUP_PERMISSION, LookupArgument(), ::xray))
             root.then(gated("status", STATUS_PERMISSION).executes { status(it.source) })
-            // The console's alone: it names a file on the server's disk and runs for hours.
-            root.then(
-                Commands.literal("import").requires { it.sender is ConsoleCommandSender }
-                    .then(Commands.literal("status").executes { importStatus(it.source) })
-                    .then(Commands.literal("stop").executes { importStop(it.source) })
-                    .then(
-                        Commands.literal("coreprotect").then(
-                            Commands.argument("until", StringArgumentType.string()).then(
-                                Commands.argument("source", StringArgumentType.word()).then(
-                                    Commands.argument("file", StringArgumentType.greedyString()).executes {
-                                        importStart(
-                                            it.source,
-                                            StringArgumentType.getString(it, "until"),
-                                            StringArgumentType.getString(it, "source"),
-                                            StringArgumentType.getString(it, "file"),
-                                        )
-                                    },
-                                ),
-                            ),
-                        ),
-                    ),
-            )
-            root.then(
-                gated("mcp", MCP_PERMISSION)
-                    .then(Commands.literal("token").executes { mcpToken(it.source, revoke = false) })
-                    .then(Commands.literal("revoke").executes { mcpToken(it.source, revoke = true) }),
-            )
-            root.then(
-                gated("debug", DEBUG_PERMISSION)
-                    .executes { debug(it.source, null) }
-                    .then(Commands.literal("on").executes { debug(it.source, true) })
-                    .then(Commands.literal("off").executes { debug(it.source, false) }),
-            )
-            root.then(
-                Commands.literal("view")
-                    .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.executor is Player }
-                    .executes { view(it.source, null) }
-                    .then(Commands.literal("chat").executes { view(it.source, false) })
-                    .then(Commands.literal("dialog").executes { view(it.source, true) })
-                    .then(
-                        Commands.literal("rows").executes { rows(it.source, null) }
-                            .then(
-                                Commands.argument("rows", IntegerArgumentType.integer(1, MAX_LIMIT)).executes {
-                                    rows(it.source, IntegerArgumentType.getInteger(it, "rows"))
-                                },
-                            ),
-                    ),
-            )
+            root.then(importNode())
+            root.then(mcpNode())
+            root.then(debugNode())
+            root.then(viewNode())
             root.then(teleportNode())
-            // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
-            // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
-            // every click.
-            root.then(
-                Commands.literal("contents")
-                    .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
-                    .then(
-                        Commands.argument("payload", LongArgumentType.longArg(0))
-                            .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
-                            .then(
-                                Commands.argument("slot", IntegerArgumentType.integer(0))
-                                    .executes {
-                                        contents(
-                                            it.source,
-                                            LongArgumentType.getLong(it, "payload"),
-                                            IntegerArgumentType.getInteger(it, "slot"),
-                                        )
-                                    },
-                            ),
-                    ),
-            )
-            // What the history button of an entity's line runs: its rows around the place of that line, which for a
-            // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
-            // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
-            root.then(
-                Commands.literal("entity")
-                    .requires {
-                        val sender = it.sender
-                        val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
-                        reads && sender !is ConsoleCommandSender
-                    }
-                    .then(
-                        Commands.argument("uuid", StringArgumentType.word()).then(
-                            Commands.argument("place", StringArgumentType.word()).then(
-                                Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
-                            ),
-                        ),
-                    ),
-            )
+            root.then(contentsNode())
+            root.then(entityNode())
             root.then(
                 gated("apply", ROLLBACK_PERMISSION)
                     .executes { withRunning(it.source) { running, sender -> running.rollbacks.applyPreview(sender) } },
@@ -815,6 +723,93 @@ class PfauProtectPlugin : JavaPlugin() {
             (event.registrar().dispatcher.root as? ApiMirrorRootNode)?.dispatcher?.let(brackets::wrap)
         }
     }
+
+    private fun purgeNode() = gated("purge", PURGE_PERMISSION)
+        .then(
+            Commands.argument("age", StringArgumentType.word())
+                .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = false) }
+                .then(
+                    Commands.literal("confirm")
+                        .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = true) },
+                ),
+        )
+
+    // The console's alone: it names a file on the server's disk and runs for hours.
+    private fun importNode() = Commands.literal("import").requires { it.sender is ConsoleCommandSender }
+        .then(Commands.literal("status").executes { importStatus(it.source) })
+        .then(Commands.literal("stop").executes { importStop(it.source) })
+        .then(
+            Commands.literal("coreprotect").then(
+                Commands.argument("until", StringArgumentType.string()).then(
+                    Commands.argument("source", StringArgumentType.word()).then(
+                        Commands.argument("file", StringArgumentType.greedyString()).executes {
+                            importStart(
+                                it.source,
+                                StringArgumentType.getString(it, "until"),
+                                StringArgumentType.getString(it, "source"),
+                                StringArgumentType.getString(it, "file"),
+                            )
+                        },
+                    ),
+                ),
+            ),
+        )
+
+    private fun mcpNode() = gated("mcp", MCP_PERMISSION)
+        .then(Commands.literal("token").executes { mcpToken(it.source, revoke = false) })
+        .then(Commands.literal("revoke").executes { mcpToken(it.source, revoke = true) })
+
+    private fun debugNode() = gated("debug", DEBUG_PERMISSION)
+        .executes { debug(it.source, null) }
+        .then(Commands.literal("on").executes { debug(it.source, true) })
+        .then(Commands.literal("off").executes { debug(it.source, false) })
+
+    private fun viewNode() = Commands.literal("view")
+        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.executor is Player }
+        .executes { view(it.source, null) }
+        .then(Commands.literal("chat").executes { view(it.source, false) })
+        .then(Commands.literal("dialog").executes { view(it.source, true) })
+        .then(
+            Commands.literal("rows").executes { rows(it.source, null) }
+                .then(
+                    Commands.argument("rows", IntegerArgumentType.integer(1, MAX_LIMIT)).executes {
+                        rows(it.source, IntegerArgumentType.getInteger(it, "rows"))
+                    },
+                ),
+        )
+
+    // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
+    // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
+    // every click.
+    private fun contentsNode() = Commands.literal("contents")
+        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
+        .then(
+            Commands.argument("payload", LongArgumentType.longArg(0))
+                .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
+                .then(
+                    Commands.argument("slot", IntegerArgumentType.integer(0))
+                        .executes {
+                            contents(it.source, LongArgumentType.getLong(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
+                        },
+                ),
+        )
+
+    // What the history button of an entity's line runs: its rows around the place of that line, which for a
+    // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
+    // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
+    private fun entityNode() = Commands.literal("entity")
+        .requires {
+            val sender = it.sender
+            val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
+            reads && sender !is ConsoleCommandSender
+        }
+        .then(
+            Commands.argument("uuid", StringArgumentType.word()).then(
+                Commands.argument("place", StringArgumentType.word()).then(
+                    Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
+                ),
+            ),
+        )
 
     /** What each subcommand is for, only the ones the sender may run; a click types the command in. */
     private fun help(source: CommandSourceStack): Int {
@@ -838,17 +833,13 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun gated(literal: String, permission: String) = Commands.literal(literal).requires { it.sender.hasPermission(permission) }
 
     /** `literal` alone runs [run] with an empty query; `literal <query>` runs it with the parsed one. */
-    private fun queryNode(
-        literal: String,
-        permission: String,
-        argument: LookupArgument,
-        run: (CommandSourceStack, LookupQuery) -> Int,
-    ) = gated(literal, permission)
-        .executes { run(it.source, LookupQuery()) }
-        .then(
-            Commands.argument("query", argument)
-                .executes { run(it.source, it.getArgument("query", LookupQuery::class.java)) },
-        )
+    private fun queryNode(literal: String, permission: String, argument: LookupArgument, run: (CommandSourceStack, LookupQuery) -> Int) =
+        gated(literal, permission)
+            .executes { run(it.source, LookupQuery()) }
+            .then(
+                Commands.argument("query", argument)
+                    .executes { run(it.source, it.getArgument("query", LookupQuery::class.java)) },
+            )
 
     private fun lookupNode(literal: String) = queryNode(literal, LOOKUP_PERMISSION, LookupArgument(), ::lookup)
 
@@ -888,13 +879,12 @@ class PfauProtectPlugin : JavaPlugin() {
         .then(Commands.literal("recent").executes { verify(it.source, judgeRecent = true) })
 
     // Centred like `near`.
-    private fun rollbackNode(literal: String) =
-        queryNode(literal, ROLLBACK_PERMISSION, LookupArgument(rollback = true)) { source, query ->
-            withRunning(source) { running, sender ->
-                // Rollbacks.preview decides what the sender may read, and labels the target for it.
-                running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(source.location)), query)
-            }
+    private fun rollbackNode(literal: String) = queryNode(literal, ROLLBACK_PERMISSION, LookupArgument(rollback = true)) { source, query ->
+        withRunning(source) { running, sender ->
+            // Rollbacks.preview decides what the sender may read, and labels the target for it.
+            running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(source.location)), query)
         }
+    }
 
     // What the mark on a lookup line runs: to where the row happened, in the world it happened in. Who is to be taken
     // is checked in the executor, not here: the server marks a node restricted when a probe with every permission but
@@ -1035,9 +1025,9 @@ class PfauProtectPlugin : JavaPlugin() {
         withRunning(source) { running, sender -> chatLookup(running.lookups, running.chat, sender, query) }
 
     private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
-        runSelfChecks(running, sender) { say, hide ->
-            running.checks.checkLedger(VERIFY_ROUNDS, say, hide)
-            running.checks.checkPlanes(VERIFY_ROUNDS, judgeRecent, say, hide)
+        runSelfChecks(running, sender) { report, hide ->
+            running.checks.checkLedger(VERIFY_ROUNDS, report, hide)
+            running.checks.checkPlanes(VERIFY_ROUNDS, judgeRecent, report, hide)
         }
     }
 

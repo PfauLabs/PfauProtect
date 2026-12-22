@@ -103,7 +103,7 @@ class TextsCoverageTest {
 
     private companion object {
         val SAYING = Regex("""(?<![\w.])(?:say|sayNamed|said|LiteralMessage|Refused)\(|\.(?:say|sayNamed)\(""")
-        val TR = Regex("""(?<![\w.])(?:tr|Phrase)\(""")
+        val TR = Regex("""(?<![\w.])(?:tr|Phrase|report)\(""")
         val CYRILLIC = Regex("[а-яА-ЯёЁ]")
         val LETTER = Regex("[A-Za-z]")
         val TEMPLATE = Regex("""\$\{[^{}]*}""")

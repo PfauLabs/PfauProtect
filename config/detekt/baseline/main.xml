@@ -7,8 +7,6 @@
     <ID>ComplexCondition:BlockDestruction.kt:PistonCycles$move != null &amp;&amp; run != null &amp;&amp; pauses.get() == 0 &amp;&amp; run.repeats(move)</ID>
     <ID>ComplexCondition:CoreProtectImport.kt:CoreProtectImport$open != null &amp;&amp; open.user == row.user &amp;&amp; open.time == row.time &amp;&amp; open.wid == row.wid</ID>
     <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; hit != null &amp;&amp; first != null &amp;&amp; first.victim == hit.victim &amp;&amp; first.confidence == hit.confidence &amp;&amp; run.first.kind == line.kind &amp;&amp; run.first.player == line.player &amp;&amp; run.first.text == line.text &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
-    <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; (checked &gt; 0 || unrecorded &gt; 0 || settling &gt; 0))</ID>
-    <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; checked &gt; 0)</ID>
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
@@ -48,8 +46,6 @@
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
     <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
-    <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun chat: Int</ID>
-    <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun checkPlanes: Boolean</ID>
     <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
     <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$fun touchedBy: Map&lt;UUID, Set&lt;WorldBlock&gt;&gt;?</ID>
     <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$internal fun around: Reading</ID>
@@ -97,7 +93,6 @@
     <ID>LongMethod:Confiscation.kt:internal fun handMoves: List&lt;HandMove&gt;?</ID>
     <ID>LongMethod:Lookup.kt:Lookups$private fun answer</ID>
     <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
-    <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun registerCommand</ID>
     <ID>LongMethod:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongMethod:Rollbacks.kt:ChunkRollback$fun run: Tally</ID>
     <ID>LongMethod:Rollbacks.kt:Rollbacks$private fun run</ID>
@@ -526,7 +521,6 @@
     <ID>MagicNumber:Model.kt:EntityKind.PLAYER_DIED$5</ID>
     <ID>MagicNumber:Model.kt:EntityKind.TOTEM_POPPED$6</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$0.5</ID>
-    <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$1_048_576.0</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$24</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$4</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$60</ID>
@@ -706,8 +700,6 @@
     <ID>NoNameShadowing:Confiscation.kt:{ it.taker is Lying }</ID>
     <ID>NoNameShadowing:Ghosts.kt:Ghosts${ it.at }</ID>
     <ID>NoNameShadowing:ItemForms.kt:ItemFormCodec${ builder.remove(it) }</ID>
-    <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin$text</ID>
-    <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin${ checkLedger(ledger, 1, it) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ it.spot }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
@@ -798,7 +790,6 @@
     <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back)</ID>
     <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back, tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))</ID>
     <ID>SpreadOperator:Lookup.kt:Lookups$(subject, *details.toTypedArray())</ID>
-    <ID>SpreadOperator:PfauProtectPlugin.kt:PfauProtectPlugin$(Ui.text(numbers, Ui.CHANGED), *pages.toTypedArray())</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Throwable</ID>

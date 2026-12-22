@@ -16,6 +16,7 @@ import java.util.Locale
 
 // The youngest history a purge may delete: a day, so a rollback of today always has its rows.
 private const val PURGE_MIN_SECONDS = 86_400L
+private const val BYTES_PER_MEGABYTE = 1_048_576.0
 
 internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: String, confirm: Boolean): Int {
     val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
@@ -29,7 +30,7 @@ internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: S
         "the purge failed",
         tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
     ) {
-        val cutoff = System.currentTimeMillis() - seconds * 1000
+        val cutoff = System.currentTimeMillis() - seconds * MILLIS_PER_SECOND
         running.drainAll()
         val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
         var rows = 0
@@ -123,17 +124,21 @@ internal fun Plugin.showStatus(running: Running, sender: CommandSender) {
         if (since == null) {
             sender.say(tr("  rollback: none running", "  откат: не идёт"))
         } else {
-            val seconds = (System.currentTimeMillis() - since) / 1000
+            val seconds = (System.currentTimeMillis() - since) / MILLIS_PER_SECOND
             sender.say(tr("  rollback: one running for $seconds s", "  откат: идёт уже $seconds с"))
         }
     }
 }
 
-private fun megabytes(dir: Path): String = "%.1f MB".format(Locale.ROOT, bytesUnder(dir) / 1_048_576.0)
+private fun megabytes(dir: Path): String = "%.1f MB".format(Locale.ROOT, bytesUnder(dir) / BYTES_PER_MEGABYTE)
 
 // Waits for every writer first, so a hand-run check does not report the last thing done as a finding. The
 // passes are the caller's: they live in check/, which this package may not depend on.
-internal fun Plugin.runSelfChecks(running: Running, sender: CommandSender, passes: (report: (String, String) -> Unit, hide: Boolean) -> Unit) {
+internal fun Plugin.runSelfChecks(
+    running: Running,
+    sender: CommandSender,
+    passes: (report: (String, String) -> Unit, hide: Boolean) -> Unit,
+) {
     sender.say(
         tr(
             "Running both self-checks to the end; this reads the whole journal.",
