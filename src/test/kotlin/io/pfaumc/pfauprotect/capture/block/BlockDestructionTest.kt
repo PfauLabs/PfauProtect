@@ -102,7 +102,6 @@ class BlockDestructionTest : BothPlanes() {
     ) = BlockDestructionListener(
         // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
         plugin = disabledPlugin(),
-        registries = shared.registries,
         logs = logs,
         attribution = attribution,
         codec = codec,
@@ -112,6 +111,7 @@ class BlockDestructionTest : BothPlanes() {
         owners = shared,
         sink = sink,
         touches = touches,
+        readBacks = ReadBacks { now },
         later = later,
     )
 

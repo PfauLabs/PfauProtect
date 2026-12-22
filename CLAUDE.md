@@ -25,7 +25,10 @@ PPT_LANG=ru scripts/test-server.sh start                           # Russian liv
 
 - On-disk numbers (`Cause` codes, `HolderType`, `Kind`, registry ids) never change or get reused: add new values, never renumber.
 - Bump `SCHEMA_VERSION` (`Storage.kt`) or `BLOCK_SCHEMA_VERSION` (`BlockStore.kt`) when a key layout, CF set or meaning of stored numbers changes.
-- Folia: touch world/player state only on the owning region thread; RocksDB I/O off it, never on a region thread. Only exceptions: `Attribution.journalRemoverAt`, `journalPlacerAt` (one newest block-row read per event).
+- Folia: touch world/player state only on the owning region thread; RocksDB I/O off it, never on a region thread. Only exceptions:
+  - `Attribution.journalRemoverAt`, `journalPlacerAt` (with `placerOrJournal` over it), `planterAt`: one newest block-row read per event;
+  - `PlacedForms.formAt`/`takeFormsAt`: one batched placed-form read per event (every placed block has a form, too many to hold in memory, and a falling block carries its form at once);
+  - `BlockLogs.open` from `WorldLoadEvent`: Canvas loads a world on the global tick thread, not a region, and a base opened later would lose the world's first rows.
 - `onDisable` closes per-world databases before the ledger.
 - Register `NestedCaptureListener` before `BlockMechanismListener`.
 - Rows are never rewritten; rollback only adds compensating rows (`Cause.ROLLBACK`).

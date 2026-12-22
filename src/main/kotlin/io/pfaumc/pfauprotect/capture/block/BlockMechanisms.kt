@@ -644,13 +644,12 @@ class BlockMechanismListener(
         // movement and neither may name the other. Both face Void, and the shared tx_id is the only
         // thing that carries a walk of the graph across the break.
         val transaction = ArrayList<Transfer>(event.items.size + 1)
-        val position = paidHalf(broken.at, broken.partner, placed::formAt)
-        val remembered = placed.formAt(position)
-        // Cleared here because no other way for a block to leave says so, and on both halves because
-        // a half left alone would go on naming a block that stands nowhere.
-        placed.clearFormAt(broken.at)
-        broken.partner?.let(placed::clearFormAt)
-        gaveBack(remembered, codec.shellOf(state.blockData))?.let {
+        // Taken here because no other way for a block to leave says so, and from both halves because
+        // a half left alone would go on naming a block that stands nowhere. One batched read: this is
+        // the region thread, on every break.
+        val held = placed.takeFormsAt(listOfNotNull(broken.at, broken.partner))
+        val position = paidHalf(broken.at, broken.partner, held::get)
+        gaveBack(held[position], codec.shellOf(state.blockData))?.let {
             transaction += moved(position, Void, it, Cause.BLOCK_DROP, Attributed(actor), timestamp)
         }
         // Read once: every getItem call builds a fresh mirror of the slot, and the inner loop runs
