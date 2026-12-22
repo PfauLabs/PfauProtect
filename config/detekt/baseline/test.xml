@@ -144,7 +144,6 @@
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}"""</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}"""</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}"""</ID>
-    <ID>MaxLineLength:McpServerTest.kt:McpServerTest$server = McpServer("127.0.0.1", 0, McpTools(api, "test", worlds = { listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL))) }), tokens, SECRET, "test", dir.resolve("audit.log"), Logger.getAnonymousLogger())</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val get = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}/mcp")).GET().build(), HttpResponse.BodyHandlers.ofString())</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), { null }, { null })</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val plain = call("lookup", """{"place":"$place"}""", *sighted).getAsJsonObject("structuredContent").getAsJsonArray("rows")[0].asJsonObject</ID>

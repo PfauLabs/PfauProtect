@@ -47,16 +47,6 @@
             "key": ":/main|fun|io.pfaumc.pfauprotect.capture.block.spilled(org.bukkit.block.BlockState?)#state"
         },
         {
-            "fingerprint": "2b7b4cc44b9582d59f8987b6e71a3919",
-            "rule": "overwide-contract",
-            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.call(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?,kotlin.Boolean)#access"
-        },
-        {
-            "fingerprint": "083c247f81de4d1493980596160c6073",
-            "rule": "overwide-contract",
-            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.run(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?)#access"
-        },
-        {
             "fingerprint": "821c41fab2f4f3601408b1f0a949ad6c",
             "rule": "package-cycle",
             "key": "cycle|:/main|io.pfaumc.pfauprotect,io.pfaumc.pfauprotect.api,io.pfaumc.pfauprotect.attribution,io.pfaumc.pfauprotect.capture,io.pfaumc.pfauprotect.capture.block,io.pfaumc.pfauprotect.capture.entity,io.pfaumc.pfauprotect.capture.item,io.pfaumc.pfauprotect.check,io.pfaumc.pfauprotect.command,io.pfaumc.pfauprotect.importer,io.pfaumc.pfauprotect.mcp,io.pfaumc.pfauprotect.model,io.pfaumc.pfauprotect.rollback,io.pfaumc.pfauprotect.storage"

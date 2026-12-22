@@ -28,10 +28,15 @@ import java.util.concurrent.TimeoutException
 /** Arguments a tool cannot take: a JSON-RPC error rather than a tool's own refusal. */
 internal class BadArguments(message: String) : RuntimeException(message)
 
-/** A tool's answer: what it found as JSON, or its refusal. */
-internal class ToolResult(val structured: JsonElement, val isError: Boolean)
+/** A tool's answer: what it found as JSON, or its refusal, which names its [code]. */
+internal class ToolResult(val structured: JsonElement, val code: String? = null) {
+    val isError: Boolean get() = code != null
+}
 
 internal val GSON: Gson = GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create()
+
+/** A JSON object of [fields], in their order; a null value is left out, as in every answer made from a map. */
+internal fun tree(fields: Map<String, Any?>): JsonObject = GSON.toJsonTree(fields).asJsonObject
 
 /**
  * The tools the MCP add-on offers, each a call of the [Api] made for the caller's [Access]. The words of `/pp
@@ -49,17 +54,17 @@ internal class McpTools(private val api: Api, private val version: String, priva
     }
 
     /** [token]: made with a player's own token, which is theirs to use only while they still hold `pfauprotect.mcp`. */
-    fun call(name: String, args: JsonObject, access: Access?, token: Boolean = false): ToolResult = try {
+    fun call(name: String, args: JsonObject, access: Access, token: Boolean = false): ToolResult = try {
         val known = takes[name] ?: throw BadArguments("unknown tool: $name")
         val unknown = args.keySet() - known
         if (unknown.isNotEmpty()) throw BadArguments("$name takes no ${unknown.sorted().joinToString(", ")}")
-        if (token && access != null) api.check(access, MCP_PERMISSION)
-        ToolResult(GSON.toJsonTree(run(name, args, access)), false)
+        if (token) api.check(access, MCP_PERMISSION)
+        ToolResult(GSON.toJsonTree(run(name, args, access)))
     } catch (refused: PfauProtectException) {
         refusal(refused.code, refused.message.orEmpty())
     }
 
-    private fun run(name: String, args: JsonObject, access: Access?): Any = when (name) {
+    private fun run(name: String, args: JsonObject, access: Access): Any = when (name) {
         "server_info" -> {
             mapOf(
                 "server" to Settings.serverName,
@@ -101,7 +106,6 @@ internal class McpTools(private val api: Api, private val version: String, priva
             wait(api.chatAs(request, access))
         }
         "start_preview" -> {
-            access ?: throw BadArguments("start_preview is made for a player")
             val spot = spotOf(args)
             val request = LookupRequest(spot?.world, spot?.x ?: 0, spot?.y ?: 0, spot?.z ?: 0, words(args, PREVIEW_WORDS), args.moment("since"), args.moment("until"))
             // A big area reads longer than a gateway waits: it is then running, and preview_status tells the rest.
@@ -112,7 +116,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
             }
         }
         "preview_status" -> {
-            api.previewStatusAs(access ?: throw BadArguments("preview_status is asked for a player"))
+            api.previewStatusAs(access)
         }
         else -> throw BadArguments("unknown tool: $name")
     }
@@ -181,7 +185,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
 }
 
 internal fun refusal(code: String, message: String) =
-    ToolResult(JsonObject().apply { add("error", JsonObject().apply { addProperty("code", code); addProperty("message", message) }) }, true)
+    ToolResult(tree(mapOf("error" to mapOf("code" to code, "message" to message))), code)
 
 private fun JsonObject.string(key: String): String? = get(key)?.takeIf { !it.isJsonNull }?.let {
     if (!it.isJsonPrimitive) throw BadArguments("$key must be a string")

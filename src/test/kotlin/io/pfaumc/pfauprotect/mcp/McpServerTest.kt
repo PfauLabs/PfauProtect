@@ -55,7 +55,13 @@ class McpServerTest : BothPlanes() {
         val api = Api(stub(Plugin::class.java), lookups, chat, logs, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
             if (access.granted != null) allowed(access, permission) { null } else permission != "pfauprotect.mcp" || tokenHoldsMcp
         }
-        server = McpServer("127.0.0.1", 0, McpTools(api, "test", worlds = { listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL))) }), tokens, SECRET, "test", dir.resolve("audit.log"), Logger.getAnonymousLogger())
+        val worlds = {
+            listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL)))
+        }
+        server = McpServer(
+            "127.0.0.1", 0, McpTools(api, "test", worlds = worlds), tokens, SECRET, "test",
+            dir.resolve("audit.log"), Logger.getAnonymousLogger(), nameOf = { null },
+        )
     }
 
     @AfterEach

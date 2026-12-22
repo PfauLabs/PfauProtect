@@ -174,7 +174,7 @@ private val HELP = listOf(
         "/pp l [user: time: radius: action: …]",
         "/pp l ",
         "what happened here, or around; with user: everywhere",
-        "что было здесь или вокруг; с user: — везде",
+        "что было здесь или вокруг; с user: – везде",
     ),
     Help(LOOKUP_PERMISSION, "/pp near [radius]", "/pp near ", "what happened around you", "что было вокруг тебя"),
     Help(
@@ -736,8 +736,8 @@ class PfauProtectPlugin : JavaPlugin() {
         val overdrawn = reports.flatMap { it.overdrawn }
         val gaps = reports.flatMap { it.gaps }
         val reachedEnd = reports.last().reachedEnd
-        // Positions this build cannot read are not positions that agree, and overdrawn ones — the item
-        // plane took items out of a position it was never told held any — are as much a hole as a gap.
+        // Positions this build cannot read are not positions that agree, and overdrawn ones (the item plane
+        // took items out of a position it was never told held any) are as much a hole as a gap.
         val found = gaps.isNotEmpty() || unreadable > 0 || overdrawn.isNotEmpty()
         val whole = rounds > 1
         // A last page of nothing but positions too fresh to judge is still the end of the cycle; a
@@ -815,12 +815,15 @@ class PfauProtectPlugin : JavaPlugin() {
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
             val root = Commands.literal("pfauprotect").executes { help(it.source) }
             root.then(Commands.literal("help").executes { help(it.source) })
-            for (alias in listOf("lookup", "l")) root.then(lookupNode(alias))
-            for (alias in listOf("near", "n")) root.then(nearNode(alias))
-            for (alias in listOf("inspect", "i")) root.then(inspectNode(alias))
-            for (alias in listOf("reconcile", "r")) root.then(reconcileNode(alias))
-            for (alias in listOf("verify", "v")) root.then(verifyNode(alias))
-            for (alias in listOf("rollback", "rb")) root.then(rollbackNode(alias))
+            val aliased = listOf(
+                listOf("lookup", "l") to ::lookupNode,
+                listOf("near", "n") to ::nearNode,
+                listOf("inspect", "i") to ::inspectNode,
+                listOf("reconcile", "r") to ::reconcileNode,
+                listOf("verify", "v") to ::verifyNode,
+                listOf("rollback", "rb") to ::rollbackNode,
+            )
+            for ((names, node) in aliased) for (name in names) root.then(node(name))
             root.then(
                 gated("purge", PURGE_PERMISSION)
                     .then(
@@ -833,22 +836,8 @@ class PfauProtectPlugin : JavaPlugin() {
                             ),
                     ),
             )
-            root.then(
-                gated("chat", LOOKUP_PERMISSION)
-                    .executes { chat(it.source, LookupQuery()) }
-                    .then(
-                        Commands.argument("query", LookupArgument(chat = true))
-                            .executes { chat(it.source, it.getArgument("query", LookupQuery::class.java)) },
-                    ),
-            )
-            root.then(
-                gated("xray", LOOKUP_PERMISSION)
-                    .executes { xray(it.source, LookupQuery()) }
-                    .then(
-                        Commands.argument("query", LookupArgument())
-                            .executes { xray(it.source, it.getArgument("query", LookupQuery::class.java)) },
-                    ),
-            )
+            root.then(queryNode("chat", LOOKUP_PERMISSION, LookupArgument(chat = true), ::chat))
+            root.then(queryNode("xray", LOOKUP_PERMISSION, LookupArgument(), ::xray))
             root.then(gated("status", STATUS_PERMISSION).executes { status(it.source) })
             // The console's alone: it names a file on the server's disk and runs for hours.
             root.then(
@@ -962,7 +951,7 @@ class PfauProtectPlugin : JavaPlugin() {
                 .append(
                     Ui.hover(
                         Ui.text(entry.usage),
-                        tr("Click to type it", "Клик — подставить"),
+                        tr("Click to type it", "Клик – подставить"),
                     ).clickEvent(ClickEvent.suggestCommand(entry.typed)),
                 )
                 .append(Ui.text("  " + tr(entry.en, entry.ru), Ui.MUTED))
@@ -973,12 +962,20 @@ class PfauProtectPlugin : JavaPlugin() {
 
     private fun gated(literal: String, permission: String) = Commands.literal(literal).requires { it.sender.hasPermission(permission) }
 
-    private fun lookupNode(literal: String) = gated(literal, LOOKUP_PERMISSION)
-        .executes { lookup(it.source, LookupQuery()) }
+    /** `literal` alone runs [run] with an empty query; `literal <query>` runs it with the parsed one. */
+    private fun queryNode(
+        literal: String,
+        permission: String,
+        argument: LookupArgument,
+        run: (CommandSourceStack, LookupQuery) -> Int,
+    ) = gated(literal, permission)
+        .executes { run(it.source, LookupQuery()) }
         .then(
-            Commands.argument("query", LookupArgument())
-                .executes { lookup(it.source, it.getArgument("query", LookupQuery::class.java)) },
+            Commands.argument("query", argument)
+                .executes { run(it.source, it.getArgument("query", LookupQuery::class.java)) },
         )
+
+    private fun lookupNode(literal: String) = queryNode(literal, LOOKUP_PERMISSION, LookupArgument(), ::lookup)
 
     // Centred on the player rather than on the block they are looking at, which is what makes it the
     // command to reach for when something has just happened around you and there is nothing left
@@ -1016,23 +1013,13 @@ class PfauProtectPlugin : JavaPlugin() {
         .then(Commands.literal("recent").executes { verify(it.source, judgeRecent = true) })
 
     // Centred like `near`.
-    private fun rollbackNode(literal: String) = gated(literal, ROLLBACK_PERMISSION)
-        .executes { context ->
-            withRunning(context.source) { running, sender ->
+    private fun rollbackNode(literal: String) =
+        queryNode(literal, ROLLBACK_PERMISSION, LookupArgument(rollback = true)) { source, query ->
+            withRunning(source) { running, sender ->
                 // Rollbacks.preview decides what the sender may read, and labels the target for it.
-                val query = LookupQuery()
-                running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(context.source.location)), query)
+                running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(source.location)), query)
             }
         }
-        .then(
-            Commands.argument("query", LookupArgument(rollback = true))
-                .executes { context ->
-                    withRunning(context.source) { running, sender ->
-                        val query = context.getArgument("query", LookupQuery::class.java)
-                        running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(context.source.location)), query)
-                    }
-                },
-        )
 
     // What the mark on a lookup line runs: to where the row happened, in the world it happened in. Who is to be taken
     // is checked in the executor, not here: the server marks a node restricted when a probe with every permission but

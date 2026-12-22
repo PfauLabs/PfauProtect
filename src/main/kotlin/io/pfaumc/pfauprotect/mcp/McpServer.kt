@@ -1,11 +1,9 @@
 package io.pfaumc.pfauprotect.mcp
 
-import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.google.gson.JsonPrimitive
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import io.pfaumc.pfauprotect.api.Access
@@ -39,8 +37,9 @@ internal class McpServer(
     private val version: String,
     auditFile: Path,
     private val logger: Logger,
-    private val nameOf: (UUID) -> String? = { null },
+    private val nameOf: (UUID) -> String?,
 ) : AutoCloseable {
+    private val secretBytes = secret.toByteArray(Charsets.UTF_8)
     private val audit: BufferedWriter = Files.newBufferedWriter(auditFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
     // Bound after the log is open, and a port already taken closes the log again: neither is left behind.
     private val server: HttpServer = try {
@@ -74,7 +73,12 @@ internal class McpServer(
         synchronized(audit) { audit.close() }
     }
 
-    private class Caller(val access: Access, val mode: String)
+    private sealed interface Auth
+
+    private class Caller(val access: Access, val mode: String) : Auth
+
+    // The status that turns the request away.
+    private class Rejected(val status: Int) : Auth
 
     private fun handle(exchange: HttpExchange) {
         if (exchange.requestMethod != "POST") {
@@ -82,12 +86,12 @@ internal class McpServer(
             return send(exchange, 405, null)
         }
         val caller = when (val who = callerOf(exchange)) {
-            is Int -> {
-                if (who == 401) exchange.responseHeaders.add("WWW-Authenticate", "Bearer")
-                rejected(who)
-                return send(exchange, who, null)
+            is Rejected -> {
+                if (who.status == 401) exchange.responseHeaders.add("WWW-Authenticate", "Bearer")
+                rejected(who.status)
+                return send(exchange, who.status, null)
             }
-            else -> who as Caller
+            is Caller -> who
         }
         val body = exchange.requestBody.readNBytes(MAX_BODY + 1)
         if (body.size > MAX_BODY) return send(exchange, 413, null)
@@ -105,16 +109,20 @@ internal class McpServer(
         send(exchange, 200, answer)
     }
 
-    // A Caller, or the status that turns the request away; which credential failed is not said.
-    private fun callerOf(exchange: HttpExchange): Any {
+    // Which credential failed is not said.
+    private fun callerOf(exchange: HttpExchange): Auth {
         val bearer = exchange.requestHeaders.getFirst("Authorization")?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()
-            ?: return 401
-        if (bearer.startsWith(Tokens.PREFIX)) {
-            return tokens.playerOf(bearer)?.let { Caller(Access(it), "token") } ?: 401
+            ?: return Rejected(401)
+        return when {
+            bearer.startsWith(Tokens.PREFIX) -> tokens.playerOf(bearer)?.let { Caller(Access(it), "token") } ?: Rejected(401)
+            secret.isEmpty() || !MessageDigest.isEqual(bearer.toByteArray(Charsets.UTF_8), secretBytes) -> Rejected(401)
+            else -> gatewayCaller(exchange)
         }
-        if (secret.isEmpty() || !MessageDigest.isEqual(bearer.toByteArray(Charsets.UTF_8), secret.toByteArray(Charsets.UTF_8))) return 401
+    }
+
+    private fun gatewayCaller(exchange: HttpExchange): Auth {
         val player = exchange.requestHeaders.getFirst("X-PfauProtect-Player")?.let { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
-            ?: return 400
+            ?: return Rejected(400)
         // Present but empty is no permission at all: the gateway knows the player and found none.
         val granted = exchange.requestHeaders.getFirst("X-PfauProtect-Permissions")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
         return Caller(Access(player, granted), "gateway")
@@ -128,27 +136,20 @@ internal class McpServer(
             when (method) {
                 "initialize" -> result(id, initialize(params))
                 "ping" -> result(id, JsonObject())
-                "tools/list" -> result(id, JsonObject().apply { add("tools", tools.list) })
+                "tools/list" -> result(id, tree(mapOf("tools" to tools.list)))
                 "tools/call" -> {
                     tool = params.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: throw BadArguments("tools/call needs a name")
                     arguments = params.get("arguments")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
                     val done = tools.call(tool, arguments, caller.access, token = caller.mode == "token")
-                    if (done.isError) outcome = done.structured.asJsonObject.getAsJsonObject("error").get("code").asString
+                    done.code?.let { outcome = it }
                     result(id, toolResult(done))
                 }
-                "resources/list" -> result(id, JsonObject().apply { add("resources", JsonArray().apply { add(HOWTO_ENTRY) }) })
+                "resources/list" -> result(id, tree(mapOf("resources" to listOf(HOWTO_ENTRY))))
                 "resources/read" -> {
                     val uri = params.get("uri")?.takeIf { it.isJsonPrimitive }?.asString
                     if (uri != HOWTO_URI) throw BadArguments("unknown resource: $uri")
-                    result(id, JsonObject().apply {
-                        add("contents", JsonArray().apply {
-                            add(JsonObject().apply {
-                                addProperty("uri", HOWTO_URI)
-                                addProperty("mimeType", "text/markdown")
-                                addProperty("text", tools.howto)
-                            })
-                        })
-                    })
+                    val howto = mapOf("uri" to HOWTO_URI, "mimeType" to "text/markdown", "text" to tools.howto)
+                    result(id, tree(mapOf("contents" to listOf(howto))))
                 }
                 else -> {
                     outcome = "unknown_method"
@@ -168,30 +169,25 @@ internal class McpServer(
     }
 
     // The version asked for when it is one of ours, else the newest we speak, as the protocol has it.
-    private fun initialize(params: JsonObject) = JsonObject().apply {
+    private fun initialize(params: JsonObject): JsonObject {
         val asked = params.get("protocolVersion")?.takeIf { it.isJsonPrimitive }?.asString
-        addProperty("protocolVersion", asked?.takeIf { it in PROTOCOL_VERSIONS } ?: PROTOCOL_VERSIONS.first())
-        add("capabilities", JsonObject().apply {
-            add("tools", JsonObject().apply { addProperty("listChanged", false) })
-            add("resources", JsonObject())
-        })
-        add("serverInfo", JsonObject().apply {
-            addProperty("name", "PfauProtect")
-            addProperty("version", version)
-        })
-        addProperty("instructions", INSTRUCTIONS)
+        return tree(
+            mapOf(
+                "protocolVersion" to (asked?.takeIf { it in PROTOCOL_VERSIONS } ?: PROTOCOL_VERSIONS.first()),
+                "capabilities" to mapOf("tools" to mapOf("listChanged" to false), "resources" to emptyMap<String, Any>()),
+                "serverInfo" to mapOf("name" to "PfauProtect", "version" to version),
+                "instructions" to INSTRUCTIONS,
+            ),
+        )
     }
 
-    private fun toolResult(done: ToolResult) = JsonObject().apply {
-        add("content", JsonArray().apply {
-            add(JsonObject().apply {
-                addProperty("type", "text")
-                addProperty("text", GSON.toJson(done.structured))
-            })
-        })
-        add("structuredContent", done.structured)
-        addProperty("isError", done.isError)
-    }
+    private fun toolResult(done: ToolResult) = tree(
+        mapOf(
+            "content" to listOf(mapOf("type" to "text", "text" to GSON.toJson(done.structured))),
+            "structuredContent" to done.structured,
+            "isError" to done.isError,
+        ),
+    )
 
     private fun record(caller: Caller, method: String, tool: String?, arguments: JsonObject?, requestId: String?, outcome: String) {
         val line = JsonObject().apply {
@@ -251,31 +247,23 @@ internal class McpServer(
         exchange.responseBody.use { it.write(bytes) }
     }
 
-    private fun result(id: JsonElement, result: JsonObject) = JsonObject().apply {
-        addProperty("jsonrpc", "2.0")
-        add("id", id)
-        add("result", result)
-    }
+    private fun result(id: JsonElement, result: JsonObject) = tree(mapOf("jsonrpc" to "2.0", "id" to id, "result" to result))
 
-    private fun error(id: JsonElement, code: Int, message: String) = JsonObject().apply {
-        addProperty("jsonrpc", "2.0")
-        add("id", id)
-        add("error", JsonObject().apply {
-            add("code", JsonPrimitive(code))
-            addProperty("message", message)
-        })
-    }
+    private fun error(id: JsonElement, code: Int, message: String) =
+        tree(mapOf("jsonrpc" to "2.0", "id" to id, "error" to mapOf("code" to code, "message" to message)))
 }
 
 internal const val HOWTO_URI = "pfauprotect://howto/investigate"
 
-private val HOWTO_ENTRY = JsonObject().apply {
-    addProperty("uri", HOWTO_URI)
-    addProperty("name", "investigate")
-    addProperty("title", "How to investigate with PfauProtect")
-    addProperty("description", "What the rows mean, the limits, and step by step: a theft, a griefing chain, a fight, a rollback.")
-    addProperty("mimeType", "text/markdown")
-}
+private val HOWTO_ENTRY = tree(
+    mapOf(
+        "uri" to HOWTO_URI,
+        "name" to "investigate",
+        "title" to "How to investigate with PfauProtect",
+        "description" to "What the rows mean, the limits, and step by step: a theft, a griefing chain, a fight, a rollback.",
+        "mimeType" to "text/markdown",
+    ),
+)
 
 private const val INSTRUCTIONS =
     "PfauProtect's history of one Minecraft server: blocks, items, entities, chat, commands and fights. Read $HOWTO_URI " +

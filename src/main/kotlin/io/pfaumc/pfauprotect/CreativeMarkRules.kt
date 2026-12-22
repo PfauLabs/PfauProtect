@@ -14,6 +14,7 @@ import org.bukkit.block.Campfire
 import org.bukkit.block.Chest
 import org.bukkit.block.data.Directional
 import org.bukkit.entity.Enderman
+import org.bukkit.event.Cancellable
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -39,6 +40,11 @@ import org.bukkit.inventory.ItemStack
 
 /** A mark counts only while `creative.marks.enabled` is on; an old mark is then inert. */
 private fun marked(block: Block) = Settings.marksEnabled && CreativeMarks.marked(block)
+
+// The setting is read before the marks: it is the cheaper of the two.
+private inline fun refuseMarked(rule: String, event: Cancellable, touchesMark: () -> Boolean) {
+    if (Settings.marks(rule) && touchesMark()) event.isCancelled = true
+}
 
 /** The block a marked block's break was asked about, and what its container held when it broke. */
 private class Breaking(val at: Block, val partner: Block?, val held: List<Pair<Material, Int>>)
@@ -77,10 +83,8 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
         if (!Settings.marksEnabled || !CreativeMarks.involved(block, partner)) return
         if (Settings.marksBreakCreativeOnly && event.player.gameMode != GameMode.CREATIVE) {
             event.isCancelled = true
-            if (refusals.due(event.player)) {
-                event.player.say(
-                    tr("That block can only be broken in creative mode.", "Этот блок можно сломать только в творческом режиме."),
-                )
+            refusals.tell(event.player) {
+                tr("That block can only be broken in creative mode.", "Этот блок можно сломать только в творческом режиме.")
             }
             return
         }
@@ -179,22 +183,22 @@ private val GROWERS = setOf(Material.BONE_MEAL, Material.SHEARS)
 class CreativeMechanisms : Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onExtend(event: BlockPistonExtendEvent) {
-        if (Settings.marks("pistons") && event.blocks.any(::marked)) event.isCancelled = true
+        refuseMarked("pistons", event) { event.blocks.any(::marked) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onRetract(event: BlockPistonRetractEvent) {
-        if (Settings.marks("pistons") && event.blocks.any(::marked)) event.isCancelled = true
+        refuseMarked("pistons", event) { event.blocks.any(::marked) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onEnderman(event: EntityChangeBlockEvent) {
-        if (Settings.marks("endermen") && event.entity is Enderman && marked(event.block)) event.isCancelled = true
+        refuseMarked("endermen", event) { event.entity is Enderman && marked(event.block) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onFertilize(event: BlockFertilizeEvent) {
-        if (Settings.marks("growth") && marked(event.block)) event.isCancelled = true
+        refuseMarked("growth", event) { marked(event.block) }
     }
 
     // A tall flower fed bone meal drops a copy of itself and raises no fertilize event, so the meal is stopped
@@ -203,7 +207,7 @@ class CreativeMechanisms : Listener {
     fun onBoneMeal(event: PlayerInteractEvent) {
         val block = event.clickedBlock ?: return
         if (event.action != Action.RIGHT_CLICK_BLOCK || event.item?.type != Material.BONE_MEAL) return
-        if (Settings.marks("growth") && listOfNotNull(block, otherHalfOf(block)).any(::marked)) event.setCancelled(true)
+        refuseMarked("growth", event) { listOfNotNull(block, otherHalfOf(block)).any(::marked) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -211,18 +215,18 @@ class CreativeMechanisms : Listener {
         val facing = (event.block.blockData as? Directional)?.facing ?: return
         val target = event.block.getRelative(facing)
         // Shears on a pumpkin make seeds and a face, so they are stopped like the meal.
-        if (event.item.type !in GROWERS || !Settings.marks("growth")) return
-        if (listOfNotNull(target, otherHalfOf(target)).any(::marked)) event.isCancelled = true
+        if (event.item.type !in GROWERS) return
+        refuseMarked("growth", event) { listOfNotNull(target, otherHalfOf(target)).any(::marked) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onHarvest(event: PlayerHarvestBlockEvent) {
-        if (Settings.marks("growth") && marked(event.harvestedBlock)) event.isCancelled = true
+        refuseMarked("growth", event) { marked(event.harvestedBlock) }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onShear(event: PlayerShearBlockEvent) {
-        if (Settings.marks("growth") && marked(event.block)) event.isCancelled = true
+        refuseMarked("growth", event) { marked(event.block) }
     }
 
     // A golem or a wither built out of marked blocks would be an entity out of a creative session.

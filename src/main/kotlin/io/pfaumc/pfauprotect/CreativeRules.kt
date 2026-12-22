@@ -100,6 +100,11 @@ class Refusals {
         return due
     }
 
+    /** Says [text] unless [due] says one went out a second ago; the text is built only when it is said. */
+    inline fun tell(player: Player, text: () -> String) {
+        if (due(player)) player.say(text())
+    }
+
     fun forget(player: Player) {
         told.remove(player.uniqueId)
     }
@@ -126,7 +131,7 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
             asked.isEmpty -> Unit
             asked.type !in allowed -> {
                 event.isCancelled = true
-                if (refusals.due(player)) player.say(Texts.creativeBlockRefused)
+                refusals.tell(player) { Texts.creativeBlockRefused }
             }
             // A fresh stack carries no container contents, block data, name or lore.
             else -> event.cursor = ItemStack(asked.type, asked.amount.coerceIn(1, asked.type.maxStackSize))
@@ -158,14 +163,14 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         val hand = event.itemInHand
         if (!restricted(player) || (hand.type in allowed && hand.isSimilar(ItemStack(hand.type)))) return
         event.isCancelled = true
-        if (refusals.due(player)) player.say(Texts.creativeBlockRefused)
+        refusals.tell(player) { Texts.creativeBlockRefused }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onDrop(event: PlayerDropItemEvent) {
         if (!Settings.refuses("drop") || !restricted(event.player)) return
         event.isCancelled = true
-        if (refusals.due(event.player)) event.player.say(Texts.creativeRefused)
+        refusals.tell(event.player) { Texts.creativeRefused }
     }
 
     @EventHandler(priority = EventPriority.HIGH)
@@ -182,7 +187,7 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         val player = event.player as? Player ?: return
         if (!Settings.refuses("containers") || !restricted(player)) return
         event.isCancelled = true
-        if (refusals.due(player)) player.say(Texts.creativeRefused)
+        refusals.tell(player) { Texts.creativeRefused }
     }
 
     @EventHandler(priority = EventPriority.HIGH)
@@ -198,9 +203,7 @@ class CreativeItems(private val allowed: Set<Material>, private val refusals: Re
         val player = event.player
         if (!Settings.refuses("commands") || !restricted(player) || commandAllowed(event.message, Settings.creativeCommands)) return
         event.isCancelled = true
-        if (refusals.due(player)) {
-            player.say(tr("That command is not available in creative mode.", "Эта команда недоступна в творческом режиме."))
-        }
+        refusals.tell(player) { tr("That command is not available in creative mode.", "Эта команда недоступна в творческом режиме.") }
     }
 }
 

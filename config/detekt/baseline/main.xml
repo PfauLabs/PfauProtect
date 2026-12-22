@@ -59,7 +59,6 @@
     <ID>CyclomaticComplexMethod:Lookup.kt:internal fun crosses: Boolean</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:internal fun withTwins: List&lt;Line&gt;</ID>
     <ID>CyclomaticComplexMethod:Lookup.kt:private fun endOrNull: End?</ID>
-    <ID>CyclomaticComplexMethod:McpServer.kt:McpServer$private fun answer: JsonObject</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun run: Any</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun words: String</ID>
     <ID>CyclomaticComplexMethod:MobInventories.kt:internal fun explainPocket: List&lt;Pair&lt;SlotChange, PocketLabel?&gt;&gt;</ID>
