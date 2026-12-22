@@ -744,11 +744,11 @@ internal fun handMade(before: String, after: String): Boolean {
 /**
  * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
  * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
- * The fade takes the crack's note, here or on a face; the ice it shook takes the note [shook] left on it. Ice worn
- * through after the note ran out is on whoever stands on it, as a guess: their step is what broke it.
+ * The ice that gave way is on the player standing on it, whose step broke it, as a guess, else on its own crack's
+ * note; the ice it shook takes the note [shook] left on it. A note of a face is not asked: it may be a placement.
  */
 internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? {
-    val by = attribution.carriedTo(at, standing) ?: standingOn() ?: return null
+    val by = standingOn() ?: attribution.placerAt(at, standing) ?: return null
     by.noted()?.let { attribution.placed(at, standing, it) }
     return by
 }
@@ -1272,24 +1272,29 @@ class BlockDestructionListener(
         // read-back comes round. That read-back files the burn, plank to air, on whoever lit it; a row of
         // the fade's own here would make it take the change as filed and leave the plank unaccounted for.
         if (blockNameOf(block.blockData.asString) in FIRES && readBacks.pending(positionOf(block))) return
-        val by = if (block.type == Material.BRITTLE_ICE) {
-            crackedBy(attribution, positionOf(block), block.blockData.asString) { playerOn(block) }.also { by ->
-                if (!event.newState.type.isAir) return@also
-                val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
-                shook(attribution, by, around.map { positionOf(it) to it.blockData.asString })
-            }
-        } else {
-            null
-        }
+        val by = if (block.type == Material.BRITTLE_ICE) brittleIceFaded(block, event.newState.type.isAir) else null
         changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by)
     }
 
-    // A player standing on this block, whose step brittle ice gives way under. Nobody saw the step itself, so a guess.
-    private fun playerOn(block: Block): Attributed? = block.world
-        .getNearbyEntities(BoundingBox.of(block).shift(0.0, 1.0, 0.0)) {
-            it is Player && it.gameMode != GameMode.SPECTATOR && !it.isFlying && it.location.block.getRelative(BlockFace.DOWN) == block
+    // Only the step on the last crack has anybody standing on the ice, and only that block shakes its faces: ice that
+    // gave way from being shaken does not shake on.
+    private fun brittleIceFaded(block: Block, gone: Boolean): Attributed? {
+        val standers = if (gone) livingOn(block) else emptyList()
+        val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId) }
+        val by = crackedBy(attribution, positionOf(block), block.blockData.asString) { player }
+        if (standers.isNotEmpty()) {
+            val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
+            shook(attribution, by, around.map { positionOf(it) to it.blockData.asString })
         }
-        .firstOrNull()?.let { Attributed(it.uniqueId) }
+        return by
+    }
+
+    // What stands on this block, edge included. Nobody saw the step, so whoever is there is a guess.
+    private fun livingOn(block: Block): List<Entity> = block.world
+        .getNearbyEntities(BoundingBox.of(block).shift(0.0, 1.0, 0.0)) {
+            it is LivingEntity && it.isOnGround && (it !is Player || it.gameMode != GameMode.SPECTATOR && !it.isFlying)
+        }
+        .toList()
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onGrow(event: BlockGrowEvent) {

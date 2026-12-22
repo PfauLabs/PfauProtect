@@ -555,7 +555,7 @@ class BlockDestructionTest : BothPlanes() {
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
     // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too, over the
-    // placement of whoever put it down. Ice worn through long after is on whoever stands on it, as a guess.
+    // placement of whoever put it down. Ice that gives way is on whoever stands on it, as a guess, before any note.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
@@ -579,6 +579,8 @@ class BlockDestructionTest : BothPlanes() {
         assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
         val stander = crackedBy(attribution, untouched, ice(3).asString) { Attributed(alice) }
         assertEquals(alice to Confidence.INFERRED, stander?.let { it.actor to it.confidence })
-        assertEquals(alice, crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(1).asString) { null }?.actor)
+        // Alice's ice next to it lends her nothing; Bob's crack gives way under Alice's own step and is hers.
+        assertNull(crackedBy(attribution, WorldBlock(world, 20, 64, 21), ice(3).asString) { null })
+        assertEquals(alice, crackedBy(attribution, cracked, ice(3).asString) { Attributed(alice) }?.actor)
     }
 }
