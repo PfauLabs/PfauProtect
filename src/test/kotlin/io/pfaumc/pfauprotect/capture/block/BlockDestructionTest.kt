@@ -584,8 +584,9 @@ class BlockDestructionTest : BothPlanes() {
         attribution.cracked(cracked, bob)
         attribution.placed(cracked, "minecraft:brittle_ice[age=0]", alice)
         assertNull(crackedBy(attribution, cracked, gone = true) { null })
-        // Presence is not noted, so it does not shake onto the ice next to it.
+        // Presence is not noted: a shake by nobody takes the old crack off the ice next to it instead.
         val far = WorldBlock(world, 20, 64, 21)
+        attribution.cracked(far, bob)
         shook(attribution, stander, listOf(far))
         assertNull(crackedBy(attribution, far, gone = false) { null })
     }

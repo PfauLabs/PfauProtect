@@ -758,10 +758,11 @@ private const val FOOT_REACH = 0.1
 
 /**
  * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
- * whoever wore this one through.
+ * whoever wore this one through; with nobody to answer for it, a crack noted there before goes, as a wild mob's
+ * crack takes it, so ice put back by a rollback or worn by others does not lend the old cracker on.
  */
 internal fun shook(attribution: Attribution, by: Attributed?, around: List<WorldBlock>) {
-    val actor = by.noted() ?: return
+    val actor = by.noted()
     for (at in around) attribution.cracked(at, actor)
 }
 
