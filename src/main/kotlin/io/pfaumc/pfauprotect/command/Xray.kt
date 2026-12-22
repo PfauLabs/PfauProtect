@@ -116,13 +116,20 @@ internal fun groupAsked(query: LookupQuery, ores: Map<String, List<String>>): Re
  */
 internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget, query: LookupQuery, users: Set<UUID>) {
     val ores = Settings.xrayOres
-    val group = groupAsked(query, ores).getOrElse { return sender.say("No ore group of xray.ores holds ${it.message}.") }
+    val group = groupAsked(query, ores).getOrElse {
+        return sender.say(
+            tr("No ore group of xray.ores holds ${it.message}.", "Ни одна группа руд в настройках не содержит ${it.message}."),
+        )
+    }
     val (miners, whole) = digging(log, ores, Settings.xrayRock, query.fromTs()..query.toTs(), users)
     val ranks = ranked(miners, group, Settings.xrayMinRock)
     val refused = when {
         // Cut short, it read some states and not others: rock left unread makes the rates of whoever dug it look suspect.
-        !whole -> "The read stopped before the end of the window; a shorter time: reads all of it."
-        ranks.isEmpty() -> "Nobody mined $group here in that time."
+        !whole -> tr(
+            "The read stopped before the end of the window; a shorter time: reads all of it.",
+            "Чтение остановилось раньше конца окна; более короткий time: прочитает его целиком.",
+        )
+        ranks.isEmpty() -> tr("Nobody mined $group here in that time.", "Здесь за это время никто не добывал $group.")
         else -> null
     }
     if (refused != null) return sender.say(refused)

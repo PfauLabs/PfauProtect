@@ -77,7 +77,11 @@ class CreativeMarking(private val refusals: Refusals) : Listener {
         if (!Settings.marksEnabled || !CreativeMarks.involved(block, partner)) return
         if (Settings.marksBreakCreativeOnly && event.player.gameMode != GameMode.CREATIVE) {
             event.isCancelled = true
-            if (refusals.due(event.player)) event.player.say("That block can only be broken in creative mode.")
+            if (refusals.due(event.player)) {
+                event.player.say(
+                    tr("That block can only be broken in creative mode.", "Этот блок можно сломать только в творческом режиме."),
+                )
+            }
             return
         }
         event.expToDrop = 0

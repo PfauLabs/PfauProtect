@@ -114,11 +114,11 @@ plugin prints: coordinates players typed into chat or commands that `/pp chat` s
 commands, e.g. `tp`, in `chat.hidden-commands` if needed).
 
 **Settings, texts, chat, API.** `Settings.kt` reads `config.yml` (language, disabled worlds and causes, limits,
-the mob death thresholds). Messages are written in English and go out through `CommandSender.say()`
-(`Texts.kt`), which translates whole lines by regex when the language is `ru`; a new message needs a line
-there, and `TextsCoverageTest` fails until it has one. A line made of parts (a lookup row, a rollback's counts,
-help, chat) is drawn as Adventure components through `Ui.kt` and put together in the language already with `tr(en,
-ru)`; the game's own names go out as translatable components, in the client's language. `Verbs.kt` holds the
+the mob death thresholds). Every message is written in both languages where it is said, as `tr(en, ru)`, and
+goes out through `CommandSender.say()` as it is; `TextsCoverageTest` fails on a bare literal. A phrase said from
+several places is a getter in `Texts.kt`. A line made of parts (a lookup row, a rollback's counts, help, chat) is
+drawn as Adventure components through `Ui.kt` and put together in the language the same way; the game's own names
+go out as translatable components, in the client's language. `Verbs.kt` holds the
 words of every `Cause`, and the cause's code waits on the hover. `PPT_LANG=ru scripts/test-server.sh start` starts the
 test server in Russian for a live check. `ChatLog` is a base of its own (`chat/`): chat (global or local by `chat.global-prefix`, which a chat plugin takes off the message before anyone after it reads it, so `ChatCapture.onChatPrefix` notes it at LOWEST, the one capture handler not at MONITOR; `action:global`, `action:local`), commands, joins and quits, every hit of a player on another (`action:pvp` shows only those; no rollback reads them), and every edit and signing of a book (`action:book`: the pages that changed, as they were and became, under the book's mark `#xxxxxxxx`, which `ChatCapture` puts on the book at its first edit and `filter:` finds), no IP addresses.
 `api/PfauProtectApi` is registered in the ServicesManager; `PfauProtectPreLogEvent` can veto a block-plane or

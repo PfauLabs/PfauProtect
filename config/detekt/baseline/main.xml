@@ -85,7 +85,6 @@
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks.Run$private fun report</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun pairChests: Map&lt;BlockPos, BlockState&gt;</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun putBack: Int</ID>
-    <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun refusalOf: String?</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
@@ -567,7 +566,6 @@
     <ID>MagicNumber:Model.kt:EntityKind.PLAYER_DIED$5</ID>
     <ID>MagicNumber:Model.kt:EntityKind.TOTEM_POPPED$6</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$0.5</ID>
-    <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$1000</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$1_048_576.0</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$24</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$4</ID>
@@ -643,9 +641,6 @@
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (left &gt; 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (marks.isNotEmpty()) sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, System.currentTimeMillis(), actor = actor, reverts = marks)))</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$private</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} from the container at ${placeText(stash.world, stash.x, stash.y, stash.z, Places.hidden(sender))} it was put into.")</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} out of a shulker box lying at ${placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(sender))}.")</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$val lying = if (piles.isEmpty()) emptyList() else listOf("${piles.map { it.taker }.distinct().size} items lying in the world: ${amounts(piles)}")</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$val rows = arrayListOf(Transfer(Cause.ROLLBACK, ItemEntityRef(pile.uniqueId), Void, encoded.form, encoded.damage, n, now, actor = actor))</ID>
     <ID>MaxLineLength:Confiscation.kt:Fallen$.</ID>
     <ID>MaxLineLength:Confiscation.kt:for</ID>
@@ -666,7 +661,6 @@
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpLine(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getString(8).orEmpty()) }</ID>
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport.Companion$fun parse</ID>
     <ID>MaxLineLength:EntityOrigin.kt:EntityOriginListener$is Player -&gt; origins.appeared(event.entity.uniqueId, source.uniqueId, if (source === damager) Confidence.FACT else Confidence.INFERRED)</ID>
-    <ID>MaxLineLength:Ghosts.kt:Ghosts$if</ID>
     <ID>MaxLineLength:Ghosts.kt:fun distance</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(click.player, Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, from = takeFrom(stand, slot, taken.form), form = taken.form, qty = taken.count))</ID>
@@ -750,73 +744,16 @@
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$owned(level, pos) &amp;&amp; (pos.x shr 4 == chunk.chunkX &amp;&amp; pos.z shr 4 == chunk.chunkZ || WorldBlock(world, pos.x, pos.y, pos.z) !in planned)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$putBack(copy, refill.at.slot, refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage), refill.qty) { codec.encode(it).form.contentEquals(refill.form) }</ID>
     <ID>MaxLineLength:Rollbacks.kt:Progress$player.sendActionBar(Ui.text(tr("Rollback: $percent% ($done/$chunks chunks)", "Откат: $percent% ($done/$chunks чанков)"), Ui.CHANGED))</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$"Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again."</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$Debug.log { " positions the players touched: ${touched?.mapValues { it.value.size } ?: "more than $MAX_ROLLBACK_ROWS rows, refused"}" }</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$LookupTarget(world, event.x, event.y, event.z, "event ${event.id} at ${placeText(world, event.x, event.y, event.z, query.hide)}")</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$dispatch(sender, plans, where, apply, release, rows = rowsOf(query, target), leftBefore = leftBefore, since = from, began = began, done = done, hands = hands)</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$if (null in read) listOf(Refused("those players did more in that window than one rollback reads; narrow the time")) else emptyList()</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$.</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$for</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (apply) confiscations.restore(death.uuid, back, actor, sender, fallen.births().values.flatten(), fallen.slots(), death.timestamp)</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (counts.isNotEmpty()) sender.sendMessage(Component.text().append(Ui.text(" $label: ", Ui.MUTED)).append(Ui.text(counts)).build())</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (total.skipped &gt; 0) sender.say(" stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.say(" /pp apply within $minutes minutes runs it, /pp cancel drops it${if (rows == null) "" else "; /pp lookup with the same words shows the rows"}.")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sayNamed(" ${if (apply) "giving back" else "would give back"} to $victim what they lost: ${confiscations.describe(back, Places.hidden(sender))}")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sayNamed(" ${if (apply) "giving back" else "would give back"} to $who what they lost: ${confiscations.describe(merged(back.flatMap { it.owed }), Places.hidden(sender))}")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sendMessage(Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(Ui.text("$title: ")).append(Ui.text(Texts.translate(where), Ui.MUTED)).build())</ID>
     <ID>MaxLineLength:Rollbacks.kt:else -&gt; listOf(Transfer(Cause.ROLLBACK, Void, Void, given.marker!!, null, 1, difference.timestamp, actor = actor, reverts = given.postings))</ID>
     <ID>MaxLineLength:Rollbacks.kt:internal</ID>
     <ID>MaxLineLength:Settings.kt:Settings$if (config.contains("chat.hidden-commands")) hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()</ID>
     <ID>MaxLineLength:Settings.kt:Settings$val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$" окно может быть короче, чем нужно: позиций, которые на начало окна стояли так, как их оставил тот же игрок, и вернутся к этому: $1; больший time: возьмёт дальше."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Откат отклонён: работающие часы не успели дописать отложенные ходы, и журнал прочитался бы с отставанием на ход; попробуй ещё раз."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Откат отклонён: строк в этом окне, которые эта сборка не смогла прочитать: $1; откат по части истории вернул бы место лишь отчасти, ничего не сделано."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Очистка удалит строк: предметов $1, блоков $2, сущностей $3, чата $4; запишет начальных остатков: $5. /pp purge $6 confirm запустит её."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\S+) held only (\\d+) of (\\d+) (\\S+); the rest is beyond reach\\.") to " у $1 было только $2 из $3 $4; остальное недосягаемо."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\d+) positions were touched too recently; 'verify recent' judges them too\\.") to " позиций, тронутых слишком недавно: $1; их проверяет и 'verify recent'."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\d+) slot postings found no room or nothing left to take out\\.") to " слотов без места или без того, что можно забрать: $1."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" /pp apply within (\\d+) minutes runs it, /pp cancel drops it(.*)\\.") to " /pp apply в течение $1 мин применит, /pp cancel сбросит$2."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" gap in (\\S+) at ($PLACE): (\\S+) stands there, the item plane holds (-?\\d+) confirmed and (-?\\d+) inferred") to " разрыв в $1 на $2: стоит $3, в плоскости предметов подтверждённых $4 и выведенных $5"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" gave back (\\d+) (\\S+) to (\\S+); (\\d+) more at their next join\\.") to " возвращено $1 $2 игроку $3; ещё $4 при следующем входе."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" registry (\\S+) has handed out (\\d+) of its (\\d+) numbers and reuses none of them: a wider field has to be in place before the last one is gone")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" right-click a container it gives back to, to see what it would hold\\.") to " ПКМ по контейнеру, в который откат возвращает предметы, покажет, что в нём будет."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" stopped on the round limit; run it again to cover the rest\\.") to " остановлено на пределе раундов; запусти ещё раз, чтобы пройти остальное."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" the window may be shorter than a full rollback needs: (\\d+) of these positions stood as the same player had left them when it opened, and go back to that; a longer time: reaches further\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" took back (\\d+) (\\S+) from the container at (.*) it was put into\\.") to " изъято $1 $2 из контейнера $3, куда их положили."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" you see the blocks as they would stand; nothing changes before /pp apply\\.") to " вы видите блоки такими, какими они станут; до /pp apply в мире ничего не меняется."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not a radius, expected 0 to (\\d+) blocks or 'global'") to "'$1' — не радиус; ожидается от 0 до $2 блоков или 'global'"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not a time, expected 1h, 2h-1h, 14:00, 03\\.11 or 03\\.11_14:00-03\\.11_18:00") to "'$1' – не время; ожидается 1h, 2h-1h, 14:00, 03.11 или 03.11_14:00-03.11_18:00"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not an event, click a lookup line to fill one in") to "'$1' — не событие; нажми на строку поиска, чтобы подставить его"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)': a theft is worked out for each withdrawal, so exclude:steal is not taken; use exclude:withdraw instead") to "'$1': кражу вычисляют для каждого изъятия отдельно, поэтому exclude:steal не принимается; вместо него exclude:withdraw"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A purge would delete (\\d+) item rows, (\\d+) block rows, (\\d+) entity rows, (\\d+) chat lines; (\\d+) opening balances to write\\. /pp purge (\\S+) confirm runs it\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A rollback needs radius: the blocks around you it covers, or user: for all they did\\.") to "Откату нужен radius: сколько блоков вокруг тебя он охватывает, или user: — тогда всё, что сделал игрок."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A rollback needs time: how far back to undo, for example time:1h\\.") to "Откату нужно time: насколько назад отменять, например time:1h."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("An import is already running; /pp import status tells how far it got\\.") to "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Another rollback is still running; apply again once it has reported\\.") to "Другой откат ещё идёт; примени снова, когда он отчитается."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Anything held before the ledger was opened differs by exactly that much for ever; a difference that stays put is that constant rather than a leak\\.") to "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; неизменная разница — это она, а не утечка."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Debug is on: lookups and rollbacks write what they read into the server log, under \\[debug\\], until /pp debug off or a restart\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: say copy for a copy of the file, live for the file CoreProtect writes\\.") to "Импорт отклонён: укажи 'copy' для копии файла или 'live' для файла, в который пишет CoreProtect."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: this journal begins at (\\S+); until may not be later\\.") to "Импорт отклонён: этот журнал начинается в $1; 'until' не может быть позже."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: until is a moment such as 2026-10-14T06:00:00Z\\.") to "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Importing CoreProtect history older than (\\S+) from (.+); /pp import status tells how far it got\\.") to "Импортирую историю CoreProtect старше $1 из $2; '/pp import status' покажет, докуда дошло."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Nothing to apply: preview a rollback with /pp rollback first\\.") to "Нечего применять: сначала предпросмотр через /pp rollback."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Purge refused: give an age of at least a day, for example 90d\\.") to "Очистка отклонена: укажи возраст не меньше дня, например 90d."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: (\\d+) positions changed in that window, more than the (\\d+) one rollback may write; narrow the radius or the time\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: (\\d+) rows in that window could not be read by this build, and a rollback over part of the history would put back part of the place; nothing was done\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Running both self-checks to the end; this reads the whole journal\\.") to "Запускаю обе самопроверки до конца; это читает весь журнал."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Taking back what the rollback gave back failed; the server log has the details\\.") to "Изъятие возвращённого откатом не удалось; подробности в логе сервера."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("That answer is not your last inspection: click the block again\\.") to "Это не последний ответ инспектора: кликни по блоку ещё раз."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("The import stops after the page it is on; running it again goes on from there\\.") to "Импорт остановится после текущей страницы; повторный запуск продолжит с этого места."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Transaction invariant: (\\d+) entries, (\\d+) gaps, (\\d+) unreadable\\.") to "Инвариант транзакций: записей $1, разрывов $2, нечитаемых $3."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Two planes: (\\d+) positions compared, (\\d+) gaps, (\\d+) overdrawn, (\\d+) the block plane never recorded, (\\d+) too recent to judge, (\\d+) unreadable\\.") to "Две плоскости: сравнено позиций $1, разрывов $2, перерасходов $3, не записано плоскостью блоков $4, слишком свежих $5, нечитаемых $6."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("action:inventory and action:item roll back what crossed the hands of the players user: names, wherever they were: give user:, and no radius:, event: or other action:\\.") to "action:inventory и action:item откатывают то, что прошло через руки игроков из user:, где бы они ни были: укажи user:, без radius:, event: и других action:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("action:steal is worked out for a lookup only; roll back action:withdraw instead\\.") to "action:steal вычисляется только для поиска; для отката укажи action:withdraw."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("amount: narrows a lookup to item rows; a rollback does not take it\\.") to "amount: сужает поиск до строк предметов; откат его не принимает."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("player: reads what a player carries and has no place to roll back; use user:\\.") to "player: читает то, что игрок несёт, и откатывать там нечего; используй user:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("radius:global undoes what named players did; give user: as well\\.") to "radius:global отменяет сделанное названными игроками; укажи и user:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("rolledback: narrows what a lookup shows; a rollback does not take it\\.") to "rolledback: сужает только то, что показывает поиск; откат его не принимает."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("those players did more in that window than one rollback reads; narrow the time") to "эти игроки сделали за окно больше, чем читает один откат; сузь время"</ID>
     <ID>MaxLineLength:Ui.kt:Ui$fun entity: Component</ID>
     <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
     <ID>MaxLineLength:Ui.kt:Ui$val mark = teleport(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())</ID>
@@ -1022,7 +959,6 @@
     <ID>UnsafeCallOnNullableType:Intents.kt:Intents$intent.to!!</ID>
     <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Lookup.kt:CLOCK.matchEntire(clock!!)!!</ID>
-    <ID>UnsafeCallOnNullableType:Lookup.kt:Lookups$refused.message!!</ID>
     <ID>UnsafeCallOnNullableType:Lookup.kt:clock!!</ID>
     <ID>UnsafeCallOnNullableType:Lookup.kt:named.world!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$plan.before!!</ID>

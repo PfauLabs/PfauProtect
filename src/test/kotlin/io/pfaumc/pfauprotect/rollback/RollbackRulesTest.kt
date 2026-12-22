@@ -209,7 +209,7 @@ class RollbackRulesTest {
             "t:1h r:global u:Steve a:item" to null,
         )
         for ((query, refusal) in refusals) {
-            val said = refusalOf(parseLookupQuery(query))
+            val said = refusalOf(parseLookupQuery(query))?.en
             if (refusal == null) assertNull(said, "$query") else assertTrue(said?.contains(refusal) == true, "$query -> $said")
         }
     }

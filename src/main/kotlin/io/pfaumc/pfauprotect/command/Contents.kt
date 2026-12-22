@@ -6,6 +6,7 @@ import io.papermc.paper.registry.data.dialog.DialogBase
 import io.papermc.paper.registry.data.dialog.action.DialogAction
 import io.papermc.paper.registry.data.dialog.body.DialogBody
 import io.papermc.paper.registry.data.dialog.type.DialogType
+import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.storage.RocksItemLog
@@ -142,10 +143,10 @@ internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int
 
 /** `/pp contents <payload> [slot]`: the payload is read off the player's thread, as every lookup is. */
 internal fun Plugin.openContents(player: Player, ledger: RocksItemLog, payload: Long, slot: Int?) {
-    offThread(player, "contents of payload $payload failed", "The lookup failed; the server log has the details.") {
+    offThread(player, "contents of payload $payload failed", Texts.lookupFailed) {
         val contents = ledger.payload(payload)?.let { contentsOf(it, MinecraftServer.getServer().registryAccess()) }
         when {
-            contents == null -> player.say("Nothing was inside.")
+            contents == null -> player.say(tr("Nothing was inside.", "Внутри ничего не было."))
             slot == null -> showContents(player, payload, contents)
             else -> showItem(player, payload, contents, slot)
         }

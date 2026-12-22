@@ -86,6 +86,7 @@ import org.bukkit.command.CommandSender
 import org.bukkit.plugin.Plugin
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.SECONDS_PER_UNIT
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.UNKNOWN_PLACE
 import io.pfaumc.pfauprotect.Settings
@@ -634,39 +635,88 @@ fun chestTwinOf(block: Block): WorldBlock? {
 fun lookupTargetAt(at: Location) =
     LookupTarget(at.world.uid, at.blockX, at.blockY, at.blockZ, "${at.blockX} ${at.blockY} ${at.blockZ}")
 
-// Brigadier tells the player these itself, past say(): translated as they are made.
-private fun said(text: String) = LiteralMessage(Texts.translate(text))
+// Brigadier tells the player these itself, past say(): each is worded in the language asked for as it is made.
+private fun said(text: String) = LiteralMessage(text)
 
 private val UNKNOWN_PARAMETER = DynamicCommandExceptionType {
-    said("unknown parameter '$it:', expected one of ${Param.help}")
+    said(tr("unknown parameter '$it:', expected one of ${Param.help}", "неизвестный параметр '$it:'; ожидается один из: ${Param.help}"))
 }
-private val EMPTY_VALUE = DynamicCommandExceptionType { said("'$it:' has no value") }
+private val EMPTY_VALUE = DynamicCommandExceptionType { said(tr("'$it:' has no value", "у '$it:' нет значения")) }
 private val BAD_TIME = DynamicCommandExceptionType {
-    said("'$it' is not a time, expected 1h, 2h-1h, 14:00, 03.11 or 03.11_14:00-03.11_18:00")
+    said(
+        tr(
+            "'$it' is not a time, expected 1h, 2h-1h, 14:00, 03.11 or 03.11_14:00-03.11_18:00",
+            "'$it' – не время; ожидается 1h, 2h-1h, 14:00, 03.11 или 03.11_14:00-03.11_18:00",
+        ),
+    )
 }
 private val BAD_RADIUS = DynamicCommandExceptionType {
-    said("'$it' is not a radius, expected 0 to ${Settings.maxRadius} blocks or 'global'")
+    said(
+        tr(
+            "'$it' is not a radius, expected 0 to ${Settings.maxRadius} blocks or 'global'",
+            "'$it' – не радиус; ожидается от 0 до ${Settings.maxRadius} блоков или 'global'",
+        ),
+    )
 }
 private val BAD_ACTION = DynamicCommandExceptionType {
-    said("'$it' is not an action, expected one of ${Action.names.joinToString(" ")}")
+    said(
+        tr(
+            "'$it' is not an action, expected one of ${Action.names.joinToString(" ")}",
+            "'$it' – не действие; ожидается одно из: ${Action.names.joinToString(" ")}",
+        ),
+    )
 }
-private val BAD_PAGE = DynamicCommandExceptionType { said("'$it' is not a page number between 1 and $MAX_PAGE") }
-private val BAD_YES_NO = DynamicCommandExceptionType { said("'$it' is neither yes nor no") }
-private val BAD_AMOUNT = DynamicCommandExceptionType { said("'$it' is not an amount, expected 5, >=5, <10 or 5-10") }
-private val BAD_EVENT = DynamicCommandExceptionType { said("'$it' is not an event, click a lookup line to fill one in") }
-private val UNKNOWN_FLAG = DynamicCommandExceptionType { said("unknown flag '$it', expected #count, #sum or #all") }
-private val BAD_POSITION = DynamicCommandExceptionType { said("'$it' is not a position, expected x,y,z") }
-private val BAD_MOMENT = DynamicCommandExceptionType { said("'$it' is not a moment; the page buttons fill it in") }
+private val BAD_PAGE = DynamicCommandExceptionType {
+    said(tr("'$it' is not a page number between 1 and $MAX_PAGE", "'$it' – не номер страницы от 1 до $MAX_PAGE"))
+}
+private val BAD_YES_NO = DynamicCommandExceptionType { said(tr("'$it' is neither yes nor no", "'$it' – ни 'yes', ни 'no'")) }
+private val BAD_AMOUNT = DynamicCommandExceptionType {
+    said(
+        tr(
+            "'$it' is not an amount, expected 5, >=5, <10 or 5-10",
+            "'$it' – не количество; ожидается 5, >=5, <10 или 5-10",
+        ),
+    )
+}
+private val BAD_EVENT = DynamicCommandExceptionType {
+    said(
+        tr(
+            "'$it' is not an event, click a lookup line to fill one in",
+            "'$it' – не событие; нажми на строку поиска, чтобы подставить его",
+        ),
+    )
+}
+private val UNKNOWN_FLAG = DynamicCommandExceptionType {
+    said(
+        tr(
+            "unknown flag '$it', expected #count, #sum or #all",
+            "неизвестный флаг '$it'; ожидается #count, #sum или #all",
+        ),
+    )
+}
+private val BAD_POSITION = DynamicCommandExceptionType {
+    said(tr("'$it' is not a position, expected x,y,z", "'$it' – не позиция; ожидается x,y,z"))
+}
+private val BAD_MOMENT = DynamicCommandExceptionType {
+    said(tr("'$it' is not a moment; the page buttons fill it in", "'$it' – не момент времени; его подставляют кнопки страниц"))
+}
 
-private val BAD_PART = DynamicCommandExceptionType { said("'$it' is not a part, expected part:block or part:contents") }
+private val BAD_PART = DynamicCommandExceptionType {
+    said(tr("'$it' is not a part, expected part:block or part:contents", "'$it' – не часть; ожидается part:block или part:contents"))
+}
 private val STEAL_EXCLUDED = DynamicCommandExceptionType {
-    said("'$it': a theft is worked out for each withdrawal, so exclude:steal is not taken; use exclude:withdraw instead")
+    said(
+        tr(
+            "'$it': a theft is worked out for each withdrawal, so exclude:steal is not taken; use exclude:withdraw instead",
+            "'$it': кражу вычисляют для каждого изъятия отдельно, поэтому exclude:steal не принимается; вместо него exclude:withdraw",
+        ),
+    )
 }
 private val CHAT_ONLY_ACTION = DynamicCommandExceptionType {
-    said("'$it' is a half of chat, which only /pp chat reads")
+    said(tr("'$it' is a half of chat, which only /pp chat reads", "'$it' – половина чата, её читает только /pp chat"))
 }
 private val BAD_LIMIT = DynamicCommandExceptionType {
-    said("'$it' is not a row count between 1 and $MAX_LIMIT")
+    said(tr("'$it' is not a row count between 1 and $MAX_LIMIT", "'$it' – не число строк от 1 до $MAX_LIMIT"))
 }
 
 fun parseLookupQuery(input: String, now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()), chat: Boolean = false): LookupQuery =
@@ -1283,6 +1333,11 @@ internal data class Found(
 
 internal fun refuse(reason: String): Nothing = throw PfauProtectException(PfauProtectException.REFUSED, reason)
 
+internal fun refuse(phrase: Phrase): Nothing = throw PfauProtectException(PfauProtectException.REFUSED, phrase.en, phrase.ru)
+
+/** What a refusal says in chat, in the language config.yml names; the API takes its message. */
+internal fun PfauProtectException.chatText(): String = tr(message.orEmpty(), ru)
+
 internal fun uuidOrNull(word: String): UUID? = if (word.length == 36) runCatching { UUID.fromString(word) }.getOrNull() else null
 
 /** The runs of a page and whether there is a next one, of the lines `rolledback:` keeps. */
@@ -1711,7 +1766,7 @@ class Lookups(
             query.radius != null -> "radius"
             else -> "position"
         }
-        plugin.offThread(sender, "lookup at ${target.label} failed", "The lookup failed; the server log has the details.") {
+        plugin.offThread(sender, "lookup at ${target.label} failed", Texts.lookupFailed) {
             Metrics.lookups.labelValues(kind).startTimer().use { report(sender, target, asked) }
         }
     }
@@ -1724,7 +1779,7 @@ class Lookups(
         val short = entity.toString().take(8)
         val label = "$type $short"
         val query = LookupQuery(teleports = canTeleport(sender), hide = Places.hidden(sender), rollbacks = sender is Player && sender.hasPermission(ROLLBACK_PERMISSION))
-        plugin.offThread(sender, "lookup of $label failed", "The lookup failed; the server log has the details.") {
+        plugin.offThread(sender, "lookup of $label failed", Texts.lookupFailed) {
             val slots = ledger.holderPage(EntitySlot(entity, 0), 0, Long.MAX_VALUE, reverse = true, limit = MAX_FETCH)
             val items = entryLines(wholeTransactions(ledger, slots.entries))
             val log = blocks.get(at.world)
@@ -1737,7 +1792,7 @@ class Lookups(
             val lines = items + markedEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
             // A world that records nothing says so, rather than that nothing was recorded or that the read stopped.
-            if (log == null) sender.say("This world's block log is not open.")
+            if (log == null) sender.say(Texts.blockLogClosed)
             answer(sender, lines, slots.complete && reads.all { it.complete }, where, query, at, pages = false)
         }
     }
@@ -1747,9 +1802,9 @@ class Lookups(
         val found = try {
             find(target, query)
         } catch (refused: PfauProtectException) {
-            return sender.say(refused.message!!)
+            return sender.say(refused.chatText())
         }
-        found.note?.let(sender::say)
+        if (found.note != null) sender.say(Texts.blockLogClosed)
         answer(sender, found.lines, found.complete, found.where, query.copy(reach = found.reach), target)
     }
 
@@ -1760,7 +1815,7 @@ class Lookups(
         val users = idsOf(query.users)
         val broken = brokenStates(ledger.registries, query)
         if (users.isEmpty() && broken == null) refuse(WORLD_WIDE)
-        if (blocks.get(target.world) == null) refuse("This world's block log is not open.")
+        if (blocks.get(target.world) == null) refuse(Phrase(Texts.BLOCK_LOG_CLOSED_EN, Texts.blockLogClosed))
         return byUsers(listOf(target.world), query, users, Reach(broken = broken))
     }
 
@@ -1816,7 +1871,7 @@ class Lookups(
                 if (ranOut) " (ran out)" else ""
         }
         val where = heading(target, query)
-        val note = "This world's block log is not open.".takeIf { blocks.get(target.world) == null }
+        val note = Texts.BLOCK_LOG_CLOSED_EN.takeIf { blocks.get(target.world) == null }
         val lines = withTwins(items, changes, query.rolledBack) + changes
         // A walk of everyone's history in the box runs out of steps on a busy base long before it reaches a grief
         // weeks old; the players' own index, cut to the box, reaches it. Only then: a player busy elsewhere has
@@ -2031,7 +2086,14 @@ class Lookups(
      */
     private fun findPlayers(query: LookupQuery): Found {
         // Answering anyway would read as narrowed to the area while nothing was narrowed.
-        if (query.radius != null) refuse("player: reads what went through a player's hands, which has no position; drop the radius.")
+        if (query.radius != null) {
+            refuse(
+                Phrase(
+                    "player: reads what went through a player's hands, which has no position; drop the radius.",
+                    "player: читает то, что прошло через руки игрока, а у этого нет места; уберите радиус.",
+                ),
+            )
+        }
         val players = idsOf(query.players)
         idsOf(query.users)
         val holders = players.flatMap { ownHolders(it) }
@@ -2071,7 +2133,7 @@ class Lookups(
     internal fun resolveAll(sender: CommandSender, names: List<String>): Set<UUID>? = try {
         idsOf(names)
     } catch (refused: PfauProtectException) {
-        sender.say(refused.message!!)
+        sender.say(refused.chatText())
         null
     }
 
@@ -2080,7 +2142,10 @@ class Lookups(
     internal fun idsOf(names: List<String>): Set<UUID> {
         val named = names.flatMap(::allOf).associateWith { idOf(it) }
         val unknown = named.filterValues { it == null }.keys
-        if (unknown.isNotEmpty()) refuse("Unknown player: ${unknown.joinToString(", ")}")
+        if (unknown.isNotEmpty()) {
+            val listed = unknown.joinToString(", ")
+            refuse(Phrase("Unknown player: $listed", "Неизвестный игрок: $listed"))
+        }
         return named.values.filterNotNull().toSet()
     }
 

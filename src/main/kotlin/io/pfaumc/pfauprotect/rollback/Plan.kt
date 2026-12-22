@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Debug
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
@@ -313,8 +314,11 @@ class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPl
 
 sealed interface Reading
 
-// `positions` is set where the refusal is the position limit, which a smaller radius gets under.
-class Refused(val reason: String, val positions: Int? = null) : Reading
+// `positions` is set where the refusal is the position limit, which a smaller radius gets under. The API takes the
+// English `reason`; the chat reads the line in its language.
+class Refused(val phrase: Phrase, val positions: Int? = null) : Reading {
+    val reason get() = phrase.en
+}
 
 class Planned(
     val world: UUID,
@@ -744,31 +748,54 @@ class RollbackReader(
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 
     internal fun tooMany(positions: Int) = Refused(
-        "$positions positions changed in that window, more than the ${Settings.maxRollbackPositions} one rollback " +
-            "may write; narrow the radius or the time",
+        Phrase(
+            "$positions positions changed in that window, more than the ${Settings.maxRollbackPositions} one rollback " +
+                "may write; narrow the radius or the time",
+            "за это окно изменилось позиций: $positions, а один откат записывает не больше " +
+                "${Settings.maxRollbackPositions}; сузь радиус или время",
+        ),
         positions,
     )
 
-    private fun closed() = refused("the block history of this world is not open")
+    private fun closed() = refused(Phrase("the block history of this world is not open", "журнал блоков этого мира не открыт"))
 
     // What the admin is told names the plane; the log under `/pp debug` names the limit.
     private fun tooMuch(what: History, limit: String): Refused {
         Debug.log { "  refused: ${what.name.lowercase()} history over the $limit" }
         return when (what) {
-            History.BLOCK -> Refused("that window holds more block history than one rollback reads; narrow the radius or the time")
-            History.ITEM -> Refused("that window holds more item history than one rollback reads; narrow the radius or the time")
-            History.ENTITY -> Refused("that window holds more entity history than one rollback reads; narrow the radius or the time")
+            History.BLOCK -> Refused(
+                Phrase(
+                    "that window holds more block history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории блоков, чем читает один откат; сузь радиус или время",
+                ),
+            )
+            History.ITEM -> Refused(
+                Phrase(
+                    "that window holds more item history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории предметов, чем читает один откат; сузь радиус или время",
+                ),
+            )
+            History.ENTITY -> Refused(
+                Phrase(
+                    "that window holds more entity history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории сущностей, чем читает один откат; сузь радиус или время",
+                ),
+            )
         }
     }
 
     private fun unreadable(count: Int) = refused(
-        "$count rows in that window could not be read by this build, and a rollback over part of the " +
-            "history would put back part of the place; nothing was done",
+        Phrase(
+            "$count rows in that window could not be read by this build, and a rollback over part of the " +
+                "history would put back part of the place; nothing was done",
+            "строк в этом окне, которые эта сборка не смогла прочитать: $count; откат по части истории вернул бы " +
+                "место лишь отчасти, ничего не сделано",
+        ),
     )
 
-    private fun refused(reason: String): Refused {
-        Debug.log { "  refused: $reason" }
-        return Refused(reason)
+    private fun refused(phrase: Phrase): Refused {
+        Debug.log { "  refused: ${phrase.en}" }
+        return Refused(phrase)
     }
 }
 

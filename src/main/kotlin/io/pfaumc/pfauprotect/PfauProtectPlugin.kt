@@ -610,10 +610,20 @@ class PfauProtectPlugin : JavaPlugin() {
     // A player's own token, shown once with a click that copies it; making one revokes the one before.
     private fun mcpToken(source: CommandSourceStack, revoke: Boolean): Int = withRunning(source) { running, sender ->
         // The sender's own: `execute as` another player must not hand out a token that acts for them.
-        val player = sender as? Player ?: return@withRunning sender.say("Only a player can have an MCP token.")
-        val tokens = running.tokens ?: return@withRunning sender.say("The MCP add-on is off; config.yml turns it on.")
+        val player = sender as? Player ?: return@withRunning sender.say(
+            tr("Only a player can have an MCP token.", "MCP-токен может быть только у игрока."),
+        )
+        val tokens = running.tokens ?: return@withRunning sender.say(
+            tr("The MCP add-on is off; config.yml turns it on.", "MCP-аддон выключен; его включают в config.yml."),
+        )
         if (revoke) {
-            sender.say(if (tokens.revoke(player.uniqueId)) "Your MCP token is revoked." else "You have no MCP token to revoke.")
+            sender.say(
+                if (tokens.revoke(player.uniqueId)) {
+                    tr("Your MCP token is revoked.", "Твой MCP-токен отозван.")
+                } else {
+                    tr("You have no MCP token to revoke.", "У тебя нет MCP-токена для отзыва.")
+                },
+            )
             return@withRunning
         }
         val token = tokens.create(player.uniqueId)
@@ -676,9 +686,9 @@ class PfauProtectPlugin : JavaPlugin() {
     }
 
     // A periodic pass that found something is a warning; a clean one is only the news that it came round.
-    private fun logPass(pass: ((String) -> Unit) -> Boolean) {
+    private fun logPass(pass: ((Phrase) -> Unit) -> Boolean) {
         val lines = ArrayList<String>()
-        val level = if (pass { lines += it }) Level.WARNING else Level.INFO
+        val level = if (pass { lines += it.en }) Level.WARNING else Level.INFO
         for (line in lines) logger.log(level, line)
     }
 
@@ -686,7 +696,7 @@ class PfauProtectPlugin : JavaPlugin() {
     // capture rather than anything a player did. The periodic pass is one round, reported as it is found
     // rather than once the ledger is already being read in anger; /pp verify runs rounds to the end.
     // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
-    private fun checkLedger(ledger: RocksItemLog, rounds: Int, say: (String) -> Unit, hide: Boolean = false): Boolean {
+    private fun checkLedger(ledger: RocksItemLog, rounds: Int, say: (Phrase) -> Unit, hide: Boolean = false): Boolean {
         val reports = inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES) }
         val checked = reports.sumOf { it.checked }
         val unreadable = reports.sumOf { it.unreadable }
@@ -697,17 +707,24 @@ class PfauProtectPlugin : JavaPlugin() {
         val found = gaps.isNotEmpty() || unreadable > 0
         val whole = rounds > 1
         if (!whole && !found && !(reachedEnd && checked > 0)) return false
-        say("Transaction invariant: $checked entries, ${gaps.size} gaps, $unreadable unreadable.")
+        say(
+            Phrase(
+                "Transaction invariant: $checked entries, ${gaps.size} gaps, $unreadable unreadable.",
+                "Инвариант транзакций: записей $checked, разрывов ${gaps.size}, нечитаемых $unreadable.",
+            ),
+        )
         // One line for a hidden reader, not a line per gap that says nothing; the gaps themselves go to the log.
-        if (hide && gaps.isNotEmpty()) say("  ${gaps.size} gaps, see the server log")
-        sayGaps(gaps, if (hide) { line: String -> logger.warning(line) } else say) { "  gap: $it" }
-        if (whole && !reachedEnd) say("  stopped on the round limit; run it again to cover the rest.")
+        if (hide && gaps.isNotEmpty()) {
+            say(Phrase("  ${gaps.size} gaps, see the server log", "  разрывов: ${gaps.size}, смотри лог сервера"))
+        }
+        sayGaps(gaps, if (hide) { line: Phrase -> logger.warning(line.en) } else say) { Phrase("  gap: $it", "  разрыв: $it") }
+        if (whole && !reachedEnd) say(Texts.roundLimit)
         return found
     }
 
     // A position where the two planes disagree is a change that reached one of them and not the other,
     // which from inside either plane on its own reads as perfectly consistent.
-    private fun checkPlanes(planes: PlaneSync, rounds: Int, judgeRecent: Boolean, say: (String) -> Unit, hide: Boolean = false): Boolean {
+    private fun checkPlanes(planes: PlaneSync, rounds: Int, judgeRecent: Boolean, say: (Phrase) -> Unit, hide: Boolean = false): Boolean {
         // Reading as though a settle window's worth of time had already passed is what lets a position
         // touched a moment ago be judged at all.
         val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
@@ -728,17 +745,28 @@ class PfauProtectPlugin : JavaPlugin() {
         // cursor that never came round.
         if (!whole && !found && !(reachedEnd && (checked > 0 || unrecorded > 0 || settling > 0))) return false
         say(
-            "Two planes: $checked positions compared, ${gaps.size} gaps, ${overdrawn.size} overdrawn, " +
-                "$unrecorded the block plane never recorded, $settling too recent to judge, " +
-                "$unreadable unreadable.",
+            Phrase(
+                "Two planes: $checked positions compared, ${gaps.size} gaps, ${overdrawn.size} overdrawn, " +
+                    "$unrecorded the block plane never recorded, $settling too recent to judge, " +
+                    "$unreadable unreadable.",
+                "Две плоскости: сравнено позиций $checked, разрывов ${gaps.size}, перерасходов ${overdrawn.size}, " +
+                    "не записано плоскостью блоков $unrecorded, слишком свежих $settling, нечитаемых $unreadable.",
+            ),
         )
-        fun place(at: WorldBlock) = "${server.getWorld(at.world)?.name ?: at.world} at ${placeText(at.world, at.x, at.y, at.z, hide)}"
+        fun world(at: WorldBlock) = server.getWorld(at.world)?.name ?: at.world.toString()
+        fun spot(at: WorldBlock) = placeText(at.world, at.x, at.y, at.z, hide)
         sayGaps(gaps, say) { gap ->
-            "  gap in ${place(gap.at)}: ${gap.standing} stands there, " +
-                "the item plane holds ${gap.fact} confirmed and ${gap.inferred} inferred"
+            Phrase(
+                "  gap in ${world(gap.at)} at ${spot(gap.at)}: ${gap.standing} stands there, " +
+                    "the item plane holds ${gap.fact} confirmed and ${gap.inferred} inferred",
+                "  разрыв в ${world(gap.at)} на ${spot(gap.at)}: стоит ${gap.standing}, " +
+                    "в плоскости предметов подтверждённых ${gap.fact} и выведенных ${gap.inferred}",
+            )
         }
-        fun overdraft(it: Overdraft) =
-            "  overdrawn in ${place(it.at)}: the item plane holds ${it.fact} confirmed and ${it.inferred} inferred"
+        fun overdraft(it: Overdraft) = Phrase(
+            "  overdrawn in ${world(it.at)} at ${spot(it.at)}: the item plane holds ${it.fact} confirmed and ${it.inferred} inferred",
+            "  перерасход в ${world(it.at)} на ${spot(it.at)}: в плоскости предметов подтверждённых ${it.fact} и выведенных ${it.inferred}",
+        )
         // A single round is the periodic pass, which names each position once rather than every pass.
         if (whole) {
             sayGaps(overdrawn, say, ::overdraft)
@@ -750,18 +778,26 @@ class PfauProtectPlugin : JavaPlugin() {
             }
         }
         if (whole && settling > 0 && !judgeRecent) {
-            say("  $settling positions were touched too recently; 'verify recent' judges them too.")
+            say(
+                Phrase(
+                    "  $settling positions were touched too recently; 'verify recent' judges them too.",
+                    "  позиций, тронутых слишком недавно: $settling; их проверяет и 'verify recent'.",
+                ),
+            )
         }
-        if (whole && !reachedEnd) say("  stopped on the round limit; run it again to cover the rest.")
+        if (whole && !reachedEnd) say(Texts.roundLimit)
         return found
     }
 
     private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, round: () -> R): List<R> =
         buildList { do add(round()) while (size < rounds && !reachedEnd(last())) }
 
-    private inline fun <T> sayGaps(gaps: List<T>, say: (String) -> Unit, line: (T) -> String) {
+    private inline fun <T> sayGaps(gaps: List<T>, say: (Phrase) -> Unit, line: (T) -> Phrase) {
         for (gap in gaps.take(SWEEP_GAPS_LOGGED)) say(line(gap))
-        if (gaps.size > SWEEP_GAPS_LOGGED) say("  ... and ${gaps.size - SWEEP_GAPS_LOGGED} more")
+        if (gaps.size > SWEEP_GAPS_LOGGED) {
+            val more = gaps.size - SWEEP_GAPS_LOGGED
+            say(Phrase("  ... and $more more", "  ... и ещё $more"))
+        }
     }
 
     // With the move event switched off the server stops telling anyone that a hopper moved anything,
@@ -1034,7 +1070,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val player = context.source.executor as? Player ?: return null
         val sender = context.source.sender
         if (teleportRefused(sender, player)) {
-            sender.say("Teleport only works in spectator mode.")
+            sender.say(Texts.teleportSpectatorOnly)
             return null
         }
         return player
@@ -1048,7 +1084,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val target = server.getPlayerExact(word)?.takeIf { viewer?.canSee(it) ?: true }
         if (target == null) {
             if (Places.looksLikeToken(word)) return teleportToPlace(context, word)
-            sender.say("$word is not online.")
+            sender.say(tr("$word is not online.", "$word не в сети."))
             return 0
         }
         val player = teleporting(context) ?: return 0
@@ -1058,11 +1094,11 @@ class PfauProtectPlugin : JavaPlugin() {
         val scheduled = target.scheduler.run(this, {
             val at = target.location
             player.scheduler.run(this, {
-                if (teleportRefused(sender, player)) sender.say("Teleport only works in spectator mode.") else player.teleportAsync(at)
+                if (teleportRefused(sender, player)) sender.say(Texts.teleportSpectatorOnly) else player.teleportAsync(at)
             }, null)
         }, null)
         if (scheduled == null) {
-            sender.say("${target.name} is not online.")
+            sender.say(tr("${target.name} is not online.", "${target.name} не в сети."))
             return 0
         }
         return Command.SINGLE_SUCCESS
@@ -1073,7 +1109,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val place = Places.decode(token)
         val world = place?.let { server.getWorld(it.world) }
         if (place == null || world == null) {
-            context.source.sender.say("Unknown place.")
+            context.source.sender.say(tr("Unknown place.", "Неизвестное место."))
             return 0
         }
         player.teleportAsync(Location(world, place.x + 0.5, place.y.toDouble(), place.z + 0.5, player.location.yaw, player.location.pitch))
@@ -1084,7 +1120,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val player = teleporting(context) ?: return 0
         val world = if (worldName == null) player.world else server.getWorld(worldName)
         if (world == null) {
-            context.source.sender.say("Unknown world: $worldName")
+            context.source.sender.say(tr("Unknown world: $worldName", "Неизвестный мир: $worldName"))
             return 0
         }
         val at = context.getArgument("position", BlockPositionResolver::class.java).resolve(context.source)
@@ -1103,7 +1139,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val entity = runCatching { UUID.fromString(StringArgumentType.getString(context, "uuid")) }.getOrNull()
         val place = Places.decode(StringArgumentType.getString(context, "place"))
         if (entity == null || place == null) {
-            context.source.sender.say("That entity or place cannot be read.")
+            context.source.sender.say(tr("That entity or place cannot be read.", "Не удалось прочитать сущность или место."))
             return 0
         }
         val at = LookupTarget(place.world, place.x, place.y, place.z, Places.text(place.world, place.x, place.y, place.z))
@@ -1115,7 +1151,7 @@ class PfauProtectPlugin : JavaPlugin() {
     // Inline so that a refusal inside `action` can return its own 0 from the handler.
     private inline fun withRunning(source: CommandSourceStack, action: (Running, CommandSender) -> Unit): Int {
         val running = this.running ?: run {
-            source.sender.say("The ledger is not open.")
+            source.sender.say(tr("The ledger is not open.", "Журнал не открыт."))
             return 0
         }
         action(running, source.sender)
@@ -1150,7 +1186,7 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun inspect(source: CommandSourceStack, desired: Boolean?): Int = withRunning(source) { running, sender ->
         val player = source.executor as? Player
         if (player == null) {
-            sender.say("Only a player can use the inspector.")
+            sender.say(Texts.onlyPlayerInspects)
             return 0
         }
         val now = running.inspector.toggle(player, desired)
@@ -1174,28 +1210,31 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun inspectPage(source: CommandSourceStack, page: Int, click: Long): Int = withRunning(source) { running, sender ->
         val player = source.executor as? Player
         if (player == null) {
-            sender.say("Only a player can use the inspector.")
+            sender.say(Texts.onlyPlayerInspects)
             return 0
         }
-        if (!running.inspector.page(player, page, click)) sender.say("That answer is not your last inspection: click the block again.")
+        if (!running.inspector.page(player, page, click)) {
+            sender.say(
+                tr(
+                    "That answer is not your last inspection: click the block again.",
+                    "Это не последний ответ инспектора: кликни по блоку ещё раз.",
+                ),
+            )
+        }
     }
 
     private fun purge(source: CommandSourceStack, age: String, confirm: Boolean): Int = withRunning(source) { running, sender ->
-        val seconds = durationOrNull(age)
-        if (seconds == null || seconds < PURGE_MIN_SECONDS) {
-            sender.say("Purge refused: give an age of at least a day, for example 90d.")
+        val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
+        if (seconds == null || running.rollbacks.runningSince() != null) {
+            sender.say(purgeRefusal(seconds))
             return 0
         }
-        if (running.rollbacks.runningSince() != null) {
-            sender.say("Purge refused: a rollback is running.")
-            return 0
-        }
-        if (confirm) {
-            sender.say("Purging everything older than $age; this walks the whole journal.")
-        } else {
-            sender.say("Counting what a purge of everything older than $age would delete.")
-        }
-        offThread(sender, "the purge failed", "The purge failed; the server log has the details.") {
+        sender.say(purgeStarting(age, confirm))
+        offThread(
+            sender,
+            "the purge failed",
+            tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
+        ) {
             val cutoff = System.currentTimeMillis() - seconds * 1000
             running.drainAll()
             val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
@@ -1207,12 +1246,43 @@ class PfauProtectPlugin : JavaPlugin() {
                 entities += e
             }
             val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
-            val counts = "$entries item rows, $rows block rows, $entities entity rows, $lines chat lines; $openings opening balances"
-            if (confirm) {
-                sender.say("Purged $counts written.")
-            } else {
-                sender.say("A purge would delete $counts to write. /pp purge $age confirm runs it.")
-            }
+            sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
+        }
+    }
+
+    // What stops a purge before it starts: an age that is no age, or else a rollback that is running.
+    private fun purgeRefusal(seconds: Long?) = if (seconds == null) {
+        tr(
+            "Purge refused: give an age of at least a day, for example 90d.",
+            "Очистка отклонена: укажи возраст не меньше дня, например 90d.",
+        )
+    } else {
+        tr("Purge refused: a rollback is running.", "Очистка отклонена: идёт откат.")
+    }
+
+    private fun purgeStarting(age: String, confirm: Boolean) = if (confirm) {
+        tr("Purging everything older than $age; this walks the whole journal.", "Удаляю всё старше $age; это проход по всему журналу.")
+    } else {
+        tr("Counting what a purge of everything older than $age would delete.", "Считаю, что удалит очистка всего старше $age.")
+    }
+
+    private class PurgeCounts(val items: Number, val blocks: Number, val entities: Number, val chat: Number, val openings: Number)
+
+    private fun purged(confirm: Boolean, age: String, counts: PurgeCounts): String = with(counts) {
+        if (confirm) {
+            tr(
+                "Purged $items item rows, $blocks block rows, $entities entity rows, $chat chat lines; " +
+                    "$openings opening balances written.",
+                "Удалено строк: предметов $items, блоков $blocks, сущностей $entities, чата $chat; " +
+                    "записано начальных остатков: $openings.",
+            )
+        } else {
+            tr(
+                "A purge would delete $items item rows, $blocks block rows, $entities entity rows, $chat chat lines; " +
+                    "$openings opening balances to write. /pp purge $age confirm runs it.",
+                "Очистка удалит строк: предметов $items, блоков $blocks, сущностей $entities, чата $chat; " +
+                    "запишет начальных остатков: $openings. /pp purge $age confirm запустит её.",
+            )
         }
     }
 
@@ -1220,27 +1290,28 @@ class PfauProtectPlugin : JavaPlugin() {
         source,
     ) { running, sender ->
         if (running.cpImport?.second?.isAlive == true) {
-            sender.say("An import is already running; /pp import status tells how far it got.")
+            sender.say(
+                tr(
+                    "An import is already running; /pp import status tells how far it got.",
+                    "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл.",
+                ),
+            )
             return 0
         }
         val moment = runCatching { Instant.parse(until).toEpochMilli() }.getOrNull()
         if (moment == null) {
-            sender.say("Import refused: until is a moment such as 2026-10-14T06:00:00Z.")
-            return 0
-        }
-        // Everything from where this journal begins is in it already; brought over again it would be here twice.
-        val start = running.ledger.journalStart()
-        if (start != null && moment > start) {
-            sender.say("Import refused: this journal begins at ${Instant.ofEpochMilli(start)}; until may not be later.")
-            return 0
-        }
-        if (from != "copy" && from != "live") {
-            sender.say("Import refused: say copy for a copy of the file, live for the file CoreProtect writes.")
+            sender.say(
+                tr(
+                    "Import refused: until is a moment such as 2026-10-14T06:00:00Z.",
+                    "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z.",
+                ),
+            )
             return 0
         }
         val file = Path.of(path)
-        if (!Files.isRegularFile(file)) {
-            sender.say("Import refused: there is no file $path.")
+        val refusal = importRefusal(moment, running.ledger.journalStart(), from, path)
+        if (refusal != null) {
+            sender.say(refusal)
             return 0
         }
         val job = CoreProtectImport(
@@ -1263,26 +1334,53 @@ class PfauProtectPlugin : JavaPlugin() {
             isDaemon = true
             start()
         }
-        sender.say("Importing CoreProtect history older than $until from $path; /pp import status tells how far it got.")
+        sender.say(
+            tr(
+                "Importing CoreProtect history older than $until from $path; /pp import status tells how far it got.",
+                "Импортирую историю CoreProtect старше $until из $path; '/pp import status' покажет, докуда дошло.",
+            ),
+        )
+    }
+
+    // Everything from where this journal begins is in it already; brought over again it would be here twice.
+    private fun importRefusal(moment: Long, journalStart: Long?, from: String, path: String): String? = when {
+        journalStart != null && moment > journalStart -> {
+            val begins = Instant.ofEpochMilli(journalStart)
+            tr(
+                "Import refused: this journal begins at $begins; until may not be later.",
+                "Импорт отклонён: этот журнал начинается в $begins; 'until' не может быть позже.",
+            )
+        }
+        from != "copy" && from != "live" -> tr(
+            "Import refused: say copy for a copy of the file, live for the file CoreProtect writes.",
+            "Импорт отклонён: укажи 'copy' для копии файла или 'live' для файла, в который пишет CoreProtect.",
+        )
+        !Files.isRegularFile(Path.of(path)) -> tr("Import refused: there is no file $path.", "Импорт отклонён: файла $path нет.")
+        else -> null
     }
 
     private fun importStatus(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
         val (job, thread) = running.cpImport ?: run {
-            sender.say("No import was started since the server started.")
+            sender.say(tr("No import was started since the server started.", "С запуска сервера импорт не начинался."))
             return 0
         }
         val state = job.outcome ?: if (thread.isAlive) "running" else "ended"
-        sender.say("Import $state, table ${job.table} at row ${job.at}.")
-        sender.say("Import counts: ${job.counts}")
+        sender.say(tr("Import $state, table ${job.table} at row ${job.at}.", "Импорт: $state, таблица ${job.table}, строка ${job.at}."))
+        sender.say(tr("Import counts: ${job.counts}", "Счётчики импорта: ${job.counts}"))
     }
 
     private fun importStop(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
         val job = running.cpImport?.first?.takeIf { running.cpImport?.second?.isAlive == true } ?: run {
-            sender.say("No import is running.")
+            sender.say(tr("No import is running.", "Импорт не идёт."))
             return 0
         }
         job.stop()
-        sender.say("The import stops after the page it is on; running it again goes on from there.")
+        sender.say(
+            tr(
+                "The import stops after the page it is on; running it again goes on from there.",
+                "Импорт остановится после текущей страницы; повторный запуск продолжит с этого места.",
+            ),
+        )
     }
 
     private fun forgetChat(chat: ChatLog) {
@@ -1329,8 +1427,8 @@ class PfauProtectPlugin : JavaPlugin() {
         val asked = query.askedBy(sender)
         // A token in at: (the page buttons carry one) names the world.
         val target = asked.targetOr(lookupTargetAt(source.location))
-        offThread(sender, "the xray summary failed", "The lookup failed; the server log has the details.") {
-            val log = running.blocks.get(target.world) ?: return@offThread sender.say("This world's block log is not open.")
+        offThread(sender, "the xray summary failed", Texts.lookupFailed) {
+            val log = running.blocks.get(target.world) ?: return@offThread sender.say(Texts.blockLogClosed)
             val users = running.lookups.resolveAll(sender, asked.users) ?: return@offThread
             showXray(sender, log, target, asked, users)
         }
@@ -1339,12 +1437,12 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun chat(source: CommandSourceStack, query: LookupQuery): Int = withRunning(source) { running, sender ->
         // Read here: the lines are drawn off the region threads, where the Bukkit API is not asked.
         val asked = query.askedBy(sender)
-        offThread(sender, "the chat lookup failed", "The chat lookup failed; the server log has the details.") {
+        offThread(sender, "the chat lookup failed", Texts.chatFailed) {
             running.lookups.resolveAll(sender, chatPlayers(asked)) ?: return@offThread
             val read = readChat(running.chat, asked, running.lookups.chatFilter(asked))
             val runs = read.runs
             val lines = runs.drop(asked.limit * (asked.page - 1)).take(asked.limit)
-            if (lines.isEmpty()) return@offThread sender.say("Nothing said or run matches.")
+            if (lines.isEmpty()) return@offThread sender.say(Texts.nothingSaid)
             val drawn = lines.map { run ->
                 val line = run.first
                 val who = when (line.hit?.confidence) {
@@ -1489,37 +1587,63 @@ class PfauProtectPlugin : JavaPlugin() {
         on?.let { Debug.on = it }
         source.sender.say(
             if (Debug.on) {
-                "Debug is on: lookups and rollbacks write what they read into the server log, under [debug], " +
-                    "until /pp debug off or a restart."
+                tr(
+                    "Debug is on: lookups and rollbacks write what they read into the server log, under [debug], " +
+                        "until /pp debug off or a restart.",
+                    "Отладка включена: lookup и откат пишут в лог сервера, что читают, с меткой [debug], " +
+                        "до /pp debug off или рестарта.",
+                )
             } else {
-                "Debug is off."
+                tr("Debug is off.", "Отладка выключена.")
             },
         )
         return Command.SINGLE_SUCCESS
     }
 
     private fun status(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
-        offThread(sender, "the status failed", "The status failed; the server log has the details.") {
+        offThread(
+            sender,
+            "the status failed",
+            tr("The status failed; the server log has the details.", "Состояние не удалось получить; подробности в логе сервера."),
+        ) {
             val folder = dataFolder.toPath()
             sender.sendMessage(Ui.text("PfauProtect ${pluginMeta.version} · " + tr("status", "состояние"), Ui.FAINT))
-            sender.say("  ledger ${megabytes(folder.resolve("ledger"))}, ${running.ledger.backlog} transfers waiting to be written")
+            val ledgerSize = megabytes(folder.resolve("ledger"))
+            sender.say(
+                tr(
+                    "  ledger $ledgerSize, ${running.ledger.backlog} transfers waiting to be written",
+                    "  журнал предметов $ledgerSize, ждут записи перемещений: ${running.ledger.backlog}",
+                ),
+            )
             for (world in server.worlds) {
                 val log = running.blocks.get(world.uid)
                 sender.say(
-                    "  ${world.name}: " + if (log == null) {
-                        "not recorded (config.yml)"
+                    if (log == null) {
+                        tr("  ${world.name}: not recorded (config.yml)", "  ${world.name}: не записывается (config.yml)")
                     } else {
-                        "${megabytes(folder.resolve("blocks").resolve(world.uid.toString()))}, ${log.backlog} changes waiting to be written"
+                        val size = megabytes(folder.resolve("blocks").resolve(world.uid.toString()))
+                        tr(
+                            "  ${world.name}: $size, ${log.backlog} changes waiting to be written",
+                            "  ${world.name}: $size, ждут записи изменений: ${log.backlog}",
+                        )
                     },
                 )
             }
-            sender.say("  unexplained since the last report: ${running.uncovered.peek() ?: "nothing"}")
-            for (warning in running.ledger.registries.fillWarnings()) sender.say("  $warning")
+            val unexplained = running.uncovered.peek()
+            sender.say(
+                if (unexplained == null) {
+                    tr("  unexplained since the last report: nothing", "  необъяснённое с прошлого отчёта: ничего")
+                } else {
+                    tr("  unexplained since the last report: $unexplained", "  необъяснённое с прошлого отчёта: $unexplained")
+                },
+            )
+            for (warning in running.ledger.registries.fillPhrases()) sender.say("  " + warning.text)
             val since = running.rollbacks.runningSince()
             if (since == null) {
-                sender.say("  rollback: none running")
+                sender.say(tr("  rollback: none running", "  откат: не идёт"))
             } else {
-                sender.say("  rollback: one running for ${(System.currentTimeMillis() - since) / 1000} s")
+                val seconds = (System.currentTimeMillis() - since) / 1000
+                sender.say(tr("  rollback: one running for $seconds s", "  откат: идёт уже $seconds с"))
             }
         }
     }
@@ -1528,27 +1652,49 @@ class PfauProtectPlugin : JavaPlugin() {
 
     // Waits for every writer first, so a hand-run check does not report the last thing done as a finding.
     private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
-        sender.say("Running both self-checks to the end; this reads the whole journal.")
-        offThread(sender, "the self-checks failed", "The self-checks failed; the server log has the details.") {
+        sender.say(
+            tr(
+                "Running both self-checks to the end; this reads the whole journal.",
+                "Запускаю обе самопроверки до конца; это читает весь журнал.",
+            ),
+        )
+        offThread(
+            sender,
+            "the self-checks failed",
+            tr("The self-checks failed; the server log has the details.", "Самопроверки не удались; подробности в логе сервера."),
+        ) {
             running.drainAll()
             val hide = Places.hidden(sender)
-            checkLedger(running.ledger, VERIFY_ROUNDS, sender::say, hide)
-            checkPlanes(running.planes, VERIFY_ROUNDS, judgeRecent, sender::say, hide)
+            checkLedger(running.ledger, VERIFY_ROUNDS, { sender.say(it.text) }, hide)
+            checkPlanes(running.planes, VERIFY_ROUNDS, judgeRecent, { sender.say(it.text) }, hide)
         }
     }
 
     private fun reconcile(source: CommandSourceStack, target: Player?): Int = withRunning(source) { running, sender ->
         if (target == null) {
-            sender.say("Name the player to reconcile.")
+            sender.say(tr("Name the player to reconcile.", "Назови игрока для сверки."))
             return 0
         }
         compare(target) { mismatches ->
-            if (mismatches.isEmpty()) return@compare sender.say("${target.name} matches the ledger; nothing differs.")
-            sender.say("${target.name} differs from the ledger on ${mismatches.size} forms:")
+            if (mismatches.isEmpty()) {
+                return@compare sender.say(
+                    tr("${target.name} matches the ledger; nothing differs.", "${target.name} совпадает с журналом; расхождений нет."),
+                )
+            }
+            sender.say(
+                tr(
+                    "${target.name} differs from the ledger on ${mismatches.size} forms:",
+                    "${target.name} расходится с журналом по предметам: ${mismatches.size}",
+                ),
+            )
             for (mismatch in mismatches) sender.say("  ${running.reconciliation.name(mismatch.form)} ${signed(mismatch.difference)}")
             sender.say(
-                "Anything held before the ledger was opened differs by exactly that much for ever; " +
-                    "a difference that stays put is that constant rather than a leak.",
+                tr(
+                    "Anything held before the ledger was opened differs by exactly that much for ever; " +
+                        "a difference that stays put is that constant rather than a leak.",
+                    "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; " +
+                        "неизменная разница – это она, а не утечка.",
+                ),
             )
         }
     }
