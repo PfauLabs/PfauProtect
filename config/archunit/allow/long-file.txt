@@ -1,2 +1,1 @@
 src/main/kotlin/io/pfaumc/pfauprotect/capture/block/BlockDestruction.kt
-src/main/kotlin/io/pfaumc/pfauprotect/command/Lookup.kt
