@@ -609,4 +609,97 @@ class LookupTest {
         assertFalse(EventRef(7, 1, 2, 3, 123).elsewhere(UUID(0, 9)))
         assertEquals("event:7@${Places.encode(world, 1, 2, 3)}@123", event.text(true))
     }
+
+    // Where the game underlines a bad word: the word itself for a flag or a bare word, the value after `key:` for the rest,
+    // and for an action the one of the list that failed, blank elements and all.
+    @Test
+    fun `every kind of bad word is refused at its own place`() {
+        val cases = mapOf(
+            "#bogus" to ("unknown flag" to 0),
+            "bogus:1" to ("unknown parameter" to 0),
+            "u:Steve  bogus:1" to ("unknown parameter" to 9),
+            "u:Steve &" to ("has no value" to 8),
+            "u:&" to ("has no value" to 2),
+            "f:&" to ("has no value" to 2),
+            "t:1d r:x" to ("is not a radius" to 7),
+            "t:x" to ("is not a time" to 2),
+            "l:x" to ("is not a row count" to 2),
+            "page:0" to ("is not a page number" to 5),
+            "pg:x" to ("is not a page number" to 3),
+            "undone:maybe" to ("neither yes nor no" to 7),
+            "qty:x" to ("is not an amount" to 4),
+            "ev:nope" to ("is not an event" to 3),
+            "at:1,2" to ("is not a position" to 3),
+            "asof:0" to ("is not a moment" to 5),
+            "part:x" to ("is not a part" to 5),
+            "e:steal" to ("exclude:steal" to 2),
+            "e:tnt,steal" to ("exclude:steal" to 2),
+            "a:global" to ("half of chat" to 2),
+            "a:fire,&global" to ("half of chat" to 8),
+            "a:fire,bogus" to ("is not an action" to 7),
+        )
+        for ((query, expected) in cases) {
+            val failure = assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(query) }, query)
+            assertEquals(expected.second, failure.cursor, "$query -> ${failure.message}")
+            assertTrue(failure.message.orEmpty().contains(expected.first), "$query -> ${failure.message}")
+        }
+        // Chat reads its own halves, a comma in `filter:` is text, and yes and no go by several spellings.
+        assertEquals(emptySet<Cause>(), parseLookupQuery(StringReader("a:global"), chat = true).causes)
+        assertEquals("a,b", parseLookupQuery("f:a,b").filter)
+        for (yes in listOf("yes", "TRUE", "y", "1")) assertEquals(true, parseLookupQuery("undone:$yes").rolledBack, yes)
+        for (no in listOf("no", "False", "n", "0")) assertEquals(false, parseLookupQuery("undone:$no").rolledBack, no)
+    }
+
+    @Test
+    fun `an amount reads every shape and refuses the rest`() {
+        val read = mapOf(
+            ">=5" to 5..Int.MAX_VALUE,
+            ">5" to 6..Int.MAX_VALUE,
+            "<=0" to 0..0,
+            "<10" to 0..9,
+            "5-10" to 5..10,
+            "7" to 7..7,
+            "0" to 0..0,
+        )
+        for ((word, range) in read) assertEquals(range, amountOrNull(word), word)
+        // Bounds the wrong way round make an empty range, which keeps no row, rather than a refusal.
+        for (empty in listOf("5-3", "<0")) assertTrue(amountOrNull(empty)!!.isEmpty(), empty)
+        for (bad in listOf("", "x", "-5", "5-", "1-2-3", ">=", ">=-1", "<", ">=5-6", "a-b", "1.5")) assertNull(amountOrNull(bad), bad)
+    }
+
+    @Test
+    fun `a span is refused unless it is one duration or two different ones`() {
+        for (bad in listOf("", "-", "1h-", "-1h", "1h-2h-3h", "1h-xyz", "2x-1h")) assertNull(spanOrNull(bad), bad)
+        assertEquals(60L to null, spanOrNull("1M"))
+    }
+
+    // A day without a year is this year's, or last year's when that lands ahead of now. Last year has no 29.02 unless
+    // it was a leap year, and a clock time on the day decides whether it is ahead.
+    @Test
+    fun `a date without a year that cannot be last year's is refused`() {
+        val zone = ZoneId.of("Europe/Moscow")
+        fun at(y: Int, m: Int, d: Int, h: Int = 12) = ZonedDateTime.of(y, m, d, h, 0, 0, 0, zone)
+        fun ms(y: Int, m: Int, d: Int, h: Int, s: Int = 0) = ZonedDateTime.of(y, m, d, h, 0, s, 0, zone).toInstant().toEpochMilli()
+        assertEquals(ms(2028, 2, 29, 0), timeSpanOrNull("29.02", at(2028, 3, 10))?.fromMillis)
+        assertNull(timeSpanOrNull("29.02", at(2028, 1, 15)))
+        assertNull(timeSpanOrNull("29.02", at(2027, 3, 10)))
+        val now = at(2026, 11, 4, 15)
+        assertEquals(ms(2026, 11, 4, 14), timeSpanOrNull("04.11_14:00", now)?.fromMillis)
+        assertEquals(ms(2025, 11, 4, 16), timeSpanOrNull("04.11_16:00", now)?.fromMillis)
+        assertEquals(ms(2026, 11, 4, 14, s = 30), timeSpanOrNull("14:00:30", now)?.fromMillis)
+        assertNull(timeSpanOrNull("14:00:30", now)?.untilMillis)
+        for (bad in listOf("14:60", "1:2", "_", "03.11_14:00_x", "abc", "03.11.20x6")) assertNull(timeSpanOrNull(bad, now), bad)
+    }
+
+    @Test
+    fun `an event and a position are read whole or not at all`() {
+        assertEquals(EventRef(7, 1, 2, 3, 99), EventRef.parse("7@1,2,3@99"))
+        for (bad in listOf("", "7", "7@1,2,3", "x@1,2,3@9", "7@1,2,3@y", "7@1,2@9", "7@1,2,z@9", "7@1,2,3@9@1")) {
+            assertNull(EventRef.parse(bad), bad)
+        }
+        assertEquals(Triple(1, -2, 3), parseLookupQuery("at:1,-2,3").at)
+        for (bad in listOf("at:1,2", "at:1,2,3,4", "at:a,b,c")) {
+            assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(bad) }, bad)
+        }
+    }
 }

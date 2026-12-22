@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.api.LookupRow
@@ -1176,5 +1177,42 @@ class LookupReadTest : BothPlanes() {
 
         assertTrue(lines.any { it.contains("shulker_box \"Bank\"") }, "$lines")
         assertTrue(lines.any { it.contains("shulker_box") && !it.contains("Bank") }, "the bare one stays bare: $lines")
+    }
+
+    // A block or entity row has no quantity and belongs to one event: `amount:` and another event's id leave it out.
+    @Test
+    fun `an amount or another event leaves a block or entity row out`() {
+        log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
+        log.drain()
+        val broken = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 10, reverse = false).single()
+        val blown = EntityRow(
+            1, 64, 1, T0, 3, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.FACT,
+        )
+        fun filter(query: LookupQuery) = RowFilter(shared, query)
+
+        assertTrue(filter(LookupQuery()).keeps(broken) && filter(LookupQuery()).keeps(blown))
+        assertFalse(filter(LookupQuery(amount = 1..5)).keeps(broken))
+        assertFalse(filter(LookupQuery(amount = 1..5)).keeps(blown))
+        assertTrue(filter(LookupQuery(event = EventRef(broken.eventId, 10, 64, -3, T0))).keeps(broken))
+        assertFalse(filter(LookupQuery(event = EventRef(broken.eventId + 1, 10, 64, -3, T0))).keeps(broken))
+        assertTrue(filter(LookupQuery(event = EventRef(blown.eventId, 1, 64, 1, T0))).keeps(blown))
+        assertFalse(filter(LookupQuery(event = EventRef(blown.eventId + 1, 1, 64, 1, T0))).keeps(blown))
+    }
+
+    // Who did it is asked before what was done: a row of nobody asked for never reaches the crafting-grid check.
+    @Test
+    fun `a row is checked against the users before the actions`() {
+        val entry = ledgerEntry(EntitySlot(alice, 1), Void, actor = alice)
+        var asked = 0
+        fun isPlayer(id: UUID): Boolean {
+            asked++
+            return id == alice
+        }
+        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), isPlayer = ::isPlayer)
+
+        assertFalse(filter(setOf(bob)).keeps(entry))
+        assertEquals(0, asked)
+        assertTrue(filter(setOf(alice)).keeps(entry))
+        assertTrue(asked > 0)
     }
 }
