@@ -16,6 +16,7 @@ import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.nmsView
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
@@ -85,10 +86,9 @@ class ForeignSlotTest {
     // A player at the block at 1 2 3 with its window open over their own inventory.
     private fun seated(top: Inventory, type: InventoryType): Pair<Player, InventoryView> {
         lateinit var view: InventoryView
-        val clicker = stub(
-            Player::class.java,
+        val clicker = playerStub(
+            player,
             mapOf(
-                "getUniqueId" to player,
                 "getName" to "clicker",
                 "getOpenInventory" to { _: Array<out Any?> -> view },
                 "getInventory" to stub(

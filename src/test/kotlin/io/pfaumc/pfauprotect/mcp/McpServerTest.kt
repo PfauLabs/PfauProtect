@@ -9,16 +9,14 @@ import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.allowed
-import io.pfaumc.pfauprotect.command.Lookups
+import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.command.MAX_PAGE
 import io.pfaumc.pfauprotect.storage.ChatLog
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import org.bukkit.World
 import org.bukkit.configuration.file.YamlConfiguration
@@ -49,7 +47,7 @@ class McpServerTest : BothPlanes() {
     fun start() {
         chat = ChatLog(dir.resolve("chat"))
         tokens = Tokens(dir.resolve("mcp-tokens.yml"))
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), { null }, { null })
+        val lookups = lookupsOf(shared, logs)
         // Nobody is online: what the gateway vouches for counts, and for a token's owner the server says they
         // hold everything but pfauprotect.mcp unless the test grants that too.
         val api = Api(stub(Plugin::class.java), lookups, chat, logs, { _, _, _, _ -> }, { null }, { null }) { access, permission ->

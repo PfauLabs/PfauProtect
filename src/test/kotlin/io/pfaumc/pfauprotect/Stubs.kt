@@ -7,6 +7,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.World
 import org.bukkit.block.Block
 import org.bukkit.command.CommandSender
+import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.lang.reflect.Proxy
 import java.util.UUID
@@ -31,6 +32,9 @@ internal fun <T : Any> stub(type: Class<T>, answers: Map<String, Any?> = emptyMa
 }
 
 internal fun worldStub(uid: UUID): World = stub(World::class.java, mapOf("getUID" to uid))
+
+internal fun playerStub(id: UUID, extra: Map<String, Any?> = emptyMap()): Player =
+    stub(Player::class.java, mapOf("getUniqueId" to id) + extra)
 
 internal fun blockAt(world: UUID, x: Int, y: Int, z: Int): Block =
     stub(Block::class.java, mapOf("getWorld" to worldStub(world), "getX" to x, "getY" to y, "getZ" to z))

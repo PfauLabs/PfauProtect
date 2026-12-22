@@ -41,6 +41,14 @@ class ConfiscationTest : OneLedger() {
     private fun owed(tally: Tally): Map<Taker, Int> =
         owedFor(log, tally).groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
 
+    private fun moves(inward: Boolean, outward: Boolean) =
+        handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
+
+    private fun owedBy(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, it -> sum + it.qty }
+
+    private fun owedByForm(moves: List<HandMove>) =
+        moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, it -> sum + it.qty }
+
     private fun deathOf(vararg drops: ItemEntityRef) = EntityRow(
         0, 64, 0, T0, 1, 0, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED,
         "minecraft:player", alice, actor = bob, drops = drops.map { it.uuid },
@@ -258,9 +266,6 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.CONSUME_FOOD, PlayerInv(alice, 6), Void, bread, null, 1, T0 + 4))
         log.submit(Transfer(Cause.CONTAINER_REMOVE, Container(world, 9, 64, 9, 2), PlayerInv(alice, 8), diamond, null, 4, T0 + 4))
         log.drain()
-        fun moves(inward: Boolean, outward: Boolean) =
-            handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
-        fun owed(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, it -> sum + it.qty }
         val id = { form: ByteArray -> log.forms.lookup(form)!! }
 
         val out = moves(inward = false, outward = true)
@@ -270,7 +275,7 @@ class ConfiscationTest : OneLedger() {
                 (Carrier(bob) to id(diamond)) to 2, (Vanished(burned.uuid) to id(diamond)) to 2,
                 (Stored(chest) to id(stone)) to 2, (Vanished(alice) to id(bread)) to 1,
             ),
-            owed(out),
+            owedByForm(out),
         )
         // Back into the slot it fell out of.
         assertEquals(listOf(7), out.first { it.owed.any { owed -> owed.taker == Carrier(bob) } }.slots[id(diamond)])
@@ -283,7 +288,7 @@ class ConfiscationTest : OneLedger() {
 
         val taken = moves(inward = true, outward = false)
         assertTrue(taken.none { it.back })
-        assertEquals(mapOf((Carrier(alice) to id(diamond)) to 4), owed(taken))
+        assertEquals(mapOf((Carrier(alice) to id(diamond)) to 4), owedByForm(taken))
     }
 
     // What a hands rollback must not undo: diamonds taken out of Bob's chest and put back, a sword still on a
@@ -381,12 +386,9 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.ITEM_MERGE, his, hers, bread, null, 2, T0 + 6))
         log.submit(Transfer(Cause.PICKUP, hers, PlayerInv(alice, 2), bread, null, 4, T0 + 7))
         log.drain()
-        fun moves(inward: Boolean, outward: Boolean) =
-            handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
-        fun owed(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, it -> sum + it.qty }
 
-        assertEquals(mapOf(Carrier(bob) to 2, Stored(chest) to 1), owed(moves(inward = false, outward = true)))
-        assertEquals(mapOf(Carrier(alice) to 2), owed(moves(inward = true, outward = false)))
+        assertEquals(mapOf(Carrier(bob) to 2, Stored(chest) to 1), owedBy(moves(inward = false, outward = true)))
+        assertEquals(mapOf(Carrier(alice) to 2), owedBy(moves(inward = true, outward = false)))
     }
 
     // Bob took Alice's diamond out of the chest and put it back, then Charlie took it: Charlie owes it. And her
@@ -408,13 +410,11 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.ITEM_MERGE, his, third, stone, null, 4, T0 + 8))
         log.submit(Transfer(Cause.PICKUP, third, PlayerInv(alice, 1), stone, null, 8, T0 + 9))
         log.drain()
-        fun moves(inward: Boolean, outward: Boolean) =
-            handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
-        fun owed(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, it -> sum + it.qty }
         val id = { form: ByteArray -> log.forms.lookup(form)!! }
 
-        assertEquals(mapOf((Carrier(charlie) to id(diamond)) to 1), owed(moves(inward = false, outward = true)).filterKeys { it.second == id(diamond) })
-        assertEquals(mapOf((Carrier(alice) to id(stone)) to 6), owed(moves(inward = true, outward = false)))
+        val stillCharlie = owedByForm(moves(inward = false, outward = true)).filterKeys { it.second == id(diamond) }
+        assertEquals(mapOf((Carrier(charlie) to id(diamond)) to 1), stillCharlie)
+        assertEquals(mapOf((Carrier(alice) to id(stone)) to 6), owedByForm(moves(inward = true, outward = false)))
     }
 
     // Alice picked two out of a pile of hers and Bob's; Bob's two merged on into a mob's two, and she picked those
@@ -458,17 +458,14 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(alice, 3), hers, bread, null, 2, T0 + 8))
         log.submit(Transfer(Cause.ITEM_MERGE, hers, mobs, bread, null, 2, T0 + 9))
         log.drain()
-        fun moves(inward: Boolean, outward: Boolean) =
-            handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
-        fun owed(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, it -> sum + it.qty }
         val id = { form: ByteArray -> log.forms.lookup(form)!! }
 
-        val out = owed(moves(inward = false, outward = true))
+        val out = owedByForm(moves(inward = false, outward = true))
         assertEquals(1, out[Carrier(bob) to id(diamond)])
         assertEquals(1, out[Stored(chest) to id(diamond)])
         assertEquals(1, out[Carrier(charlie) to id(stone)])
         assertEquals(null, out[Carrier(bob) to id(stone)])
-        assertEquals(mapOf((Carrier(alice) to id(bread)) to 1), owed(moves(inward = true, outward = false)))
+        assertEquals(mapOf((Carrier(alice) to id(bread)) to 1), owedByForm(moves(inward = true, outward = false)))
     }
 
     // Bob knocked out Alice's totem: nothing fell, the totem from her off hand comes back into it out of

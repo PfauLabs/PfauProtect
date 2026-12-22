@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.capture.block
 import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.worldStub
 import io.pfaumc.pfauprotect.key
@@ -14,7 +15,6 @@ import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.capture.item.Stack
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
@@ -35,14 +35,12 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Path
 import java.util.UUID
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 @ExtendWith(Vanilla::class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class MechanismTest {
+class MechanismTest : OneLedger() {
     private val world = UUID.randomUUID()
 
     private val codec = testCodec()
@@ -236,12 +234,12 @@ class MechanismTest {
     // The event carries a mirror of the whole input slot while the smelt takes exactly one item out of
     // it, so a furnace loaded with a stack must still book a loss of one per ingot.
     @Test
-    fun `a smelt consumes one item however full the input slot is`(@TempDir dir: Path) = RocksItemLog(dir).use { owners ->
+    fun `a smelt consumes one item however full the input slot is`() {
         val written = ArrayList<List<Transfer>>()
         val spawns = Spawns()
         val listener = BlockMechanismListener(
             codec, spawns.coalescer, spawns.origins, NoPlacedForms, written::add,
-            owners = owners, intend = { _, _ -> }, later = { _, _ -> },
+            owners = log, intend = { _, _ -> }, later = { _, _ -> },
         )
         val at = BukkitItemStack(Material.RAW_IRON, 8)
         val out = BukkitItemStack(Material.IRON_INGOT, 1)

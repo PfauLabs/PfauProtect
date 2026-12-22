@@ -27,6 +27,7 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
@@ -510,7 +511,7 @@ class BlockDestructionTest : BothPlanes() {
             log.drain()
             return rowsAt(x, 64, 0).single()
         }
-        fun player(id: UUID) = stub(Player::class.java, mapOf("getUniqueId" to id))
+        fun player(id: UUID) = playerStub(id)
 
         val lit = tnt(player(alice))
         entityOrigins.appeared(lit.uniqueId, bob)

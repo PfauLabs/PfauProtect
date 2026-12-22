@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -17,7 +18,6 @@ import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.entity.Item
-import org.bukkit.entity.Player
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.inventory.InventoryView
@@ -46,10 +46,9 @@ class DisconnectDropTest {
         val world = UUID.fromString("00000000-0000-4000-8000-0000000000d3")
         // Held here: a Location keeps its world only weakly.
         val ground = stub(World::class.java, mapOf("getUID" to world))
-        val quitter = stub(
-            Player::class.java,
+        val quitter = playerStub(
+            player,
             mapOf(
-                "getUniqueId" to player,
                 "getLocation" to Location(ground, 4.5, 70.0, -7.5),
                 // What the pass reads to tell a drop out of a window from one out of the hand.
                 "getOpenInventory" to stub(InventoryView::class.java, mapOf("getType" to InventoryType.CRAFTING)),

@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.Blocks
@@ -23,7 +24,6 @@ import org.bukkit.block.Block
 import org.bukkit.block.BlockState
 import org.bukkit.block.data.BlockData
 import org.bukkit.craftbukkit.inventory.CraftItemStack
-import org.bukkit.entity.Player
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.inventory.EquipmentSlot
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -71,7 +71,7 @@ class BlockCaptureTest : BothPlanes() {
             stub(BlockState::class.java, mapOf("getBlock" to block, "getBlockData" to data)),
             block,
             CraftItemStack.asBukkitMirror(NmsItemStack(inHand)),
-            stub(Player::class.java, mapOf("getUniqueId" to bob)),
+            playerStub(bob),
             canBuild,
             EquipmentSlot.HAND,
         )

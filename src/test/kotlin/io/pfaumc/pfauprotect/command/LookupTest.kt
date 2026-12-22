@@ -27,6 +27,8 @@ import java.time.ZonedDateTime
 import java.util.UUID
 
 class LookupTest {
+    private fun hit(by: UUID, on: UUID, at: Long = 0) =
+        ChatLine(at, ChatKind.HIT, by, "minecraft:iron_sword", hit = Hit(on, 2f, Confidence.FACT))
 
     // What only shapes a lookup's answer — whose hands, how many rows, which page — means nothing to a
     // rollback, and offering it there reads as if it narrowed what is undone.
@@ -121,7 +123,6 @@ class LookupTest {
     fun `chat with both players joined is the fight between them, either way round`() {
         val carol = UUID.randomUUID()
         val names = mapOf("Alice" to alice, "Bob" to bob)
-        fun hit(by: UUID, on: UUID) = ChatLine(0, ChatKind.HIT, by, "minecraft:iron_sword", hit = Hit(on, 2f, Confidence.FACT))
         val keeps = chatFilter(parseLookupQuery("u:Alice&Bob a:pvp"), names::get)
 
         assertTrue(keeps(hit(alice, bob)) && keeps(hit(bob, alice)))
@@ -135,7 +136,6 @@ class LookupTest {
     fun `chat leaves out an excluded player and with pvp the hits`() {
         val carol = UUID.randomUUID()
         val names = mapOf("Alice" to alice, "Bob" to bob, "Carol" to carol)
-        fun hit(by: UUID, on: UUID) = ChatLine(0, ChatKind.HIT, by, "minecraft:iron_sword", hit = Hit(on, 2f, Confidence.FACT))
         val notBob = chatFilter(parseLookupQuery("u:Alice e:Bob a:pvp"), names::get)
         assertTrue(notBob(hit(alice, carol)))
         assertFalse(notBob(hit(alice, bob)) || notBob(hit(bob, alice)))
@@ -345,14 +345,13 @@ class LookupTest {
     // Bob's hit back stays its own line, and a chat line between folds nothing.
     @Test
     fun `hits fold by attacker, victim and weapon, and a hit back breaks the run`() {
-        fun hit(at: Long, by: UUID, on: UUID) = ChatLine(at, ChatKind.HIT, by, "minecraft:iron_sword", hit = Hit(on, 2f, Confidence.FACT))
         val lines = listOf(
-            hit(40_000, alice, bob),
-            hit(30_000, alice, bob),
-            hit(20_000, alice, bob),
-            hit(15_000, bob, alice),
+            hit(alice, bob, 40_000),
+            hit(alice, bob, 30_000),
+            hit(alice, bob, 20_000),
+            hit(bob, alice, 15_000),
             ChatLine(12_000, ChatKind.CHAT, alice, "stop"),
-            hit(10_000, alice, bob),
+            hit(alice, bob, 10_000),
         )
         val runs = chatRuns(lines, all = false)
         assertEquals(listOf(3, 1, 1, 1), runs.map { it.rows })

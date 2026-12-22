@@ -5,14 +5,13 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.STONE
-import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
-import io.pfaumc.pfauprotect.command.Lookups
+import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -25,7 +24,6 @@ import io.pfaumc.pfauprotect.storage.ChatLine
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
@@ -60,7 +58,7 @@ class ApiTest : BothPlanes() {
         pendingSince: (UUID) -> Long? = { null },
     ): Api {
         val names = players.entries.associate { (name, id) -> id to name }
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), players::get, names::get)
+        val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
         val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
         return Api(stub(Plugin::class.java), lookups, log, logs, preview, pendingSince, playerOf, ask)
     }
