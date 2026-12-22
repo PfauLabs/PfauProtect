@@ -162,7 +162,7 @@ object Texts {
         r("'(.*)' is not an action, expected one of (.*)") to "'$1' — не действие; ожидается одно из: $2",
         r("'(.*)' is a half of chat, which only /pp chat reads") to "'$1' – половина чата, её читает только /pp chat",
         r("'(.*)': a theft is worked out for each withdrawal, so exclude:steal is not taken; use exclude:withdraw instead") to "'$1': кражу вычисляют для каждого изъятия отдельно, поэтому exclude:steal не принимается; вместо него exclude:withdraw",
-        r("'(.*)' is not a page number") to "'$1' — не номер страницы",
+        r("'(.*)' is not a page number between 1 and (\\d+)") to "'$1' — не номер страницы от 1 до $2",
         r("'(.*)' is neither yes nor no") to "'$1' — ни 'yes', ни 'no'",
         r("'(.*)' is not an amount, expected 5, >=5, <10 or 5-10") to "'$1' — не количество; ожидается 5, >=5, <10 или 5-10",
         r("'(.*)' is not an event, click a lookup line to fill one in") to "'$1' — не событие; нажми на строку поиска, чтобы подставить его",

@@ -137,6 +137,9 @@ private const val WHOLE_HOVER_BYTES = 2048
 private const val FETCH_FACTOR = 8
 private const val MAX_FETCH = 4096
 
+// The longest span, in seconds, whose milliseconds still fit a Long.
+private const val MAX_SPAN_SECONDS = Long.MAX_VALUE / 1000
+
 // How many rows of a container's position `action:steal` reads for who put it down.
 private const val PLACER_READ = 200
 
@@ -549,6 +552,9 @@ data class LookupQuery(
 }
 
 private const val GROUPED_READ = 4
+
+// The furthest page asked for: past it the rows a page needs read, times the fetch factor, no longer fit an Int.
+const val MAX_PAGE = Int.MAX_VALUE / (MAX_LIMIT * GROUPED_READ * FETCH_FACTOR)
 private const val DEEPER = 4
 private val PAGED_AWAY = setOf("page", "pg", "at", "asof", "part")
 
@@ -644,7 +650,7 @@ private val BAD_RADIUS = DynamicCommandExceptionType {
 private val BAD_ACTION = DynamicCommandExceptionType {
     said("'$it' is not an action, expected one of ${Action.names.joinToString(" ")}")
 }
-private val BAD_PAGE = DynamicCommandExceptionType { said("'$it' is not a page number") }
+private val BAD_PAGE = DynamicCommandExceptionType { said("'$it' is not a page number between 1 and $MAX_PAGE") }
 private val BAD_YES_NO = DynamicCommandExceptionType { said("'$it' is neither yes nor no") }
 private val BAD_AMOUNT = DynamicCommandExceptionType { said("'$it' is not an amount, expected 5, >=5, <10 or 5-10") }
 private val BAD_EVENT = DynamicCommandExceptionType { said("'$it' is not an event, click a lookup line to fill one in") }
@@ -753,7 +759,7 @@ fun parseLookupQuery(reader: StringReader, now: ZonedDateTime = ZonedDateTime.no
                 query.copy(excluded = query.excluded + values(value))
             }
             Param.LIMIT -> query.copy(rows = limitOrNull(value) ?: fail(reader, BAD_LIMIT, value))
-            Param.PAGE -> query.copy(page = value.toIntOrNull()?.takeIf { it >= 1 } ?: fail(reader, BAD_PAGE, value))
+            Param.PAGE -> query.copy(page = value.toIntOrNull()?.takeIf { it in 1..MAX_PAGE } ?: fail(reader, BAD_PAGE, value))
             Param.ROLLEDBACK -> query.copy(rolledBack = yesNoOrNull(value) ?: fail(reader, BAD_YES_NO, value))
             Param.AMOUNT -> query.copy(amount = amountOrNull(value) ?: fail(reader, BAD_AMOUNT, value))
             Param.EVENT -> query.copy(event = EventRef.parse(value) ?: fail(reader, BAD_EVENT, value))
@@ -920,7 +926,11 @@ fun durationOrNull(value: String): Long? {
     var covered = 0
     for (match in DURATION.findAll(text)) {
         covered += match.value.length
-        total += match.groupValues[1].toLong() * (SECONDS_PER_UNIT[match.groupValues[2]] ?: 1L)
+        val count = match.groupValues[1].toLongOrNull()
+        val unit = SECONDS_PER_UNIT[match.groupValues[2]] ?: 1L
+        // Wrapped around, a purge cutoff lands in the future and takes the whole history.
+        if (count == null || count > (MAX_SPAN_SECONDS - total) / unit) return null
+        total += count * unit
     }
     return if (covered == text.length && total > 0) total else null
 }
@@ -1777,8 +1787,7 @@ class Lookups(
             // just below it, which a deeper read takes it into, moving every run after it.
             val lines = found.lines.filter { it.timestamp > found.horizon + TWIN_MILLIS }
             val now = asked.reach ?: if (asked.all) 1 else GROUPED_READ
-            // In Long: a page typed far enough out overflows an Int to zero.
-            val deeper = minOf(now * DEEPER.toLong(), MAX_FETCH / (asked.limit.toLong() * asked.page)).toInt()
+            val deeper = minOf(now * DEEPER, MAX_FETCH / (asked.limit * asked.page))
             val answer = when {
                 // A count is of what the read saw; a read that stopped nowhere short saw everything. An area walk out
                 // of steps says where only the plane read first stopped, and deeper it runs out the same: uncut, and

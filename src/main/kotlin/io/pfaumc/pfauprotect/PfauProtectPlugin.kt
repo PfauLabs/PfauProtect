@@ -56,6 +56,7 @@ import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.command.MAX_LIMIT
+import io.pfaumc.pfauprotect.command.MAX_PAGE
 import io.pfaumc.pfauprotect.command.ROWS_KEY
 import io.pfaumc.pfauprotect.command.askedBy
 import io.pfaumc.pfauprotect.command.chatPlayers
@@ -960,7 +961,7 @@ class PfauProtectPlugin : JavaPlugin() {
         // What the inspector's page arrows run; a link's target, so it is not in help.
         .then(
             Commands.literal("page").then(
-                Commands.argument("page", IntegerArgumentType.integer(1)).then(
+                Commands.argument("page", IntegerArgumentType.integer(1, MAX_PAGE)).then(
                     Commands.argument("click", LongArgumentType.longArg(0))
                         .executes {
                             inspectPage(
