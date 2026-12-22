@@ -223,39 +223,6 @@
         <error line="388" column="14" source="standard:trailing-comma-on-call-site" />
         <error line="409" column="14" source="standard:trailing-comma-on-call-site" />
     </file>
-    <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/block/BlockMechanisms.kt">
-        <error line="2" column="1" source="standard:import-ordering" />
-        <error line="82" column="1" source="standard:spacing-between-declarations-with-comments" />
-        <error line="104" column="5" source="standard:function-signature" />
-        <error line="105" column="5" source="standard:function-signature" />
-        <error line="106" column="5" source="standard:function-signature" />
-        <error line="106" column="44" source="standard:function-signature" />
-        <error line="107" column="17" source="standard:function-signature" />
-        <error line="278" column="30" source="standard:multiline-if-else" />
-        <error line="347" column="73" source="standard:function-signature" />
-        <error line="352" column="75" source="standard:function-signature" />
-        <error line="362" column="5" source="standard:function-signature" />
-        <error line="363" column="5" source="standard:function-signature" />
-        <error line="363" column="27" source="standard:function-signature" />
-        <error line="364" column="42" source="standard:function-signature" />
-        <error line="584" column="14" source="standard:wrapping" />
-        <error line="586" column="9" source="standard:wrapping" />
-        <error line="602" column="14" source="standard:trailing-comma-on-call-site" />
-        <error line="784" column="1" source="standard:max-line-length" />
-        <error line="784" column="25" source="standard:argument-list-wrapping" />
-        <error line="784" column="31" source="standard:argument-list-wrapping" />
-        <error line="784" column="43" source="standard:argument-list-wrapping" />
-        <error line="784" column="50" source="standard:argument-list-wrapping" />
-        <error line="784" column="69" source="standard:argument-list-wrapping" />
-        <error line="784" column="72" source="standard:argument-list-wrapping" />
-        <error line="784" column="78" source="standard:argument-list-wrapping" />
-        <error line="784" column="86" source="standard:argument-list-wrapping" />
-        <error line="784" column="107" source="standard:argument-list-wrapping" />
-        <error line="784" column="120" source="standard:argument-list-wrapping" />
-        <error line="784" column="131" source="standard:argument-list-wrapping" />
-        <error line="784" column="142" source="standard:argument-list-wrapping" />
-        <error line="785" column="14" source="standard:trailing-comma-on-call-site" />
-    </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/capture/block/CommandBrackets.kt">
         <error line="59" column="20" source="standard:parameter-list-wrapping" />
         <error line="59" column="35" source="standard:parameter-list-wrapping" />
@@ -2223,67 +2190,6 @@
         <error line="114" column="144" source="standard:argument-list-wrapping" />
         <error line="114" column="145" source="standard:argument-list-wrapping" />
         <error line="114" column="146" source="standard:argument-list-wrapping" />
-    </file>
-    <file name="src/test/kotlin/io/pfaumc/pfauprotect/capture/block/BlockDestructionTest.kt">
-        <error line="2" column="1" source="standard:import-ordering" />
-        <error line="224" column="14" source="standard:trailing-comma-on-call-site" />
-        <error line="268" column="14" source="standard:trailing-comma-on-call-site" />
-        <error line="273" column="1" source="standard:max-line-length" />
-        <error line="273" column="20" source="standard:property-wrapping" />
-        <error line="273" column="31" source="standard:argument-list-wrapping" />
-        <error line="273" column="38" source="standard:argument-list-wrapping" />
-        <error line="273" column="41" source="standard:argument-list-wrapping" />
-        <error line="273" column="45" source="standard:argument-list-wrapping" />
-        <error line="273" column="48" source="standard:argument-list-wrapping" />
-        <error line="273" column="102" source="standard:argument-list-wrapping" />
-        <error line="273" column="108" source="standard:argument-list-wrapping" />
-        <error line="273" column="161" source="standard:argument-list-wrapping" />
-        <error line="273" column="162" source="standard:argument-list-wrapping" />
-        <error line="277" column="16" source="standard:argument-list-wrapping" />
-        <error line="277" column="20" source="standard:argument-list-wrapping" />
-        <error line="297" column="22" source="standard:wrapping" />
-        <error line="297" column="56" source="standard:wrapping" />
-        <error line="299" column="9" source="standard:wrapping" />
-        <error line="498" column="27" source="standard:wrapping" />
-        <error line="498" column="45" source="standard:wrapping" />
-        <error line="500" column="1" source="standard:max-line-length" />
-        <error line="501" column="9" source="standard:wrapping" />
-        <error line="502" column="41" source="standard:wrapping" />
-        <error line="502" column="63" source="standard:wrapping" />
-        <error line="507" column="11" source="standard:wrapping" />
-        <error line="507" column="25" source="standard:wrapping" />
-        <error line="509" column="1" source="standard:max-line-length" />
-        <error line="509" column="38" source="standard:argument-list-wrapping" />
-        <error line="509" column="57" source="standard:argument-list-wrapping" />
-        <error line="509" column="65" source="standard:argument-list-wrapping" />
-        <error line="509" column="74" source="standard:argument-list-wrapping" />
-        <error line="509" column="82" source="standard:argument-list-wrapping" />
-        <error line="509" column="91" source="standard:argument-list-wrapping" />
-        <error line="509" column="97" source="standard:argument-list-wrapping" />
-        <error line="509" column="100" source="standard:argument-list-wrapping" />
-        <error line="509" column="103" source="standard:argument-list-wrapping" />
-        <error line="509" column="117" source="standard:argument-list-wrapping" />
-        <error line="509" column="127" source="standard:argument-list-wrapping" />
-        <error line="509" column="134" source="standard:argument-list-wrapping" />
-        <error line="509" column="137" source="standard:argument-list-wrapping" />
-        <error line="509" column="141" source="standard:argument-list-wrapping" />
-        <error line="509" column="144" source="standard:argument-list-wrapping" />
-        <error line="509" column="148" source="standard:argument-list-wrapping" />
-        <error line="509" column="149" source="standard:argument-list-wrapping" />
-        <error line="509" column="152" source="standard:argument-list-wrapping" />
-        <error line="509" column="156" source="standard:argument-list-wrapping" />
-        <error line="509" column="179" source="standard:argument-list-wrapping" />
-        <error line="509" column="180" source="standard:argument-list-wrapping" />
-        <error line="525" column="1" source="standard:max-line-length" />
-        <error line="525" column="22" source="standard:property-wrapping" />
-        <error line="525" column="28" source="standard:argument-list-wrapping" />
-        <error line="525" column="49" source="standard:argument-list-wrapping" />
-        <error line="525" column="55" source="standard:argument-list-wrapping" />
-        <error line="525" column="88" source="standard:argument-list-wrapping" />
-        <error line="525" column="118" source="standard:argument-list-wrapping" />
-        <error line="525" column="152" source="standard:argument-list-wrapping" />
-        <error line="525" column="155" source="standard:argument-list-wrapping" />
-        <error line="525" column="169" source="standard:argument-list-wrapping" />
     </file>
     <file name="src/test/kotlin/io/pfaumc/pfauprotect/capture/block/MechanismTest.kt">
         <error line="2" column="1" source="standard:import-ordering" />

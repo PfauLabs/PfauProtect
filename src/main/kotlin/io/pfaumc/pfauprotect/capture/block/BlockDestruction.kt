@@ -672,7 +672,8 @@ class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
             val filed = Filed(change.before, change.after, change.timestamp)
             val at = WorldBlock(world, change.x, change.y, change.z)
             // The writer stores a row submitted later at no earlier a time than the position's newest, so
-            // the later one is the newest whatever time it carries.
+            // the later one is the newest whatever time it carries. Rows of one position are all submitted on
+            // the region that owns it, so they come here in the order the writer's queue took them.
             journalled.merge(at, filed) { held, next -> if (next.at >= held.at) next else Filed(next.before, next.after, held.at) }
         }
     }
