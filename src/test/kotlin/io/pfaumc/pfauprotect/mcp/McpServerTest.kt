@@ -16,6 +16,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.allowed
 import io.pfaumc.pfauprotect.command.Lookups
+import io.pfaumc.pfauprotect.command.MAX_PAGE
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
@@ -166,6 +167,16 @@ class McpServerTest : BothPlanes() {
         val refused = call("server_info", "{}", "Authorization" to "Bearer $token").getAsJsonObject("structuredContent").getAsJsonObject("error")
         assertEquals("forbidden", refused.get("code").asString)
         assertTrue("pfauprotect.mcp" in refused.get("message").asString)
+    }
+
+    @Test
+    fun `the schema's last page is the one a lookup accepts`() {
+        val schema = checkNotNull(javaClass.getResource("/mcp-tools.json")).readText()
+        val pages = JsonParser.parseString(schema).asJsonArray.mapNotNull { tool ->
+            tool.asJsonObject.getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("page")
+        }
+        assertTrue(pages.isNotEmpty())
+        pages.forEach { assertEquals(MAX_PAGE, it.get("maximum").asInt) }
     }
 
     @Test

@@ -230,6 +230,19 @@ class LookupTest {
     }
 
     @Test
+    fun `a span whose milliseconds overflow is refused, not wrapped into the future`() {
+        for (huge in listOf("300000000y", "292000000y1000000y", "99999999999999999999h")) assertNull(durationOrNull(huge), huge)
+        assertEquals(292_000_000L * 31_536_000, durationOrNull("292000000y"))
+    }
+
+    @Test
+    fun `a page past the last one a read can count is refused`() {
+        val last = parseLookupQuery("limit:$MAX_LIMIT page:$MAX_PAGE")
+        assertTrue(last.fetch > 0 && last.wanted > 0)
+        assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("page:${MAX_PAGE + 1}") }
+    }
+
+    @Test
     fun `actions map onto the causes the capture emits`() {
         // A throw out of a chest's window is a withdrawal too, and so is what CoreProtect saw taken; the clicks are read
         // to be told apart by their ends.
