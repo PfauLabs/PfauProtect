@@ -744,14 +744,23 @@ internal fun handMade(before: String, after: String): Boolean {
 /**
  * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
  * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
- * The fade takes the crack's note, here or on a face. The ice it shook finds the removal the fade just noted beside
- * it, since filing the fade notes the position as air and a note of air lends nothing to ice. Ice worn through after
- * the note ran out is on whoever stands on it, as a guess: their step is what broke it.
+ * The fade takes the crack's note, here or on a face; the ice it shook takes the note [shook] left on it. Ice worn
+ * through after the note ran out is on whoever stands on it, as a guess: their step is what broke it.
  */
 internal fun crackedBy(attribution: Attribution, at: WorldBlock, standing: String, standingOn: () -> Attributed?): Attributed? {
-    val by = attribution.carriedTo(at, standing) ?: attribution.supportRemoverAt(at) ?: standingOn() ?: return null
+    val by = attribution.carriedTo(at, standing) ?: standingOn() ?: return null
     by.noted()?.let { attribution.placed(at, standing, it) }
     return by
+}
+
+/**
+ * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
+ * whoever wore this one through, over any note of its own: a block somebody put down a moment ago would otherwise
+ * lend its placer to the crack.
+ */
+internal fun shook(attribution: Attribution, by: Attributed?, around: List<Pair<WorldBlock, String>>) {
+    val actor = by.noted() ?: return
+    for ((at, state) in around) attribution.placed(at, state, actor)
 }
 
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
@@ -1264,7 +1273,11 @@ class BlockDestructionListener(
         // the fade's own here would make it take the change as filed and leave the plank unaccounted for.
         if (blockNameOf(block.blockData.asString) in FIRES && readBacks.pending(positionOf(block))) return
         val by = if (block.type == Material.BRITTLE_ICE) {
-            crackedBy(attribution, positionOf(block), block.blockData.asString) { playerOn(block) }
+            crackedBy(attribution, positionOf(block), block.blockData.asString) { playerOn(block) }.also { by ->
+                if (!event.newState.type.isAir) return@also
+                val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
+                shook(attribution, by, around.map { positionOf(it) to it.blockData.asString })
+            }
         } else {
             null
         }

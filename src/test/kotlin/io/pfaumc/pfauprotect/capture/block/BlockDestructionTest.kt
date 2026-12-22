@@ -554,8 +554,8 @@ class BlockDestructionTest : BothPlanes() {
     }
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
-    // to it name nobody: the crack's note puts the fade on Bob, and the removal filing it notes puts the shaken ice on
-    // him too. Ice worn through long after is on whoever stands on it, as a guess.
+    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too, over the
+    // placement of whoever put it down. Ice worn through long after is on whoever stands on it, as a guess.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
@@ -564,11 +564,16 @@ class BlockDestructionTest : BothPlanes() {
         // What the last crack under Bob notes.
         attribution.placed(cracked, ice(3).asString, bob)
 
-        assertEquals(bob, crackedBy(attribution, cracked, ice(3).asString) { null }?.actor)
-        // What filing the fade notes: the removal, and air standing where the ice was.
-        attribution.removed(cracked, bob)
+        // Alice put down the ice next to it a moment ago.
+        val beside = WorldBlock(world, 6, 64, 5)
+        attribution.placed(beside, ice(0).asString, alice)
+
+        val by = crackedBy(attribution, cracked, ice(3).asString) { null }
+        assertEquals(bob, by?.actor)
+        shook(attribution, by, listOf(beside to ice(0).asString))
+        // What filing the fade notes: air where the ice was.
         attribution.placed(cracked, "minecraft:air", bob)
-        assertEquals(bob, crackedBy(attribution, WorldBlock(world, 6, 64, 5), ice(0).asString) { null }?.actor)
+        assertEquals(bob, crackedBy(attribution, beside, ice(0).asString) { null }?.actor)
 
         val untouched = WorldBlock(world, 20, 64, 20)
         assertNull(crackedBy(attribution, untouched, ice(3).asString) { null })
