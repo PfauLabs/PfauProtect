@@ -154,10 +154,12 @@ class Attribution(
     /**
      * `state` is what was put down, and a note answers for that block and no other. A break notes the
      * position it emptied as much as a placement does, so without it the breaker would go on to
-     * answer for whatever moves into the hole while the note stands.
+     * answer for whatever moves into the hole while the note stands. A crack noted there was of the block
+     * that stood before, so it goes.
      */
     fun placed(at: WorldBlock, state: String, actor: UUID) {
         placements[at] = Note(actor, now(), state)
+        cracks.remove(at)
     }
 
     /**

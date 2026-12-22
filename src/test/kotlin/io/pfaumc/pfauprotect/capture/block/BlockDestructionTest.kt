@@ -576,6 +576,10 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(bob, crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }?.actor)
         val stander = crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }
         assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
+        // Ice broken and put back is not the ice Bob cracked.
+        attribution.cracked(cracked, bob)
+        attribution.placed(cracked, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
         // Presence is not noted, so it does not shake onto the ice next to it.
         val far = WorldBlock(world, 20, 64, 21)
         shook(attribution, stander, listOf(far))
