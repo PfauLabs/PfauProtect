@@ -29,6 +29,7 @@ import io.pfaumc.pfauprotect.capture.block.CommandBrackets
 import io.pfaumc.pfauprotect.capture.block.HandTouches
 import io.pfaumc.pfauprotect.capture.block.MechanismCaptureListener
 import io.pfaumc.pfauprotect.capture.block.PistonCycles
+import io.pfaumc.pfauprotect.capture.block.ReadBacks
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.capture.entity.EntityCapture
@@ -289,6 +290,8 @@ private fun signed(difference: Int) = if (difference > 0) "+$difference" else di
 // unloads. A base reached after it was closed is a freed native handle, so nothing may hold one of
 // these past the unload.
 private class WorldBaseListener(private val blocks: BlockLogs) : Listener {
+    // Opened right here, on the global tick thread Canvas loads a world on (no region's): a base opened
+    // later would leave the world's first changes nowhere to go.
     @EventHandler(priority = EventPriority.MONITOR)
     fun onLoad(event: WorldLoadEvent) {
         if (event.world.name in Settings.disabledWorlds) return
@@ -355,11 +358,13 @@ class PfauProtectPlugin : JavaPlugin() {
         val energy = Energy()
         val nudges = Nudges()
         val touches = HandTouches()
+        val readBacks = ReadBacks()
         val pistons = PistonCycles()
         // A row that names somebody is what an observer or a comparator next to it answers to, and any
         // row at all is what a touch waiting to be read back leaves to the capture that filed it.
         val blocks = BlockLogs(dataFolder.toPath().resolve("blocks"), ledger, { world, changes ->
             touches.filed(world, changes)
+            readBacks.journalled(world, changes)
             for (change in changes) {
                 val actor = change.actor ?: continue
                 energy.note(WorldBlock(world, change.x, change.y, change.z), Attributed(actor, change.confidence))
@@ -408,8 +413,8 @@ class PfauProtectPlugin : JavaPlugin() {
         val refusals = Refusals()
         val entities = EntityOrigins()
         val destruction = BlockDestructionListener(
-            this, ledger.registries, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
-            energy, touches, pistons, ::onRegion,
+            this, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
+            energy, touches, pistons, readBacks, ::onRegion,
         )
         val lookups = Lookups(this, ledger, blocks, codec)
         val inspector = Inspector(lookups)

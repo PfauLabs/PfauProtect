@@ -99,6 +99,7 @@ internal const val MAX_UNDO_DEPTH = 16
 
 private const val FORMS = 0
 private const val OWNERS = 1
+private const val UUID_SIZE = 16
 private const val MAX_REGION_SIDE_CHUNKS = 32
 private const val MAX_REGION_CHUNKS = MAX_REGION_SIDE_CHUNKS * MAX_REGION_SIDE_CHUNKS
 
@@ -827,6 +828,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private class NoteWrite(val key: NoteKey, val value: ByteArray?)
 
     private val pendingNotes = ConcurrentHashMap<NoteKey, NoteWrite>()
+
+    // Every box owner note, read whole at open: a box is broken on its region thread, which must not read
+    // the base. ponytail: one entry per shulker box standing, plus any a plugin removed without a break;
+    // load per chunk if that ever grows past memory.
+    private val boxOwners = ConcurrentHashMap<WorldBlock, UUID>()
     private val noteQueue = LinkedBlockingQueue<NoteWrite>()
     private val progress = WriterProgress("ledger", "transfers", queue, LEDGER_BACKLOG_LIMIT) { it.size }
 
@@ -939,6 +945,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             registries.load()
             forms.load()
             payloads.load()
+            loadBoxOwners()
             // After the registries: a spot entry names its world by number. The stamp follows the index, so a
             // crash between them starts the rebuild again.
             // A 7 or 8 base already has the chunk-time index, so only 4..6 rebuild it.
@@ -946,6 +953,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             if (storedAtOpen != SCHEMA_VERSION) db.put(metaCf, META_SCHEMA, longBytes(SCHEMA_VERSION))
             writerThread.start()
         }
+    }
+
+    // A damaged note costs one box its name, and must not keep the whole ledger from opening.
+    private fun loadBoxOwners() {
+        var damaged = 0
+        db.forEachRow(nestedOwnersCf) { key, value ->
+            if (key.size == UUID_SIZE + Zcode.SIZE && value.size == UUID_SIZE) {
+                val (x, y, z) = Zcode.decode(key, UUID_SIZE)
+                boxOwners[WorldBlock(ByteReader(key).uuid(), x, y, z)] = ByteReader(value).uuid()
+            } else {
+                damaged++
+            }
+        }
+        if (damaged > 0) LOGGER.warning("$damaged shulker box owner notes are damaged and were skipped")
     }
 
     private inline fun <T> failClosed(body: () -> T): T = cleaningUpOnFailure({ closeNatives() }, body)
@@ -1415,12 +1436,19 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // A shulker's loot table copies a handful of components onto the dropped item and the owner mark is
     // not among them, so a box loses its name every time it is broken. This remembers the name for as
     // long as the box stands, and hands it back at the break so the chain of custody survives the cycle.
-    fun ownerAt(world: UUID, x: Int, y: Int, z: Int): UUID? = note(OWNERS, WorldBlock(world, x, y, z))?.let { ByteReader(it).uuid() }
+    fun ownerAt(world: UUID, x: Int, y: Int, z: Int): UUID? = boxOwners[WorldBlock(world, x, y, z)]
 
-    fun setOwnerAt(world: UUID, x: Int, y: Int, z: Int, owner: UUID) =
-        putNote(OWNERS, WorldBlock(world, x, y, z), ByteWriter(16).uuid(owner).toByteArray())
+    fun setOwnerAt(world: UUID, x: Int, y: Int, z: Int, owner: UUID) {
+        val at = WorldBlock(world, x, y, z)
+        boxOwners[at] = owner
+        putNote(OWNERS, at, ByteWriter(16).uuid(owner).toByteArray())
+    }
 
-    fun clearOwnerAt(world: UUID, x: Int, y: Int, z: Int) = putNote(OWNERS, WorldBlock(world, x, y, z), null)
+    fun clearOwnerAt(world: UUID, x: Int, y: Int, z: Int) {
+        val at = WorldBlock(world, x, y, z)
+        boxOwners.remove(at)
+        putNote(OWNERS, at, null)
+    }
 
     override fun formAt(at: WorldBlock): ByteArray? = note(FORMS, at)
 
