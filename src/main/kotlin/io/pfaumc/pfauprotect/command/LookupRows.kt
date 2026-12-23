@@ -32,7 +32,8 @@ private const val PLAYER_TYPE = "minecraft:player"
 
 internal class LookupRows(
     private val ledger: RocksItemLog,
-    private val view: LookupView,
+    private val names: Names,
+    private val rowView: RowView,
     private val knownName: (UUID) -> String?,
     private val entryLines: (List<LedgerEntry>) -> List<Line>,
 ) {
@@ -105,7 +106,7 @@ internal class LookupRows(
             action = action,
             confidence = source.confidence.name.lowercase(),
             thing = itemKey(ledger, source.itemFormId),
-            name = view.customName(source.itemFormId),
+            name = names.customName(source.itemFormId),
             from = holderRef(from, hide),
             to = holderRef(to, hide),
             container = container?.let { holderRef(it, hide) },
@@ -114,8 +115,8 @@ internal class LookupRows(
     }
 
     private fun blockRow(row: LookupRow, source: BlockRow): LookupRow {
-        val change = view.blockChange(source)
-        val pressed = if (source.cause == Cause.BLK_ENTITY_SWITCH) source.payloadAfter?.let(view::pressedBy) else null
+        val change = rowView.blockChange(source)
+        val pressed = if (source.cause == Cause.BLK_ENTITY_SWITCH) source.payloadAfter?.let(rowView::pressedBy) else null
         return row.copy(
             action = actionOf(change.sign),
             confidence = source.confidence.name.lowercase(),

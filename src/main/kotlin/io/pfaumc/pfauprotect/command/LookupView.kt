@@ -68,6 +68,7 @@ private const val POT = "minecraft:decorated_pot"
 
 private const val WHOLE_HOVER_BYTES = 2048
 
+// Rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
 private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
 
 internal val EntityKind.sign: String
@@ -191,6 +192,7 @@ private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): 
     tr("↶: roll this one event back", "↶: откатить это событие").takeIf { rollbacks },
 )
 
+// The last page is said to be the last only when [more] is false: no page count is kept, it would read every row.
 private fun footer(page: Int, back: String?, forward: String?, player: Boolean, more: Boolean): Component {
     val last = if (more) "" else tr(", the last", ", последняя")
     val said = when {
@@ -211,11 +213,7 @@ private fun footer(page: Int, back: String?, forward: String?, player: Boolean, 
 
 internal class BlockChange(val sign: String, val from: String, val to: String? = null)
 
-internal class LookupView(
-    private val ledger: RocksItemLog,
-    private val codec: ItemFormCodec,
-    private val knownName: (UUID) -> String?,
-) {
+internal class LookupView(private val names: Names) {
     // The place goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
     internal fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
         val place = Places.text(world, row.x, row.y, row.z)
@@ -356,7 +354,7 @@ internal class LookupView(
         sender.sendMessage(Component.text().append(heading).append(where).build())
         for ((key, n) in found.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }) {
             val cause = Ui.hover(verb(key.first), key.first.name.lowercase())
-            sender.sendMessage(row(Ui.text("  $n", Ui.MUTED), cause, who(key.second, Confidence.FACT)))
+            sender.sendMessage(row(Ui.text("  $n", Ui.MUTED), cause, names.who(key.second, Confidence.FACT)))
         }
         if (!complete) {
             val early = tr(
@@ -366,34 +364,13 @@ internal class LookupView(
             sender.sendMessage(Ui.text(early, Ui.MUTED))
         }
     }
+}
 
-    private fun who(actor: UUID?, confidence: Confidence, away: String? = null): Component {
-        if (actor == null) return Ui.text(tr("nobody", "никто"), Ui.FAINT)
-        if (actor == LIGHTNING) {
-            val strike = tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём")
-            return Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), strike)
-        }
-        val name = playerName(actor)
-        return flaggedName(name, confidence) ?: if (confidence == Confidence.NEARBY) {
-            Ui.hover(
-                Ui.text("($name)", Ui.MUTED),
-                tr("only nearby", "был только рядом") + away?.let { tr(", $it blocks away", ", в $it блоках") }.orEmpty(),
-            )
-        } else {
-            Ui.hover(Ui.text(name, Ui.WHO), tr("who did it", "кто это сделал"))
-        }
-    }
-
+internal class RowView(private val ledger: RocksItemLog, private val names: Names) {
     private fun act(sign: String, cause: Cause, more: List<String> = emptyList(), worded: Cause = cause): Component = Ui.hover(
         Component.text().append(sign(sign)).append(Component.text(" ")).append(verb(worded)).build(),
-        listOf(signWords(sign), cause.name.lowercase()) + more,
+        listOf(Words.signWords(sign), cause.name.lowercase()) + more,
     )
-
-    private fun signWords(sign: String) = when (sign) {
-        "+" -> tr("+ added", "+ появилось, добавлено")
-        "-" -> tr("- removed", "- убрано, взято")
-        else -> tr("~ changed", "~ изменено")
-    }
 
     internal fun drawMovement(entry: LedgerEntry, who: UUID?, amount: Int, hide: Boolean, folded: Boolean): Component {
         val gained = entry.qty > 0
@@ -413,10 +390,10 @@ internal class LookupView(
         val flow = if (into != null) {
             null
         } else {
-            Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()
+            Component.text().append(names.holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(names.holder(to, hide)).build()
         }
-        val thing = item(entry.itemFormId, amount, whole = !hide && !folded, entry.damage)
-        return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, thing, flow)
+        val thing = names.item(entry.itemFormId, amount, whole = !hide && !folded, entry.damage)
+        return row(Ui.ago(entry.timestamp), names.who(who, entry.confidence), act, thing, flow)
     }
 
     internal fun blockChange(row: BlockRow): BlockChange {
@@ -442,6 +419,7 @@ internal class LookupView(
             tr("with contents", "с содержимым").takeIf { (row.payloadBefore != null || row.payloadAfter != null) && signOf(row) == null },
         )
         val pressed = if (row.cause == Cause.BLK_ENTITY_SWITCH) row.payloadAfter?.let(::pressedBy) else null
+        // A folded line stands for several pots, each with faces of its own.
         val faces = if (rows == 1) potOf(row, change) else null
         val extra = when {
             pressed != null -> Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(pressed.first)).build()
@@ -449,12 +427,12 @@ internal class LookupView(
             else -> signOf(row)?.let { Ui.text(it, Ui.MUTED) }
         }
         val hover = Component.text().append(Ui.text(details.joinToString("\n")))
-        faces?.forEach { (side, key) -> hover.append(Component.newline()).append(Ui.text("${potSide(side)}: ")).append(Ui.item(key)) }
+        faces?.forEach { (side, key) -> hover.append(Component.newline()).append(Ui.text("${Words.potSide(side)}: ")).append(Ui.item(key)) }
         twinLines(twins).forEach { hover.append(Component.newline()).append(it) }
         val subject = thing.build().hoverEvent(HoverEvent.showText(hover.build()))
         return row(
             Ui.ago(row.timestamp),
-            who(row.actor, row.confidence, pressed?.second),
+            names.who(row.actor, row.confidence, pressed?.second),
             act(change.sign, row.cause),
             opens(subject, row.payloadBefore, row.payloadAfter, change.sign == "-", rows),
             extra,
@@ -471,7 +449,7 @@ internal class LookupView(
             .entries.groupBy({ it.key.second to it.key.third }, { it.value }).mapValues { it.value.sum() }
         return listOf(Ui.text(tr("items:", "предметы:"), Ui.MUTED)) + amounts.map { (key, amount) ->
             // A hover inside a hover is never shown, so the line keeps the short one.
-            val thing = item(key.second, amount, whole = false)
+            val thing = names.item(key.second, amount, whole = false)
             Component.text().append(Ui.text("  ")).append(verb(key.first).color(Ui.MUTED)).append(Ui.text(" ")).append(thing).build()
         }
     }
@@ -494,46 +472,19 @@ internal class LookupView(
     internal fun drawEntity(row: EntityRow, rows: Int): Component {
         val sign = row.kind.sign
         val subject = when (row.kind) {
-            EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED -> Ui.text(playerName(row.uuid), Ui.WHO)
-            EntityKind.DROPPED -> Ui.text(fellOut(row), Ui.THING)
+            EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED -> Ui.text(names.playerName(row.uuid), Ui.WHO)
+            EntityKind.DROPPED -> Ui.text(Words.fellOut(row), Ui.THING)
             else -> Component.text().color(Ui.THING).append(Ui.entity(row.type)).append(times(rows)).build()
         }
         // A dog's kill is put on its owner, which reads as the owner's blow without the dog named.
         val via = row.via?.let { Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(it)).build() }
         return row(
             Ui.ago(row.timestamp),
-            who(row.actor, row.confidence),
+            names.who(row.actor, row.confidence),
             act(sign, row.cause),
-            opens(Ui.hover(subject, entityDetails(row)), row.payloadBefore, row.payloadAfter, sign == "-", rows),
+            opens(Ui.hover(subject, Words.entityDetails(row)), row.payloadBefore, row.payloadAfter, sign == "-", rows),
             via,
         )
-    }
-
-    private fun fellOut(row: EntityRow) = tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}")
-
-    private fun entityDetails(row: EntityRow): List<String> = listOfNotNull(
-        "${row.type} ${row.uuid}",
-        entityKindWords(row),
-        row.death?.let(::deathWords),
-        fellOut(row).takeIf { row.kind != EntityKind.DROPPED && row.drops.isNotEmpty() },
-    )
-
-    private fun entityKindWords(row: EntityRow): String? = when (row.kind) {
-        EntityKind.REMOVED -> tr("gone", "исчезновение")
-        EntityKind.CREATED -> tr("brought in", "появление")
-        EntityKind.CHANGED -> if (row.cause == Cause.ENTITY_HURT) tr("hurt", "ранение") else tr("changed", "изменение")
-        EntityKind.MOVED -> if (row.cause == Cause.ENTITY_UNTIED) tr("untied", "отвязка") else tr("led away", "увод")
-        EntityKind.TOTEM_POPPED -> tr("a totem took the death", "тотем спас от смерти")
-        else -> null
-    }
-
-    private fun deathWords(death: String): String {
-        val cause = death.removePrefix(TRANSFORMED)
-        return if (death.startsWith(TRANSFORMED)) {
-            tr("turned ($cause)", "превращение ($cause)")
-        } else {
-            tr("died of ${death.removePrefix("minecraft:")}", "причина смерти: ${death.removePrefix("minecraft:")}")
-        }
     }
 
     private fun signOf(row: BlockRow): String? {
@@ -546,18 +497,12 @@ internal class LookupView(
         }
     }
 
+    // The pot that went, on a line of its going, as `opens` reads it.
     private fun potOf(row: BlockRow, change: BlockChange): List<Pair<Int, String>>? {
         if (POT != change.from && POT != change.to) return null
         val gone = change.sign == "-"
         return (if (gone) listOf(row.payloadBefore, row.payloadAfter) else listOf(row.payloadAfter, row.payloadBefore)).filterNotNull()
             .firstNotNullOfOrNull { id -> ledger.payload(id)?.let { potFaces(it) { MinecraftServer.getServer().registryAccess() } } }
-    }
-
-    private fun potSide(side: Int) = when (side) {
-        0 -> tr("front", "спереди")
-        1 -> tr("left", "слева")
-        2 -> tr("right", "справа")
-        else -> tr("back", "сзади")
     }
 
     internal fun pressedBy(payloadId: Long): Pair<String, String?>? {
@@ -576,8 +521,72 @@ internal class LookupView(
         }
         return sides.takeIf { it.isNotEmpty() }?.joinToString(" / ")
     }
+}
 
-    private fun menuName(id: Int): String = ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
+private object Words {
+    fun signWords(sign: String) = when (sign) {
+        "+" -> tr("+ added", "+ появилось, добавлено")
+        "-" -> tr("- removed", "- убрано, взято")
+        else -> tr("~ changed", "~ изменено")
+    }
+
+    fun potSide(side: Int) = when (side) {
+        0 -> tr("front", "спереди")
+        1 -> tr("left", "слева")
+        2 -> tr("right", "справа")
+        else -> tr("back", "сзади")
+    }
+
+    fun entityKindWords(row: EntityRow): String? = when (row.kind) {
+        EntityKind.REMOVED -> tr("gone", "исчезновение")
+        EntityKind.CREATED -> tr("brought in", "появление")
+        EntityKind.CHANGED -> if (row.cause == Cause.ENTITY_HURT) tr("hurt", "ранение") else tr("changed", "изменение")
+        EntityKind.MOVED -> if (row.cause == Cause.ENTITY_UNTIED) tr("untied", "отвязка") else tr("led away", "увод")
+        EntityKind.TOTEM_POPPED -> tr("a totem took the death", "тотем спас от смерти")
+        else -> null
+    }
+
+    // How it died says what nobody named cannot: dried out on land, crammed, fell.
+    fun deathWords(death: String): String {
+        val cause = death.removePrefix(TRANSFORMED)
+        return if (death.startsWith(TRANSFORMED)) {
+            tr("turned ($cause)", "превращение ($cause)")
+        } else {
+            tr("died of ${death.removePrefix("minecraft:")}", "причина смерти: ${death.removePrefix("minecraft:")}")
+        }
+    }
+
+    fun fellOut(row: EntityRow) = tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}")
+
+    fun entityDetails(row: EntityRow): List<String> = listOfNotNull(
+        "${row.type} ${row.uuid}",
+        entityKindWords(row),
+        row.death?.let(::deathWords),
+        fellOut(row).takeIf { row.kind != EntityKind.DROPPED && row.drops.isNotEmpty() },
+    )
+}
+
+internal class Names(
+    private val ledger: RocksItemLog,
+    private val codec: ItemFormCodec,
+    private val knownName: (UUID) -> String?,
+) {
+    internal fun who(actor: UUID?, confidence: Confidence, away: String? = null): Component {
+        if (actor == null) return Ui.text(tr("nobody", "никто"), Ui.FAINT)
+        if (actor == LIGHTNING) {
+            val strike = tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём")
+            return Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), strike)
+        }
+        val name = playerName(actor)
+        return flaggedName(name, confidence) ?: if (confidence == Confidence.NEARBY) {
+            Ui.hover(
+                Ui.text("($name)", Ui.MUTED),
+                tr("only nearby", "был только рядом") + away?.let { tr(", $it blocks away", ", в $it блоках") }.orEmpty(),
+            )
+        } else {
+            Ui.hover(Ui.text(name, Ui.WHO), tr("who did it", "кто это сделал"))
+        }
+    }
 
     /**
      * An item's name and amount (a named shulker box and a bare one are otherwise the same row), its hover the whole stack
@@ -585,7 +594,7 @@ internal class LookupView(
      * ([damage], kept apart from the form). Not for a reader coordinates are hidden from (a lodestone compass carries its
      * lodestone's), nor for a folded line, whose rows may be worn differently, nor for a stack too big for a chat line.
      */
-    private fun item(itemFormId: Long, amount: Int, whole: Boolean, damage: Int? = null): Component {
+    internal fun item(itemFormId: Long, amount: Int, whole: Boolean, damage: Int? = null): Component {
         val key = itemKey(ledger, itemFormId) ?: return Ui.text("item form $itemFormId", Ui.THING)
         val shown = amount.coerceIn(1, 99)
         val form = ledger.form(itemFormId)
@@ -607,13 +616,7 @@ internal class LookupView(
         return attempt("decoding item form $itemFormId") { codec.decode(form, 1, null).get(DataComponents.CUSTOM_NAME)?.string }
     }
 
-    private fun slotWords(holder: PlayerHolder): String = when (holder) {
-        is PlayerInv -> tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}")
-        is PlayerEquip -> tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}")
-        else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
-    }
-
-    private fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
+    internal fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
         is PlayerInv, is PlayerEquip, is CreativeStash -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), slotWords(holder))
         is PlayerCursor -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("cursor", "курсор"))
         is PlayerEnder -> Ui.hover(
@@ -641,5 +644,13 @@ internal class LookupView(
         return Ui.hover(Ui.text(name, Ui.WHO), tr("crafting grid, slot ${holder.slot}", "сетка крафта, слот ${holder.slot}"))
     }
 
-    private fun playerName(uuid: UUID): String = knownName(uuid) ?: uuid.toString()
+    private fun menuName(id: Int): String = ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
+
+    private fun slotWords(holder: PlayerHolder): String = when (holder) {
+        is PlayerInv -> tr("inventory, slot ${holder.slot}", "инвентарь, слот ${holder.slot}")
+        is PlayerEquip -> tr("equipment, slot ${holder.slot}", "снаряжение, слот ${holder.slot}")
+        else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
+    }
+
+    internal fun playerName(uuid: UUID): String = knownName(uuid) ?: uuid.toString()
 }

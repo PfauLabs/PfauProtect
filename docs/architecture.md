@@ -123,8 +123,8 @@ words of every `Cause`, and the cause's code waits on the hover. `PPT_LANG=ru sc
 test server in Russian for a live check. `ChatLog` is a base of its own (`chat/`): chat (global or local by `chat.global-prefix`, which a chat plugin takes off the message before anyone after it reads it, so `ChatCapture.onChatPrefix` notes it at LOWEST, the one capture handler not at MONITOR; `action:global`, `action:local`), commands, joins and quits, every hit of a player on another (`action:pvp` shows only those; no rollback reads them), and every edit and signing of a book (`action:book`: the pages that changed, as they were and became, under the book's mark `#xxxxxxxx`, which `ChatCapture` puts on the book at its first edit and `filter:` finds), no IP addresses.
 `api/PfauProtectApi` is registered in the ServicesManager; `PfauProtectPreLogEvent` can veto a block-plane or
 entity-plane row before it is written (item-plane transfers are not vetoed) and is raised only while someone listens.
-The API reads what the commands read: `Lookups.find` returns a lookup's lines (`Found`) before `LookupView.answer` draws them, and
-`LookupRows.pageOf` (`Lookups.rows`) folds and cuts them into the API's rows from each `Line.source`; `findAllWorlds` is `user: r:global` over
+The API reads what the commands read: `Lookups.find` returns a lookup's lines (`Found`) before `LookupView.answer` draws them (`RowView` draws a line, `Names` its names and places), and
+`LookupRows.pageOf` (`Lookups.rows`) folds and cuts them into the API's rows from each `Line.anchor.source`; `findAllWorlds` is `user: r:global` over
 every open world; `readChat` (`Chat.kt`) is `/pp chat`'s read; `deaths` adds the players' deaths to it. A preview through the API
 gets its counts or refusal from the callback `Rollbacks.preview` takes. A call made for a player checks their
 permission through `Access`: Bukkit when they are online, else what a gateway vouched for, a registered

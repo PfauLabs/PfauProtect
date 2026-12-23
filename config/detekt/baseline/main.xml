@@ -774,7 +774,6 @@
     <ID>TooManyFunctions:Holders.kt:HolderListener : Listener</ID>
     <ID>TooManyFunctions:Lookup.kt:Lookups</ID>
     <ID>TooManyFunctions:Lookup.kt:io.pfaumc.pfauprotect.command.Lookup.kt</ID>
-    <ID>TooManyFunctions:LookupView.kt:LookupView</ID>
     <ID>TooManyFunctions:McpServer.kt:McpServer : AutoCloseable</ID>
     <ID>TooManyFunctions:MobInventories.kt:MobInventories : Listener</ID>
     <ID>TooManyFunctions:MobItems.kt:MobItemListener : Listener</ID>

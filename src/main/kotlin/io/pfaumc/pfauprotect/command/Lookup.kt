@@ -132,7 +132,9 @@ internal data class Found(
     val where: Component,
     val note: String? = null,
     val horizon: Long = Long.MIN_VALUE,
+    // A box's read of the players' index ran out of its steps, which a deeper read would too.
     val walkedOut: Boolean = false,
+    // The LookupQuery.reach the lines were read with, which the page is cut by.
     val reach: Int? = null,
 )
 
@@ -248,6 +250,7 @@ internal fun wholeTransactions(ledger: RocksItemLog, entries: List<LedgerEntry>)
     // mirrored: only a posting no row on screen names is worth pulling in.
     val mirrors = entries.mapTo(HashSet()) { it.counterparty to it.holder }
     for (entry in entries.distinctBy { it.txId }) {
+        // An explosion is one transaction over a whole crater: pulling it in would answer about every other position.
         ledger.transactionEntries(entry, NEIGHBOURLY_TRANSACTION)?.filterNotTo(shown) { (it.holder to it.counterparty) in mirrors }
     }
     return shown.toList()
@@ -287,8 +290,10 @@ class Lookups(
 ) {
     // Only a uuid this server knows a player by, as a name has to be: a mistyped one must not read as "nothing recorded".
     private val idOf: (String) -> UUID? = { word -> uuidOrNull(word)?.takeIf { knownName(it) != null } ?: idOfName(word) }
-    private val view = LookupView(ledger, codec, ::knownName)
-    internal val rows = LookupRows(ledger, view, ::knownName, ::entryLines)
+    private val nameView = Names(ledger, codec, ::knownName)
+    private val rowView = RowView(ledger, nameView)
+    private val view = LookupView(nameView)
+    internal val rows = LookupRows(ledger, nameView, rowView, ::knownName, ::entryLines)
 
     fun run(sender: CommandSender, target: LookupTarget, query: LookupQuery) {
         val asked = query.askedBy(sender)
@@ -363,10 +368,14 @@ class Lookups(
             val itemSteps = Steps(BOX_STEPS)
             val blockSteps = Steps(BOX_STEPS)
             val found = findAt(target, asked, users, itemSteps, blockSteps).copy(reach = asked.reach)
+            // Strictly newer, and newer by the reach of withTwins too: an item line just above where a read stopped may
+            // belong to a block row just below it, which a deeper read takes it into, moving every run after it.
             val lines = found.lines.filter { it.timestamp > found.horizon + TWIN_MILLIS }
             val now = asked.reach ?: if (asked.all) 1 else GROUPED_READ
             val deeper = minOf(now * DEEPER, MAX_FETCH / (asked.limit * asked.page))
             val answer = when {
+                // A count is of what the read saw; a read that stopped nowhere short saw everything. A walk out of steps
+                // ends the loop: deeper it runs out at the same row.
                 asked.count || found.horizon == Long.MIN_VALUE || itemSteps.ranOut || blockSteps.ranOut -> found
                 folded(shownOf(lines, asked), asked.all).size > asked.limit * asked.page -> found.copy(lines = lines)
                 deeper <= now -> found.copy(complete = false)
@@ -392,6 +401,7 @@ class Lookups(
         val lines = withTwins(items, changes, query.rolledBack) + changes
         val short = query.count || folded(shownOf(lines, query), query.all).size <= query.limit * query.page
         // A walk of everyone's history in the box runs out of steps on a busy base long before it reaches a grief weeks old.
+        // Only then: a player busy elsewhere has more index to step over.
         val byIndex = users.isNotEmpty() && query.radius != null && note == null
         if (ranOut && short && byIndex) {
             Debug.log { "  the box walk ran out; reading ${query.users} by their own index, cut to the box" }
@@ -415,6 +425,7 @@ class Lookups(
     // The walk reads item rows naming a player only as their actor, which no index of theirs holds; rows of that kind past
     // where it stopped are not read, so the answer is not whole.
     private fun besideIndex(own: Found, lines: List<Line>, where: Component): Found {
+        // A block line both found keeps what fell out of it in either: the index reads a place's drops only so deep.
         val mine = own.lines.associateBy(::rowOfLine)
         val shown = own.lines.flatMapTo(HashSet<Any>()) { line -> line.twins.map(::moveOf) + rowOfLine(line) }
         val added = lines.filter { line ->
@@ -447,6 +458,7 @@ class Lookups(
         val users = idsOf(query.users)
         val broken = brokenStates(ledger.registries, query)
         if (users.isEmpty() && broken == null) refuse(WORLD_WIDE)
+        // A world closed between the list and its read is a world not read, which a whole answer cannot claim.
         return byUsers(blocks.worlds.toList(), query, users, Reach(broken = broken))
     }
 
@@ -476,6 +488,8 @@ class Lookups(
         return when {
             horizon == Long.MIN_VALUE -> Found(all, read, heading)
             !query.count && folded(shownOf(lines, query), query.all).size > query.limit * query.page -> Found(lines, read, heading)
+            // A count is of what the read saw; at the walk's end the lines are left uncut and the answer says it is not whole.
+            // An index walk that ran out of its steps runs out at the same row deeper down.
             query.count || atCap || found.any { it.walkedOut } -> Found(all, false, heading)
             else -> null
         }
@@ -495,6 +509,7 @@ class Lookups(
         private val keeps = rowFilter(query)
         private val traders = if (reach.broken != null) emptySet() else users
 
+        // The item reads go deeper with the block read, or a long folded run of item rows would hold the cut still.
         private val itemDepth = maxOf(query.fetch, depth)
 
         fun read(): Found {
@@ -530,6 +545,7 @@ class Lookups(
         private fun inBox(at: WorldBlock?) = box == null || at != null && at.world == world && box.holds(at.x, at.y, at.z)
 
         private fun ownRows(): List<ActorRows> {
+            // `depth + 1` below tells a read that stopped short from one that came to exactly that many rows.
             val walk = if (box == null) GLOBAL_WALK else BOX_STEPS
             // Breaks of named blocks are read by the block, the players told apart in its index: a miner's own index is
             // mostly stone. Their item rows are left unread, as no break is one.
@@ -542,6 +558,8 @@ class Lookups(
         }
 
         private fun thrownRows(): List<EntryPage> = traders.map { user ->
+            // A throw straight out of somebody's container touches none of their slots and names them only as its actor.
+            // This world's only: another world's throws would use the read up.
             val here = { at: LedgerEntry -> (at.spot ?: at.holder.block).let { it?.world == world && inBox(it) } && keeps.keeps(at) }
             ledger.actorPage(user, fromTs, toTs, itemDepth, here, HOLDER_STEPS)
         }
@@ -563,6 +581,8 @@ class Lookups(
             return filter((traded + droppedAt(rows)).distinctBy { it.ref }, query).sortedByDescending { it.timestamp }
         }
 
+        // Drops, pickups and eating have no position in old rows: they are kept when they left a player's own slots, as
+        // CoreProtect shows them; a click between two of their own slots is not shown.
         private fun tradedHere(entry: LedgerEntry): Boolean {
             fun ownerOf(holder: Holder) = (holder as? PlayerHolder)?.uuid ?: (holder as? EntitySlot)?.uuid?.takeIf { it in users }
             val at = entry.spot ?: entry.counterparty.block
@@ -572,6 +592,7 @@ class Lookups(
         }
 
         private fun droppedAt(rows: List<BlockRow>): List<LedgerEntry> {
+            // A block put down drops nothing, so only the places changed otherwise are read for what fell out.
             val broken = oldestAt(rows) { it.cause != Cause.BLK_PLAYER_PLACE && it.cause != Cause.BLK_CREATIVE_PLACE }
             return broken.takeUnless { reach.broken != null }.orEmpty().flatMap { (at, ts) ->
                 holdersAt(world, at.first, at.second, at.third).flatMap {
@@ -580,6 +601,7 @@ class Lookups(
             }
         }
 
+        // For every row read rather than the page's: a line a later read loses shifts every run after it.
         private fun oldestAt(rows: List<BlockRow>, keep: (BlockRow) -> Boolean = { true }) =
             rows.filter(keep).groupBy { Triple(it.x, it.y, it.z) }.mapValues { (_, here) -> here.minOf { it.timestamp } }
 
@@ -676,18 +698,18 @@ class Lookups(
             val places = listOfNotNull(entry.holder.block, entry.counterparty.block, entry.spot)
             val fold = Fold(same, abs(entry.qty), entry.ref in given)
             Line(entry.timestamp, entry.cause, who, fold, Anchor(places = places, source = entry)) { amount, rows, hide, _ ->
-                view.drawMovement(entry, who, amount, hide, folded = rows > 1)
+                rowView.drawMovement(entry, who, amount, hide, folded = rows > 1)
             }
         }
     }
 
     private fun lineOf(world: UUID, row: BlockRow, back: Boolean): Line {
-        val change = view.blockChange(row)
+        val change = rowView.blockChange(row)
         val same = "b ${row.cause} ${row.actor} ${row.confidence} ${change.sign} ${change.from} ${change.to}"
         val event = EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world)
         val anchor = Anchor(event, listOf(WorldBlock(world, row.x, row.y, row.z)), row, change.sign)
         return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { _, rows, _, run ->
-            view.drawBlock(row, change, rows, run)
+            rowView.drawBlock(row, change, rows, run)
         }
     }
 
@@ -696,7 +718,7 @@ class Lookups(
         val event = EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world)
         val anchor = Anchor(event, listOf(WorldBlock(world, row.x, row.y, row.z)), row)
         return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { _, rows, _, _ ->
-            val line = view.drawEntity(row, rows)
+            val line = rowView.drawEntity(row, rows)
             view.storyButton(world, row, rows)?.let { line.append(Component.text("  ")).append(it) } ?: line
         }
     }
@@ -718,6 +740,7 @@ class Lookups(
             val window = log.entitiesAt(target.x, target.y, target.z, fromTs, toTs, MAX_ENTITY_WALK)
             entities = window.rows
             complete = read.size <= query.fetch && window.complete
+            // The entity walk goes in key order, not newest first, so only the block read's stop is a time.
             if (read.size > query.fetch) cut = rows.minOf { it.timestamp }
         } else {
             val found = log.newestInBox(target.box(radius), fromTs, toTs, boxWanted(query), steps, keeps::keeps, keeps::keeps)
@@ -726,11 +749,14 @@ class Lookups(
             complete = found.complete
             if (!complete) cut = (found.blocks.map { it.timestamp } + found.entities.map { it.timestamp }).minOrNull() ?: Long.MIN_VALUE
         }
+        // A window that ends in the past still has to say what a rollback after it put back: each place is read on
+        // from the window's end, for its rollback rows alone.
         fun after(places: List<Triple<Int, Int, Int>>) =
             if (!query.hasUntil || toTs == Long.MAX_VALUE) emptyMap() else places.associateWith { toTs + 1 }
         val until = query.asOf?.minus(1) ?: Long.MAX_VALUE
         val later = undoesAt(log, after(rows.map { Triple(it.x, it.y, it.z) }), until)
         val (laterEntities, laterComplete) = entityUndoesAt(log, after(entities.map { Triple(it.x, it.y, it.z) }), until)
+        // Not cut to the page: runs fold only afterwards, and a cut before them shifts every later page.
         return Triple(planeLines(target.world, rows, entities, keeps, Later(later, laterEntities)), complete && laterComplete, cut)
     }
 
@@ -748,6 +774,7 @@ class Lookups(
         return blockLines + entityRows.map { (row, back) -> lineOf(world, row, back) }
     }
 
+    // Read among the rows at hand and the later ones, and before the filter, which under action: would drop the rollback rows.
     private fun marked(rows: List<BlockRow>, later: List<BlockRow> = emptyList()): List<Pair<BlockRow, Boolean>> {
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
         return rows.map { row ->
@@ -777,6 +804,7 @@ class Lookups(
         if (radius == null) {
             val holders = holdersAt(target.world, target.x, target.y, target.z, query.part) +
                 listOfNotNull(target.twin?.takeIf { query.part != Part.BLOCK }?.let { Container(it.world, it.x, it.y, it.z, 0) })
+            // Each holder apart: each stops at its own depth.
             val pages = holders.map { holderRows(listOf(it), fromTs..toTs, query) }
             return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }) to (pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE)
         }
@@ -847,6 +875,7 @@ class Lookups(
             Placements(rows, rows.size < PLACER_READ)
         }
         val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
+        // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
         return !(placed == null && !read.complete) && taker != null && taker != placed?.actor
     }
