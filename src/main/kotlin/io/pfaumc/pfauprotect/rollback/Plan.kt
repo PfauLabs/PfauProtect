@@ -169,8 +169,10 @@ internal fun passing(state: String): Boolean = blockNameOf(state) in FIRES || fl
  */
 internal fun backAsAir(state: String): Boolean = passing(state) || blockNameOf(state) == "minecraft:moving_piston"
 
-/** One row of a position read backwards: the position went from `before` to `after`. */
-/** One row of a position; [rollback] when a rollback wrote it, whose creative marks open a millisecond after it. */
+/**
+ * One row of a position, which went from `before` to `after`; [rollback] when a rollback wrote it, whose creative
+ * marks open a millisecond after it.
+ */
 class Step(val before: String, val after: String, val payloadBefore: ByteArray?, val timestamp: Long = 0, val rollback: Boolean = false)
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
@@ -179,16 +181,17 @@ class Settled(val back: Step?, val conflict: Boolean)
 /**
  * A position the window opens on in the middle of the players' work, standing again as it did before they
  * first touched it, is done: undone from the window's start it would get back their own TNT, their own
- * burnt walls. A wall or a pane is that block only in the shape it had.
+ * burnt walls. A wall or a pane is that block only in the shape it had. Where the window only changed the
+ * block that stands there (a door opened, a sign rewritten), its name says nothing and the steps decide.
  */
-fun settle(standing: String, steps: List<Step>, origin: String?): Settled =
+fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
     // The block itself, with fire and running liquid kept as what they are: air a break left is not the
     // running water the stone was put into, and taking one for the other would skip the stone's break.
-    if (origin != null && nameOf(standing) == nameOf(origin) && !reshaped(standing, origin)) {
-        Settled(null, conflict = false)
-    } else {
-        settle(standing, steps)
-    }
+    val name = nameOf(standing)
+    val replaced = steps.any { nameOf(it.before) != name || nameOf(it.after) != name }
+    val asBefore = replaced && origin != null && name == nameOf(origin) && !reshaped(standing, origin)
+    return if (asBefore) Settled(null, conflict = false) else settle(standing, steps)
+}
 
 /**
  * Blocks are compared, not whole states: a fence, a wire or a leaf changes its properties with its

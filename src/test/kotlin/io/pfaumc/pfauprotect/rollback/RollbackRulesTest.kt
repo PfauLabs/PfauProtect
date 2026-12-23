@@ -63,8 +63,8 @@ class RollbackRulesTest {
 
     private fun step(before: String, after: String) = Step(before, after, null)
 
-    private fun planOf(vararg steps: Step) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), null)
+    private fun planOf(vararg steps: Step, origin: String? = null) =
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), origin)
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
@@ -178,9 +178,32 @@ class RollbackRulesTest {
     fun `a wall joined otherwise than at the origin is not as it was`() {
         val joined = "minecraft:diorite_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]"
         val loose = "minecraft:diorite_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]"
-        val steps = listOf(step(joined, loose))
-        assertEquals(joined, settle(loose, steps, joined).back?.before)
-        assertNull(settle(joined, steps, joined).back)
+        val rebuilt = listOf(step(AIR, loose), step(joined, AIR))
+        assertEquals(joined, settle(loose, rebuilt, joined).back?.before)
+        assertNull(settle(joined, rebuilt, joined).back)
+    }
+
+    @Test
+    fun `a block only changed within the window goes back to how the window found it`() {
+        val door = { open: Boolean -> "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]" }
+        val lever = { on: Boolean -> "minecraft:lever[face=floor,facing=north,powered=$on]" }
+        for ((was, now) in listOf(door(false) to door(true), door(true) to door(false), lever(false) to lever(true))) {
+            for (origin in listOf(null, was, now)) {
+                val plan = planOf(step(was, now), origin = origin)
+                assertEquals(was, decide(now, null, { false }, plan).target, "$now, first $origin")
+                assertFalse(decide(was, null, { false }, plan).reshaped, "$was again, first $origin")
+            }
+        }
+    }
+
+    @Test
+    fun `a sign rewritten within the window gets its text back`() {
+        val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        val (old, new) = byteArrayOf(1) to byteArrayOf(2)
+        val plan = planOf(Step(sign, sign, old), origin = sign)
+        assertSame(old, decide(sign, new, { false }, plan).settled.back?.payloadBefore)
+        assertTrue(decide(sign, new, { false }, plan).retagged)
+        assertFalse(decide(sign, old, { false }, plan).retagged)
     }
 
     @Test
