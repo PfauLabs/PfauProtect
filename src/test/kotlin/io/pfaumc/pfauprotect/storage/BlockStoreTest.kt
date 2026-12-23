@@ -25,7 +25,9 @@ import org.junit.jupiter.api.Test
 import org.rocksdb.RocksDBException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.HexFormat
 import java.util.UUID
+import kotlin.random.Random
 
 private const val WATER = "minecraft:water"
 private const val STAIRS = "minecraft:oak_stairs[facing=north]"
@@ -451,6 +453,73 @@ class BlockStoreTest : BothPlanes() {
         log.purgeBefore(T0 + 1500, dryRun = false)
 
         assertEquals(listOf(Triple<UUID?, Int, Int>(bob, 1, 1)), brokenOf("minecraft:diamond_ore"))
+    }
+
+    // Read raw: a reader skips an entry whose row is gone, so one left behind shows only here. A death is filed under
+    // the victim as well as the killer.
+    @Test
+    fun `a purge leaves no index entry of a row it deletes and every one of a row it keeps`() {
+        fun broken(x: Int, ts: Long) = BlockChange(x, 12, 1, "minecraft:diamond_ore", AIR, Cause.BLK_PLAYER_BREAK, ts, actor = alice)
+        fun death(ts: Long) =
+            EntityChange(5, 64, 7, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", alice, ts, actor = bob)
+        // Two old breaks of one position, of which the newer stays, and one after the cutoff elsewhere.
+        for (change in listOf(broken(1, T0), broken(1, T0 + 10), broken(2, T0 + 200))) log.submit(listOf(change))
+        for (ts in listOf(T0, T0 + 200)) log.submit(listOf(death(ts)))
+        log.drain()
+
+        assertEquals(1 to 1, log.purgeBefore(T0 + 100, dryRun = false))
+
+        whileClosed { base ->
+            assertEquals(2, rawRowsOf(base, "by_broken").size, "a break kept old and a break kept new")
+            assertEquals(4, rawRowsOf(base, "by_actor").size, "the two breaks, and one death under its killer and its victim")
+        }
+    }
+
+    // The report on mining counts the entries and reads no row, so a break whose row cannot be read, or went in a purge
+    // stopped before it reached the index, would be held against the player for good.
+    @Test
+    fun `a purge takes the entries of a row it cannot read and of one already gone`() {
+        for (x in 1..3) {
+            log.submit(listOf(BlockChange(x, 12, 1, "minecraft:diamond_ore", AIR, Cause.BLK_PLAYER_BREAK, T0 + x, actor = alice)))
+        }
+        for (x in 1..2) log.submit(listOf(placed(x, 12, 1, ts = T0 + 200)))
+        log.submit(
+            listOf(EntityChange(5, 64, 7, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", alice, T0, actor = bob)),
+        )
+        log.drain()
+        val unreadable = byteArrayOf(0x07)
+        whileClosed { base ->
+            val rows = rawRowsOf(base, "rows").keys.map { HexFormat.of().parseHex(it) }.filter { timeAt(it, Zcode.SIZE) < T0 + 100 }
+            val death = HexFormat.of().parseHex(rawRowsOf(base, "entities").keys.single())
+            rawEdit(base) { raw, family ->
+                raw.put(family("rows"), rows.single { timeAt(it, Zcode.SIZE) == T0 + 1 }, unreadable)
+                raw.delete(family("rows"), rows.single { timeAt(it, Zcode.SIZE) == T0 + 2 })
+                raw.put(family("entities"), death, unreadable)
+            }
+        }
+
+        assertEquals(1 to 1, log.purgeBefore(T0 + 100, dryRun = false))
+
+        whileClosed { base ->
+            assertEquals(1, rawRowsOf(base, "by_broken").size, "the break of the one old row left")
+            assertEquals(3, rawRowsOf(base, "by_actor").size, "that break and the two rows after the cutoff")
+        }
+    }
+
+    // The purge looks for entries without a row only when the entries do not add up to the rows left.
+    @Test
+    fun `a purge takes entries without a row whose hashes cancel out`() {
+        val random = Random(1)
+        val seen = HashMap<Int, ByteArray>()
+        val pair = (0L until 1_000_000L).firstNotNullOf { event ->
+            val key = actorKey(1, BlockCodec.key(random.nextInt(20_000), 64, random.nextInt(20_000), T0, event, 0))
+            seen[-key.contentHashCode()]?.let { listOf(it, key) }.also { seen[key.contentHashCode()] = key }
+        }
+        whileClosed { base -> rawEdit(base) { raw, family -> for (key in pair) raw.put(family("by_actor"), key, ByteArray(0)) } }
+
+        log.purgeBefore(T0 + 100, dryRun = false)
+
+        whileClosed { base -> assertEquals(emptyMap<String, String>(), rawRowsOf(base, "by_actor")) }
     }
 
     // Every reopen flushes what was written since to a file of its own, enough of them for the rows to be
