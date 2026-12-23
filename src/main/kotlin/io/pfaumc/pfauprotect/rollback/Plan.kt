@@ -263,10 +263,12 @@ internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>)
     fun by(some: List<Step>) = walk(writtenIn(payload), some, before::getValue, after::getValue) { a, b -> a == b }
     val walked = if (by(steps).conflict) steps.filterNot { it.rollback }.ifEmpty { steps } else steps
     val settled = by(walked)
-    // The writing is back already, and the block still stands as the steps left it: the water poured in goes.
-    val left = quiet(standing) == quiet(walked.first().after) && quiet(standing) != quiet(walked.last().before)
+    // The writing is back already, and the block stands as the steps left it: the water they poured in goes. Poured in
+    // between them by somebody else, it is no step's `before` on the way back, and stays.
+    val states = walk(quiet(standing), walked, { quiet(it.before) }, { quiet(it.after) }) { a, b -> a == b }
+    val poured = !states.conflict && states.back === walked.last() && quiet(walked.last().before) != quiet(standing)
     return when {
-        settled.back == null && !settled.conflict && left -> Settled(walked.last(), conflict = false)
+        settled.back == null && !settled.conflict && poured -> states
         else -> settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
     }
 }
