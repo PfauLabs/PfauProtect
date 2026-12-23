@@ -95,8 +95,8 @@ import io.pfaumc.pfauprotect.storage.LEDGER_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.WorldChange
-import io.pfaumc.pfauprotect.storage.cleaningUpOnFailure
 import io.pfaumc.pfauprotect.storage.fillTypeRegistries
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
 import net.minecraft.server.MinecraftServer

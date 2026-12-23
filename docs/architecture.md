@@ -29,7 +29,9 @@ with what it had minted forgotten so the retry writes it again. Meanwhile new wo
 (`pfauprotect_dropped`), except rollback rows and notes, which are always kept. The failure is logged as `writer cannot write` once and then every 5 minutes, which is
 what the Grafana alert matches, and `pfauprotect_writer_failing` is 1 for the base. A full disk stops a base, and
 RocksDB resumes it by itself within seconds of the disk having room. `drain` fails at once while a writer is failing,
-so rollbacks refuse to run on a journal that is behind. Logically, every change is a `Transfer` of `qty > 0`
+so rollbacks refuse to run on a journal that is behind. The RocksDB helpers both planes share (opening and closing
+with `BaseGate`, walks, batches) are in `storage/rocks/`, which imports nothing of `storage`; the chunk-time index
+both keep, with the newest-first walk of a box, is `ChunkIndex.kt`. Logically, every change is a `Transfer` of `qty > 0`
 from one `Holder` to another (`Model.kt`); `entries` stores it as two `LedgerEntry` postings, a negative one on the
 source and a positive one on the target, and skips holders that are not addressable. Holders are:
 player inv/equip/cursor/ender, menu slot (not addressable), container, entity slot, item entity, nested

@@ -9,23 +9,32 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import org.rocksdb.BlockBasedTableConfig
+import io.pfaumc.pfauprotect.storage.rocks.BLOCK_CACHE_BYTES
+import io.pfaumc.pfauprotect.storage.rocks.BLOOM_BITS_PER_KEY
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.CACHE_SHARD_BITS
+import io.pfaumc.pfauprotect.storage.rocks.COLD_WRITE_BUFFER_BYTES
+import io.pfaumc.pfauprotect.storage.rocks.ChunkedBatch
+import io.pfaumc.pfauprotect.storage.rocks.ESTIMATED_KEYS
+import io.pfaumc.pfauprotect.storage.rocks.MEMTABLE_BYTES
+import io.pfaumc.pfauprotect.storage.rocks.afterPrefix
+import io.pfaumc.pfauprotect.storage.rocks.attempt
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
+import io.pfaumc.pfauprotect.storage.rocks.closeWithHandles
+import io.pfaumc.pfauprotect.storage.rocks.compactionDebt
+import io.pfaumc.pfauprotect.storage.rocks.compressed
+import io.pfaumc.pfauprotect.storage.rocks.forEachRow
+import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
+import io.pfaumc.pfauprotect.storage.rocks.openingOptions
+import io.pfaumc.pfauprotect.storage.rocks.seekKey
+import io.pfaumc.pfauprotect.storage.rocks.startsWith
+import io.pfaumc.pfauprotect.storage.rocks.storedStamp
+import io.pfaumc.pfauprotect.storage.rocks.tableIn
 import org.rocksdb.BloomFilter
-import org.rocksdb.Cache
 import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
-import org.rocksdb.ColumnFamilyOptions
-import org.rocksdb.CompressionOptions
-import org.rocksdb.CompressionType
-import org.rocksdb.DBOptions
-import org.rocksdb.Filter
-import org.rocksdb.IndexType
 import org.rocksdb.LRUCache
-import org.rocksdb.Options
-import org.rocksdb.ReadOptions
 import org.rocksdb.RocksDB
-import org.rocksdb.RocksDBException
-import org.rocksdb.Status
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteBufferManager
 import org.rocksdb.WriteOptions
@@ -120,32 +129,6 @@ internal const val LEDGER_BACKLOG_LIMIT = 200_000L
 internal const val BLOCK_BACKLOG_LIMIT = 500_000L
 private const val UNASSIGNED = -1
 
-// Longer than the longest tail a key can carry after any prefix this class scans, so a prefix padded
-// with this many 0xFF bytes sorts after every key under it while still sharing its prefix.
-internal const val KEY_TAIL_PAD = 32
-
-// One cache for every column family of the ledger and of every world's base, with their memtables and
-// their index and filter blocks counted inside it: the whole native footprint of the plugin has this one
-// bound. An unconfigured family quietly gets a 32 MiB cache of its own, and a base memtables of 64 MiB
-// a family, which across the ledger and every world adds up to hundreds of MiB nobody sized.
-internal const val BLOCK_CACHE_BYTES = 256L * 1024 * 1024
-
-// Set only by tools/Bench.kt, which writes a server's years of history in hours. Sized for a server's
-// trickle, the bases flush small files and compact them on two threads, and at that rate writes spent
-// half their time stalled behind compaction: here memtables are bigger and compaction has every core.
-private val BULK = java.lang.Boolean.getBoolean("pfauprotect.bulk")
-
-// Of that, what memtables of all the bases together may hold before the fullest is flushed. A memtable
-// prefix bloom is allocated whole when its memtable is created, a tenth of the write buffer, and counts
-// against this budget even while the memtable is empty. With the ledger and a few worlds open those
-// blooms alone filled it, so every write flushed a file of a few rows, and the files never merged.
-internal val MEMTABLE_BYTES = if (BULK) 2048L * 1024 * 1024 else 64L * 1024 * 1024
-internal const val BLOOM_BITS_PER_KEY = 10.0
-
-// The ledger takes every write; the rest hold a handful of small rows each and have no use for the
-// 64 MiB the default memtable would reserve for them.
-internal const val COLD_WRITE_BUFFER_BYTES = 4L * 1024 * 1024
-
 private val ENTRIES_CF = "entries".toByteArray()
 private val ITEM_FORMS_CF = "item_forms".toByteArray()
 private val REGISTRY_CF = "registry".toByteArray()
@@ -187,413 +170,15 @@ private val WORLD_BLOCK_PREFIX = byteArrayOf(HolderType.WORLD_BLOCK.toByte())
 
 internal val LOGGER: Logger = Logger.getLogger("PfauProtect")
 
-// A base that cannot write, a full disk above all, rather than a row that cannot be: the whole batch is
-// worth another try. Anything else, corruption included, would fail the same way every time.
-internal fun Throwable.isIoError() = this is RocksDBException && status?.code == Status.Code.IOError
-
-// One row's writes within a batch: a row that throws is taken back out and handed to [onDrop], so it cannot take the
-// rest with it. A base that cannot write throws on through.
-// Any exception: whatever a row's encoding throws, the row is all that is lost to it.
-@Suppress("TooGenericExceptionCaught")
-internal inline fun WriteBatch.attempt(onDrop: (Exception) -> Unit, write: () -> Unit) {
-    setSavePoint()
-    try {
-        write()
-    } catch (failure: Exception) {
-        if (failure.isIoError()) throw failure
-        rollbackToSavePoint()
-        onDrop(failure)
-    }
-}
-
 internal fun longBytes(v: Long): ByteArray = ByteWriter(8).longBE(v).toByteArray()
 
 internal fun RocksDB.readCounter(cf: ColumnFamilyHandle, key: ByteArray): Long = get(cf, key)?.let { ByteReader(it).longBE() } ?: 0L
 
-internal fun openingOptions(writeBuffers: WriteBufferManager): DBOptions = DBOptions()
-    .setCreateIfMissing(true)
-    .setCreateMissingColumnFamilies(true)
-    .setWriteBufferManager(writeBuffers)
-    // The default keeps every table file open for the life of the database, so descriptors grow with
-    // the file count until the whole server cannot open a socket or a region file.
-    .setMaxOpenFiles(MAX_OPEN_FILES)
-    .setKeepLogFileNum(KEEP_LOG_FILES)
-    .also { if (BULK) it.setMaxBackgroundJobs(Runtime.getRuntime().availableProcessors()) }
-
-// Every open starts a new info log and keeps the last; RocksDB's default keeps a thousand, and a server restarted
-// often had two thirds of a small base's folder in them.
-internal const val KEEP_LOG_FILES = 10L
-
-// The handles before the database that issued them; the options are the caller's to free after both.
-internal fun RocksDB.closeWithHandles(handles: List<ColumnFamilyHandle>) {
-    handles.forEach { it.close() }
-    close()
-}
-
-// Cheap compression while a level is still being rewritten, and the slow thorough one once it has
-// settled at the bottom and will be read far more often than it is written.
-internal fun compressed() = ColumnFamilyOptions()
-    .setCompressionType(CompressionType.LZ4_COMPRESSION)
-    .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
-    .setBottommostCompressionOptions(BOTTOM_COMPRESSION)
-    .also { if (BULK) it.setWriteBufferSize(BULK_WRITE_BUFFER_BYTES) }
-
-// ZSTD's level 6 rather than its default 3: a base of 100 million events came out 4.9% smaller for a fifth more
-// compaction time, with lookups no slower; level 9 saved 0.7% more for two thirds more time and slower lookups.
-// The options copy it, so one native object serves every family for the life of the process. Lazy: made at class
-// load, it would come before anything loaded RocksDB's native library.
-private const val BOTTOM_ZSTD_LEVEL = 6
-private val BOTTOM_COMPRESSION by lazy { CompressionOptions().setEnabled(true).setLevel(BOTTOM_ZSTD_LEVEL) }
-
-private const val BULK_WRITE_BUFFER_BYTES = 256L * 1024 * 1024
-private const val MAX_OPEN_FILES = 1024
-
-// The smallest key that sorts after everything under `prefix`. A prefix of nothing but 0xFF bytes has
-// none, and an item key cannot produce one: it opens with a holder type, which is never 0xFF.
-internal fun afterPrefix(prefix: ByteArray): ByteArray {
-    val last = prefix.indexOfLast { it != 0xFF.toByte() }
-    require(last >= 0) { "a prefix of nothing but 0xFF bytes has no key after it" }
-    return prefix.copyOf(last + 1).also { it[last]++ }
-}
-
-// Index and filter blocks live in the cache too: outside it a table reader keeps them for as long as
-// its file is open, and they grow with the data with nothing to bound them. They go into the cache's
-// high-priority pool, ahead of data blocks, since evicting an index costs a read on every lookup.
-// A file's index and filter, whole, grow with its rows to megabytes, and a base of billions of rows has
-// more of them than the cache holds: a point read loaded a whole file's worth to answer one key. Cut into
-// partitions, a read loads the few kilobytes it needs, and the small top level of each stays pinned.
-internal fun tableIn(cache: Cache, filter: Filter? = null): BlockBasedTableConfig = BlockBasedTableConfig()
-    .setBlockCache(cache)
-    .setCacheIndexAndFilterBlocks(true)
-    .setCacheIndexAndFilterBlocksWithHighPriority(true)
-    .setIndexType(IndexType.kTwoLevelIndexSearch)
-    .setPartitionFilters(filter != null)
-    .setMetadataBlockSize(METADATA_BLOCK_BYTES)
-    .setPinTopLevelIndexAndFilter(true)
-    .also { table -> filter?.let { table.setFilterPolicy(it) } }
-
-private const val METADATA_BLOCK_BYTES = 4096L
-internal const val CACHE_SHARD_BITS = 2
-
-// Refusing a database that is already open, or failing to open it, has to hand the natives back with
-// the refusal. Nothing outside reaches a constructor that threw, so the file lock and the native memory
-// would be held until the process ends, and the next attempt to open — a retry, a reload — could never
-// succeed.
-internal inline fun <T> cleaningUpOnFailure(cleanup: () -> Unit, body: () -> T): T = try {
-    body()
-} catch (failure: Throwable) {
-    runCatching { cleanup() }.onFailure(failure::addSuppressed)
-    throw failure
-}
-
 // Read-only and with exactly the families already on disk, so a database this build refuses is handed
 // back untouched. Null means there is nothing to refuse: no database, or one from before the schema was
 // stamped.
-internal fun storedSchema(path: String, metaCf: ByteArray, key: ByteArray): Long? = Options().use { probe ->
-    // Every database has a CURRENT file naming its manifest, so a directory without one holds none. The
-    // listing cannot answer that: the Java binding drops its error and hands back an empty list, for a
-    // database it failed to read as much as for none at all.
-    if (!Files.exists(Path.of(path, "CURRENT"))) return null
-    val existing = RocksDB.listColumnFamilies(probe, path)
-    check(existing.isNotEmpty()) { "the database at $path exists but its column families could not be read" }
-    val metaIndex = existing.indexOfFirst { it.contentEquals(metaCf) }
-    if (metaIndex < 0) return null
-    val handles = ArrayList<ColumnFamilyHandle>()
-    ColumnFamilyOptions().use { cfOptions ->
-        DBOptions().setMaxOpenFiles(MAX_OPEN_FILES).use { options ->
-            RocksDB.openReadOnly(options, path, existing.map { ColumnFamilyDescriptor(it, cfOptions) }, handles)
-                .let { probed ->
-                    try {
-                        probed.get(handles[metaIndex], key)?.let { ByteReader(it).longBE() }
-                    } finally {
-                        probed.closeWithHandles(handles)
-                    }
-                }
-        }
-    }
-}
-
-internal const val ESTIMATED_KEYS = "rocksdb.estimate-num-keys"
-
-/** Bytes compaction still has to rewrite across the families, with each compaction running counted as one. */
-internal fun RocksDB.compactionDebt(handles: List<ColumnFamilyHandle>): Long =
-    handles.sumOf { getLongProperty(it, "rocksdb.estimate-pending-compaction-bytes") } + getLongProperty("rocksdb.num-running-compactions")
-
-// Padded rather than the key after the prefix: a backward seek lands on the last key at or before its
-// target, and the key after the prefix may itself be a key, one that already belongs to the next prefix.
-internal fun lastUnder(prefix: ByteArray): ByteArray = ByteWriter(prefix.size + KEY_TAIL_PAD)
-    .bytes(prefix)
-    .bytes(ByteArray(KEY_TAIL_PAD) { 0xFF.toByte() })
-    .toByteArray()
-
-// Where a walk of keys that run on from [prefix] into their time starts at [ts]: walking back, past every key of
-// that very time, whatever its tail.
-internal fun seekKey(prefix: ByteArray, ts: Long, reverse: Boolean): ByteArray {
-    val at = ByteWriter(prefix.size + Long.SIZE_BYTES).bytes(prefix).longBE(ts).toByteArray()
-    return if (reverse) lastUnder(at) else at
-}
-
-internal fun ByteArray.startsWith(prefix: ByteArray): Boolean =
-    size >= prefix.size && java.util.Arrays.equals(this, 0, prefix.size, prefix, 0, prefix.size)
-
-// In a family with a prefix extractor RocksDB defines a prefix-mode walk only inside the extractor prefix
-// it was seeked into, and says the same of a seek key and its bounds; a walk here may span many extractor
-// prefixes, start from the first key or run backwards, and total order with no bounds is defined for all
-// of it. `action` returns false to stop.
-internal inline fun RocksDB.forEachUnder(
-    cf: ColumnFamilyHandle,
-    prefix: ByteArray,
-    reverse: Boolean,
-    from: ByteArray? = null,
-    action: (ByteArray, ByteArray) -> Boolean,
-) {
-    ReadOptions().setTotalOrderSeek(true).use { options ->
-        newIterator(cf, options).use { iter ->
-            if (reverse) iter.seekForPrev(from ?: lastUnder(prefix)) else iter.seek(from ?: prefix)
-            while (iter.isValid) {
-                val key = iter.key()
-                if (!key.startsWith(prefix)) break
-                if (!action(key, iter.value())) return
-                if (reverse) iter.prev() else iter.next()
-            }
-            // An I/O error or a corrupt block ends the walk exactly as the last row does, and only the
-            // status tells the two apart; a partial answer must not pass for a whole one.
-            iter.status()
-        }
-    }
-}
-
-internal fun timeAt(key: ByteArray, offset: Int): Long = ByteReader(key).also { it.bytes(offset) }.longBE()
-
-/** A box of block positions, both ends included. */
-data class Box(val minX: Int, val maxX: Int, val minY: Int, val maxY: Int, val minZ: Int, val maxZ: Int) {
-    fun holds(x: Int, y: Int, z: Int) = x in minX..maxX && y in minY..maxY && z in minZ..maxZ
-
-    val positions: Long get() = (maxX - minX + 1L) * (maxY - minY + 1L) * (maxZ - minZ + 1L)
-}
-
-/** The newest rows a walk of a box found, newest first; not `complete` when it may have left some out. */
-data class BoxPage<T>(val rows: List<T>, val complete: Boolean)
-
-/**
- * The index entries and rows one lookup may step over in one plane, shared by every walk of it: a radius spans many
- * chunks, and a budget each would let one lookup run up thousands of steps.
- */
-class Steps(private var left: Int) {
-    var ranOut = false
-        private set
-
-    // For `/pp debug`: how much of the budget the walks took.
-    var used = 0
-        private set
-
-    fun take(): Boolean {
-        if (left <= 0) {
-            ranOut = true
-        } else {
-            left--
-            used++
-        }
-        return !ranOut
-    }
-}
-
-// The value of an index entry, whose key says everything.
-internal val NOTHING = ByteArray(0)
-
-// What every row key ends in after its position: the time, the event or transaction, the ordinal.
-internal const val ROW_TAIL_SIZE = 8 + 8 + 1
-
-/**
- * The chunk-time index both kinds of base keep beside their rows. A row key runs a head, the position as
- * `Zcode` writes it and the tail; turned round, it runs a scope, the chunk, the tail, a tag for which family
- * or holder type the row is in, and the rest of the position. Inside a chunk the rows then sort by time,
- * where the rows themselves sort by position first, and a radius reads the newest of a chunk without stepping
- * through the history of every position in it. The value is empty, except under [HolderType.SPOT_TAG]: that
- * entry stands for a player's posting that has a spot instead of a position of its own, and its value is the
- * key of that posting in the entries family.
- */
-internal object ChunkTime {
-    private const val POSITION_REST = Zcode.SIZE - Zcode.CHUNK_PREFIX_SIZE
-
-    fun key(scope: ByteArray, tag: Int, rowKey: ByteArray, headSize: Int): ByteArray {
-        val chunkEnd = headSize + Zcode.CHUNK_PREFIX_SIZE
-        val positionEnd = headSize + Zcode.SIZE
-        return ByteWriter(scope.size + Zcode.SIZE + ROW_TAIL_SIZE + 1)
-            .bytes(scope)
-            .bytes(rowKey.copyOfRange(headSize, chunkEnd))
-            .bytes(rowKey.copyOfRange(positionEnd, rowKey.size))
-            .byte(tag)
-            .bytes(rowKey.copyOfRange(chunkEnd, positionEnd))
-            .toByteArray()
-    }
-
-    fun size(scopeSize: Int) = scopeSize + Zcode.SIZE + ROW_TAIL_SIZE + 1
-
-    fun tag(index: ByteArray): Int = index[index.size - POSITION_REST - 1].toInt() and 0xFF
-
-    /** The row key an index entry stands for, [head] in front of it. */
-    fun rowKey(index: ByteArray, scopeSize: Int, head: ByteArray): ByteArray {
-        val chunkEnd = scopeSize + Zcode.CHUNK_PREFIX_SIZE
-        return ByteWriter(head.size + Zcode.SIZE + ROW_TAIL_SIZE)
-            .bytes(head)
-            .bytes(index.copyOfRange(scopeSize, chunkEnd))
-            .bytes(index.copyOfRange(index.size - POSITION_REST, index.size))
-            .bytes(index.copyOfRange(chunkEnd, chunkEnd + ROW_TAIL_SIZE))
-            .toByteArray()
-    }
-
-    fun position(index: ByteArray, scopeSize: Int): IntArray = Zcode.decode(
-        index.copyOfRange(scopeSize, scopeSize + Zcode.CHUNK_PREFIX_SIZE) + index.copyOfRange(index.size - POSITION_REST, index.size),
-    )
-}
-
-// One chunk's walk back through the chunk-time index, standing on its newest entry not yet taken; a block log
-// position's walk back through its rows is the same, under the position's prefix.
-internal class ChunkWalk(val iter: org.rocksdb.RocksIterator, val prefix: ByteArray, val size: Int) {
-    var key = ByteArray(0)
-
-    // Onto the next entry of the chunk, skipping any of a size no index entry has; false when none is left.
-    fun settle(): Boolean {
-        while (iter.isValid) {
-            val at = iter.key()
-            if (!at.startsWith(prefix)) return false
-            if (at.size == size) {
-                key = at
-                return true
-            }
-            iter.prev()
-        }
-        return false
-    }
-}
-
-/**
- * The newest rows of the window standing in [box] that [keep] keeps, newest first, at most [wanted], by the
- * chunk-time index in [index] under [scope]. Every chunk the box touches is walked back at once, the newest
- * entry of them all taken each time, and a row is read only when its entry is in the box: a chunk the box
- * only grazes is read back no further in time than the rest, where on its own it would be read back until it
- * had a page of its own. Rows rank by the tail of their key, the time and then the event or transaction and
- * the ordinal, the order both planes read in. A row [keep] keeps but [counts] does not is handed back
- * without taking a place on the page. Each entry and each row read is one of the [steps]; `complete` when
- * nothing of the window is left unwalked.
- */
-internal fun <T> RocksDB.newestInBox(
-    index: ColumnFamilyHandle,
-    scope: ByteArray,
-    box: Box,
-    fromTs: Long,
-    toTs: Long,
-    wanted: Int,
-    steps: Steps,
-    read: (ByteArray) -> T?,
-    keep: (T) -> Boolean,
-    counts: (T) -> Boolean = { true },
-): BoxPage<T> {
-    val tail = scope.size + Zcode.CHUNK_PREFIX_SIZE
-    val newest = Comparator<ChunkWalk> { a, b ->
-        java.util.Arrays.compareUnsigned(b.key, tail, tail + ROW_TAIL_SIZE, a.key, tail, tail + ROW_TAIL_SIZE)
-    }
-    val kept = ArrayList<T>()
-    var counted = 0
-    ReadOptions().setTotalOrderSeek(true).use { options ->
-        // Added as each opens: one that fails to open must not strand the walks opened before it.
-        val walks = ArrayList<ChunkWalk>()
-        val chunks = ((box.minX shr 4)..(box.maxX shr 4)).flatMap { cx -> ((box.minZ shr 4)..(box.maxZ shr 4)).map { cz -> cx to cz } }
-        try {
-            for ((cx, cz) in chunks) {
-                walks += ChunkWalk(newIterator(index, options), scope + Zcode.chunkPrefix(cx, cz), ChunkTime.size(scope.size))
-            }
-            val heads = java.util.PriorityQueue(newest)
-            for (walk in walks) {
-                walk.iter.seekForPrev(seekKey(walk.prefix, toTs, reverse = true))
-                if (walk.settle()) heads += walk
-            }
-            while (counted < wanted) {
-                val head = heads.poll() ?: break
-                // The newest entry left anywhere is older than the window, and so is everything behind it.
-                if (timeAt(head.key, tail) < fromTs) break
-                if (!steps.take()) return BoxPage(kept, false)
-                val (x, y, z) = ChunkTime.position(head.key, scope.size)
-                if (x in box.minX..box.maxX && y in box.minY..box.maxY && z in box.minZ..box.maxZ) {
-                    if (!steps.take()) return BoxPage(kept, false)
-                    read(head.key)?.takeIf(keep)?.let {
-                        kept += it
-                        if (counts(it)) counted++
-                    }
-                }
-                head.iter.prev()
-                if (head.settle()) heads += head
-            }
-            // A page that filled on the window's last entry in the box left nothing out either. The entries after it
-            // may all stand outside the box, in the chunks it grazes, so they are walked to the next one inside it;
-            // a walk that runs out of steps leaves it unknown, which reads as left.
-            var left = false
-            while (counted >= wanted) {
-                val head = heads.poll() ?: break
-                if (timeAt(head.key, tail) < fromTs) break
-                val (x, y, z) = ChunkTime.position(head.key, scope.size)
-                if (x in box.minX..box.maxX && y in box.minY..box.maxY && z in box.minZ..box.maxZ || !steps.take()) {
-                    left = true
-                    break
-                }
-                head.iter.prev()
-                if (head.settle()) heads += head
-            }
-            // An I/O error ends a walk as its last entry does, and only the status tells them apart.
-            walks.forEach { it.iter.status() }
-            return BoxPage(kept, counted < wanted || !left)
-        } finally {
-            walks.forEach { it.iter.close() }
-        }
-    }
-}
-
-// Every row of a family in key order. Read once and not kept in the block cache, where a whole family would push out
-// what lookups had read.
-internal inline fun RocksDB.forEachRow(cf: ColumnFamilyHandle, action: (ByteArray, ByteArray) -> Unit) {
-    ReadOptions().setTotalOrderSeek(true).setFillCache(false).use { options ->
-        newIterator(cf, options).use { iter ->
-            iter.seekToFirst()
-            while (iter.isValid) {
-                action(iter.key(), iter.value())
-                iter.next()
-            }
-            // As in forEachUnder: a walk cut short by an error looks finished until asked.
-            iter.status()
-        }
-    }
-}
-
-// How many rows a walk over a whole family writes per batch: a purge, a base being indexed.
-private const val WALK_BATCH_ROWS = 10_000
-
-// A batch written and started afresh every so many rows, so a walk over a whole family never holds
-// all of its writes in memory at once. `flush` writes what is left.
-internal class ChunkedBatch(private val db: RocksDB, private val options: WriteOptions) : AutoCloseable {
-    private var batch = WriteBatch()
-
-    fun put(cf: ColumnFamilyHandle, key: ByteArray, value: ByteArray) {
-        batch.put(cf, key, value)
-        if (batch.count() >= WALK_BATCH_ROWS) flush()
-    }
-
-    // All of them in one write: a row and its index entries cut apart by a full batch would, after a crash between the
-    // two, leave a row no index finds or an entry with no row.
-    fun deleteWhole(keys: List<Pair<ColumnFamilyHandle, ByteArray>>) {
-        for ((cf, key) in keys) batch.delete(cf, key)
-        if (batch.count() >= WALK_BATCH_ROWS) flush()
-    }
-
-    fun flush() {
-        if (batch.count() == 0) return
-        db.write(options, batch)
-        batch.close()
-        batch = WriteBatch()
-    }
-
-    override fun close() = batch.close()
-}
+internal fun storedSchema(path: String, metaCf: ByteArray, key: ByteArray): Long? =
+    storedStamp(path, metaCf, key)?.let { ByteReader(it).longBE() }
 
 // What the writer of either base has been handed, what it has written, and what keeps it from writing
 // if something does. Counted in `unit`s, which `weight` tells per item: the ledger writer and its
@@ -1067,7 +652,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         return gate.reading({ EntryPage(emptyList(), false) }) {
             val scope = ByteWriter(2).shortBE(worldNo).toByteArray()
             var unreadable = 0
-            val page = db.newestInBox(byChunkCf, scope, box, fromTs, toTs, wanted, steps, { index ->
+            val query = BoxQuery(scope, box, fromTs..toTs, wanted, steps)
+            val rows = BoxRows({ index ->
                 val tag = ChunkTime.tag(index)
                 // A spot entry carries its posting's key; the other tags are the key turned round.
                 val key = if (tag == HolderType.SPOT_TAG) {
@@ -1077,6 +663,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 }
                 key?.let { k -> db.get(entriesCf, k)?.let { EntryCodec.decodeOrNull(k, it, registries) ?: null.also { unreadable++ } } }
             }, keep)
+            val page = db.newestInBox(byChunkCf, query, rows)
             EntryPage(page.rows, page.complete, unreadable)
         }
     }

@@ -3,6 +3,21 @@ import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.storage.rocks.BLOOM_BITS_PER_KEY
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.COLD_WRITE_BUFFER_BYTES
+import io.pfaumc.pfauprotect.storage.rocks.ChunkedBatch
+import io.pfaumc.pfauprotect.storage.rocks.ESTIMATED_KEYS
+import io.pfaumc.pfauprotect.storage.rocks.attempt
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
+import io.pfaumc.pfauprotect.storage.rocks.closeWithHandles
+import io.pfaumc.pfauprotect.storage.rocks.compactionDebt
+import io.pfaumc.pfauprotect.storage.rocks.compressed
+import io.pfaumc.pfauprotect.storage.rocks.forEachRow
+import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
+import io.pfaumc.pfauprotect.storage.rocks.openingOptions
+import io.pfaumc.pfauprotect.storage.rocks.seekKey
+import io.pfaumc.pfauprotect.storage.rocks.tableIn
 import org.rocksdb.BloomFilter
 import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
@@ -514,7 +529,8 @@ class BlockLog(
         counts: (Any) -> Boolean,
     ): ActorRows = gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
         var unreadable = 0
-        val page = db.newestInBox<Any>(byChunkCf, NOTHING, box, fromTs, toTs, wanted, steps, { index ->
+        val query = BoxQuery(NOTHING, box, fromTs..toTs, wanted, steps)
+        val rows = BoxRows<Any>({ index ->
             val key = ChunkTime.rowKey(index, 0, NOTHING)
             val row = if (ChunkTime.tag(index) == ENTITY_PLANE) {
                 db.get(entitiesCf, key)?.let { entityRow(key, it) ?: null.also { unreadable++ } }
@@ -523,6 +539,7 @@ class BlockLog(
             }
             row
         }, keep, counts)
+        val page = db.newestInBox(byChunkCf, query, rows)
         ActorRows(page.rows.filterIsInstance<BlockRow>(), page.rows.filterIsInstance<EntityRow>(), page.complete, unreadable)
     }
 

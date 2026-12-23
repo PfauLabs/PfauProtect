@@ -8,7 +8,6 @@
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
     <ID>ComplexCondition:Rollbacks.kt:Rollbacks$over != null &amp;&amp; event == null &amp;&amp; !query.global &amp;&amp; radius != null</ID>
-    <ID>ComplexCondition:Storage.kt:x in box.minX..box.maxX &amp;&amp; y in box.minY..box.maxY &amp;&amp; z in box.minZ..box.maxZ || !steps.take()</ID>
     <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
@@ -48,7 +47,6 @@
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun pairChests: Map&lt;BlockPos, BlockState&gt;</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun putBack: Int</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
-    <ID>CyclomaticComplexMethod:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>CyclomaticComplexMethod:Verbs.kt:internal fun verb: Component</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:Ghosts.kt:Ghosts$val (_, x, y, z) = ghost.at</ID>
     <ID>DoubleMutabilityForCollection:Registry.kt:Registries$// The numbers a batch has minted and not yet written, seen only by the thread running it: every other // thread misses them in `ids` and waits in `assign` until the batch is on disk. private var batch: LinkedHashMap&lt;Pair&lt;RegistryNamespace, String&gt;, Int&gt;? = null</ID>
@@ -141,7 +139,6 @@
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun owe</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun entryOf</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
-    <ID>LongParameterList:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
@@ -155,7 +152,6 @@
     <ID>LoopWithTooManyJumpStatements:Redstone.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Rollbacks.kt:ChunkRollback$for</ID>
     <ID>LoopWithTooManyJumpStatements:Rollbacks.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:Storage.kt:while</ID>
     <ID>MagicNumber:Api.kt:Api$4</ID>
     <ID>MagicNumber:BlockDestruction.kt:BlockDestructionListener$4</ID>
     <ID>MagicNumber:BlockMechanisms.kt:BlockMechanismListener$0.5</ID>
@@ -486,7 +482,6 @@
     <ID>MagicNumber:Settings.kt:Settings$60_000</ID>
     <ID>MagicNumber:Settings.kt:Settings$65_535</ID>
     <ID>MagicNumber:Storage.kt:8</ID>
-    <ID>MagicNumber:Storage.kt:ChunkTime$0xFF</ID>
     <ID>MagicNumber:Storage.kt:RocksItemLog$0x07</ID>
     <ID>MagicNumber:Storage.kt:RocksItemLog$0xFF</ID>
     <ID>MagicNumber:Storage.kt:RocksItemLog$10</ID>
@@ -572,8 +567,6 @@
     <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
     <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
-    <ID>NestedBlockDepth:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
-    <ID>NestedBlockDepth:Storage.kt:internal fun storedSchema: Long?</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ fromPile(pile, it, actor, sender, gone, taken) }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ pile.itemStack = it }</ID>
@@ -652,10 +645,8 @@
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun entity</ID>
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun flowFrom: Pair&lt;Map&lt;BlockPos, BlockState&gt;, Boolean&gt;</ID>
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun revert</ID>
-    <ID>ReturnCount:Storage.kt:ChunkWalk$fun settle: Boolean</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog$private fun gapOf: String?</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog.InternTable$fun idOf: Long</ID>
-    <ID>ReturnCount:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
@@ -674,7 +665,6 @@
     <ID>TooGenericExceptionCaught:Rollbacks.kt:Rollbacks.Run$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Storage.kt:RocksItemLog$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Storage.kt:WriterProgress$failure: Throwable</ID>
-    <ID>TooGenericExceptionCaught:Storage.kt:failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Tokens.kt:Tokens$failure: Exception</ID>
     <ID>TooManyFunctions:Api.kt:Api : PfauProtectApi</ID>
     <ID>TooManyFunctions:Attribution.kt:Attribution</ID>
@@ -708,7 +698,6 @@
     <ID>TooManyFunctions:Rollbacks.kt:Rollbacks</ID>
     <ID>TooManyFunctions:Rollbacks.kt:io.pfaumc.pfauprotect.rollback.Rollbacks.kt</ID>
     <ID>TooManyFunctions:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
-    <ID>TooManyFunctions:Storage.kt:io.pfaumc.pfauprotect.storage.Storage.kt</ID>
     <ID>TooManyFunctions:Ui.kt:Ui</ID>
     <ID>UnnecessaryNotNullOperator:BlockMechanisms.kt:now!!</ID>
     <ID>UnnecessarySafeCall:BlockDestruction.kt:BlockDestructionListener$(block.world as CraftWorld).handle.currentWorldData?.captureBlockStates</ID>

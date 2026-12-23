@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.storage
 
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
 import org.rocksdb.WriteBatch

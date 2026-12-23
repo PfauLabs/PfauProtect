@@ -1,11 +1,14 @@
-package io.pfaumc.pfauprotect.storage
+package io.pfaumc.pfauprotect.storage.rocks
 
 import org.rocksdb.RocksDB
 import org.rocksdb.RocksDBException
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.logging.Level
+import java.util.logging.Logger
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+
+private val LOGGER = Logger.getLogger("PfauProtect")
 
 /**
  * What each base has in common: reads run on any thread, so the native handles may only be freed once every

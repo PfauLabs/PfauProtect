@@ -2,6 +2,9 @@ package io.pfaumc.pfauprotect.storage
 
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.idIndex
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.KEEP_LOG_FILES
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
 import org.rocksdb.Options
 import org.rocksdb.RocksDB
 import org.rocksdb.RocksDBException
