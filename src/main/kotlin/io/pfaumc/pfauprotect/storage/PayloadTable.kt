@@ -28,21 +28,25 @@ internal class PayloadTable(
         override fun removeEldestEntry(eldest: Map.Entry<FormKey, Long>) = size > RECENT_PAYLOADS
     }
 
+    // The highest number handed to this thread since it last synced: what the batch it is filling cites.
+    private val cited = ThreadLocal<Long?>()
+
     fun load() {
         nextId = db.readCounter(metaCf, counterKey)
     }
 
-    // A number seen in `recent` may be another writer's, minted and not yet synced; that writer's sync or this
-    // caller's own covers it, as every caller syncs before it writes.
+    // A number seen in `recent` may be another writer's, minted and not yet synced; it counts as cited here too, so
+    // this caller's own sync covers it.
     // `staged` is asked too: a batch a failing disk refuses is minted again at every retry, and one of more payloads
     // than `recent` holds would stage another copy of each.
     @Synchronized
     fun idOf(value: ByteArray): Long {
         val key = FormKey(value)
-        (recent[key] ?: staged[key])?.let { return it }
-        val id = nextId++
-        staged[key] = id
-        recent[key] = id
+        val id = recent[key] ?: staged[key] ?: nextId++.also {
+            staged[key] = it
+            recent[key] = it
+        }
+        cited.set(maxOf(id, cited.get() ?: id))
         return id
     }
 
@@ -50,16 +54,22 @@ internal class PayloadTable(
      * Writes and fsyncs whatever was minted and not yet written, before a batch citing any of it goes to its own
      * base: the world bases flush their logs on timers of their own, and a row reaching the disk ahead of its
      * payload would, after a crash rewound the counter, name a value it never had. A write that fails keeps them
-     * staged for the next call.
+     * staged for the next call. A batch that cites none of them writes nothing here: a ledger that takes no writes
+     * must not hold up a world whose rows need nothing from it.
      */
     @Synchronized
     fun sync() {
-        if (staged.isEmpty()) return
-        writeSynced { batch ->
-            for ((value, id) in staged) batch.put(cf, longBytes(id), value.form)
-            batch.put(metaCf, counterKey, longBytes(nextId))
+        val last = cited.get() ?: return
+        // Staged in the order of their numbers and written all at once: every number below the first is on disk.
+        val firstStaged = staged.values.firstOrNull()
+        if (firstStaged != null && last >= firstStaged) {
+            writeSynced { batch ->
+                for ((value, id) in staged) batch.put(cf, longBytes(id), value.form)
+                batch.put(metaCf, counterKey, longBytes(nextId))
+            }
+            staged.clear()
         }
-        staged.clear()
+        cited.remove()
     }
 
     fun valueOf(id: Long): ByteArray? = db.get(cf, longBytes(id))

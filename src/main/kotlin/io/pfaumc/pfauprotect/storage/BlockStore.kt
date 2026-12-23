@@ -424,11 +424,12 @@ class BlockLog(
      * it, written at once rather than through the writer. They are all older than anything this base was
      * told, so none is clamped; numbered below every number the writer hands out, they also sort before its
      * rows wherever the event number orders them; and numbered from the source, writing the same rows again
-     * lands on the same keys with the same bytes. Nobody watches them and no plugin is asked: they happened
-     * before either was there. Interned under the ledger writer's lock (see `RocksItemLog.importTransfers`) and
-     * synced, as the mark that says how far an import got is. A change that cannot be written is dropped, as the
-     * writer drops one, and so is a position touched more often in one event than an ordinal holds: the answer
-     * is those changes.
+     * lands on the same keys with the same bytes, but for the numbers of payloads a restart forgot, which
+     * are stored once more. Nobody watches them and no plugin is asked: they happened before either was
+     * there. Interned under the ledger writer's lock (see `RocksItemLog.importTransfers`) and synced, as
+     * the mark that says how far an import got is. A change that cannot be written is dropped, as the
+     * writer drops one, and so is a position touched more often in one event than an ordinal holds: the
+     * answer is those changes.
      */
     fun importEvents(events: List<Pair<Long, List<WorldChange>>>): List<WorldChange> = dbLock.read {
         check(!closed) { "the block log is closed" }

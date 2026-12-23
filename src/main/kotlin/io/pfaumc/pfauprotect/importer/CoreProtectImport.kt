@@ -60,9 +60,10 @@ class ImportCounts {
  * drops and pickups and what hoppers moved are left where they are.
  *
  * Every row is numbered from where it came from, below every number the writers hand out, so a run stopped and run
- * again writes the same keys with the same bytes, and the marks it leaves in the ledger let it go on from where it got
- * to. Runs on a thread of its own and never on a region's; [busy] holds it back while the live journal has work
- * waiting, and too little room on the disk ([freeBytes]) stops it, since a full disk stops the live journal too.
+ * again writes the same keys with the same rows (a page of signs cut short by a restart stores their text a second
+ * time), and the marks it leaves in the ledger let it go on from where it got to. Runs on a thread of its own and
+ * never on a region's; [busy] holds it back while the live journal has work waiting, and too little room on the disk
+ * ([freeBytes]) stops it, since a full disk stops the live journal too.
  */
 class CoreProtectImport(
     private val file: Path,
