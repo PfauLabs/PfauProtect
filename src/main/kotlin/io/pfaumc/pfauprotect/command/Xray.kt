@@ -140,7 +140,8 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
     val time = query.words.split(' ').filter { it.substringBefore(':', "").lowercase() in TIME_KEYS }
     val blocks = ores.getValue(group).joinToString(",")
     val lines = ranks.drop(query.limit * (query.page - 1)).take(query.limit).map { miner ->
-        val known = offlineName(miner.player)
+        // One name that does not read must not cost the whole ranking.
+        val known = runCatching { offlineName(miner.player) }.getOrNull()
         val name = known ?: miner.player.toString()
         val ore = miner.ores.getValue(group)
         val thin = miner.rock < Settings.xrayMinRock

@@ -269,7 +269,8 @@ class CommandBrackets(
         }
     }
 
-    // The area read and the area written, by the dimensions it names, else the one the command runs in.
+    // The area read and the area written, by the dimensions it names. No source named is where the command runs;
+    // no target named is the source's.
     private fun cloneAreas(context: CommandContext<CommandSourceStack>): List<Area> {
         val level = context.source.level
         val from = argumentOrNull { DimensionArgument.getDimension(context, "sourceDimension") } ?: level
