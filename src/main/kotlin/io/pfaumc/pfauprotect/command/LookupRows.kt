@@ -127,7 +127,7 @@ internal class LookupRows(
     }
 
     private fun entityRow(row: LookupRow, source: EntityRow): LookupRow = row.copy(
-        action = actionOf(source.kind.sign),
+        action = actionOf(signOf(ledger, source)),
         confidence = source.confidence.name.lowercase(),
         thing = source.type,
         // Only a player's uuid is asked for a name: a mob's is looked up on disk and never found.

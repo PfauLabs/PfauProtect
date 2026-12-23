@@ -65,6 +65,17 @@ internal fun boxedInto(entry: LedgerEntry): Boolean? {
     }
 }
 
+// Put by hand into a block that keeps it: a shelf, a jukebox, a lectern. Its line says so in words of its own, while the
+// taking out is a withdrawal like any other.
+internal val KEPT = setOf(Cause.ITEM_INTO_SINGLE_BLOCK, Cause.RECORD_INTO_JUKEBOX, Cause.BOOK_ONTO_LECTERN)
+
+/** [boxedInto] for the filters, with what was put into a block that keeps it. */
+internal fun deposited(entry: LedgerEntry): Boolean? {
+    val to = if (entry.qty > 0) entry.holder else entry.counterparty
+    // Glowstone in an anchor is used up and goes nowhere.
+    return if (entry.cause in KEPT && to is Container) true else boxedInto(entry)
+}
+
 internal fun playerOf(holder: Holder): UUID? = (holder as? PlayerHolder)?.uuid
 
 // Breaking a block writes the breaker only as the actor, so a filter reading the two ends alone hides exactly those rows.
@@ -136,9 +147,12 @@ internal class RowFilter(
     fun keeps(row: EntityRow): Boolean {
         // A rollback's own rows stay `action:rollback`'s alone, whatever they did to an entity.
         val countsKind = row.cause != Cause.ROLLBACK && row.cause != Cause.PURGE_OPENING
-        val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || countsKind && row.kind in action.kinds) }
+        val framed = if (plain) null else framed(ledger, row)
+        val boxes = { action: Action -> boxes(action, framed) }
+        val ofKind = { action: Action -> countsKind && row.kind in action.kinds || boxes(action) }
+        val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || ofKind(action)) }
         val names = { player: UUID, group: Collection<UUID> -> player == row.actor || player == row.uuid && row.actor in group }
-        return keepsActed(row.cause, row.eventId, row.confidence, row.kind in kinds && countsKind) &&
+        return keepsActed(row.cause, row.eventId, row.confidence, row.kind in kinds && countsKind || asked(boxes)) &&
             (plain || about(Seen(setOf(row.type), acts, names)))
     }
 
@@ -150,6 +164,11 @@ internal class RowFilter(
         val seen = Seen(named, { it.crossing == null && row.cause in it.causes }) { player, _ -> player == row.actor }
         return about(seen, shape = row.cause == Cause.BLK_SHAPE)
     }
+
+    // Theft is told by who put the container down, which a frame's row does not say.
+    private fun boxes(action: Action, framed: Boolean?) = framed != null && action != Action.STEAL && framed in action.boxed
+
+    private fun asked(of: (Action) -> Boolean) = actions?.any { it.any(of) } == true
 
     private fun keepsActed(cause: Cause, eventId: Long, confidence: Confidence, kind: Boolean = false): Boolean {
         val asked = (kind || caused(cause)) && amount == null && (event == null || eventId == event)

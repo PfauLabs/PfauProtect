@@ -199,9 +199,9 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
         }
 
     val reads: Set<Cause>
-        get() = if (boxed.isEmpty()) causes else causes + BOXED
+        get() = if (boxed.isEmpty()) causes else causes + BOXED + (if (true in boxed) KEPT else emptySet())
 
-    fun takes(entry: LedgerEntry): Boolean = entry.cause in causes || boxedInto(entry)?.let { it in boxed } == true
+    fun takes(entry: LedgerEntry): Boolean = entry.cause in causes || deposited(entry)?.let { it in boxed } == true
 
     companion object {
         private val byKey = entries.flatMap { action -> action.keys.map { it to action } }.toMap()

@@ -9,13 +9,16 @@ import io.papermc.paper.registry.data.dialog.type.DialogType
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.say
+import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
-import io.pfaumc.pfauprotect.say
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
-import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.`object`.ObjectContents
+import net.kyori.adventure.text.event.ClickEvent
 import net.minecraft.core.HolderLookup
 import net.minecraft.server.MinecraftServer
 import net.minecraft.util.ProblemReporter
@@ -149,4 +152,25 @@ internal fun Plugin.openContents(player: Player, ledger: RocksItemLog, payload: 
             else -> showItem(player, payload, contents, slot)
         }
     }
+}
+
+/**
+ * Whether an item was put into a frame (true) or taken out of it (false); null for any other row and for an item turned.
+ * Told by the frame's own row: only it knows the place, the item's row names no more than the frame. What a rollback
+ * did to a frame is nobody's putting in.
+ */
+internal fun framed(ledger: RocksItemLog, row: EntityRow): Boolean? {
+    val byHand = row.kind == EntityKind.CHANGED && row.cause != Cause.ROLLBACK
+    if (!byHand || !row.type.endsWith("item_frame")) return null
+    // A payload another game version wrote may not read, and the row is then a change like any other.
+    fun holds(payload: Long?) = payload?.let(ledger::payload)?.let { runCatching { nbtOf(it).contains("Item") }.getOrNull() }
+    val (before, after) = holds(row.payloadBefore) to holds(row.payloadAfter)
+    return after.takeIf { before != null && before != after }
+}
+
+/** `+` or `-` for a frame filled or emptied, whatever became of the entity for any other. */
+internal fun signOf(ledger: RocksItemLog, row: EntityRow): String = when (framed(ledger, row)) {
+    true -> "+"
+    false -> "-"
+    null -> row.kind.sign
 }

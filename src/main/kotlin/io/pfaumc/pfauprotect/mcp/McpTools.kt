@@ -82,10 +82,11 @@ internal class McpTools(private val api: Api, private val version: String, priva
         "container_history" -> {
             val radius = args.int("radius")?.takeIf { it > 0 }
             // One position reads its contents alone, which only a read without a radius keeps apart from the block;
-            // an area reads the container rows of every chest in it.
-            val part = if (radius == null) "part:contents" else "r:$radius a:container"
-            val steal = if (args.bool("steal") == true) " a:steal" else ""
-            wait(api.lookupAs(placed(args, words(args, CONTAINER_WORDS) + " $part$steal"), access, here = true))
+            // an area reads the container rows of every chest in it, or the thefts alone: beside `a:container`, one more
+            // action only adds its rows.
+            val action = if (args.bool("steal") == true) "a:steal" else "a:container".takeIf { radius != null }.orEmpty()
+            val part = if (radius == null) "part:contents" else "r:$radius"
+            wait(api.lookupAs(placed(args, words(args, CONTAINER_WORDS) + " $part $action"), access, here = true))
         }
         "actor_actions" -> {
             if (args.list("users").isEmpty()) throw BadArguments("actor_actions needs users")

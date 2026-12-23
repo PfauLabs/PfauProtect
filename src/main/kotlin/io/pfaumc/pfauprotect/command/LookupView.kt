@@ -471,7 +471,12 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
     }
 
     internal fun drawEntity(row: EntityRow, rows: Int): Component {
-        val sign = row.kind.sign
+        val sign = signOf(ledger, row)
+        val worded = when (framed(ledger, row)) {
+            true -> Cause.CONTAINER_ADD
+            false -> Cause.CONTAINER_REMOVE
+            null -> row.cause
+        }
         val subject = when (row.kind) {
             EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED -> Ui.text(names.playerName(row.uuid), Ui.WHO)
             EntityKind.DROPPED -> Ui.text(Words.fellOut(row), Ui.THING)
@@ -482,7 +487,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         return row(
             Ui.ago(row.timestamp),
             names.who(row.actor, row.confidence),
-            act(sign, row.cause),
+            act(sign, row.cause, worded = worded),
             opens(Ui.hover(subject, Words.entityDetails(row)), row.payloadBefore, row.payloadAfter, sign == "-", rows),
             via,
         )

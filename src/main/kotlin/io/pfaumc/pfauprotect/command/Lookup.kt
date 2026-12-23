@@ -712,7 +712,7 @@ class Lookups(
     }
 
     private fun lineOf(world: UUID, row: EntityRow, back: Boolean): Line {
-        val same = "e ${row.cause} ${row.actor} ${row.confidence} ${row.kind} ${row.type}"
+        val same = "e ${row.cause} ${row.actor} ${row.confidence} ${signOf(ledger, row)} ${row.kind} ${row.type}"
         val event = EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world)
         val anchor = Anchor(event, listOf(WorldBlock(world, row.x, row.y, row.z)), row)
         return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { _, rows, _, _ ->

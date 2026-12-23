@@ -34,7 +34,9 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.capture.block.payloadOf
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.block.moved
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
@@ -719,6 +721,71 @@ class LookupReadTest : BothPlanes() {
             val lines = said(parseLookupQuery("$asked radius:3"))
             assertEquals(put, lines.any { "×3" in it }, "$asked: $lines")
             assertEquals(taken, lines.any { "×5" in it }, "$asked: $lines")
+        }
+    }
+
+    // A shelf, a jukebox and a lectern are filled under causes of their own and emptied under a chest's: asked for one, a
+    // complaint read as things only ever taken. What is used up in a block was never put into it.
+    @Test
+    fun `what is put into a block that keeps it is a deposit`() {
+        val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
+        val shelf = Container(world, 12, 64, -3, 1)
+        val spot = WorldBlock(world, 12, 64, -3)
+        fun put(cause: Cause, to: Holder, qty: Int) =
+            shared.submit(Transfer(cause, PlayerInv(alice, 0), to, diamond, null, qty, T0 + qty, spot = spot.takeIf { to == Void }))
+        put(Cause.ITEM_INTO_SINGLE_BLOCK, shelf, 2)
+        put(Cause.RECORD_INTO_JUKEBOX, shelf, 3)
+        put(Cause.BOOK_ONTO_LECTERN, shelf, 4)
+        put(Cause.ITEM_INTO_SINGLE_BLOCK, Void, 5)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, shelf, PlayerInv(alice, 0), diamond, null, 6, T0 + 6))
+        shared.drain()
+
+        val amounts = mapOf(
+            "action:container" to setOf(2, 3, 4, 6),
+            "action:+container" to setOf(2, 3, 4),
+            "action:-container" to setOf(6),
+            "action:use" to setOf(2, 5),
+            "exclude:container" to setOf(5),
+        )
+        for ((asked, expected) in amounts) {
+            val lines = said(parseLookupQuery("$asked radius:3 #all"))
+            assertEquals(expected, (2..6).filter { n -> lines.any { "\u00d7$n" in it } }.toSet(), "$asked: $lines")
+        }
+        assertTrue(said(parseLookupQuery("action:+container radius:3")).any { "put into a block" in it }, "the line keeps its words")
+    }
+
+    @Test
+    fun `a frame filled and emptied is a deposit and a withdrawal, one turned is neither`() {
+        fun frame(item: String?, turn: Int = 0) = bytesOf(
+            CompoundTag().apply {
+                putInt("ItemRotation", turn)
+                item?.let { put("Item", CompoundTag().apply { putString("id", it) }) }
+            },
+        )
+        val uuid = UUID.randomUUID()
+        val states = listOf(frame(null), frame("minecraft:diamond"), frame("minecraft:diamond", 1), frame(null))
+        states.zipWithNext().forEachIndexed { i, (before, after) ->
+            val at = T0 + i * 1000L
+            val turned = EntityChange(10, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:item_frame", uuid, at, actor = alice)
+            log.submit(listOf(turned.copy(before = before, after = after)))
+        }
+        val undone = EntityChange(10, 64, -3, EntityKind.CHANGED, Cause.ROLLBACK, "minecraft:item_frame", uuid, T0 + 9000, actor = bob)
+        log.submit(listOf(undone.copy(before = states[0], after = states[1])))
+        log.drain()
+
+        // Not folded either: put in and taken out within a minute are two things.
+        val asked = mapOf(
+            "action:container" to listOf("-", "+"),
+            "action:+container" to listOf("+"),
+            "action:-container" to listOf("-"),
+            "action:steal" to emptyList(),
+            "exclude:container" to listOf("~", "~"),
+            "" to listOf("~", "-", "~", "+"),
+        )
+        for ((action, signs) in asked) {
+            val lines = said(parseLookupQuery("$action radius:3")).filter { "item_frame" in it }
+            val told = lines.map { if ("+ put in" in it) "+" else if ("- took out" in it) "-" else "~" }
+            assertEquals(signs, told, "$action: $lines")
         }
     }
 
