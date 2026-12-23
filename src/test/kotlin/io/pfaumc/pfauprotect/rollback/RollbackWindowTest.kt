@@ -14,9 +14,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.storage.BlockChange
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
@@ -97,26 +95,42 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(leaf, settle(AIR, position.steps, position.origin).back?.before)
     }
 
-    // A rewritten text leaves the state as it was, so only the log tells that what stands there is no longer hers.
+    // A rewritten text leaves the state as it was, so whose text stands is told by the log alone. The window opens
+    // after the first row and takes in what comes up to 150.
     @Test
-    fun `a sign somebody rewrote after the window keeps their text`() {
+    fun `a sign goes back to the text before the player's own and keeps what others wrote`() {
+        assertEquals("b", rewritten("a>b alice 0", "b>c alice 100"))
+        assertEquals("d, stopped", rewritten("a>b alice 0", "b>c alice 100", "c>d bob 200"), "rewritten after the window")
+        assertEquals("d, stopped", rewritten("a>b alice 0", "b>c alice 100", "c>d bob 120"), "rewritten inside it")
+        assertEquals("c, stopped", rewritten("a>b alice 100", "b>c bob 110", "c>d alice 120"), "the owner's repair comes back")
+        assertEquals("a", rewritten("a>b alice 100", "b>c bob 200", "c>b ROLLBACK 210"), "the other's edit undone already")
+        assertEquals("c, stopped", rewritten("a>b alice 100", "b>c bob 110", "c>d carol 120", "d>c ROLLBACK 130"), "another's edit undone")
+        assertEquals("a", rewritten("a>b alice 100", "b>a ROLLBACK 200"), "her own undone already")
+        assertEquals("d, stopped", rewritten("a>b alice 100", "b> bob 200", " >d bob 210"), "another sign in its place")
+    }
+
+    // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.
+    private var column = 0
+
+    private fun rewritten(vararg edits: String): String {
+        val x = ++column
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        fun rewritten(at: Long, actor: UUID, from: Byte, to: Byte) {
-            val row = BlockChange(1, 64, 1, sign, sign, Cause.BLK_SIGN_EDIT, at, actor = actor)
-            log.submit(listOf(row.copy(payloadBefore = byteArrayOf(from), payloadAfter = byteArrayOf(to))))
-            log.drain()
+        fun text(of: String) = of.trim().takeIf { it.isNotEmpty() }?.toByteArray()
+        var standing = ""
+        for (edit in edits) {
+            val (from, rest) = edit.split(">")
+            val (to, who, at) = rest.split(" ")
+            val cause = if (who == "ROLLBACK") Cause.ROLLBACK else Cause.BLK_SIGN_EDIT
+            val actor = mapOf("alice" to alice, "bob" to bob)[who] ?: UUID(0, 9)
+            val (before, after) = listOf(from, to).map { if (text(it) == null) AIR else sign }
+            val row = BlockChange(x, 64, 1, before, after, cause, T0 + at.toLong(), actor = actor)
+            log.submit(listOf(row.copy(payloadBefore = text(from), payloadAfter = text(to))))
+            standing = to
         }
-
-        fun decided(text: Byte): Decision {
-            val position = positions(around(rollbackFilter(alice), from = T0 + 50, to = T0 + 150)).single()
-            return decide(sign, byteArrayOf(text), { false }, position)
-        }
-
-        rewritten(T0, alice, 1, 2)
-        rewritten(T0 + 100, alice, 2, 3)
-        assertTrue(decided(3).retagged)
-        rewritten(T0 + 200, bob, 3, 4)
-        assertTrue(decided(4).settled.conflict)
-        assertFalse(decided(4).retagged)
+        log.drain()
+        val position = positions(around(rollbackFilter(alice), from = T0 + 50, to = T0 + 150)).single { it.at.x == x }
+        val decision = decide(sign, text(standing), { false }, position)
+        val left = if (decision.retagged) decision.settled.back?.payloadBefore?.decodeToString() else standing
+        return left + if (decision.settled.conflict) ", stopped" else ""
     }
 }

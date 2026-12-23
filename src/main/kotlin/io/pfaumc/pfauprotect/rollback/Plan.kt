@@ -173,7 +173,17 @@ internal fun backAsAir(state: String): Boolean = passing(state) || blockNameOf(s
  * One row of a position, which went from `before` to `after`; [rollback] when a rollback wrote it, whose creative
  * marks open a millisecond after it.
  */
-class Step(val before: String, val after: String, val payloadBefore: ByteArray?, val timestamp: Long = 0, val rollback: Boolean = false)
+class Step(
+    val before: String,
+    val after: String,
+    val payloadBefore: ByteArray?,
+    val timestamp: Long = 0,
+    val rollback: Boolean = false,
+    // Read only for a row that left the state as it was.
+    val payloadAfter: ByteArray? = null,
+) {
+    val rewrites get() = before == after && payloadBefore != null && payloadAfter != null
+}
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
 class Settled(val back: Step?, val conflict: Boolean)
@@ -208,17 +218,26 @@ fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
  *
  * Water and lava are one block at any level: a flow turns into a source between two sources with no row.
  */
-fun settle(standing: String, steps: List<Step>): Settled {
+fun settle(standing: String, steps: List<Step>): Settled = walk(standing, steps, Step::before, Step::after, ::same)
+
+/**
+ * [settle] for steps that only rewrite a text, by the text: what somebody else wrote since stays. An earlier
+ * rollback's own row is no edit of theirs, unless rollbacks are all there is to undo.
+ */
+internal fun settleText(standing: ByteArray, steps: List<Step>): Settled =
+    walk(standing, steps.filterNot { it.rollback }.ifEmpty { steps }, Step::payloadBefore, Step::payloadAfter) { a, b -> a contentEquals b }
+
+private fun <S> walk(standing: S, steps: List<Step>, before: (Step) -> S, after: (Step) -> S, same: (S, S) -> Boolean): Settled {
     var state = standing
     var back: Step? = null
     for (step in steps) {
         when {
-            same(state, step.after) -> {
-                state = step.before
+            same(state, after(step)) -> {
+                state = before(step)
                 back = step
             }
-            same(state, step.before) -> continue
-            same(state, steps.last().before) -> break
+            same(state, before(step)) -> continue
+            same(state, before(steps.last())) -> break
             else -> return Settled(back, conflict = true)
         }
     }
@@ -317,8 +336,8 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
-    // Only its text is to go back, and somebody has written it anew since: no state tells that, only their row.
-    val overwritten: Boolean = false,
+    // The text it holds now, where the steps only rewrite it.
+    val text: ByteArray? = null,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -614,17 +633,14 @@ class RollbackReader(
         }.toMap()
     }
 
-    // The positions where the rows only rewrite a text, and the newest text there is none of theirs: another player's
-    // inside the window, or anybody's after it. An earlier rollback's own row is not somebody writing.
-    private fun overwritten(world: UUID, rows: List<BlockRow>): Set<WorldBlock> {
-        val log = blocks.get(world) ?: return emptySet()
-        return rows.groupBy { it.spot }.filter { (spot, theirs) ->
-            val (x, y, z) = spot
-            theirs.all { it.stateBefore == it.stateAfter } &&
-                log.rowsBefore(x, y, z, Long.MAX_VALUE, ORIGIN_WALK)
-                    .firstOrNull { it != null && it.stateBefore == it.stateAfter && it.payloadAfter != null && it.cause != Cause.ROLLBACK }
-                    ?.let { ROW_ORDER.compare(it, theirs.maxWith(ROW_ORDER)) > 0 } == true
-        }.keys.mapTo(HashSet()) { (x, y, z) -> WorldBlock(world, x, y, z) }
+    // The text a position holds now, by its newest row, where the steps only rewrite it: the state is the same whoever
+    // wrote last, and the walk goes by the text instead. None at all where the block was put there anew without one.
+    private fun textAt(at: WorldBlock, steps: List<Step>): ByteArray? {
+        if (steps.isEmpty() || !steps.all { it.rewrites }) return null
+        val rows = blocks.get(at.world)?.rowsBefore(at.x, at.y, at.z, Long.MAX_VALUE, ORIGIN_WALK).orEmpty().filterNotNull()
+        fun block(state: Int) = state(state)?.let(::nameOf)
+        val newest = rows.firstOrNull { it.payloadAfter != null || block(it.stateBefore) != block(it.stateAfter) }
+        return newest?.let { row -> row.payloadAfter?.let(ledger::payload) ?: ByteArray(0) }
     }
 
     private fun plan(
@@ -659,7 +675,8 @@ class RollbackReader(
                 continue
             }
             if (primed(row, before)) continue
-            val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK)
+            val written = row.payloadAfter?.takeIf { before == after }?.let { ledger.payload(it) }
+            val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written)
             steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += step
         }
         val refills = HashMap<WorldBlock, MutableList<Refill>>()
@@ -748,7 +765,6 @@ class RollbackReader(
         val positions = steps.keys + refills.keys + entities.keys
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
         val breaks = losses.groupBy { it.holder as WorldBlock }
-        val overwritten = overwritten(world, rows)
         val chunks = positions
             .map {
                 PositionPlan(
@@ -759,7 +775,7 @@ class RollbackReader(
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
                     origins[it],
-                    it in overwritten,
+                    textAt(it, steps[it].orEmpty()),
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

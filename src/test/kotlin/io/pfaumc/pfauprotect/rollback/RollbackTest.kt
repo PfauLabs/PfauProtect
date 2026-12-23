@@ -51,7 +51,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
 
-
 @ExtendWith(Vanilla::class)
 class RollbackTest : PlannedRollbacks() {
     private val diamond = byteArrayOf(9)

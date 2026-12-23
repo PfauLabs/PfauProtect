@@ -60,8 +60,12 @@ private val COMMAND_FIELD = CommandNode::class.java.getDeclaredField("command").
 /** A box of blocks in one level, both corners included. */
 internal class Area(
     val level: ServerLevel,
-    val minX: Int, val minY: Int, val minZ: Int,
-    val maxX: Int, val maxY: Int, val maxZ: Int,
+    val minX: Int,
+    val minY: Int,
+    val minZ: Int,
+    val maxX: Int,
+    val maxY: Int,
+    val maxZ: Int,
 ) {
     val volume: Long get() = (maxX - minX + 1).toLong() * (maxY - minY + 1) * (maxZ - minZ + 1)
 
@@ -80,16 +84,22 @@ internal class Area(
     }
 
     fun onRegion(task: () -> Unit) = level.`canvas$loadOrRunAtChunksAsync`(
-        minChunkX - HOP_BUFFER_CHUNKS, maxChunkX + HOP_BUFFER_CHUNKS,
-        minChunkZ - HOP_BUFFER_CHUNKS, maxChunkZ + HOP_BUFFER_CHUNKS,
+        minChunkX - HOP_BUFFER_CHUNKS,
+        maxChunkX + HOP_BUFFER_CHUNKS,
+        minChunkZ - HOP_BUFFER_CHUNKS,
+        maxChunkZ + HOP_BUFFER_CHUNKS,
         Priority.NORMAL,
     ) { task() }
 
     companion object {
         fun of(level: ServerLevel, a: BlockPos, b: BlockPos): Area = Area(
             level,
-            minOf(a.x, b.x), maxOf(minOf(a.y, b.y), level.minY), minOf(a.z, b.z),
-            maxOf(a.x, b.x), minOf(maxOf(a.y, b.y), level.maxY), maxOf(a.z, b.z),
+            minOf(a.x, b.x),
+            maxOf(minOf(a.y, b.y), level.minY),
+            minOf(a.z, b.z),
+            maxOf(a.x, b.x),
+            minOf(maxOf(a.y, b.y), level.maxY),
+            maxOf(a.z, b.z),
         )
 
         fun around(level: ServerLevel, at: BlockPos, reach: Int) =

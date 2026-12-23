@@ -336,7 +336,8 @@ class Tally {
 internal class Decision(val settled: Settled, val target: String?, val reshaped: Boolean, val retagged: Boolean)
 
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
-    val settled = if (plan.overwritten) Settled(null, conflict = true) else settle(standing, plan.steps, plan.origin)
+    val settled = plan.text?.takeIf { blockOf(standing) == blockOf(plan.steps.first().after) }?.let { settleText(it, plan.steps) }
+        ?: settle(standing, plan.steps, plan.origin)
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
