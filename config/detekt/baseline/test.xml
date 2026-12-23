@@ -17,23 +17,6 @@
     <ID>ForbiddenMethodCall:Bench.kt:println("opened in %.0f s".format((System.nanoTime() - opening) / 1e9))</ID>
     <ID>ForbiddenMethodCall:Bench.kt:println("round $round: ${entries.size} transactions, %.1f µs each".format((System.nanoTime() - began) / 1e3 / entries.size))</ID>
     <ID>ForbiddenMethodCall:LedgerRows.kt:println(line(log, e))</ID>
-    <ID>IgnoredReturnValue:EntityCaptureTest.kt:EntityCaptureTest$expect(PlayerInv(alice, 0), Cause.DEATH_DROP, key("diamond"), spot, 1, tag = alice)</ID>
-    <ID>IgnoredReturnValue:EntityCaptureTest.kt:EntityCaptureTest$expect(PlayerInv(bob, 0), Cause.DEATH_DROP, key("diamond"), spot, 1, tag = bob)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_MOB_GRIEF, carrot, at, 2, rolled = true)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, Spot(world, x, 64.0, 0.5), 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, Spot(world, x, 64.0, 0.5), 1, reach = 6.0)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 1, rolled = true, tag = first)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 1, rolled = true, tag = second)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 2)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.CAMPFIRE_COOK_DROP, stone, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.CAMPFIRE_COOK_DROP, stone, at, 3)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.MOB_DROP, leatherKey, at, 1, tag = cow)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.MOB_DROP, stone, at, 1, tag = cow)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.CONTAINER_BREAK_DROP, carrot, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.CONTAINER_BREAK_DROP, vine, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, honeycomb, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, stone, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, stone, at, 1, actor)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%,d events in %.0f s".format(events, (System.nanoTime() - began) / 1e9)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%,d events, %.0f s, %,.0f/s".format(i, seconds, i / seconds)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%-16s %8.1f %8.1f %8.1f %8.1f %8d".format(kind, at(0.5), at(0.95), at(0.99), millis.last(), lines / samples)</ID>

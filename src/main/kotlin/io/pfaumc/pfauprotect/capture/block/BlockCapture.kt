@@ -1,12 +1,12 @@
 package io.pfaumc.pfauprotect.capture.block
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.item.placesBlock
 import io.pfaumc.pfauprotect.capture.item.positionOf
-import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.BlockLogs
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.HolderLookup
@@ -14,7 +14,6 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.EnchantmentTags
 import net.minecraft.world.attribute.EnvironmentAttributes
-import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.CommandBlock
@@ -22,7 +21,6 @@ import net.minecraft.world.level.block.GameMasterBlock
 import net.minecraft.world.level.block.IceBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.BlockEntity
-import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 import net.minecraft.world.level.block.state.properties.ChestType
 import org.bukkit.Bukkit
 import org.bukkit.Material
@@ -49,13 +47,12 @@ import org.bukkit.event.block.BlockMultiPlaceEvent
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.block.SignChangeEvent
 import java.util.UUID
+import net.minecraft.world.item.ItemStack as NmsItemStack
+import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
-// The other position a block stands in. Only the position that was clicked is announced, and the
-// block itself clears its other half with no event behind it, so a break that is not followed there
-// leaves the newest row of that position naming a block which is no longer standing.
-//
-// Being bisected is not on its own the rule: a stair and a trapdoor carry the same top-or-bottom half
-// while standing in one position alone.
+// The other position a block stands in. Only the clicked position is announced and the block clears its
+// other half with no event, so a break not followed there leaves a row naming a block no longer standing.
+// Being bisected is not the rule: a stair and a trapdoor carry a top-or-bottom half in one position alone.
 internal fun partnerFace(data: BlockData): BlockFace? = when {
     data is Bed -> if (data.part == Bed.Part.HEAD) data.facing.oppositeFace else data.facing
     data is PistonHead -> data.facing.oppositeFace
@@ -66,27 +63,22 @@ internal fun partnerFace(data: BlockData): BlockFace? = when {
 }
 
 /**
- * The other half where one is really standing. The face is arithmetic off a single block, and a half
- * left alone — a door whose upper half a plugin took away, a tall plant half a regen left behind —
- * puts an unrelated block at the end of it. Only a block that names this position back is the half
- * that goes with it.
+ * The other half where one is really standing. The face is arithmetic off a single block, and a half left
+ * alone (a door whose upper half a plugin took away) puts an unrelated block at the end of it: only a
+ * block that names this position back is the half that goes with it. `data` is the block's own, for a
+ * caller that has read it already.
  */
-internal fun otherHalfOf(block: Block): Block? {
-    val face = partnerFace(block.blockData) ?: return null
+internal fun otherHalfOf(block: Block, data: BlockData = block.blockData): Block? {
+    val face = partnerFace(data) ?: return null
     val partner = block.getRelative(face)
     return partner.takeIf { partnerFace(it.blockData) == face.oppositeFace }
 }
 
 /**
- * What a break leaves standing, from the server's own rule for it. `Level.removeBlock` writes the
- * fluid the block was standing in back over the position, so a waterlogged stair, kelp and seagrass
- * all leave a water source and a dry block leaves air. The same rule clears the other half of a door
- * or a bed, so a partner position is read the same way.
- *
- * Ice melts over that, and the condition below is `IceBlock.afterDestroy`'s own rather than a guess
- * about it. Only ice and frosted ice carry it; packed ice and blue ice do not. It runs after the
- * removal inside the same call, and only where the break also dropped the block, which a creative
- * break does not.
+ * What a break leaves standing, by the server's own rule: `Level.removeBlock` writes the fluid the block
+ * stood in back over it (a waterlogged stair leaves a water source, a dry block air), partner half too.
+ * Ice melts over that by `IceBlock.afterDestroy`'s own condition (ice and frosted ice only), after the
+ * removal and only where the break also dropped the block, which a creative break does not.
  */
 internal fun brokenAfter(
     state: NmsBlockState,
@@ -108,11 +100,9 @@ internal fun connectedChestPos(pos: BlockPos, state: NmsBlockState): BlockPos? {
 }
 
 /**
- * Whether `ServerPlayerGameMode.destroyBlock` is about to return without touching the world. All
- * three refusals sit behind the event, so a creative player who may not use game-master blocks
- * punching a command block would otherwise be journalled as turning it into air while it goes on
- * standing, and an adventure-mode player left-clicking a block he may not break would be handed
- * whatever gives way nearby in the next tick.
+ * Whether `ServerPlayerGameMode.destroyBlock` is about to return without touching the world. All three
+ * refusals sit behind the event: a creative player barred from game-master blocks punching a command block
+ * would be journalled as turning it into air, an adventure-mode one handed whatever gives way nearby.
  */
 private fun brokenRefused(player: ServerPlayer, pos: BlockPos, state: NmsBlockState): Boolean {
     // A plugin that emptied the position without cancelling has already had its say.
@@ -146,26 +136,34 @@ internal fun leftBehind(state: NmsBlockState): NmsBlockState = state.fluidState.
 internal fun leftBehind(data: BlockData): BlockData = leftBehind((data as CraftBlockData).state).asBlockData()
 
 /**
- * What every capture that takes a block away seeds, in both halves of a two-position block: a removal
- * note for whatever gives way in the next tick or two, and a placement note naming what the removal
- * leaves, so whoever put the old block there stops answering for the position and whoever emptied it
- * never answers for what moves into the hole.
+ * What every capture that takes a block away seeds in both halves of a two-position block: a removal note
+ * for whatever gives way next, and a placement note naming what the removal leaves, so whoever put the old
+ * block there stops answering for it and whoever emptied it never answers for what moves into the hole.
+ * `data` and `partner` are the block's own, for a caller that has read them already.
  */
-internal fun Attribution.cleared(block: Block, actor: UUID) {
-    for (standing in withOtherHalves(block)) {
-        val at = positionOf(standing)
-        removed(at, actor)
-        // The ice melt `brokenAfter` also carries is left out: a note naming air where water ends up answers
-        // nobody, which is the direction to be wrong in.
-        placed(at, leftBehind(standing.blockData).asString, actor)
-    }
-    felledBy(block, actor)
+internal fun Attribution.cleared(
+    block: Block,
+    actor: UUID,
+    data: BlockData = block.blockData,
+    partner: Block? = otherHalfOf(block, data),
+) {
+    seedCleared(block, leftBehind(data), actor)
+    if (partner != null) seedCleared(partner, leftBehind(partner.blockData), actor)
+    felledBy(block, actor, data)
+}
+
+private fun Attribution.seedCleared(standing: Block, left: BlockData, actor: UUID) {
+    val at = positionOf(standing)
+    removed(at, actor)
+    // The ice melt `brokenAfter` also carries is left out: a note naming air where water ends up answers
+    // nobody, which is the direction to be wrong in.
+    placed(at, left.asString, actor)
 }
 
 /**
- * A block giving way because of what someone took away, noted the moment it is known rather than at
- * the read-back a tick later, so what it holds up goes in the same tick. The placement note stays,
- * since the block may yet stand.
+ * A block giving way because of what someone took away, noted when it is known rather than at the
+ * read-back a tick later, so what it holds up goes in the same tick. The placement note stays: the block
+ * may yet stand.
  */
 internal fun Attribution.givingWay(block: Block, actor: UUID) {
     for (standing in withOtherHalves(block)) removed(positionOf(standing), actor)
@@ -175,25 +173,21 @@ internal fun Attribution.givingWay(block: Block, actor: UUID) {
 private const val LEAF_REACH = 6
 
 /**
- * The leaves a log may have been holding up: every leaf that would decay by itself, reachable from the
- * log within the game's reach, stepping through leaves only. Whether each still has another log in
- * reach is the game's to decide later; a note on a leaf that stays simply runs out.
- *
- * `owned` keeps the walk inside the region ticking this block. A leaf over the border belongs to
- * another thread, and it is left without a note rather than read from the wrong one.
+ * The leaves a log may have been holding up: every leaf that would decay by itself within the game's reach,
+ * through leaves only. Whether each still has another log is the game's to decide later; a note on a leaf
+ * that stays runs out. `owned` keeps the walk inside this region: a leaf over the border belongs to
+ * another thread and goes without a note rather than being read from the wrong one.
  */
 internal fun leavesHeldBy(log: Block, owned: (Block) -> Boolean = Bukkit::isOwnedByCurrentRegion): List<Block> =
     flood(log, depth = LEAF_REACH, withStart = false) { owned(it) && (it.blockData as? Leaves)?.isPersistent == false }
         .toList()
 
-internal val SIX_FACES = listOf(
-    BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN,
-)
+internal val SIX_FACES = listOf(BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN)
 
 /**
- * A walk out from `start` through the six faces, one layer at a time, into whatever `accept` takes. It
- * stops after `depth` layers, or once `cap` blocks are found, which is only asked between layers. Without
- * `withStart` the start is not among the found, so a walk from a leaf comes back to it through the next.
+ * A walk out from `start` through the six faces, a layer at a time, into whatever `accept` takes. It stops
+ * after `depth` layers or once `cap` blocks are found, asked only between layers. Without `withStart` the
+ * start is not among the found, so a walk from a leaf comes back to it through the next.
  */
 internal fun flood(
     start: Block,
@@ -233,10 +227,8 @@ private val LIQUID_MATERIALS = LIQUIDS.mapTo(HashSet()) { Material.matchMaterial
 internal fun isLiquid(material: Material) = material in LIQUID_MATERIALS
 
 /**
- * The sources a liquid may be running from, nearest first. The walk steps through the same liquid,
- * up and sideways only: a liquid never runs upwards to where it stands.
- *
- * `owned` keeps the walk inside the region ticking this block, as for leaves.
+ * The sources a liquid may be running from, nearest first, stepping through the same liquid up and
+ * sideways only: a liquid never runs upwards to where it stands. `owned` keeps the walk in this region.
  */
 internal fun sourcesOf(liquid: Block, owned: (Block) -> Boolean = Bukkit::isOwnedByCurrentRegion): List<Block> {
     val kind = liquid.blockData.material.takeIf(::isLiquid) ?: return emptyList()
@@ -291,26 +283,29 @@ internal fun ranFrom(
 }
 
 /**
- * Notes the leaves a log was holding up, when the block going is a log, and the leaves a leaf was the way
- * to the log for, when it is a leaf: fire took the leaves between a trunk and the far crown, and the crown
- * decayed on nobody before the log beside it burnt.
+ * Notes the leaves a log was holding up, and the leaves a leaf was the way to the log for: fire took the
+ * leaves between a trunk and the far crown, and the crown decayed on nobody before the log beside it burnt.
  */
-internal fun Attribution.felledBy(block: Block, actor: UUID) {
-    val state = (block.blockData as CraftBlockData).state
+internal fun Attribution.felledBy(block: Block, actor: UUID, data: BlockData = block.blockData) {
+    val state = (data as CraftBlockData).state
     if (state.`is`(BlockTags.LOGS) || state.`is`(BlockTags.LEAVES)) {
         felled(leavesHeldBy(block).map(::positionOf), actor)
     }
 }
 
 // A door, a bed and a double plant stand in two positions and arrive as one event.
-private fun replacedBy(event: BlockPlaceEvent) =
-    (event as? BlockMultiPlaceEvent)?.replacedBlockStates ?: listOf(event.blockReplacedState)
+private fun replacedBy(event: BlockPlaceEvent) = (event as? BlockMultiPlaceEvent)?.replacedBlockStates ?: listOf(event.blockReplacedState)
+
+// A row at a position; the callers add what differs (`copy`).
+private fun rowAt(pos: BlockPos, before: String, after: String, cause: Cause, actor: UUID) =
+    BlockChange(pos.x, pos.y, pos.z, before, after, cause, actor = actor)
+
+private fun Block.pos() = BlockPos(x, y, z)
 
 /**
  * Notes are seeded behind the handler's cancellation, not ahead of it: a placement or break a protection
  * plugin cancels changes nothing, so an early note would offer the refused player for whatever happens
- * there next. Early seeding is for changes already done when the event can still be refused. The
- * server's own refusals, which come after the event, are checked for the same reason.
+ * there next. Early seeding is for changes already done; the server's own refusals are checked likewise.
  */
 class BlockCaptureListener(
     private val logs: BlockLogs,
@@ -332,19 +327,7 @@ class BlockCaptureListener(
             val after = payloadAt(block)
             if (after == null || after.contentEquals(before)) return@later
             val state = block.blockData.asString
-            log.submit(
-                BlockChange(
-                    x = block.x,
-                    y = block.y,
-                    z = block.z,
-                    before = state,
-                    after = state,
-                    cause = Cause.BLK_SIGN_EDIT,
-                    actor = actor,
-                    payloadBefore = before,
-                    payloadAfter = after,
-                )
-            )
+            log.submit(rowAt(block.pos(), state, state, Cause.BLK_SIGN_EDIT, actor).copy(payloadBefore = before, payloadAfter = after))
         }
     }
 
@@ -352,9 +335,8 @@ class BlockCaptureListener(
     // side of the row while the event carries the side it replaced.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlace(event: BlockPlaceEvent) {
-        // A second refusal that is not the cancelled flag and so is not covered by ignoreCancelled:
-        // the item puts the old block back on either of the two. This is where vanilla spawn
-        // protection lands, and where a plugin lands that said setBuild(false).
+        // A refusal that is not the cancelled flag, so ignoreCancelled misses it: the item puts the old
+        // block back. Vanilla spawn protection lands here, and a plugin that said setBuild(false).
         if (!event.canBuild()) return
         val log = logs.get(event.block.world.uid) ?: return
         // Both positions are the same placement, so they go in one submit and share its event id.
@@ -362,9 +344,8 @@ class BlockCaptureListener(
         val actor = event.player.uniqueId
         for (was in replaced) attribution.placed(positionOf(was.block), was.block.blockData.asString, actor)
         // The server raises a placement for what a tool, wax, an eye of ender or a flint does to a block
-        // too, and the block change behind most of them is filed by its own event first. What does not
-        // put a block down changed one, or poured one out of a bucket; powder snow is asked about first,
-        // since its bucket puts a block down as well.
+        // too, and most of those changes are filed by their own event first. What does not put a block
+        // down changed one or poured one out of a bucket; powder snow is asked first, its bucket places too.
         val type = event.itemInHand.type
         val cause = when {
             type.name.endsWith("_BUCKET") -> Cause.BLK_BUCKET
@@ -376,17 +357,8 @@ class BlockCaptureListener(
         log.submit(
             unfiled.map { was ->
                 val now = was.block
-                BlockChange(
-                    x = now.x,
-                    y = now.y,
-                    z = now.z,
-                    before = was.blockData.asString,
-                    after = now.blockData.asString,
-                    cause = cause,
-                    actor = actor,
-                    payloadAfter = payloadAt(now),
-                )
-            }
+                rowAt(now.pos(), was.blockData.asString, now.blockData.asString, cause, actor).copy(payloadAfter = payloadAt(now))
+            },
         )
     }
 
@@ -398,16 +370,18 @@ class BlockCaptureListener(
         val state = block.blockState
         if (brokenRefused(player, block.position, state)) return
         val actor = event.player.uniqueId
-        attribution.cleared(block, actor)
+        val data = state.asBlockData()
+        // The other half is a direct neighbour, so the region ticking this block owns it too.
+        val partner = otherHalfOf(block, data) as CraftBlock?
+        attribution.cleared(block, actor, data, partner)
         // One submit for the whole break, so every position of it shares an event id and they are
         // found together.
         log.submit(
             listOfNotNull(
                 brokenRow(block, state, player, actor),
-                // The other half is a direct neighbour, so the region ticking this block owns it too.
-                (otherHalfOf(block) as CraftBlock?)?.let { brokenRow(it, it.blockState, player, actor, alongside = true) },
+                partner?.let { brokenRow(it, it.blockState, player, actor, alongside = true) },
                 singledChestHalf(block, state, actor),
-            )
+            ),
         )
     }
 
@@ -430,18 +404,8 @@ class BlockCaptureListener(
         val was = state.asBlockData().asString
         val now = after.asBlockData().asString
         if (now == was) return null
-        return BlockChange(
-            x = pos.x,
-            y = pos.y,
-            z = pos.z,
-            before = was,
-            after = now,
-            cause = Cause.BLK_PLAYER_BREAK,
-            alongside = alongside,
-            actor = actor,
-            // The block entity is only there while the event runs.
-            payloadBefore = payloadAt(block),
-        )
+        // The block entity is only there while the event runs.
+        return rowAt(pos, was, now, Cause.BLK_PLAYER_BREAK, actor).copy(alongside = alongside, payloadBefore = payloadAt(block))
     }
 
     // Breaking one half of a double chest leaves the other standing but rewritten to `type=single`,
@@ -451,14 +415,8 @@ class BlockCaptureListener(
         val pos = connectedChestPos(block.position, state) ?: return null
         val other = block.level.getBlockState(pos)
         if (other.block !is ChestBlock || other.getValue(ChestBlock.TYPE) == ChestType.SINGLE) return null
-        return BlockChange(
-            x = pos.x,
-            y = pos.y,
-            z = pos.z,
-            before = other.asBlockData().asString,
-            after = other.setValue(ChestBlock.TYPE, ChestType.SINGLE).asBlockData().asString,
-            cause = Cause.BLK_PLAYER_BREAK,
-            actor = actor,
-        )
+        val before = other.asBlockData().asString
+        val after = other.setValue(ChestBlock.TYPE, ChestType.SINGLE).asBlockData().asString
+        return rowAt(pos, before, after, Cause.BLK_PLAYER_BREAK, actor)
     }
 }

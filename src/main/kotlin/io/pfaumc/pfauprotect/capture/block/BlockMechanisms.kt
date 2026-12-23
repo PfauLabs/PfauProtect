@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.capture.block
+import com.google.errorprone.annotations.CanIgnoreReturnValue
 import io.papermc.paper.block.TileStateInventoryHolder
 import io.papermc.paper.event.block.BlockPreDispenseEvent
 import io.papermc.paper.event.block.CompostItemEvent
@@ -105,9 +106,9 @@ internal fun paidHalf(struck: WorldBlock, partner: WorldBlock?, remembered: (Wor
     partner?.takeIf { remembered(struck) == null && remembered(it) != null } ?: struck
 
 // The block alone answers with the bare item, so what was put down is remembered and trusted only while
-// the position still holds that item; a block pushed or grown in would otherwise be given back as what
-// stood there before. A block with no item form of its own still gives back what was put down: a potted
-// plant or a candle cake would otherwise leave its credit behind for ever.
+// the position still holds that item; a block pushed or grown in would be given back as what stood there
+// before. One with no item form of its own (a potted plant, a candle cake) still gives back what was put
+// down, or its credit stays behind for ever.
 internal fun gaveBack(remembered: ByteArray?, shell: ByteArray?): ByteArray? {
     if (remembered == null) return shell
     if (shell == null) return remembered
@@ -122,39 +123,52 @@ private const val NOTE_MILLIS = 1_000L
 
 // A block that puts an item into the world explains itself before that item exists: the event
 // carrying the reason fires first and the entity carrying the uuid appears inside the same call. A
-// note bridges the two, and a note nobody claims is dropped rather than guessed at.
+// note bridges the two, and a note nobody claims is dropped rather than guessed at. Callers of `expect`
+// that need no answer may drop it, hence the class-wide annotation.
+@CanIgnoreReturnValue
 class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> Long = System::currentTimeMillis) {
-    private class Note(
-        // Null when the movement is written by whoever filed the note. Breaking a block already
-        // names both ends in one transaction, and the birth that follows must not be booked twice.
+    // What a claimed note books. `from` is null when the movement is written by whoever filed the note:
+    // a break already names both ends in one transaction, and the birth that follows must not be booked twice.
+    // `tag` is the event the drop comes out of (a dead mob, a broken frame, a block position), under which
+    // the items that take the note are remembered so the event's own row can name them.
+    private class Booking(
         val from: Holder?,
         val cause: Cause,
-        val key: ItemKey?,
-        val at: Spot?,
-        // A block that hands out an item announces it before the item exists, so most notes can only
-        // be matched by where they landed. A break is the exception: its entities are built before
-        // the event, so the note can name the one it means and distance never enters into it.
-        val entity: UUID?,
-        var qty: Int,
         val actor: UUID?,
-        val reach: Double = SPAWN_REACH,
+        val tag: Any?,
         val confidence: Confidence = Confidence.FACT,
-        // Matched by who threw the item rather than by where it landed, and kept until a moment
-        // rather than for two sweeps: a command's drop lands wherever its player is by the time it runs.
-        val thrower: UUID? = null,
-        val until: Long? = null,
-        // Made from a roll of the block's loot rather than from what really fell: carrots, seeds and
-        // the like come out in another count each roll, so the note takes whatever of its form lands
-        // near it until it is swept, and is asked only after every exact note has had its turn.
-        val rolled: Boolean = false,
-        // The event the drop comes out of — a dead mob, a broken frame, a block position — under which
-        // the items that take this note are remembered, so the event's own row can name them.
-        val tag: Any? = null,
-        // When a note for any form was made: what falls by the block in a later tick is not its drop.
-        val made: Long? = null,
-    ) {
+    )
+
+    private sealed class Note(val booking: Booking, val key: ItemKey?, var qty: Int) {
         var swept: Long? = null
+
+        // A note made from a roll of the block's loot is not used up: carrots, seeds and the like come out
+        // in another count each roll, so it takes whatever of its form lands near it until it is swept.
+        open val rolled: Boolean get() = false
     }
+
+    // Most notes can only be matched by where they landed, within `reach` of `at`.
+    private sealed class Landed(booking: Booking, key: ItemKey?, qty: Int, val at: Spot, val reach: Double) : Note(booking, key, qty)
+
+    private class Placed(booking: Booking, key: ItemKey, at: Spot, reach: Double, qty: Int) : Landed(booking, key, qty, at, reach)
+
+    // Asked only after every exact note has had its turn.
+    private class Rolled(booking: Booking, key: ItemKey, at: Spot, reach: Double, qty: Int) : Landed(booking, key, qty, at, reach) {
+        override val rolled: Boolean get() = true
+    }
+
+    // For any form, made at `made`: what falls by the block in a later tick is not its drop.
+    private class Anything(booking: Booking, at: Spot, reach: Double, val made: Long) : Landed(booking, null, 0, at, reach) {
+        override val rolled: Boolean get() = true
+    }
+
+    // A break builds its entities before the event, so the note can name the one it means and distance
+    // never enters into it.
+    private class OfEntity(val entity: UUID, booking: Booking, key: ItemKey?, qty: Int) : Note(booking, key, qty)
+
+    // Matched by who threw the item rather than by where it landed, and kept until a moment rather than
+    // for two sweeps: a command's drop lands wherever its player is by the time it runs.
+    private class Thrown(val thrower: UUID, booking: Booking, key: ItemKey, qty: Int, val until: Long) : Note(booking, key, qty)
 
     private val notes = ConcurrentLinkedQueue<Note>()
 
@@ -171,15 +185,13 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
      */
     @Synchronized
     fun droppedFor(tag: Any): List<UUID> {
-        notes.removeIf { it.tag == tag }
-        return witnessed.remove(tag)?.items?.toList() ?: emptyList()
+        notes.removeIf { it.booking.tag == tag }
+        return witnessed.remove(tag)?.items?.toList().orEmpty()
     }
 
-    // A shulker box that falls out of a block something other than a hand broke has to carry the name
-    // its contents were filed under, and the only moment to give it one is before its spawn reads its
-    // form. Matched by the item and what it holds, so two boxes blown up side by side cannot trade
-    // names — and by nothing else: a box used before still carries the name it was given then, on one
-    // of the two stacks or on both, and that stale name must not stop it being given the right one.
+    // A shulker box that falls out of a block no hand broke has to carry the name its contents were filed
+    // under, before its spawn reads its form. Matched by the item and what it holds, so two boxes blown up
+    // side by side cannot trade names, and by nothing else: a stale name from earlier use must not stop it.
     private class Box(val stack: NmsItemStack, val owner: UUID, val at: Spot) {
         var swept: Long? = null
     }
@@ -199,12 +211,9 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         return box.owner
     }
 
-    // `reach` is how far from its block the item may land. An explosion gathers what it breaks into
-    // one pile per kind and drops the pile where the first block of that kind stood, so its notes have
-    // to reach across the whole crater.
-    //
-    // Answers how much of the note spawns have taken so far, for a caller that has to tell an item
-    // that came out as an entity from one that was spent some other way.
+    // `reach` is how far from its block the item may land: an explosion drops one pile per kind where the
+    // first block of that kind stood, so its notes reach across the crater. The answer is how much of the
+    // note spawns have taken so far, to tell an item that came out as an entity from one spent otherwise.
     fun expect(
         from: Holder,
         cause: Cause,
@@ -217,7 +226,8 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         tag: Any? = null,
     ): () -> Int {
         if (qty <= 0) return { 0 }
-        val note = Note(from, cause, key, at, null, qty, actor, reach, rolled = rolled, tag = tag)
+        val booking = Booking(from, cause, actor, tag)
+        val note = if (rolled) Rolled(booking, key, at, reach, qty) else Placed(booking, key, at, reach, qty)
         notes += note
         return { qty - note.qty }
     }
@@ -233,35 +243,32 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         tag: Any? = null,
     ) {
         if (qty <= 0) return
-        notes += Note(from, cause, key, null, entity, qty, actor, confidence = confidence, tag = tag)
+        notes += OfEntity(entity, Booking(from, cause, actor, tag, confidence), key, qty)
     }
 
     /**
      * Whatever lands by a block the world destroyed in a form no other note names. A drop left to chance
-     * is rolled again by the server, and its roll can bring what the roll a note was made from did not:
-     * a vine one time in three, a sapling out of leaves, flint out of gravel. Asked after every other
-     * note, so it takes only what nothing else explains.
+     * is rolled again by the server and can bring what the note's roll did not (a vine, a sapling out of
+     * leaves, flint out of gravel). Asked after every other note, so it takes only what nothing else explains.
      */
     fun expectAny(from: Holder, cause: Cause, at: Spot, actor: UUID?, reach: Double = SPAWN_REACH, tag: Any? = null) {
-        notes += Note(from, cause, null, at, null, 0, actor, reach, rolled = true, tag = tag, made = clock())
+        notes += Anything(Booking(from, cause, actor, tag), at, reach, clock())
     }
 
     fun expectThrown(thrower: UUID, from: Holder, cause: Cause, key: ItemKey, qty: Int, until: Long) {
         if (qty <= 0) return
-        notes += Note(from, cause, key, null, null, qty, null, thrower = thrower, until = until)
+        notes += Thrown(thrower, Booking(from, cause, null, null), key, qty, until)
     }
 
     /** The birth of this entity is written by its own transaction, so the spawn must stay silent. */
     fun accounted(entity: UUID, qty: Int) {
         if (qty <= 0) return
-        notes += Note(null, Cause.ITEM_SPAWN, null, null, entity, qty, null)
+        notes += OfEntity(entity, Booking(null, Cause.ITEM_SPAWN, null, null), null, qty)
     }
 
-    // Locked because a note sits at a block and a spawn is judged by distance, so two regions either
-    // side of a chunk border can reach the same note and hand out its quantity twice.
-    //
-    // Returns how much of the spawn a note accounted for; what is left over is a birth nobody
-    // explained, and the caller books it as such rather than letting it pass unrecorded.
+    // Locked because a note sits at a block and a spawn is judged by distance, so two regions either side of
+    // a chunk border can reach the same note and hand out its quantity twice. Returns how much of the spawn
+    // a note accounted for; the rest is a birth nobody explained, which the caller books as such.
     fun claim(entity: UUID, at: Spot, key: ItemKey, count: Int, thrower: UUID? = null): Int =
         if (notes.isEmpty()) 0 else claimNoted(entity, at, key, count, thrower)
 
@@ -272,31 +279,25 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         // A note that names the entity is exact, so it goes first: a note left at the same block for
         // some other reason must not take the quantity out from under it.
         var left = count
-        left -= take(into, key, left) { it.entity == entity }
+        left -= take(into, key, left) { it is OfEntity && it.entity == entity }
         if (thrower != null) {
-            left -= take(into, key, left) {
-                it.thrower == thrower && it.key == key && now <= it.until!!
-            }
+            left -= take(into, key, left) { it is Thrown && it.thrower == thrower && it.key == key && now <= it.until }
         }
         left -= take(into, key, left) { placedFor(it, at, key) }
-        left -= take(into, key, left) { it.rolled && it.key == key && near(it.at!!, at, it.reach) }
-        left -= take(into, key, left) {
-            it.rolled && it.key == null && now - it.made!! <= SAME_TICK_MILLIS && near(it.at!!, at, it.reach)
-        }
+        left -= take(into, key, left) { it is Rolled && it.key == key && near(it.at, at, it.reach) }
+        left -= take(into, key, left) { it is Anything && now - it.made <= SAME_TICK_MILLIS && near(it.at, at, it.reach) }
         return count - left
     }
 
     /**
-     * An item a dispenser puts down as an entity of another kind — a cart on a rail, a boat on water —
-     * claimed by that entity, into the slot it holds the item in, from the note the dispenser left for
-     * the item to come out. Only a note naming the item at that spot will do: a block's drop is never a
-     * cart.
+     * An item a dispenser puts down as an entity of another kind (a cart on a rail, a boat on water),
+     * claimed by that entity into the slot it holds the item in, from the note the dispenser left. Only a
+     * note naming the item at that spot will do: a block's drop is never a cart.
      */
     @Synchronized
     fun claimInto(into: Holder, at: Spot, key: ItemKey): Boolean = take(into, key, 1) { placedFor(it, at, key) } == 1
 
-    private fun placedFor(note: Note, at: Spot, key: ItemKey) =
-        !note.rolled && note.entity == null && note.thrower == null && note.key == key && near(note.at!!, at, note.reach)
+    private fun placedFor(note: Note, at: Spot, key: ItemKey) = note is Placed && note.key == key && near(note.at, at, note.reach)
 
     private inline fun take(into: Holder, key: ItemKey, count: Int, matches: (Note) -> Boolean): Int {
         var left = count
@@ -305,33 +306,33 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
             val note = notes.next()
             if (!matches(note)) continue
             val qty = if (note.rolled) left else minOf(left, note.qty)
-            if (note.from != null) {
+            val booking = note.booking
+            if (booking.from != null) {
                 // Only a player's own loss is found by where it happened; a block's drop has the block.
-                val spot = if (note.from is PlayerHolder) note.at?.toWorldBlock() else null
-                pending.add(note.from, into, note.cause, key, qty, note.actor, note.confidence, spot)
+                val spot = if (booking.from is PlayerHolder) (note as? Landed)?.at?.toWorldBlock() else null
+                pending.add(booking.from, into, booking.cause, key, qty, booking.actor, booking.confidence, spot)
             }
-            if (note.tag != null && into is ItemEntityRef) {
-                witnessed.computeIfAbsent(note.tag) { Witnessed(ConcurrentHashMap.newKeySet(), clock()) }
+            if (booking.tag != null && into is ItemEntityRef) {
+                witnessed.computeIfAbsent(booking.tag) { Witnessed(ConcurrentHashMap.newKeySet(), clock()) }
                     .items += into.uuid
             }
             left -= qty
-            if (note.rolled) continue
-            note.qty -= qty
-            if (note.qty <= 0) notes.remove()
+            if (!note.rolled) {
+                note.qty -= qty
+                if (note.qty <= 0) notes.remove()
+            }
         }
         return count - left
     }
 
-    // Two passes before dropping: a note written by a region thread while this runs would otherwise
-    // go before the spawn that follows it microseconds later. And NOTE_MILLIS after the first: the sweep
-    // ticks on the global region, and a crater of a few hundred blocks takes its own region longer than two
-    // of those ticks to break before the drops spawn — a griefer's dynamite left its loot to nobody.
+    // Two passes before dropping: a note a region thread writes while this runs would otherwise go before the
+    // spawn that follows it. And NOTE_MILLIS after the first: the sweep ticks on the global region, and a crater
+    // of a few hundred blocks takes its own region over two ticks to break before the drops spawn.
     @Synchronized
     fun sweep() {
         val now = clock()
         notes.removeIf { note ->
-            val until = note.until
-            if (until != null) return@removeIf now > until
+            if (note is Thrown) return@removeIf now > note.until
             sweptLongAgo(note.swept, now) { note.swept = it }
         }
         boxes.removeIf { box -> sweptLongAgo(box.swept, now) { box.swept = it } }
@@ -406,19 +407,17 @@ internal fun slotRow(
 )
 
 /**
- * A dispense that put its item down as the block in front of it — a shulker box, a carved pumpkin, a
- * skull: one item gone from the slot, nothing gained in its place, and the block in front changed into
- * one that places as that item. A bucket emptied gains a bucket back and is a mutation instead, and a
- * pumpkin that became a golem left no block to hold it.
+ * A dispense that put its item down as the block in front of it (a shulker box, a carved pumpkin, a skull):
+ * one item gone from the slot, nothing gained, the block in front now one that places as that item. A
+ * bucket emptied gains a bucket back and is a mutation, and a pumpkin that became a golem left no block.
  */
 internal fun placedInFront(changes: List<SlotChange>, frontBefore: String, frontNow: String, placesAs: Material?, spent: Material) =
     changes.size == 1 && !changes[0].gain && changes[0].qty == 1 && frontBefore != frontNow && placesAs == spent
 
-// What a dispense did to the dispenser beyond what came out of it as an entity. The slot it fired
-// from is one short or holds something else — a bucket filled, a bottle filled — and a transformation
-// that leaves a remainder puts the product in another slot, as a form that slot did not hold before.
-// A hopper feeding the same dispenser in the same tick with a new form is read as part of the
-// dispense; telling them apart needs the move event's own slot, which it does not carry.
+// What a dispense did to the dispenser beyond what came out of it as an entity: the slot it fired from is
+// one short or holds something else (a bucket filled), and a transformation that leaves a remainder puts
+// the product in another slot as a new form. A hopper feeding the same dispenser in the same tick with a
+// new form is read as part of the dispense: telling them apart needs the move event's slot, which it lacks.
 internal fun dispenseChanges(before: List<Stack?>, after: List<Stack?>, slot: Int, ejected: Int): List<SlotChange> {
     val was = before.getOrNull(slot) ?: return emptyList()
     val now = after.getOrNull(slot)
@@ -452,21 +451,18 @@ class BlockMechanismListener(
     private val later: (Block, () -> Unit) -> Unit,
 ) : Listener {
 
-    // Breaking a block and the drops it causes are one synchronous call on one thread. This is not a
-    // cache: it is the only thing that tells that call apart from a player brushing suspicious sand,
-    // which raises the drop event on its own, with no break behind it and the block still standing.
-    // The other half is found here as well: by the time the drop event arrives both halves are gone
-    // from the world, and looking for a partner then finds air. So is what the block held: the state
-    // the drop event carries comes with the inventory of a jukebox, a bookshelf, a pot, a shelf or a
-    // campfire already empty.
+    // A break and the drops it causes are one synchronous call on one thread. This is not a cache: it is
+    // the only thing that tells that call apart from a player brushing suspicious sand, which raises the
+    // drop event with no break behind it. The other half and what the block held are taken here too: by
+    // the drop event both halves are gone (a partner lookup finds air) and the state it carries has the
+    // inventory of a jukebox, a bookshelf, a pot, a shelf or a campfire already empty.
     private class Broken(val at: WorldBlock, val partner: WorldBlock?, val contents: Array<BukkitItemStack?>)
 
     private val breaking = ThreadLocal<Broken?>()
 
-    // The dispense event is no anchor on its own: the default behaviour splits the item off its slot
-    // before raising it, so the last one leaves no slot to find, and a block the sulfur cube could
-    // swallow raises it twice for one dispense. The pre-dispense event comes once, before anything
-    // moved, with the slot, and the dispense that follows in the same call takes what it saw.
+    // The dispense event is no anchor on its own: the default behaviour splits the item off its slot before
+    // raising it, so the last one leaves no slot to find, and a block the sulfur cube could swallow raises it
+    // twice. The pre-dispense event comes once, before anything moved, with the slot; the dispense after takes it.
     private class Loaded(val at: WorldBlock, val slot: Int, val before: List<Stack?>, val actor: UUID?)
 
     private val loaded = ThreadLocal<Loaded?>()
@@ -588,29 +584,12 @@ class BlockMechanismListener(
         val at = positionOf(front)
         val timestamp = System.currentTimeMillis()
         placed.setFormAt(at, change.key.form)
-        val moves = arrayListOf(
-            Transfer(
-                cause = Cause.DISPENSER_BEHAVIOR,
-                from = containerAt(block, change.slot),
-                to = at,
-                key = change.key,
-                qty = 1,
-                timestamp = timestamp,
-                actor = actor,
-            ),
-        )
+        val slot = containerAt(block, change.slot)
+        val moves = arrayListOf(slotRow(false, slot, at, change.key, 1, Cause.DISPENSER_BEHAVIOR, timestamp, actor = actor))
         if (Tag.SHULKER_BOXES.isTagged(front.type)) {
             unpackShulker(owners, front, spent) { from, to, child ->
                 val encoded = codec.encode(child)
-                moves += Transfer(
-                    cause = Cause.CONTAINER_PLACE_UNPACK,
-                    from = from,
-                    to = to,
-                    key = encoded.key,
-                    qty = encoded.count,
-                    timestamp = timestamp,
-                    actor = actor,
-                )
+                moves += slotRow(false, from, to, encoded.key, encoded.count, Cause.CONTAINER_PLACE_UNPACK, timestamp, actor = actor)
             }
         }
         sink(moves)
@@ -637,10 +616,9 @@ class BlockMechanismListener(
         val state = event.blockState
         val actor = event.player.uniqueId
         val timestamp = System.currentTimeMillis()
-        // A break does not conserve anything — stone answers with cobblestone, grass with seeds or
-        // with nothing — so the shell that goes and the items that arrive are not the two ends of one
-        // movement and neither may name the other. Both face Void, and the shared tx_id is the only
-        // thing that carries a walk of the graph across the break.
+        // A break conserves nothing (stone answers with cobblestone, grass with seeds or nothing), so the shell
+        // that goes and the items that arrive are not two ends of one movement and neither may name the other.
+        // Both face Void, and the shared tx_id is the only thing that carries a walk of the graph across.
         val transaction = ArrayList<Transfer>(event.items.size + 1)
         // Taken here because no other way for a block to leave says so, and from both halves because
         // a half left alone would go on naming a block that stands nowhere. One batched read: this is
@@ -667,15 +645,7 @@ class BlockMechanismListener(
                 pending.add(containerAt(block, slot), entity, Cause.CONTAINER_BREAK_DROP, key, qty, actor)
             }
             if (unspilled > 0) {
-                transaction += Transfer(
-                    cause = Cause.BLOCK_DROP,
-                    from = Void,
-                    to = entity,
-                    key = key,
-                    qty = unspilled,
-                    timestamp = timestamp,
-                    actor = actor,
-                )
+                transaction += slotRow(true, entity, Void, key, unspilled, Cause.BLOCK_DROP, timestamp, actor = actor)
             }
             // The birth of each of these is written right here, so the spawn that follows inside this
             // same call has nothing left to say.
@@ -710,10 +680,9 @@ class BlockMechanismListener(
         pending.add(Void, slot, Cause.FURNACE_FUEL_REMAINDER, encoded.key, remainder.count)
     }
 
-    // The ingredient is spent outright, while each bottle comes back as something else in the slot it
-    // stood in. Both halves of every bottle are readable here — the event carries the stand as it was
-    // and the results side by side — and the whole brew is one transaction, so a potion traced back
-    // names the water bottle it was made from and the brew that made it.
+    // The ingredient is spent outright, while each bottle comes back as something else in its slot. Both halves
+    // of every bottle are readable here (the event carries the stand as it was and the results), and the whole
+    // brew is one transaction, so a potion traced back names the water bottle it was made from and the brew.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBrew(event: BrewEvent) {
         val block = event.block
@@ -761,7 +730,7 @@ class BlockMechanismListener(
         val slot = (0 until campfire.size).firstOrNull { campfire.getItem(it)?.isSimilar(source) == true } ?: return
         key(source)?.let { pending.add(containerAt(block, slot), Void, Cause.CAMPFIRE_COOK_DROP, it, source.amount) }
         val result = event.result
-        key(result)?.let { origins.expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount) }
+        key(result)?.also { origins.expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount) }
     }
 
     // No pass counts a smelt and no intent waits for it, so both halves are written here, facing the

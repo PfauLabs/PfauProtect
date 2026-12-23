@@ -908,7 +908,7 @@ class BlockDestructionListener(
             if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
-                codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
+                codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.also { roots ->
                     origins.expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId)
                 }
             }

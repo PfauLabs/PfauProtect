@@ -58,23 +58,6 @@
     <ID>DestructuringDeclarationWithTooManyEntries:Ghosts.kt:Ghosts$val (_, x, y, z) = ghost.at</ID>
     <ID>DoubleMutabilityForCollection:Registry.kt:Registries$// The numbers a batch has minted and not yet written, seen only by the thread running it: every other // thread misses them in `ids` and waits in `assign` until the batch is on disk. private var batch: LinkedHashMap&lt;Pair&lt;RegistryNamespace, String&gt;, Int&gt;? = null</ID>
     <ID>DoubleMutabilityForCollection:Storage.kt:RocksItemLog$var piece = ArrayList&lt;Transfer&gt;()</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:BlockDestructionListener$expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId)</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:BlockDestructionListener$let { roots -&gt; origins.expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId) }</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:expect(Void, cause, codec.encode(stack).key, spot, drop.amount, actor, reach, rolled = true, tag = tag)</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:expect(containerAt(block, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, reach)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$expect(Void, cause, key, spotOf(block.location), drop.amount, actor)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$let { origins.expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount) }</ID>
-    <ID>IgnoredReturnValue:ContainerCapture.kt:ContainerCaptureListener$expect(slot.holder, Cause.DEATH_DROP, encoded.key, spot, qty, tag = player.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$expect(containerAt(block, 0), Cause.CONTAINER_REMOVE, it.key, spot, it.count, player.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$let { val spot = spotOf(block.location.add(0.5, 1.0, 0.5)) origins.expect(containerAt(block, 0), Cause.CONTAINER_REMOVE, it.key, spot, it.count, player.uniqueId) }</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(EntitySlot(mob.uniqueId, slot), cause, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(Void, Cause.MOB_DROP, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(Void, cause, encoded.key, spot, encoded.count, actor, reach)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(from(slot), Cause.CONTAINER_BREAK_DROP, key, spot, qty, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Projectiles.kt:ProjectileListener$expect(Void, Cause.EYE_SURVIVE, key, spotOf(entity.location), 1)</ID>
-    <ID>IgnoredReturnValue:WorldItems.kt:WorldItemListener$expect(inside, Cause.CONTAINER_BREAK_DROP, child.key, spot, child.count, item.thrower)</ID>
     <ID>ImplicitDefaultLocale:Tokens.kt:Tokens.Companion$"%02x".format(it)</ID>
     <ID>InstanceOfCheckForException:Codec.kt:failure is E</ID>
     <ID>LargeClass:BlockDestruction.kt:BlockDestructionListener : Listener</ID>
@@ -99,7 +82,6 @@
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expect: () -&gt; Int</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectAny</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectThrown</ID>
-    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins.Note</ID>
     <ID>LongParameterList:BlockMechanisms.kt:internal fun slotRow</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun at: List&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun byActor: ActorRows</ID>
@@ -178,7 +160,6 @@
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
     <ID>LoopWithTooManyJumpStatements:BlockCapture.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:SpawnOrigins$while</ID>
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:Confiscations$for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:for</ID>
@@ -790,10 +771,6 @@
     <ID>UnnecessarySafeCall:BlockDestruction.kt:BlockDestructionListener$(block.world as CraftWorld).handle.currentWorldData?.captureBlockStates</ID>
     <ID>UnsafeCallOnNullableType:Attribution.kt:Confidence.byId(confidence.toInt())!!</ID>
     <ID>UnsafeCallOnNullableType:BlockCapture.kt:Material.matchMaterial(it)!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.at!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.made!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.until!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$note.at!!</ID>
     <ID>UnsafeCallOnNullableType:BlockStore.kt:BlockLog$seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -&gt; old + 1 }!!</ID>
     <ID>UnsafeCallOnNullableType:CopperGolems.kt:CopperGolemListener$before!!</ID>
     <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
@@ -816,7 +793,6 @@
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: id $id exceeds max ${ns.maxId}, size $used")</ID>
     <ID>UseOrEmpty:BlockDestruction.kt:BlockDestructionListener$it?.name ?: ""</ID>
     <ID>UseOrEmpty:BlockDestruction.kt:BlockDestructionListener$state.spawnedType?.name ?: ""</ID>
-    <ID>UseOrEmpty:BlockMechanisms.kt:SpawnOrigins$witnessed.remove(tag)?.items?.toList() ?: emptyList()</ID>
     <ID>UseOrEmpty:Contents.kt:ItemSprites$ItemSprites::class.java.getResourceAsStream("/item-sprites.txt")?.bufferedReader()?.use { it.readText() } ?: ""</ID>
     <ID>UseOrEmpty:Debug.kt:Debug$request.get()?.let { " #$it" } ?: ""</ID>
     <ID>UseOrEmpty:Redstone.kt:RedstoneListener$behind.distance?.let { " " + String.format(Locale.ROOT, "%.1f", it) } ?: ""</ID>

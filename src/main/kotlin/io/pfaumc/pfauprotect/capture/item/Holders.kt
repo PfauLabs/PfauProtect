@@ -103,7 +103,7 @@ class HolderListener(
         val player = event.player
         // A record comes out of the jukebox onto the ground rather than into the hand.
         if (type == Material.JUKEBOX) {
-            before[0].getOrNull(0)?.let {
+            before[0].getOrNull(0)?.also {
                 val spot = spotOf(block.location.add(0.5, 1.0, 0.5))
                 origins.expect(containerAt(block, 0), Cause.CONTAINER_REMOVE, it.key, spot, it.count, player.uniqueId)
             }
