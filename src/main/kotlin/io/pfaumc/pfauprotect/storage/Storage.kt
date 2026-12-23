@@ -1711,6 +1711,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         check(!closed) { "the ledger is closed" }
         holdingWriter {
             var dropped = 0
+            // Before the registry is held below: a form never seen is fsynced on its own, and a world naming a new
+            // player or state would wait for every one of them.
+            for ((_, transfer) in transfers) forms.idOf(transfer.form)
             WriteBatch().use { batch ->
                 // The players a batch names for the first time are fsynced together, not one at a time.
                 registries.batched {
