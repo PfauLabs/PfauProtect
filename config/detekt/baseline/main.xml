@@ -139,7 +139,6 @@
     <ID>LongParameterList:Plan.kt:PositionPlan</ID>
     <ID>LongParameterList:Plan.kt:Refill</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$internal fun around: Reading</ID>
-    <ID>LongParameterList:Plan.kt:RollbackReader$private fun origins: Map&lt;WorldBlock, String&gt;</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$private fun planOf: Reading</ID>
     <ID>LongParameterList:Rollbacks.kt:ChunkRollback</ID>
@@ -686,7 +685,6 @@
     <ID>ReturnCount:Plan.kt:RollbackReader$internal fun around: Reading</ID>
     <ID>ReturnCount:Plan.kt:RollbackReader$internal fun at: Reading</ID>
     <ID>ReturnCount:Plan.kt:RollbackReader$private fun plan: Reading</ID>
-    <ID>ReturnCount:Plan.kt:internal fun originOf: Int?</ID>
     <ID>ReturnCount:Plan.kt:internal fun quiet: String</ID>
     <ID>ReturnCount:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>

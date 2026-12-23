@@ -76,20 +76,17 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 private const val ORIGIN_WALK = 64
 
 /**
- * What a position held before the players a rollback names first touched it, from its rows older than the
- * window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
+ * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
+ * than the window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
  * else's row. Null where the rollback undoes rollbacks, which have no such beginning.
  */
-internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): Int? {
-    var origin: Int? = null
+internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): BlockRow? {
+    var origin: BlockRow? = null
     for (row in older) {
         // A row that cannot be read may be anybody's: no beginning is known past it, and the position is
         // rolled back as the window has it.
-        if (row == null) return null
-        if (keepsRow(row)) {
-            if (row.cause == Cause.ROLLBACK) return null
-            origin = row.stateBefore
-        } else if (!passable(row)) break
+        if (row == null || keepsRow(row) && row.cause == Cause.ROLLBACK) return null
+        if (keepsRow(row)) origin = row else if (!passable(row)) break
     }
     return origin
 }
@@ -233,16 +230,29 @@ private fun mountOf(state: String): List<String> {
     return if (blockNameOf(state).endsWith("_fence_gate")) mount.map { it.replace("south", "north").replace("west", "east") } else mount
 }
 
-/** Mounted as neither the steps nor the origin had a block of that name, it is another one put there since. */
+/**
+ * Mounted as no step had a block of that name, it is another one put there since. As at the origin it is the owner's
+ * put back, where the steps replaced the block; where they only changed it, they may have remounted it themselves
+ * before the window, and it has to be the origin's block through and through.
+ */
 internal fun remounted(standing: String, steps: List<Step>, origin: String?): Boolean {
-    val known = steps.flatMap { listOf(it.before, it.after) } + listOfNotNull(origin)
-    val mounts = known.filter { nameOf(it) == nameOf(standing) }.map(::mountOf)
-    return mounts.isNotEmpty() && mountOf(standing) !in mounts
+    val mounts = steps.flatMap { listOf(it.before, it.after) }.filter { nameOf(it) == nameOf(standing) }.map(::mountOf)
+    val replaced = steps.any { nameOf(it.before) != nameOf(it.after) }
+    val asFirst = origin != null && nameOf(standing) == nameOf(origin) &&
+        (if (replaced) mountOf(standing) == mountOf(origin) else quiet(standing) == quiet(origin))
+    return mounts.isNotEmpty() && mountOf(standing) !in mounts && !asFirst
+}
+
+/** Standing and reading as before the players first touched it, a sign is done, whatever the steps wrote on it. */
+internal fun readsAsFirst(standing: String, payload: ByteArray?, plan: PositionPlan): Boolean {
+    val written = writtenIn(plan.originTag)
+    return plan.origin != null && written.isNotEmpty() && quiet(standing) == quiet(plan.origin) && writtenIn(payload) == written
 }
 
 /**
  * [settle] for one block through all the steps, a sign or a spawner, by what is written there: what somebody else
- * wrote since stays, and a step with one tag, water poured in, left the writing as it was. Null for anything else.
+ * wrote since stays, and a step with one tag, water poured in, left the writing as it was. Null for anything else, and
+ * where the steps wrote nothing and nobody did since: then the states decide.
  * An earlier rollback in the way may have undone somebody else's edit, which is not to be walked back into: the walk
  * that runs into one is made again without them.
  */
@@ -251,8 +261,8 @@ internal fun settleText(standing: ByteArray, steps: List<Step>): Settled? {
     val before = steps.associateWith { writtenIn(it.payloadBefore ?: it.payloadAfter) }
     val after = steps.associateWith { writtenIn(it.payloadAfter ?: it.payloadBefore) }
     fun by(some: List<Step>) = walk(writtenIn(standing), some, before::getValue, after::getValue) { a, b -> a == b }
-    val written = (before.values + after.values).any { it.isNotEmpty() }
-    return if (written) by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps }) else null
+    val settled = by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps })
+    return settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
 }
 
 // One that changed the tag alone has to have both on record: with one it does not say what was written.
@@ -391,6 +401,8 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
+    // Its tag then, read only where the block stayed through the steps and what is written on it may tell.
+    val originTag: ByteArray? = null,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -661,7 +673,7 @@ class RollbackReader(
         fun ofEvent(entry: LedgerEntry) = spots == null || entry.holder.block?.let { Triple(it.x, it.y, it.z) } in spots
         return plan(
             world, read.rows + passedBy(read.rows, read.nature, ::turf), slots.filter(::ofEvent), losses.filter(::ofEvent),
-            read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read.rows, read.foreign, fromTs, keeps),
+            read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read, fromTs, keeps),
         )
     }
 
@@ -669,20 +681,13 @@ class RollbackReader(
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
     // holds, so it gets no origin. Nor does any position of a rollback that names nobody: every older row is
     // then "theirs", and the walk would reach back to before the chest a blast just took was ever built.
-    private fun origins(
-        log: BlockLog,
-        world: UUID,
-        rows: List<BlockRow>,
-        foreign: List<BlockRow>,
-        fromTs: Long,
-        keeps: RowFilter,
-    ): Map<WorldBlock, String> {
+    private fun origins(log: BlockLog, world: UUID, read: Collected, fromTs: Long, keeps: RowFilter): Map<WorldBlock, BlockRow> {
         if (fromTs <= 0 || !keeps.namesUsers) return emptyMap()
-        val touched = foreign.mapTo(HashSet()) { it.spot }
-        return rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
+        val touched = read.foreign.mapTo(HashSet()) { it.spot }
+        return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
             originOf(
                 log.rowsBefore(x, y, z, fromTs, ORIGIN_WALK),
-            ) { keeps.keeps(it) }?.let(::state)?.let { WorldBlock(world, x, y, z) to it }
+            ) { keeps.keeps(it) }?.let { WorldBlock(world, x, y, z) to it }
         }.toMap()
     }
 
@@ -696,7 +701,7 @@ class RollbackReader(
         named: (UUID) -> Boolean,
         toTs: Long,
         unreadable: Int,
-        origins: Map<WorldBlock, String>,
+        origins: Map<WorldBlock, BlockRow>,
     ): Reading {
         if (unreadable > 0) return unreadable(unreadable)
         // Given back once already, a posting is skipped — unless what gave it back is being rolled back
@@ -817,7 +822,8 @@ class RollbackReader(
                     breaks[it].orEmpty(),
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
-                    origins[it],
+                    origins[it]?.let { first -> state(first.stateBefore) },
+                    origins[it]?.payloadBefore?.takeIf { _ -> steps[it].orEmpty().all(::tellsWriting) }?.let(ledger::payload),
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

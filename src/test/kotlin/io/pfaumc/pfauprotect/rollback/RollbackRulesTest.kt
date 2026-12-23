@@ -162,7 +162,7 @@ class RollbackRulesTest {
     @Test
     fun `an unreadable row ends the walk back to the origin`() {
         val placed = BlockRow(1, 64, 1, T0, 1, 0, Cause.BLK_PLAYER_PLACE, 0, 1, actor = alice)
-        assertEquals(0, originOf(listOf(placed)) { it.actor == alice })
+        assertEquals(0, originOf(listOf(placed)) { it.actor == alice }?.stateBefore)
         assertNull(originOf(listOf(null, placed)) { it.actor == alice })
     }
 
@@ -173,7 +173,7 @@ class RollbackRulesTest {
         val placed = BlockRow(1, 64, 1, T0, 1, 0, Cause.BLK_PLAYER_PLACE, 0, 1, actor = alice)
         val undone = BlockRow(1, 64, 1, T0 + 10, 2, 0, Cause.ROLLBACK, 1, 0, actor = alice)
         assertNull(originOf(listOf(undone, placed)) { true })
-        assertEquals(0, originOf(listOf(undone, placed)) { it.cause != Cause.ROLLBACK })
+        assertEquals(0, originOf(listOf(undone, placed)) { it.cause != Cause.ROLLBACK }?.stateBefore)
     }
 
     @Test
@@ -212,7 +212,9 @@ class RollbackRulesTest {
         val another = "minecraft:lever[face=wall,facing=east,powered=true]"
         val flipped = step(lever(false), lever(true))
         val put = step(AIR, lever(false))
-        for (plan in listOf(planOf(flipped), planOf(flipped, origin = lever(false)), planOf(flipped, put, origin = AIR))) {
+        val moved = "minecraft:lever[face=wall,facing=east,powered=false]"
+        val plans = listOf(planOf(flipped), planOf(flipped, origin = lever(false)), planOf(flipped, origin = moved))
+        for (plan in plans + planOf(flipped, put, origin = AIR)) {
             val decision = decide(another, null, { false }, plan)
             assertTrue(decision.settled.conflict)
             assertNull(decision.target)
@@ -231,9 +233,12 @@ class RollbackRulesTest {
     @Test
     fun `a block mounted as at the origin is not another one`() {
         val lever = { facing: String -> "minecraft:lever[face=wall,facing=$facing,powered=false]" }
-        val decision = decide(lever("east"), null, { false }, planOf(step(lever("north"), AIR), origin = lever("east")))
+        val plan = planOf(step(lever("north"), AIR), origin = lever("east"))
+        val decision = decide(lever("east"), null, { false }, plan)
         assertFalse(decision.settled.conflict)
         assertNull(decision.target)
+        val on = decide(lever("east").replace("=false", "=true"), null, { false }, plan)
+        assertFalse(on.settled.conflict, "switched since it was put back")
     }
 
     // What the block changes in its tag by itself, or another plugin keeps there, is nobody's later edit.
@@ -269,6 +274,9 @@ class RollbackRulesTest {
         val undone = poured(sign("'new'"), live = sign("'new'"))
         assertEquals(board, undone.target)
         assertSame(old, undone.settled.back?.payloadBefore)
+        val drained = planOf(Step(wet, board, old), origin = board)
+        assertNull(decide(board, old, { false }, drained).target, "dry as at first")
+        assertTrue(decide(board, sign("'later'"), { false }, drained).settled.conflict, "rewritten since it was drained")
         assertTrue(poured(sign("'new'"), live = sign("'later'")).let { it.settled.conflict && it.target == null }, "rewritten since")
         val between = sign("'between'")
         val stopped = poured(between, live = between).settled

@@ -109,6 +109,7 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals("a", rewritten("a>b alice 100", "b>c bob 200", "c>b ROLLBACK 210"), "the other's edit undone already")
         assertEquals("c, stopped", rewritten("a>b alice 100", "b>c bob 110", "c>d carol 120", "d>c ROLLBACK 130"), "another's edit undone")
         assertEquals("a", rewritten("a>b alice 100", "b>a ROLLBACK 200"), "her own undone already")
+        assertEquals("a", rewritten("a>b alice 0", "b>a alice 100"), "put back by herself")
         assertEquals("d, stopped", rewritten("a>b alice 100", "b> bob 200", " >d bob 210"), "another sign in its place")
         assertEquals("d, stopped", rewritten("a>b alice 100", live = "d"), "rewritten since the plan was read")
     }

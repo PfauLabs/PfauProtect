@@ -338,6 +338,7 @@ internal class Decision(val settled: Settled, val target: String?, val reshaped:
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val settled = when {
+        readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
         else -> payload.takeIf { sameBlock }?.let { settleText(it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
     }
