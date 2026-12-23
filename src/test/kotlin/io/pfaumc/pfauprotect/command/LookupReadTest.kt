@@ -257,7 +257,7 @@ class LookupReadTest : BothPlanes() {
         assertTrue(said(LookupQuery(count = true)).any { it.contains("{block_drop}") })
         val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "stone at 10 64 -3")
-        val rows = lookups.pageOf(lookups.find(target, LookupQuery()), LookupQuery())
+        val rows = lookups.rows.pageOf(lookups.find(target, LookupQuery()), LookupQuery())
         assertTrue(rows.rows.any { it.cause == "block_drop" && it.amount == 1 }, "${rows.rows}")
     }
 
@@ -388,7 +388,7 @@ class LookupReadTest : BothPlanes() {
         log.drain()
         shared.drain()
         val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice)::get)
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.findAllWorlds(query), query)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.findAllWorlds(query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.x, it.y, it.z, it.thing, it.repeats) }
 
         for (all in listOf(false, true)) {
@@ -422,7 +422,7 @@ class LookupReadTest : BothPlanes() {
         log.drain()
         val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "chest at 10 64 -3")
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.find(target, query), query)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.find(target, query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.repeats) }
 
         fun paged(asked: LookupQuery, size: Int): List<LookupRow> {
@@ -746,7 +746,7 @@ class LookupReadTest : BothPlanes() {
         assertTrue(lines.single { "11 64 -3" in it && "blk_player_break" in it }.contains("items:"), "$lines")
         val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get)
         val query = LookupQuery(users = listOf("Alice"), radius = 40, all = true)
-        val rows = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
+        val rows = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
         assertEquals(1, rows.count { it.cause == "block_place" }, "$rows")
         assertTrue(lines.none { "500 64 500" in it }, "$lines")
     }
@@ -769,7 +769,7 @@ class LookupReadTest : BothPlanes() {
 
         val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get)
         val query = LookupQuery(users = listOf("Alice"), radius = 40, all = true)
-        val rows = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
+        val rows = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
         assertEquals(1, rows.count { it.cause == "block_place" }, "$rows")
         assertEquals(1, rows.count { it.cause == "blk_player_place" }, "$rows")
     }
@@ -1025,7 +1025,7 @@ class LookupReadTest : BothPlanes() {
         shared.drain()
         val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "stone at 10 64 -3")
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.find(target, query), query)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.find(target, query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.repeats) }
 
         val whole = page(LookupQuery(rows = 200))
@@ -1054,7 +1054,7 @@ class LookupReadTest : BothPlanes() {
         shared.drain()
         val lookups = lookupsOf(shared, logs, codec)
         val query = LookupQuery(part = Part.CONTENTS, rows = 10, rolledBack = true)
-        val page = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "chest at 10 64 -3"), query), query)
+        val page = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "chest at 10 64 -3"), query), query)
         assertEquals(5, page.rows.sumOf { it.repeats }, "${page.rows}")
     }
 

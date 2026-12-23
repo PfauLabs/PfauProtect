@@ -16,6 +16,7 @@ import net.kyori.adventure.text.format.TextColor
 import org.bukkit.command.CommandSender
 import org.bukkit.plugin.Plugin
 import java.util.Locale
+import java.util.UUID
 
 private const val HOVER_PAGES = 5
 private const val HOVER_PAGE_CHARS = 300
@@ -145,4 +146,93 @@ private fun hitOf(run: ChatRun): Component {
     }
     if (totem) out.append(Ui.text(tr("  totem popped", "  сбит тотем"), Ui.LOST))
     return out.build()
+}
+
+internal class ChatRun(val first: ChatLine, var rows: Int, var damage: Float, var oldest: Long)
+
+internal val CHAT_ACTIONS: Map<Action, (ChatLine) -> Boolean> = linkedMapOf(
+    Action.PVP to { line -> line.kind.struck },
+    Action.BOOK to { line -> line.kind == ChatKind.BOOK },
+    Action.GLOBAL to { line -> line.kind == ChatKind.CHAT_GLOBAL },
+    Action.LOCAL to { line -> line.kind == ChatKind.CHAT_LOCAL },
+    Action.COREPROTECT to { line -> line.kind in COREPROTECT_KINDS },
+)
+
+private val COREPROTECT_KINDS = setOf(ChatKind.CP_CHAT, ChatKind.CP_COMMAND, ChatKind.CP_JOIN, ChatKind.CP_QUIT)
+
+/** The groups of `action:` as /pp chat reads them: an action the chat log has nothing for makes its group never hold. */
+internal fun chatActionsOf(query: LookupQuery): List<List<(ChatLine) -> Boolean>> =
+    query.actions.map { group -> allOf(group).map { CHAT_ACTIONS[Action.of(it)] ?: { _: ChatLine -> false } } }
+
+/**
+ * What `/pp chat` keeps of the lines it reads. A hit is the victim's line as much as the attacker's: who hit Bob
+ * is asked as `user:Bob`, and `user:A&B` is the fight between the two, whoever struck.
+ */
+internal fun chatFilter(query: LookupQuery, idOf: (String) -> UUID?): (ChatLine) -> Boolean {
+    fun named(player: UUID?): (ChatLine) -> Boolean = { player != null && (player == it.player || player == it.hit?.victim) }
+    val users = query.users.map { group -> allOf(group).map { named(idOf(it)) } }
+    val texts = query.filter?.lowercase()?.let(::allOf)
+    // `exclude:` takes players here, and the actions of CHAT_ACTIONS; any other action names nothing in the chat log,
+    // as in `action:`, and a group holding one never holds. A player called `Hit` is still the player.
+    val excluded = query.excluded.map { group ->
+        allOf(group).map { word ->
+            val player = idOf(word)
+            when {
+                player != null -> named(player)
+                else -> CHAT_ACTIONS[Action.of(word)] ?: { _: ChatLine -> false }
+            }
+        }
+    }
+    val kinds = chatActionsOf(query)
+    return { line ->
+        (users.isEmpty() || users.any { group -> group.all { it(line) } }) &&
+            (kinds.isEmpty() || kinds.any { group -> group.all { it(line) } }) &&
+            (texts == null || line.text.lowercase().let { text -> texts.all { it in text } }) &&
+            excluded.none { group -> group.all { it(line) } }
+    }
+}
+
+/** The words of a `/pp chat` asking that have to be players: an action among `exclude:`'s may be one or not. */
+internal fun chatPlayers(query: LookupQuery): List<String> = query.users + query.excluded.flatMap(::allOf).filter { Action.of(it) == null }
+
+// Hit after hit by one player on another with one thing folds like a lookup's run; a hit back breaks it,
+// keeping who answered whom in order.
+internal fun chatRuns(lines: List<ChatLine>, all: Boolean): List<ChatRun> {
+    val out = ArrayList<ChatRun>()
+    for (line in lines) {
+        val run = out.lastOrNull()
+        val hit = line.hit
+        // The run is drawn as its first hit, so one worked out and one seen do not share a line.
+        val first = run?.first?.hit
+        if (!all && hit != null && first != null && first.victim == hit.victim && first.confidence == hit.confidence && run.first.kind == line.kind &&
+            run.first.player == line.player && run.first.text == line.text && run.oldest - line.timestamp <= FOLD_MILLIS
+        ) {
+            run.rows++
+            run.damage += hit.damage
+            run.oldest = line.timestamp
+        } else {
+            out += ChatRun(line, 1, hit?.damage ?: 0f, line.timestamp)
+        }
+    }
+    return out
+}
+
+private const val MAX_CHAT_READ = 4096
+
+/** The runs `/pp chat` read for a page and the ones before it; [cut] when the read stopped at its size, not the log's end. */
+internal class ChatRead(val runs: List<ChatRun>, val cut: Boolean)
+
+// A one-sided fight folds a whole read into a line or two, so the read goes on until the runs fill this page and start the
+// next, or the log runs out; `wanted` reads past this page, which is how it knows there is a next one.
+internal fun readChat(chat: ChatLog, query: LookupQuery, keeps: (ChatLine) -> Boolean): ChatRead {
+    // The first read is held to the cap as well: a far page would otherwise read the whole log in one go.
+    var reading = query.wanted.coerceIn(1, MAX_CHAT_READ)
+    var read = chat.read(query.fromTs(), query.toTs(), reading, keeps)
+    var runs = chatRuns(read, query.all)
+    while (runs.size <= query.limit * query.page && read.size == reading && reading < MAX_CHAT_READ) {
+        reading = minOf(reading * 4, MAX_CHAT_READ)
+        read = chat.read(query.fromTs(), query.toTs(), reading, keeps)
+        runs = chatRuns(read, query.all)
+    }
+    return ChatRead(runs, read.size == reading)
 }

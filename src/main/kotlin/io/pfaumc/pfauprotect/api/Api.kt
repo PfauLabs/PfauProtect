@@ -125,7 +125,7 @@ internal class Api(
         val world = request.world ?: query.atWorld ?: query.event?.world?.takeIf { query.at == null } ?: refuse("A lookup needs a world.")
         val asked = query.targetOr(LookupTarget(world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
         val target = if (query.part != Part.BLOCK && query.radius == null) withTwin(asked) else asked
-        lookups.pageOf(lookups.find(target, query), query)
+        lookups.rows.pageOf(lookups.find(target, query), query)
     }
 
     /**
@@ -153,7 +153,7 @@ internal class Api(
     fun actorActionsAs(request: LookupRequest, access: Access?): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
         val query = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
-        lookups.pageOf(lookups.findAllWorlds(query), query)
+        lookups.rows.pageOf(lookups.findAllWorlds(query), query)
     }
 
     fun chatAs(request: ChatRequest, access: Access?): CompletableFuture<ChatPage> = off {
