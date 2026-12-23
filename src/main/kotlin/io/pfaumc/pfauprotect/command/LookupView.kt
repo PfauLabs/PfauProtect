@@ -66,10 +66,8 @@ private inline fun <T> attempt(what: String, block: () -> T): T? =
 
 private const val POT = "minecraft:decorated_pot"
 
-// The largest item form whose whole stack goes into a line's hover; a book of many written pages is many times this.
 private const val WHOLE_HOVER_BYTES = 2048
 
-// Entity rows that are no entity's story: a player's death, a totem, the items a gone mob spilled.
 private val NOT_A_STORY = setOf(EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED, EntityKind.DROPPED)
 
 internal val EntityKind.sign: String
@@ -79,91 +77,95 @@ internal val EntityKind.sign: String
         else -> "-"
     }
 
-private fun sign(text: String) = Ui.text(text, when (text) {
-    "-" -> Ui.LOST
-    "+" -> Ui.GAINED
-    else -> Ui.CHANGED
-})
+private fun sign(text: String) = Ui.text(
+    text,
+    when (text) {
+        "-" -> Ui.LOST
+        "+" -> Ui.GAINED
+        else -> Ui.CHANGED
+    },
+)
 
 private fun times(n: Int): Component = if (n > 1) Ui.text(" ×$n", Ui.MUTED) else Component.empty()
 
 private fun row(vararg parts: Component?): Component =
     Component.join(JoinConfiguration.separator(Component.text("  ")), parts.filterNotNull().filter { it != Component.empty() })
 
-// How wide a dialog draws a line, in GUI pixels: a lookup line seldom wraps at it, and it still fits a
-// 1080p screen at GUI scale 4, which is 480 wide. The knob to turn if lines wrap or get cut.
+internal fun flaggedName(name: String, confidence: Confidence?): Component? = when (confidence) {
+    Confidence.INFERRED -> Ui.hover(Ui.text("$name?", Ui.WHO), tr("worked out, not seen", "вычислено, не видели напрямую"))
+    Confidence.AGGRO -> Ui.hover(
+        Ui.text("$name*", Ui.WHO),
+        tr("a creeper went off at them; they did not light it", "крипер взорвался на нём, сам не поджигал"),
+    )
+    else -> null
+}
+
+// GUI pixels: a lookup line seldom wraps at this, and it still fits a 1080p screen at GUI scale 4, which is 480 wide.
+// The knob to turn if lines wrap or get cut.
 private const val DIALOG_WIDTH = 460
 private const val BUTTON_WIDTH = 100
-
-// What the client keeps clear on each side of a dialog's text within its width.
 private const val TEXT_PADDING = 4
 
-/**
- * One page of an answer: a dialog for a player who reads in one (it stays up where chat would scroll the page away), else
- * line by line in chat between two rules. [back] and [forward] run the pages either side, null where there is none.
- */
-internal fun showPage(
-    sender: CommandSender,
-    query: LookupQuery,
-    title: Component,
-    lines: List<Component>,
-    notes: List<Component>,
-    back: String?,
-    forward: String?,
-    place: Component? = null,
-    more: Boolean = forward != null,
-    legend: Boolean = false,
-) {
-    val paged = back != null || forward != null
-    if (!query.dialog || sender !is Player) {
-        // A rule above and below, so a page stands apart from the chat around it.
-        val top =
-            Component
-                .text()
-                .append(Ui.hover(RULE, "PfauProtect"))
-                .append(Ui.text(" "))
-                .append(title)
-                .append(Ui.text(" "))
-                .append(RULE)
-        if (place != null) top.append(Ui.text(" ")).append(place)
-        if (legend && sender is Player) {
-            val legendHover = Ui.hover(Ui.text("[?]", Ui.WHO), *legendLines(query.hide, query.teleports, query.rollbacks))
-            top.append(Ui.text(" ")).append(legendHover)
-        }
-        sender.sendMessage(top.build())
-        lines.forEach(sender::sendMessage)
-        notes.forEach(sender::sendMessage)
-        sender.sendMessage(footer(query.page, back, forward, sender is Player, more))
-        return
-    }
+internal class ShownPage(
+    val title: Component,
+    val lines: List<Component>,
+    val back: String?,
+    val forward: String?,
+    val place: Component? = null,
+    val more: Boolean = forward != null,
+)
 
+/**
+ * A dialog for a player who reads in one (it stays up where chat would scroll the page away), else line by line in chat
+ * between two rules.
+ */
+internal fun showPage(sender: CommandSender, query: LookupQuery, page: ShownPage, legend: Boolean = false) {
+    if (query.dialog && sender is Player) dialogPage(sender, query, page) else chatPage(sender, query, page, legend)
+}
+
+private fun chatPage(sender: CommandSender, query: LookupQuery, page: ShownPage, legend: Boolean) {
+    val top = Component.text()
+        .append(Ui.hover(RULE, "PfauProtect"))
+        .append(Ui.text(" "))
+        .append(page.title)
+        .append(Ui.text(" "))
+        .append(RULE)
+    if (page.place != null) top.append(Ui.text(" ")).append(page.place)
+    if (legend && sender is Player) {
+        val help = Ui.hover(Ui.text("[?]", Ui.WHO), legendLines(query.hide, query.teleports, query.rollbacks))
+        top.append(Ui.text(" ")).append(help)
+    }
+    sender.sendMessage(top.build())
+    page.lines.forEach(sender::sendMessage)
+    sender.sendMessage(footer(query.page, page.back, page.forward, sender is Player, page.more))
+}
+
+private fun dialogPage(player: Player, query: LookupQuery, page: ShownPage) {
     fun arrow(mark: String, to: Int, command: String?) = command?.let {
         val turn = DialogAction.staticAction(ClickEvent.runCommand(it))
         ActionButton.create(Ui.text(mark, Ui.WHO), Ui.text(tr("Page $to", "Стр. $to")), BUTTON_WIDTH, turn)
     }
-    val arrows = listOfNotNull(arrow("«", query.page - 1, back), arrow("»", query.page + 1, forward))
+    val arrows = listOfNotNull(arrow("«", query.page - 1, page.back), arrow("»", query.page + 1, page.forward))
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, BUTTON_WIDTH, null)
-    val heading = Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(title)
-    if (paged) heading.append(Ui.text(" · ${tr("page", "стр.")} ${query.page}", Ui.MUTED))
+    val heading = Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(page.title)
+    if (page.back != null || page.forward != null) heading.append(Ui.text(" · ${tr("page", "стр.")} ${query.page}", Ui.MUTED))
     // A window's title takes no click, so the place opens the body. One block rather than one per line: each block of a body
     // is set apart by a gap that would scroll the arrows out of sight. The body centres each line, so lines are padded to one width.
-    val rows = TextWidth.aligned(listOfNotNull(place) + lines + notes, sender.locale(), DIALOG_WIDTH - TEXT_PADDING * 2)
+    val rows = TextWidth.aligned(listOfNotNull(page.place) + page.lines, player.locale(), DIALOG_WIDTH - TEXT_PADDING * 2)
     val body = DialogBody.plainMessage(Component.join(JoinConfiguration.newlines(), rows), DIALOG_WIDTH)
     val base = DialogBase.builder(heading.build()).body(listOf(body)).build()
     // Escape runs the exit button, so Close is the exit: a confirmation's pinned pair would turn the page on Escape.
     // A multi-action dialog needs a button besides its exit; a single page has nothing else to offer.
-    val type =
-        if (arrows.isEmpty()) {
-            DialogType.notice(close)
-        } else {
-            DialogType.multiAction(arrows).exitAction(close).columns(arrows.size).build()
-        }
-    sender.showDialog(Dialog.create { it.empty().base(base).type(type) })
+    val type = if (arrows.isEmpty()) {
+        DialogType.notice(close)
+    } else {
+        DialogType.multiAction(arrows).exitAction(close).columns(arrows.size).build()
+    }
+    player.showDialog(Dialog.create { it.empty().base(base).type(type) })
 }
 
-// A mark of its own after the line: a hover and a click on the whole line show only between its parts. In a window the rollback
-// runs (a preview until /pp apply), in chat it is typed out. No button where the token cannot be made: coordinates would
-// reach the chat log.
+// In a window the click runs the rollback (a preview until /pp apply), in chat it is typed out. No button where the
+// token cannot be made: coordinates would reach the chat log.
 private fun undo(event: EventRef, dialog: Boolean, token: Boolean): Component? {
     val command = "/pp rollback ${event.text(token) ?: return null}"
     return Ui.hover(Ui.text("↶", Ui.MUTED), tr("Roll back this one event: a preview first", "Откатить это событие: сначала предпросмотр"))
@@ -173,8 +175,7 @@ private fun undo(event: EventRef, dialog: Boolean, token: Boolean): Component? {
 
 private val RULE = Ui.text("-----", Ui.FAINT)
 
-// How to read a lookup line, for a player who was handed the inspector and nothing else: every part of it, in order.
-private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): Array<String> = listOf(
+private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): List<String> = listOfNotNull(
     tr("How to read a line:", "Как читать строку:"),
     tr("5m: how long ago (hover: the date)", "5мин: сколько времени прошло (наведи: дата)"),
     tr("Name: who did it", "Имя: кто это сделал"),
@@ -188,10 +189,8 @@ private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): 
     tr("⌖: where it happened (click: teleport)", "⌖: где это было (клик: телепорт)").takeIf { teleports },
     tr("Struck through: already rolled back", "Зачёркнуто: уже откачено"),
     tr("↶: roll this one event back", "↶: откатить это событие").takeIf { rollbacks },
-).filterNotNull().toTypedArray()
+)
 
-// The rule under a page, with the page in it, the arrows that go somewhere clickable, and the last page said to be the last (no
-// count is kept: it would read every row). [more] is whether rows are left past this page, which a page with no next command can have.
 private fun footer(page: Int, back: String?, forward: String?, player: Boolean, more: Boolean): Component {
     val last = if (more) "" else tr(", the last", ", последняя")
     val said = when {
@@ -201,19 +200,23 @@ private fun footer(page: Int, back: String?, forward: String?, player: Boolean, 
             Component.text().append(arrow("«", page - 1, back)).append(Ui.text(" ${tr("page", "стр.")} $page$last ", Ui.MUTED))
                 .append(arrow("»", page + 1, forward)).build()
         }
-        forward != null -> Ui.text(tr("page $page · older rows: page:${page + 1}", "стр. $page · старые строки: page:${page + 1}"), Ui.MUTED)
+        forward != null -> Ui.text(
+            tr("page $page · older rows: page:${page + 1}", "стр. $page · старые строки: page:${page + 1}"),
+            Ui.MUTED,
+        )
         else -> Ui.text("${tr("page", "стр.")} $page$last", Ui.MUTED)
     }
     return Component.text().append(RULE).append(Ui.text(" ")).append(said).append(Ui.text(" ")).append(RULE).build()
 }
+
+internal class BlockChange(val sign: String, val from: String, val to: String? = null)
 
 internal class LookupView(
     private val ledger: RocksItemLog,
     private val codec: ItemFormCodec,
     private val knownName: (UUID) -> String?,
 ) {
-    // A mob's whole story is told in many places: bred in one pen, led off to another, killed in a third. The place goes as a token
-    // whoever reads: a click lands in the chat log, which hidden readers see too.
+    // The place goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
     internal fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
         val place = Places.text(world, row.x, row.y, row.z)
         if (rows > 1 || row.kind in NOT_A_STORY || place == UNKNOWN_PLACE) return null
@@ -221,160 +224,169 @@ internal class LookupView(
         return Ui.button(tr("[history]", "[история]"), "/pp entity ${row.uuid} $place ${row.type}", Ui.MUTED, hint)
     }
 
-    internal fun answer(
-        sender: CommandSender,
-        found: List<Line>,
-        complete: Boolean,
-        where: Component,
-        query: LookupQuery,
-        target: LookupTarget,
-        pages: Boolean = true,
-    ) {
-        // A page about a place gives its coordinates in the heading, apart; an entity's story, where it stands now. A
-        // world-wide read only names its world, and a player's hands are read in every world and name none.
+    internal fun answer(sender: CommandSender, found: Found, query: LookupQuery, target: LookupTarget, pages: Boolean = true) {
         val place = if (query.global || query.players.isNotEmpty()) {
             null
         } else {
             Ui.coordinates(target.world, target.x, target.y, target.z, query.teleports, query.hide)
         }
         val title = if (place != null || query.players.isNotEmpty()) {
-            where
+            found.where
         } else {
-            where.append(Ui.text(" · ${Ui.worldName(target.world)}", Ui.MUTED))
+            found.where.append(Ui.text(" · ${Ui.worldName(target.world)}", Ui.MUTED))
         }
         val placed = place?.let { title.append(Ui.text(" ")).append(it) } ?: title
-        if (query.count) {
-            val kept = query.rolledBack?.let { wanted -> found.filter { it.undone == wanted } } ?: found
-            // An item row a block line took into its hover is still a row of its own to count.
-            val counted = kept.map { it.cause to it.who } + kept.flatMap { line -> told(line.twins).map { it.cause to whoOf(it) } }
-            return summary(sender, counted, complete, placed)
-        }
-        val page = paged(found, query)
-        val lines = page.runs
-        // Only one place reads as deep as its page asks, so only there does a larger limit: help. A radius and a player's history
-        // stop at a budget of steps no limit: raises; a smaller radius, a narrower time: or user: leaves them less to step over.
+        if (query.count) return summary(sender, countedRows(found.lines, query), found.complete, placed)
+        val page = paged(found.lines, query)
+        val stopped = stoppedWords(query, pages)
+        if (page.runs.isEmpty()) return nothingFound(sender, found.complete, stopped, placed)
+        val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }
+        val drawn = page.runs.map { drawnRun(sender, query, target, it, here) }
+        showPage(
+            sender,
+            query,
+            ShownPage(
+                title,
+                drawn + notesOf(page.more, found.complete, pages, stopped),
+                back = query.pageCommand(target, query.page - 1)?.takeIf { pages && query.page > 1 },
+                forward = query.pageCommand(target, query.page + 1)?.takeIf { pages && page.more },
+                place = place,
+                more = page.more || !found.complete,
+            ),
+            legend = true,
+        )
+    }
+
+    private fun countedRows(found: List<Line>, query: LookupQuery): List<Pair<Cause, UUID?>> {
+        val kept = query.rolledBack?.let { wanted -> found.filter { it.fold.undone == wanted } } ?: found
+        return kept.map { it.cause to it.who } + kept.flatMap { line -> told(line.twins).map { it.cause to whoOf(it) } }
+    }
+
+    // Only one place reads as deep as its page asks, so only there does a larger limit: help. A radius and a player's history
+    // stop at a budget of steps no limit: raises; a smaller radius, a narrower time: or user: leaves them less to step over.
+    private fun stoppedWords(query: LookupQuery, pages: Boolean): String {
         val wider = minOf(query.limit * 4, MAX_LIMIT)
         val deeper = query.radius == null && !query.global && query.players.isEmpty() && wider > query.limit
-        val stopped = tr(
+        return tr(
             "the read stopped before the whole history was seen",
             "чтение остановилось раньше, чем увидело всю историю",
         ) + when {
-            // An entity's own story takes no words to read it deeper by.
             !pages -> ""
             deeper -> tr("; ask for more with limit:$wider", "; запроси больше через limit:$wider")
             query.radius != null -> tr("; narrow the radius, time: or user:", "; сузь радиус, time: или user:")
             else -> tr("; narrow it with time:", "; сузь его через time:")
         }
-        if (lines.isEmpty()) {
-            val why = if (complete) {
-                tr("nothing recorded", "ничего не записано")
-            } else {
-                tr("nothing matched, but ", "ничего не найдено, но ") + stopped
-            }
-            sender.sendMessage(
-                Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(placed).append(Ui.text(" – $why", Ui.MUTED)).build(),
-            )
-            return
-        }
-        // Every line of a lookup of one place happened there, which the heading already says; a line's own mark is
-        // left only where it happened somewhere else, as the other end of a movement can.
-        val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }
+    }
 
-        fun pinned(event: EventRef) = query.hide || query.atWorld != null || event.elsewhere(target.world)
-        val drawn = lines.map { run ->
-            val line = run.first
-            var out = line.draw(run.amount, run.rows, query.hide, run.twins)
-            val event = line.event?.takeIf { run.rows == 1 }
-            // Struck through for the eye, said in words for the console, which cannot see the line drawn.
-            val back = if (line.undone) arrayOf(tr("rolled back", "откачено")) else emptyArray()
-            if (line.undone) {
-                out = if (sender is Player) out.decorate(TextDecoration.STRIKETHROUGH) else out.append(Ui.text("  (${back[0]})", Ui.FAINT))
-            }
-            out = when {
-                run.rows > 1 -> Ui.hover(out, *back, tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))
-                line.undone && sender is Player -> Ui.hover(out, *back)
-                else -> out
-            }
-            // A player who may roll back clicks a single event's ↶; the console cannot click and is given the event to type. A
-            // player who may not gets neither. A folded line is many events and has no one to give.
-            val mark = when {
-                event == null -> null
-                // A command typed from here must keep the world a token pinned, even for a reader of coordinates, and
-                // with the setting on carry a token for every reader: the click is logged in chat.
-                query.rollbacks -> undo(event, query.dialog, Settings.hideCoordinates || pinned(event))
-                sender !is Player -> event.text(pinned(event))?.let { Ui.text(it, Ui.FAINT) }
-                else -> null
-            }
-            if (mark != null) out = out.append(Ui.text("  ")).append(mark)
-            // First on the line, where it is found in the same place on every line and a wrap cannot leave it alone
-            // on a line of its own; and outside the strike and the hover, which are the row's.
-            val spot = line.places.firstOrNull { it != here }?.let { Ui.place(it.world, it.x, it.y, it.z, query.teleports, query.hide) }
-            val start = Component.text().append(Ui.text(" "))
-            if (spot != null) start.append(spot).append(Ui.text(" "))
-            start.append(out).build()
+    private fun nothingFound(sender: CommandSender, complete: Boolean, stopped: String, placed: Component) {
+        val why = if (complete) {
+            tr("nothing recorded", "ничего не записано")
+        } else {
+            tr("nothing matched, but ", "ничего не найдено, но ") + stopped
         }
-        val more = page.more
-        val notes = when {
-            // An entity's own story has no command to ask for its next page by; it can only say there is more.
-            !pages -> if (more || !complete) {
-                listOf(Ui.text(tr("  … older rows are cut off", "  … старые строки обрезаны"), Ui.MUTED))
-            } else {
-                emptyList()
-            }
-            // The next page starts past every row matched so far and would be empty: only a narrower or a
-            // bigger read sees what the cut hid.
-            !more && !complete -> listOf(Ui.text("  … $stopped", Ui.MUTED))
-            else -> emptyList()
-        }
-        showPage(
-            sender, query, title, drawn, notes,
-            back = query.pageCommand(target, query.page - 1)?.takeIf { pages && query.page > 1 },
-            forward = query.pageCommand(target, query.page + 1)?.takeIf { pages && more },
-            place = place,
-            more = more || !complete,
-            legend = true,
+        sender.sendMessage(
+            Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(placed).append(Ui.text(" – $why", Ui.MUTED)).build(),
         )
     }
 
-    // How many rows of each cause and player, the most first: where a griefer was busiest, before the rows.
+    private fun drawnRun(sender: CommandSender, query: LookupQuery, target: LookupTarget, run: Folded, here: WorldBlock?): Component {
+        val line = run.first
+        val out = struck(sender, run, line.draw(run.amount, run.rows, query.hide, run.twins))
+        val mark = eventMark(sender, query, target, line.anchor.event?.takeIf { run.rows == 1 })
+        val marked = if (mark != null) out.append(Ui.text("  ")).append(mark) else out
+        // First on the line, where it is found in the same place on every line and a wrap cannot leave it alone
+        // on a line of its own; and outside the strike and the hover, which are the row's.
+        val spot = line.anchor.places.firstOrNull { it != here }?.let { Ui.place(it.world, it.x, it.y, it.z, query.teleports, query.hide) }
+        val start = Component.text().append(Ui.text(" "))
+        if (spot != null) start.append(spot).append(Ui.text(" "))
+        return start.append(marked).build()
+    }
+
+    private fun struck(sender: CommandSender, run: Folded, drawn: Component): Component {
+        val undone = run.first.fold.undone
+        val back = if (undone) listOf(tr("rolled back", "откачено")) else emptyList()
+        val out = when {
+            !undone -> drawn
+            sender is Player -> drawn.decorate(TextDecoration.STRIKETHROUGH)
+            else -> drawn.append(Ui.text("  (${back[0]})", Ui.FAINT))
+        }
+        return when {
+            run.rows > 1 -> Ui.hover(out, back + tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))
+            undone && sender is Player -> Ui.hover(out, back)
+            else -> out
+        }
+    }
+
+    private fun eventMark(sender: CommandSender, query: LookupQuery, target: LookupTarget, event: EventRef?): Component? {
+        if (event == null) return null
+        val pinned = query.hide || query.atWorld != null || event.elsewhere(target.world)
+        return when {
+            // A command typed from here must keep the world a token pinned, even for a reader of coordinates, and
+            // with the setting on carry a token for every reader: the click is logged in chat.
+            query.rollbacks -> undo(event, query.dialog, Settings.hideCoordinates || pinned)
+            sender !is Player -> event.text(pinned)?.let { Ui.text(it, Ui.FAINT) }
+            else -> null
+        }
+    }
+
+    private fun notesOf(more: Boolean, complete: Boolean, pages: Boolean, stopped: String): List<Component> = when {
+        !pages -> if (more || !complete) {
+            listOf(Ui.text(tr("  … older rows are cut off", "  … старые строки обрезаны"), Ui.MUTED))
+        } else {
+            emptyList()
+        }
+        // The next page starts past every row matched so far and would be empty: only a narrower or a bigger read sees
+        // what the cut hid.
+        !more && !complete -> listOf(Ui.text("  … $stopped", Ui.MUTED))
+        else -> emptyList()
+    }
+
     private fun summary(sender: CommandSender, found: List<Pair<Cause, UUID?>>, complete: Boolean, where: Component) {
         if (found.isEmpty()) {
             // A read cut short may have stopped before the rows asked for; "nothing" would clear whoever they name.
-            val why = if (complete) tr("nothing recorded", "ничего не записано")
-            else tr("nothing matched, but the read stopped early", "ничего не найдено, но чтение остановилось раньше")
+            val why = if (complete) {
+                tr("nothing recorded", "ничего не записано")
+            } else {
+                tr("nothing matched, but the read stopped early", "ничего не найдено, но чтение остановилось раньше")
+            }
             sender.sendMessage(Component.text().append(where).append(Ui.text(" – $why", Ui.MUTED)).build())
             return
         }
-        sender.sendMessage(Component.text().append(Ui.text(tr("Count of ${found.size} rows: ", "Сводка, строк ${found.size}: "), Ui.FAINT)).append(where).build())
+        val heading = Ui.text(tr("Count of ${found.size} rows: ", "Сводка, строк ${found.size}: "), Ui.FAINT)
+        sender.sendMessage(Component.text().append(heading).append(where).build())
         for ((key, n) in found.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }) {
-            sender.sendMessage(row(Ui.text("  $n", Ui.MUTED), Ui.hover(verb(key.first), key.first.name.lowercase()), who(key.second, Confidence.FACT)))
+            val cause = Ui.hover(verb(key.first), key.first.name.lowercase())
+            sender.sendMessage(row(Ui.text("  $n", Ui.MUTED), cause, who(key.second, Confidence.FACT)))
         }
-        if (!complete) sender.sendMessage(Ui.text(tr("  … the read stopped early; these are counts of what it saw", "  … чтение остановилось раньше; это сводка прочитанного"), Ui.MUTED))
+        if (!complete) {
+            val early = tr(
+                "  … the read stopped early; these are counts of what it saw",
+                "  … чтение остановилось раньше; это сводка прочитанного",
+            )
+            sender.sendMessage(Ui.text(early, Ui.MUTED))
+        }
     }
 
-    /** Who a row is on, and how sure: a name seen, a name worked out, a witness, or nobody. */
-    private fun who(actor: UUID?, confidence: Confidence, away: String? = null): Component = when {
-        actor == null -> Ui.text(tr("nobody", "никто"), Ui.FAINT)
-        actor == LIGHTNING ->
-            Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём"))
-        confidence == Confidence.INFERRED ->
-            Ui.hover(Ui.text("${playerName(actor)}?", Ui.WHO), tr("worked out, not seen", "вычислено, не видели напрямую"))
-        confidence == Confidence.NEARBY -> Ui.hover(
-            Ui.text("(${playerName(actor)})", Ui.MUTED),
-            tr("only nearby", "был только рядом") + away?.let { tr(", $it blocks away", ", в $it блоках") }.orEmpty(),
-        )
-        confidence == Confidence.AGGRO -> Ui.hover(
-            Ui.text("${playerName(actor)}*", Ui.WHO),
-            tr("a creeper went off at them; they did not light it", "крипер взорвался на нём, сам не поджигал"),
-        )
-        else -> Ui.hover(Ui.text(playerName(actor), Ui.WHO), tr("who did it", "кто это сделал"))
+    private fun who(actor: UUID?, confidence: Confidence, away: String? = null): Component {
+        if (actor == null) return Ui.text(tr("nobody", "никто"), Ui.FAINT)
+        if (actor == LIGHTNING) {
+            val strike = tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём")
+            return Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), strike)
+        }
+        val name = playerName(actor)
+        return flaggedName(name, confidence) ?: if (confidence == Confidence.NEARBY) {
+            Ui.hover(
+                Ui.text("($name)", Ui.MUTED),
+                tr("only nearby", "был только рядом") + away?.let { tr(", $it blocks away", ", в $it блоках") }.orEmpty(),
+            )
+        } else {
+            Ui.hover(Ui.text(name, Ui.WHO), tr("who did it", "кто это сделал"))
+        }
     }
 
-    // The cause's own name waits on the hover: what config.yml and action: filters are written in. [worded] is
-    // the cause whose words the line shows, when they say it better than the cause's own.
-    private fun act(sign: String, cause: Cause, vararg more: String, worded: Cause = cause): Component = Ui.hover(
+    private fun act(sign: String, cause: Cause, more: List<String> = emptyList(), worded: Cause = cause): Component = Ui.hover(
         Component.text().append(sign(sign)).append(Component.text(" ")).append(verb(worded)).build(),
-        signWords(sign), cause.name.lowercase(), *more,
+        listOf(signWords(sign), cause.name.lowercase()) + more,
     )
 
     private fun signWords(sign: String) = when (sign) {
@@ -387,7 +399,7 @@ internal class LookupView(
         val gained = entry.qty > 0
         // Both halves of a mutation face the Void, so without this they read as an item destroyed and
         // an unrelated item created at the same instant, which is the very thing they exist to deny.
-        val inPlace = if (entry.kind == Kind.MUTATE) arrayOf(tr("changed in place", "изменён на месте")) else emptyArray()
+        val inPlace = if (entry.kind == Kind.MUTATE) listOf(tr("changed in place", "изменён на месте")) else emptyList()
         val (from, to) = if (gained) entry.counterparty to entry.holder else entry.holder to entry.counterparty
         // Between a player's hands and a container, whichever click did it, the line says only which way, as CoreProtect's
         // added and removed do: the player is named before it and the container by its place, and the click waits on the hover.
@@ -397,14 +409,15 @@ internal class LookupView(
             true -> Cause.CONTAINER_ADD
             false -> Cause.CONTAINER_REMOVE
         }
-        val act = act(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)
-        val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()
+        val act = act(if (gained) "+" else "-", entry.cause, inPlace, worded)
+        val flow = if (into != null) {
+            null
+        } else {
+            Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()
+        }
         val thing = item(entry.itemFormId, amount, whole = !hide && !folded, entry.damage)
         return row(Ui.ago(entry.timestamp), who(who, entry.confidence), act, thing, flow)
     }
-
-    /** [to] is set only when a block turned into another one, rather than appearing, going or changing state. */
-    internal class BlockChange(val sign: String, val from: String, val to: String? = null)
 
     internal fun blockChange(row: BlockRow): BlockChange {
         val before = stateName(ledger, row.stateBefore)
@@ -422,13 +435,13 @@ internal class LookupView(
         thing.append(times(rows))
         // The whole state is what makes a row restorable and is noise in a list, so it waits for a hover,
         // with which half of a door or a bed it was: two rows of one are otherwise the same row twice.
+        val states = "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}"
         val details = listOfNotNull(
-            tr("block, before → after: ", "блок, было → стало: ") + "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}",
+            tr("block, before → after: ", "блок, было → стало: ") + states,
             tr("the other half", "вторая половина").takeIf { row.alongside },
             tr("with contents", "с содержимым").takeIf { (row.payloadBefore != null || row.payloadAfter != null) && signOf(row) == null },
         )
         val pressed = if (row.cause == Cause.BLK_ENTITY_SWITCH) row.payloadAfter?.let(::pressedBy) else null
-        // A folded line stands for several pots, each with faces of its own.
         val faces = if (rows == 1) potOf(row, change) else null
         val extra = when {
             pressed != null -> Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(pressed.first)).build()
@@ -437,11 +450,14 @@ internal class LookupView(
         }
         val hover = Component.text().append(Ui.text(details.joinToString("\n")))
         faces?.forEach { (side, key) -> hover.append(Component.newline()).append(Ui.text("${potSide(side)}: ")).append(Ui.item(key)) }
-        // Of a folded line, the items of every change it stands for, added up.
         twinLines(twins).forEach { hover.append(Component.newline()).append(it) }
+        val subject = thing.build().hoverEvent(HoverEvent.showText(hover.build()))
         return row(
-            Ui.ago(row.timestamp), who(row.actor, row.confidence, pressed?.second), act(change.sign, row.cause),
-            opens(thing.build().hoverEvent(HoverEvent.showText(hover.build())), row.payloadBefore, row.payloadAfter, change.sign == "-", rows), extra,
+            Ui.ago(row.timestamp),
+            who(row.actor, row.confidence, pressed?.second),
+            act(change.sign, row.cause),
+            opens(subject, row.payloadBefore, row.payloadAfter, change.sign == "-", rows),
+            extra,
         )
     }
 
@@ -479,35 +495,47 @@ internal class LookupView(
         val sign = row.kind.sign
         val subject = when (row.kind) {
             EntityKind.PLAYER_DIED, EntityKind.TOTEM_POPPED -> Ui.text(playerName(row.uuid), Ui.WHO)
-            EntityKind.DROPPED -> Ui.text(tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}"), Ui.THING)
+            EntityKind.DROPPED -> Ui.text(fellOut(row), Ui.THING)
             else -> Component.text().color(Ui.THING).append(Ui.entity(row.type)).append(times(rows)).build()
         }
-        // How it died says what nobody named cannot: dried out on land, crammed, fell.
-        val details = listOfNotNull(
-            "${row.type} ${row.uuid}",
-            when (row.kind) {
-                EntityKind.REMOVED -> tr("gone", "исчезновение")
-                EntityKind.CREATED -> tr("brought in", "появление")
-                EntityKind.CHANGED -> if (row.cause == Cause.ENTITY_HURT) tr("hurt", "ранение") else tr("changed", "изменение")
-                EntityKind.MOVED -> if (row.cause == Cause.ENTITY_UNTIED) tr("untied", "отвязка") else tr("led away", "увод")
-                EntityKind.TOTEM_POPPED -> tr("a totem took the death", "тотем спас от смерти")
-                else -> null
-            },
-            row.death?.let {
-                if (it.startsWith(TRANSFORMED)) tr("turned (${it.removePrefix(TRANSFORMED)})", "превращение (${it.removePrefix(TRANSFORMED)})")
-                else tr("died of ${it.removePrefix("minecraft:")}", "причина смерти: ${it.removePrefix("minecraft:")}")
-            },
-            tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}").takeIf { row.kind != EntityKind.DROPPED && row.drops.isNotEmpty() },
-        )
         // A dog's kill is put on its owner, which reads as the owner's blow without the dog named.
         val via = row.via?.let { Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(it)).build() }
         return row(
-            Ui.ago(row.timestamp), who(row.actor, row.confidence), act(sign, row.cause),
-            opens(Ui.hover(subject, *details.toTypedArray()), row.payloadBefore, row.payloadAfter, sign == "-", rows), via,
+            Ui.ago(row.timestamp),
+            who(row.actor, row.confidence),
+            act(sign, row.cause),
+            opens(Ui.hover(subject, entityDetails(row)), row.payloadBefore, row.payloadAfter, sign == "-", rows),
+            via,
         )
     }
 
-    // A sign is what a payload is most often asked about, and its text is the whole of what was written.
+    private fun fellOut(row: EntityRow) = tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}")
+
+    private fun entityDetails(row: EntityRow): List<String> = listOfNotNull(
+        "${row.type} ${row.uuid}",
+        entityKindWords(row),
+        row.death?.let(::deathWords),
+        fellOut(row).takeIf { row.kind != EntityKind.DROPPED && row.drops.isNotEmpty() },
+    )
+
+    private fun entityKindWords(row: EntityRow): String? = when (row.kind) {
+        EntityKind.REMOVED -> tr("gone", "исчезновение")
+        EntityKind.CREATED -> tr("brought in", "появление")
+        EntityKind.CHANGED -> if (row.cause == Cause.ENTITY_HURT) tr("hurt", "ранение") else tr("changed", "изменение")
+        EntityKind.MOVED -> if (row.cause == Cause.ENTITY_UNTIED) tr("untied", "отвязка") else tr("led away", "увод")
+        EntityKind.TOTEM_POPPED -> tr("a totem took the death", "тотем спас от смерти")
+        else -> null
+    }
+
+    private fun deathWords(death: String): String {
+        val cause = death.removePrefix(TRANSFORMED)
+        return if (death.startsWith(TRANSFORMED)) {
+            tr("turned ($cause)", "превращение ($cause)")
+        } else {
+            tr("died of ${death.removePrefix("minecraft:")}", "причина смерти: ${death.removePrefix("minecraft:")}")
+        }
+    }
+
     private fun signOf(row: BlockRow): String? {
         val before = row.payloadBefore?.let(::signText)
         val after = row.payloadAfter?.let(::signText)
@@ -518,10 +546,8 @@ internal class LookupView(
         }
     }
 
-    // A pot's patterns are what tells one pot from another once it is broken: the side it went as, or came as.
     private fun potOf(row: BlockRow, change: BlockChange): List<Pair<Int, String>>? {
         if (POT != change.from && POT != change.to) return null
-        // The pot that went, on a line of its going, as `opens` reads it.
         val gone = change.sign == "-"
         return (if (gone) listOf(row.payloadBefore, row.payloadAfter) else listOf(row.payloadAfter, row.payloadBefore)).filterNotNull()
             .firstNotNullOfOrNull { id -> ledger.payload(id)?.let { potFaces(it) { MinecraftServer.getServer().registryAccess() } } }
@@ -534,15 +560,11 @@ internal class LookupView(
         else -> tr("back", "сзади")
     }
 
-    // What pressed a switch, and how far the player named on the row stood from it when that player
-    // was only a witness: the payload of an entity switch row is that text and nothing else.
     internal fun pressedBy(payloadId: Long): Pair<String, String?>? {
         val text = ledger.payload(payloadId)?.toString(Charsets.UTF_8) ?: return null
         return text.substringBefore(' ') to text.substringAfter(' ', "").ifEmpty { null }
     }
 
-    // A payload is kept byte for byte, so reading it can fail on a tag a later game version wrote; the
-    // row then says what it always said rather than failing the whole answer.
     private fun signText(payloadId: Long): String? {
         val bytes = ledger.payload(payloadId) ?: return null
         val tag = attempt("reading payload $payloadId") { nbtOf(bytes) } ?: return null
@@ -555,8 +577,7 @@ internal class LookupView(
         return sides.takeIf { it.isNotEmpty() }?.joinToString(" / ")
     }
 
-    private fun menuName(id: Int): String =
-        ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
+    private fun menuName(id: Int): String = ledger.registries.keyOf(RegistryNamespace.MENU_TYPE, id)?.lowercase() ?: "type $id"
 
     /**
      * An item's name and amount (a named shulker box and a bare one are otherwise the same row), its hover the whole stack
@@ -568,7 +589,6 @@ internal class LookupView(
         val key = itemKey(ledger, itemFormId) ?: return Ui.text("item form $itemFormId", Ui.THING)
         val shown = amount.coerceIn(1, 99)
         val form = ledger.form(itemFormId)
-        // A form that will not decode still names its type, which is worth more than an error.
         val stack = form?.let { attempt("decoding item form $itemFormId") { codec.decode(it, shown, damage) } }
         val out = Component.text().color(Ui.THING).append(Ui.item(key))
         stack?.get(DataComponents.CUSTOM_NAME)?.string?.let { out.append(Ui.text(" \"$it\"")) }
@@ -593,7 +613,6 @@ internal class LookupView(
         else -> tr("creative stash, slot ${holder.slot}", "хранилище творчества, слот ${holder.slot}")
     }
 
-    // The short name of each end of a movement; where exactly in it (the slot, the coordinates) is on hover.
     private fun holder(holder: Holder, hide: Boolean): Component = when (holder) {
         is PlayerInv, is PlayerEquip, is CreativeStash -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), slotWords(holder))
         is PlayerCursor -> Ui.hover(Ui.text(playerName(holder.uuid), Ui.WHO), tr("cursor", "курсор"))
@@ -603,14 +622,23 @@ internal class LookupView(
             tr("slot ${holder.slot}", "слот ${holder.slot}"),
         )
         is MenuSlot -> Ui.hover(Ui.text(menuName(holder.menuType), Ui.MUTED), tr("menu slot ${holder.slot}", "слот меню ${holder.slot}"))
-        is Container -> Ui.hover(Ui.text(tr("container", "контейнер"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide), tr("slot ${holder.slot}", "слот ${holder.slot}"))
+        is Container -> Ui.hover(
+            Ui.text(tr("container", "контейнер"), Ui.MUTED),
+            placeText(holder.world, holder.x, holder.y, holder.z, hide),
+            tr("slot ${holder.slot}", "слот ${holder.slot}"),
+        )
         is WorldBlock -> Ui.hover(Ui.text(tr("block", "блок"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide))
-        // A crafting grid is the player's own entity slot, and a name reads better than their uuid.
-        is EntitySlot -> knownName(holder.uuid)?.let { Ui.hover(Ui.text(it, Ui.WHO), tr("crafting grid, slot ${holder.slot}", "сетка крафта, слот ${holder.slot}")) }
-            ?: Ui.hover(Ui.text(tr("entity", "сущность"), Ui.MUTED), "${holder.uuid}", tr("slot ${holder.slot}", "слот ${holder.slot}"))
+        is EntitySlot -> entitySlot(holder)
         is ItemEntityRef -> Ui.hover(Ui.text(tr("on the ground", "на земле"), Ui.MUTED), "${holder.uuid}")
         is Nested -> Ui.hover(Ui.text(tr("inside", "внутри"), Ui.MUTED), "${holder.ownerId} #${holder.index}")
         Void -> Ui.hover(Ui.text("∅", Ui.FAINT), tr("nowhere: made or used up here", "нигде: появилось или израсходовано"))
+    }
+
+    private fun entitySlot(holder: EntitySlot): Component {
+        val slot = tr("slot ${holder.slot}", "слот ${holder.slot}")
+        val name = knownName(holder.uuid)
+            ?: return Ui.hover(Ui.text(tr("entity", "сущность"), Ui.MUTED), "${holder.uuid}", slot)
+        return Ui.hover(Ui.text(name, Ui.WHO), tr("crafting grid, slot ${holder.slot}", "сетка крафта, слот ${holder.slot}"))
     }
 
     private fun playerName(uuid: UUID): String = knownName(uuid) ?: uuid.toString()

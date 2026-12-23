@@ -596,6 +596,20 @@ class LookupReadTest : BothPlanes() {
         assertNotNull(refusalOf(parseLookupQuery("t:1h r:5 a:-inventory")))
     }
 
+    @Test
+    fun `a name carries the mark of how sure the row is of it`() {
+        fun broken(x: Int, confidence: Confidence) =
+            BlockChange(x, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + x, confidence, actor = alice)
+        log.submit(listOf(broken(10, Confidence.INFERRED), broken(11, Confidence.AGGRO), broken(12, Confidence.NEARBY)))
+        log.drain()
+
+        val lines = said(parseLookupQuery("r:3"), players = mapOf("Alice" to alice))
+
+        assertTrue(lines.any { "Alice?{worked out, not seen}" in it })
+        assertTrue(lines.any { "Alice*{a creeper went off at them" in it })
+        assertTrue(lines.any { "(Alice){only nearby}" in it })
+    }
+
     // `&` asks one row for all of a group: a block by both its states, a kill by who did it and to whom, an
     // entity by two actions at once.
     @Test

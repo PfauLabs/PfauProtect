@@ -447,10 +447,8 @@ class LookupTest {
             1_000_000L - secondsAgo * 1000,
             Cause.BLK_PLAYER_BREAK,
             null,
-            "break stone",
-            amount,
-            undone,
-            null,
+            Fold("break stone", amount, undone),
+            Anchor(),
         ) { _, _, _, _ -> Component.empty() }
         val lines = listOf(line(0, 64), line(30, 32), line(70, 1), line(131, 5), line(161, 7, undone = true), line(191, 2), line(221, 3))
         assertEquals(listOf(3, 1, 1, 2), folded(lines, all = false).map { it.rows })
@@ -465,10 +463,8 @@ class LookupTest {
             10_000_000L - minutesAgo * 60_000,
             cause,
             null,
-            same,
-            1,
-            false,
-            null,
+            Fold(same, 1, false),
+            Anchor(),
         ) { _, _, _, _ -> Component.empty() }
         val hopper = listOf(0L, 2, 50, 111, 112).map { line(it, Cause.HOPPER_PUSH, "push iron") }
         assertEquals(listOf(3, 2), folded(hopper, all = false).map { it.rows })

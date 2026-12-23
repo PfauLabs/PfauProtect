@@ -6,7 +6,6 @@
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
     <ID>ComplexCondition:BlockDestruction.kt:PistonCycles$move != null &amp;&amp; run != null &amp;&amp; pauses.get() == 0 &amp;&amp; run.repeats(move)</ID>
     <ID>ComplexCondition:CoreProtectImport.kt:CoreProtectImport$open != null &amp;&amp; open.user == row.user &amp;&amp; open.time == row.time &amp;&amp; open.wid == row.wid</ID>
-    <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; hit != null &amp;&amp; first != null &amp;&amp; first.victim == hit.victim &amp;&amp; first.confidence == hit.confidence &amp;&amp; run.first.kind == line.kind &amp;&amp; run.first.player == line.player &amp;&amp; run.first.text == line.text &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
@@ -35,12 +34,6 @@
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:internal fun useCause: Cause?</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:private fun spentElsewhere: Boolean</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun answer</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun draw: Component</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun findEverywhere: Found?</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun holderRef: HolderRef</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun rowOf: LookupRow</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:internal fun withTwins: List&lt;Line&gt;</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun run: Any</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun words: String</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
@@ -87,11 +80,9 @@
     <ID>ImplicitDefaultLocale:Tokens.kt:Tokens.Companion$"%02x".format(it)</ID>
     <ID>InstanceOfCheckForException:Codec.kt:failure is E</ID>
     <ID>LargeClass:BlockDestruction.kt:BlockDestructionListener : Listener</ID>
-    <ID>LargeClass:Lookup.kt:Lookups</ID>
     <ID>LargeClass:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>LargeClass:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
     <ID>LongMethod:Confiscation.kt:internal fun handMoves: List&lt;HandMove&gt;?</ID>
-    <ID>LongMethod:Lookup.kt:Lookups$private fun answer</ID>
     <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
     <ID>LongMethod:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongMethod:Rollbacks.kt:ChunkRollback$fun run: Tally</ID>
@@ -154,11 +145,6 @@
     <ID>LongParameterList:Ghosts.kt:internal fun nearest: List&lt;Ghost&gt;</ID>
     <ID>LongParameterList:Intents.kt:Intent</ID>
     <ID>LongParameterList:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
-    <ID>LongParameterList:Lookup.kt:Line</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun answer</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun holderRows: EntryPage</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun planeLines: List&lt;Line&gt;</ID>
-    <ID>LongParameterList:Lookup.kt:internal fun showPage</ID>
     <ID>LongParameterList:McpServer.kt:McpServer</ID>
     <ID>LongParameterList:McpServer.kt:McpServer$private fun record</ID>
     <ID>LongParameterList:MechanismCapture.kt:MechanismCaptureListener$private fun submit</ID>
@@ -202,7 +188,6 @@
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$for</ID>
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$while</ID>
     <ID>LoopWithTooManyJumpStatements:Ghosts.kt:Ghosts$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Lookup.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:RollbackReader$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Redstone.kt:for</ID>
@@ -504,9 +489,6 @@
     <ID>MagicNumber:Ghosts.kt:Ghosts$54</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$8</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$9</ID>
-    <ID>MagicNumber:Lookup.kt:36</ID>
-    <ID>MagicNumber:Lookup.kt:4</ID>
-    <ID>MagicNumber:Lookup.kt:Lookups$4</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$200</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$202</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$400</ID>
@@ -620,36 +602,6 @@
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$origins.expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём"))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$confidence = "fact"</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$fun</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$holdersAt(world, at.first, at.second, at.third).flatMap { ledger.holderPage(it, ts, toTs, reverse = true, limit = LATER_READ).entries }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if (!complete) sender.sendMessage(Ui.text(tr(" … the read stopped early; these are counts of what it saw", " … чтение остановилось раньше; это сводка прочитанного"), Ui.MUTED))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if (at != null) at.world == world &amp;&amp; inBox(at) else box == null &amp;&amp; own(it.counterparty).let { mine -&gt; mine == null || mine != own(it.holder) }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; Ui.hover(Ui.text(tr("container", "контейнер"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide), tr("slot ${holder.slot}", "слот ${holder.slot}"))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is EntitySlot</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is WorldBlock -&gt; if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$it.timestamp &gt;= row.timestamp &amp;&amp; (it.stateAfter == row.stateBefore || stateOf(ledger, it.stateAfter) == quiet(stateOf(ledger, row.stateBefore)))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$ledger.actorPage(user, fromTs, toTs, itemDepth, { at -&gt; (at.spot ?: at.holder.block).let { it?.world == world &amp;&amp; inBox(it) } &amp;&amp; keeps.keeps(at) }, HOLDER_STEPS)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$opens(thing.build().hoverEvent(HoverEvent.showText(hover.build())), row.payloadBefore, row.payloadAfter, change.sign == "-", rows)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$private</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$return</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$return query.copy(causes = named.flatMap { it.reads }.toSet(), kinds = named.flatMap { it.kinds }.toSet(), actions = groups, steal = false)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$row.copy(action = actionOf(change.sign), confidence = source.confidence.name.lowercase(), thing = change.from, thingAfter = change.to, via = pressed?.first)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$sender.sendMessage(Component.text().append(Ui.text(tr("Count of ${found.size} rows: ", "Сводка, строк ${found.size}: "), Ui.FAINT)).append(where).build())</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$sender.sendMessage(row(Ui.text(" $n", Ui.MUTED), Ui.hover(verb(key.first), key.first.name.lowercase()), who(key.second, Confidence.FACT)))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}").takeIf { row.kind != EntityKind.DROPPED &amp;&amp; row.drops.isNotEmpty() }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$tr("block, before → after: ", "блок, было → стало: ") + "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}"</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val pages = holders.map { ledger.holderPage(it, fromTs, toTs, reverse = true, limit = limit, keep = { entry -&gt; keeps.keeps(entry) &amp;&amp; also(entry) }, steps = HOLDER_STEPS) }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val query = LookupQuery(teleports = canTeleport(sender), hide = Places.hidden(sender), rollbacks = sender is Player &amp;&amp; sender.hasPermission(ROLLBACK_PERMISSION))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val rows = blocks.get(chest.world)?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val same = "i ${entry.cause} $who ${entry.itemFormId} ${entry.qty &gt; 0} ${slotless(entry.holder)} ${slotless(entry.counterparty)}"</ID>
-    <ID>MaxLineLength:Lookup.kt:forward != null -&gt; Ui.text(tr("page $page · older rows: page:${page + 1}", "стр. $page · старые строки: page:${page + 1}"), Ui.MUTED)</ID>
-    <ID>MaxLineLength:Lookup.kt:if</ID>
-    <ID>MaxLineLength:Lookup.kt:val</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$if (text.length &lt;= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$return send(exchange, 400, error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"))</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$val</ID>
@@ -747,8 +699,6 @@
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
-    <ID>ReturnCount:Lookup.kt:Lookups$private fun byUsers: Found</ID>
-    <ID>ReturnCount:Lookup.kt:Lookups$private fun stolen: Boolean</ID>
     <ID>ReturnCount:McpServer.kt:McpServer$private fun handle</ID>
     <ID>ReturnCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>ReturnCount:MechanismCapture.kt:MechanismCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
@@ -785,11 +735,6 @@
     <ID>ReturnCount:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
-    <ID>SpreadOperator:Lookup.kt:(Ui.text("[?]", Ui.WHO), *legendLines(query.hide, query.teleports, query.rollbacks))</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back)</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back, tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(subject, *details.toTypedArray())</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Throwable</ID>
@@ -829,6 +774,7 @@
     <ID>TooManyFunctions:Holders.kt:HolderListener : Listener</ID>
     <ID>TooManyFunctions:Lookup.kt:Lookups</ID>
     <ID>TooManyFunctions:Lookup.kt:io.pfaumc.pfauprotect.command.Lookup.kt</ID>
+    <ID>TooManyFunctions:LookupView.kt:LookupView</ID>
     <ID>TooManyFunctions:McpServer.kt:McpServer : AutoCloseable</ID>
     <ID>TooManyFunctions:MobInventories.kt:MobInventories : Listener</ID>
     <ID>TooManyFunctions:MobItems.kt:MobItemListener : Listener</ID>

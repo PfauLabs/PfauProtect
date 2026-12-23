@@ -17,11 +17,6 @@
             "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/capture/item/ContainerCapture.kt"
         },
         {
-            "fingerprint": "b6fea757a1d61dcff5297bc739f100c9",
-            "rule": "long-file",
-            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/command/Lookup.kt"
-        },
-        {
             "fingerprint": "312281fdafc60824e51a513013a2d9ff",
             "rule": "long-file",
             "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/rollback/Confiscation.kt"

@@ -159,13 +159,7 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
         if (known == null || pin == null) drawn else drawn.clickEvent(ClickEvent.runCommand(asked.joinToString(" ")))
     }
     val title = Ui.text(tr("veins of $group per 1000 rock · ${Ui.worldName(world)}", "жилы $group на 1000 породы · ${Ui.worldName(world)}"))
-    showPage(
-        sender,
-        query,
-        title,
-        lines,
-        emptyList(),
-        back = pin?.let { query.pageCommand("xray", query.page - 1, it) }.takeIf { query.page > 1 },
-        forward = pin?.let { query.pageCommand("xray", query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page },
-    )
+    val back = pin?.let { query.pageCommand("xray", query.page - 1, it) }.takeIf { query.page > 1 }
+    val forward = pin?.let { query.pageCommand("xray", query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page }
+    showPage(sender, query, ShownPage(title, lines, back, forward))
 }
