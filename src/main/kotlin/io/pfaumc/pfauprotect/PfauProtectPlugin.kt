@@ -4,7 +4,6 @@ import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.context.CommandContext
-import io.papermc.paper.command.brigadier.ApiMirrorRootNode
 import io.papermc.paper.command.brigadier.CommandSourceStack
 import io.papermc.paper.command.brigadier.Commands
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes
@@ -724,8 +723,11 @@ class PfauProtectPlugin : JavaPlugin() {
                     .executes { withRunning(it.source) { running, sender -> running.rollbacks.cancelPreview(sender) } },
             )
             event.registrar().register(root.build(), "Item ledger lookup and inspector", listOf("pp"))
-            // The API hands out a mirror of the dispatcher; the nodes the server executes are behind it.
-            (event.registrar().dispatcher.root as? ApiMirrorRootNode)?.dispatcher?.let(brackets::wrap)
+            val unwatched = brackets.wrap(MinecraftServer.getServer().commands)
+            if (unwatched.isNotEmpty()) {
+                val names = unwatched.joinToString { "/$it" }
+                logger.warning("blocks changed by $names are not logged: the server runs them past the plugin")
+            }
         }
     }
 

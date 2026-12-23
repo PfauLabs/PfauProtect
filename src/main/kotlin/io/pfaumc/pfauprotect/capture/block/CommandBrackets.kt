@@ -3,7 +3,6 @@ package io.pfaumc.pfauprotect.capture.block
 import ca.spottedleaf.concurrentutil.util.Priority
 import ca.spottedleaf.moonrise.common.util.TickThread
 import com.mojang.brigadier.Command
-import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.tree.CommandNode
@@ -24,6 +23,7 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import net.minecraft.commands.CommandSourceStack
+import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.DimensionArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.core.BlockPos
@@ -269,12 +269,11 @@ class CommandBrackets(
         }
     }
 
-    // The area read and the area written, by the dimensions it names. No source named is where the command runs;
-    // no target named is the source's.
+    // The area read and the area written; a dimension not named is where the command runs.
     private fun cloneAreas(context: CommandContext<CommandSourceStack>): List<Area> {
         val level = context.source.level
         val from = argumentOrNull { DimensionArgument.getDimension(context, "sourceDimension") } ?: level
-        val to = argumentOrNull { DimensionArgument.getDimension(context, "targetDimension") } ?: from
+        val to = argumentOrNull { DimensionArgument.getDimension(context, "targetDimension") } ?: level
         val begin = BlockPosArgument.getBlockPos(context, "begin")
         val end = BlockPosArgument.getBlockPos(context, "end")
         val copied = Area.of(from, begin, end)
@@ -330,15 +329,27 @@ class CommandBrackets(
         difference.writeOff(plugin, placed, sink)
     }
 
-    /** Swaps every executor under the block commands for its bracket; a reload builds them anew. */
-    fun wrap(dispatcher: CommandDispatcher<CommandSourceStack>) {
+    /**
+     * Swaps every executor under the block commands for its bracket; a reload builds them anew. Returns the
+     * commands the server would still run without one.
+     */
+    fun wrap(commands: Commands): List<String> {
+        val root = commands.upstreamDispatcher.root
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CommandNode<CommandSourceStack>, Boolean>())
         for (name in BLOCK_COMMANDS) {
-            for (literal in listOfNotNull(dispatcher.root.getChild(name), dispatcher.root.getChild("minecraft:$name"))) {
+            for (literal in listOfNotNull(root.getChild(name), root.getChild("minecraft:$name"))) {
                 walk(literal, seen, name)
+                // The server runs a copy of the tree, made before any plugin saw it; adding a node renews its copy.
+                root.addChild(literal)
             }
         }
+        val executed = commands.parseBox().dispatcher.root
+        return BLOCK_COMMANDS.flatMap { listOf(it, "minecraft:$it") }
+            .filter { name -> executed.getChild(name)?.let(::bracketed) == false }
     }
+
+    private fun bracketed(node: CommandNode<*>): Boolean =
+        (node.command == null || node.command is Bracketed) && node.children.all(::bracketed)
 
     private fun walk(node: CommandNode<CommandSourceStack>, seen: MutableSet<CommandNode<CommandSourceStack>>, name: String) {
         if (!seen.add(node)) return
