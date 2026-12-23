@@ -10,7 +10,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 
 // The causes `by_broken` files: a player's own break, here or in CoreProtect.
-private val BROKEN_CAUSES = setOf(Cause.BLK_PLAYER_BREAK, Cause.BLK_CP_BREAK)
+internal val BROKEN_CAUSES = setOf(Cause.BLK_PLAYER_BREAK, Cause.BLK_CP_BREAK)
 
 // How many entries one read of rows steps over, the other players' among them when it names some.
 private const val BROKEN_STEPS = 1_000_000
@@ -61,14 +61,6 @@ class BrokenBlocks internal constructor(
     }
 
     private fun rowOf(key: ByteArray, value: ByteArray): BlockRow? = BlockCodec.decodeOrNull(key, value, registries)
-
-    /**
-     * Deletes through [delete] what [file] filed for [row] under [key], for a purge that takes the row. A row whose
-     * player the registry cannot name any more reads as having none and was filed all the same, so the actor is not asked.
-     */
-    internal fun unfile(row: BlockRow, key: ByteArray, delete: (ColumnFamilyHandle, ByteArray) -> Unit) {
-        if (row.cause in BROKEN_CAUSES) delete(cf, actorKey(row.stateBefore, key))
-    }
 
     /**
      * The breaks of [states] in [window], newest first, each row read by the key its entry holds. Only [actors]' when

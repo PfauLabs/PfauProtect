@@ -107,8 +107,8 @@ private const val WITHOUT_VICTIMS = 4L
 private const val INDEXED_FROM = 1L
 
 // The tag of a chunk-time entry: which family its row is in.
-private const val BLOCK_PLANE = 0
-private const val ENTITY_PLANE = 1
+internal const val BLOCK_PLANE = 0
+internal const val ENTITY_PLANE = 1
 
 // The registry number in front of an index key: a player's in `by_actor`, a block state's in `by_broken`.
 internal const val ACTOR_NO_SIZE = 4
@@ -306,57 +306,12 @@ class BlockLog(
     /**
      * Rows older than the cutoff, deleted unless `dryRun`: every one but the newest of a position no later
      * row stands over, which is what the attribution asks a position. The index entries of those rows and
-     * the entity rows older than the cutoff go too, worked out from each row as the writer filed them rather
-     * than found by a read per entry; a row that no longer decodes leaves its entries behind, and they lead to
-     * nothing. Answers how many of each went.
+     * the entity rows older than the cutoff go too. Answers how many of each went.
      */
     fun purgeBefore(cutoff: Long, dryRun: Boolean): Pair<Int, Int> = dbLock.read {
         if (closed) return 0 to 0
-        ChunkedBatch(db, writeOptions).use { batch ->
-            val delete: (ColumnFamilyHandle, ByteArray) -> Unit = if (dryRun) { _, _ -> } else batch::delete
-            val purged = purgeRows(cutoff, delete) to purgeEntities(cutoff, delete)
-            batch.flush()
-            purged
-        }
-    }
-
-    // The row goes last, here and in purgeEntities: a purge cut short between two batches leaves a row without some of
-    // its entries, which the next one takes, and never an entry whose row is gone, which no later purge would find.
-    private fun purgeRows(cutoff: Long, delete: (ColumnFamilyHandle, ByteArray) -> Unit): Int {
-        var purged = 0
-        var position: ByteArray? = null
-        var held: Pair<ByteArray, ByteArray>? = null
-        db.forEachRow(rowsCf) { key, value ->
-            val here = key.copyOfRange(0, Zcode.SIZE)
-            if (!here.contentEquals(position)) {
-                position = here
-                held = null
-            }
-            // Any later row of the position, old or not, means the one held is no longer its newest old row.
-            held?.let { (old, oldValue) ->
-                delete(byChunkCf, chunkKey(old, BLOCK_PLANE))
-                BlockCodec.actorNumberOf(oldValue)?.let { delete(byActorCf, actorKey(it, old)) }
-                blockRow(old, oldValue)?.let { broken.unfile(it, old, delete) }
-                delete(rowsCf, old)
-                purged++
-            }
-            held = (key to value).takeIf { timeAt(key, Zcode.SIZE) < cutoff }
-        }
-        return purged
-    }
-
-    private fun purgeEntities(cutoff: Long, delete: (ColumnFamilyHandle, ByteArray) -> Unit): Int {
-        var purged = 0
-        db.forEachRow(entitiesCf) { key, value ->
-            if (timeAt(key, Zcode.SIZE) >= cutoff) return@forEachRow
-            delete(byChunkCf, chunkKey(key, ENTITY_PLANE))
-            for (named in entityRow(key, value)?.indexedUnder().orEmpty()) {
-                shared.registries.lookupUuid(RegistryNamespace.PLAYER, named)?.let { delete(byActorCf, actorKey(it, key)) }
-            }
-            delete(entitiesCf, key)
-            purged++
-        }
-        return purged
+        val families = PurgedFamilies(rowsCf, entitiesCf, byChunkCf, byActorCf, cfHandles[BROKEN_FAMILY])
+        BlockPurge(db, families, shared.registries, writeOptions, cutoff).run(dryRun)
     }
 
     /**
@@ -982,7 +937,7 @@ internal fun actorKey(actor: Int, rowKey: ByteArray): ByteArray = ByteWriter(ACT
 internal fun rowKeyOf(actorKey: ByteArray): ByteArray =
     actorKey.copyOfRange(ACTOR_KEY_SIZE - Zcode.SIZE, ACTOR_KEY_SIZE) + actorKey.copyOfRange(ACTOR_NO_SIZE, ACTOR_KEY_SIZE - Zcode.SIZE)
 
-private fun chunkKey(key: ByteArray, plane: Int) = ChunkTime.key(NOTHING, plane, key, 0)
+internal fun chunkKey(key: ByteArray, plane: Int) = ChunkTime.key(NOTHING, plane, key, 0)
 
 private fun rollback(row: Any) = (row as? BlockRow)?.cause == Cause.ROLLBACK || (row as? EntityRow)?.cause == Cause.ROLLBACK
 
@@ -990,7 +945,7 @@ private fun kept(row: Any, keepBlock: (BlockRow) -> Boolean, keepEntity: (Entity
     if (row is BlockRow) keepBlock(row) else keepEntity(row as EntityRow)
 
 // The actor, and the victim of a death or a popped totem beside them.
-private fun EntityRow.indexedUnder(): List<UUID> = listOfNotNull(actor, uuid.takeIf { diedOrPopped(kind) && it != actor })
+internal fun EntityRow.indexedUnder(): List<UUID> = listOfNotNull(actor, uuid.takeIf { diedOrPopped(kind) && it != actor })
 
 private fun diedOrPopped(kind: EntityKind) = kind == EntityKind.PLAYER_DIED || kind == EntityKind.TOTEM_POPPED
 

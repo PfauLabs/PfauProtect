@@ -560,8 +560,10 @@ internal class ChunkedBatch(private val db: RocksDB, private val options: WriteO
         if (batch.count() >= WALK_BATCH_ROWS) flush()
     }
 
-    fun delete(cf: ColumnFamilyHandle, key: ByteArray) {
-        batch.delete(cf, key)
+    // All of them in one write: a row and its index entries cut apart by a full batch would, after a crash between the
+    // two, leave a row no index finds or an entry with no row.
+    fun deleteWhole(keys: List<Pair<ColumnFamilyHandle, ByteArray>>) {
+        for ((cf, key) in keys) batch.delete(cf, key)
         if (batch.count() >= WALK_BATCH_ROWS) flush()
     }
 
