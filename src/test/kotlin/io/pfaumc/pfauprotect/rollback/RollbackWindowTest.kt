@@ -15,7 +15,7 @@ import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.storage.BlockChange
-import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -122,10 +122,13 @@ class RollbackWindowTest : PlannedRollbacks() {
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.
     private var column = 0
 
+    private fun lineOf(sign: ByteArray) = nbtOf(sign).getCompoundOrEmpty("front_text").getListOrEmpty("messages").getStringOr(0, "")
+
     private fun rewritten(vararg edits: String, live: String? = null, of: RowFilter = rollbackFilter(alice)): String {
         val x = ++column
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        fun text(line: String) = line.trim().takeIf { it.isNotEmpty() }?.let { bytesOf(CompoundTag().apply { putString("Command", it) }) }
+        fun text(line: String) = line.trim().takeIf { it.isNotEmpty() }
+            ?.let { bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$it','','',''],color:'black'}}")) }
         var standing = ""
         for (edit in edits) {
             val (from, rest) = edit.split(">")
@@ -140,7 +143,7 @@ class RollbackWindowTest : PlannedRollbacks() {
         log.drain()
         val position = positions(around(of, from = T0 + 50, to = T0 + 150)).single { it.at.x == x }
         val decision = decide(sign, text(standing), { false }, position)
-        val left = if (decision.retagged) decision.settled.back?.payloadBefore?.let { nbtOf(it).getStringOr("Command", "") } else standing
+        val left = if (decision.retagged) decision.settled.back?.payloadBefore?.let(::lineOf) else standing
         return left + if (decision.settled.conflict) ", stopped" else ""
     }
 }

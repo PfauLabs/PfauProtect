@@ -185,7 +185,7 @@ class Step(
     val payloadBefore: ByteArray?,
     val timestamp: Long = 0,
     val rollback: Boolean = false,
-    // Read only where the state stayed: it is the same whoever wrote last, and what the tag says tells.
+    // Read only where the block stayed: its name is the same whoever wrote last, and what the tag says tells.
     val payloadAfter: ByteArray? = null,
 )
 
@@ -241,22 +241,32 @@ internal fun remounted(standing: String, steps: List<Step>, origin: String?): Bo
 }
 
 /**
- * [settle] for a block whose steps only rewrite its tag, a sign or a spawner, by what is written there: what somebody
- * else wrote since stays. Null where the steps are anything else. An earlier rollback in the way may have undone somebody else's
- * edit, which is not to be walked back into: the walk that runs into one is made again without them.
+ * [settle] for one block through all the steps, a sign or a spawner, by what is written there: what somebody else
+ * wrote since stays, and a step with one tag, water poured in, left the writing as it was. Null for anything else.
+ * An earlier rollback in the way may have undone somebody else's edit, which is not to be walked back into: the walk
+ * that runs into one is made again without them.
  */
 internal fun settleText(standing: ByteArray, steps: List<Step>): Settled? {
-    if (steps.any { it.payloadBefore == null || it.payloadAfter == null }) return null
-    val before = steps.associateWith { writtenIn(it.payloadBefore) }
-    val after = steps.associateWith { writtenIn(it.payloadAfter) }
-    if ((before.values + after.values).all { it.isEmpty() }) return null
+    if (!steps.all(::tellsWriting)) return null
+    val before = steps.associateWith { writtenIn(it.payloadBefore ?: it.payloadAfter) }
+    val after = steps.associateWith { writtenIn(it.payloadAfter ?: it.payloadBefore) }
     fun by(some: List<Step>) = walk(writtenIn(standing), some, before::getValue, after::getValue) { a, b -> a == b }
-    return by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps })
+    val written = (before.values + after.values).any { it.isNotEmpty() }
+    return if (written) by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps }) else null
+}
+
+// One that changed the tag alone has to have both on record: with one it does not say what was written.
+private fun tellsWriting(step: Step): Boolean {
+    val tags = listOfNotNull(step.payloadBefore, step.payloadAfter).size
+    return nameOf(step.before) == nameOf(step.after) && tags >= (if (step.before == step.after) 2 else 1)
 }
 
 // What a hand or a command writes in a tag and the block never changes by itself. The rest of it moves on its own,
 // a spawner's countdown or a command block's last output, and other plugins keep their data there.
-private val WRITTEN = listOf("front_text", "back_text", "is_waxed", "SpawnPotentials", "Command", "auto", "profile", "patterns")
+private val WRITTEN = listOf(
+    "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
+    "Command", "auto", "profile", "patterns",
+)
 
 private fun writtenIn(payload: ByteArray?): Map<String, Any> {
     val tag = payload?.let(::nbtOf) ?: return emptyMap()
@@ -708,7 +718,7 @@ class RollbackReader(
                 continue
             }
             if (primed(row, before)) continue
-            val written = row.payloadAfter?.takeIf { before == after }?.let { ledger.payload(it) }
+            val written = row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) }?.let { ledger.payload(it) }
             val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written)
             steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += step
         }

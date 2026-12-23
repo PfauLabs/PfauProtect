@@ -257,16 +257,37 @@ class RollbackRulesTest {
         assertSame(old, decided(board, old, sign("'new'"), live = styled).back?.payloadBefore)
         assertTrue(decided(board, old, sign("'new'"), live = sign("'other'")).conflict)
         assertTrue(decided(board, old, sign("'new'"), live = styled, stands = board.replace("=0", "=4")).conflict, "a sign put anew")
+
+        fun trial(mob: String) = tag("{normal_config:{spawn_potentials:[{data:{entity:{id:'$mob'}},weight:1}]},next_mob_spawns_at:7L}")
+        val (zombie, husk) = trial("minecraft:zombie") to trial("minecraft:husk")
+        assertTrue(decided("minecraft:trial_spawner", zombie, husk, live = trial("minecraft:stray")).conflict)
+
+        // Water poured into the sign after its text was changed: one position, and two steps of the same block.
+        val wet = board.replace("=false", "=true")
+        fun poured(text: ByteArray, live: ByteArray) =
+            decide(wet, live, { false }, planOf(Step(board, wet, text), Step(board, board, old, payloadAfter = sign("'new'"))))
+        val undone = poured(sign("'new'"), live = sign("'new'"))
+        assertEquals(board, undone.target)
+        assertSame(old, undone.settled.back?.payloadBefore)
+        assertTrue(poured(sign("'new'"), live = sign("'later'")).let { it.settled.conflict && it.target == null }, "rewritten since")
+        val between = sign("'between'")
+        val stopped = poured(between, live = between).settled
+        assertTrue(stopped.conflict, "rewritten in between")
+        assertSame(between, stopped.back?.payloadBefore)
     }
 
     @Test
     fun `a sign rewritten within the window gets its text back`() {
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        val (old, new) = byteArrayOf(1) to byteArrayOf(2)
-        val plan = planOf(Step(sign, sign, old), origin = sign)
+        fun line(text: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$text','','',''],color:'black'}}"))
+        val (old, new) = line("old") to line("new")
+        val plan = planOf(Step(sign, sign, old, payloadAfter = new), origin = sign)
         assertSame(old, decide(sign, new, { false }, plan).settled.back?.payloadBefore)
         assertTrue(decide(sign, new, { false }, plan).retagged)
         assertFalse(decide(sign, old, { false }, plan).retagged)
+        val later = decide(sign, line("later"), { false }, plan)
+        assertTrue(later.settled.conflict)
+        assertNull(later.target)
     }
 
     @Test
