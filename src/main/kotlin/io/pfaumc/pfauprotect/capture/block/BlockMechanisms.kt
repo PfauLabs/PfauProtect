@@ -1,54 +1,55 @@
 package io.pfaumc.pfauprotect.capture.block
-import io.pfaumc.pfauprotect.capture.item.Intent
+import io.papermc.paper.block.TileStateInventoryHolder
 import io.papermc.paper.event.block.BlockPreDispenseEvent
 import io.papermc.paper.event.block.CompostItemEvent
 import io.papermc.paper.event.block.PlayerShearBlockEvent
-import io.papermc.paper.block.TileStateInventoryHolder
 import io.papermc.paper.event.entity.EntityCompostItemEvent
 import io.pfaumc.pfauprotect.attribution.Attributed
-import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.attribution.Energy
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
+import io.pfaumc.pfauprotect.attribution.carryOrigin
+import io.pfaumc.pfauprotect.attribution.culprit
+import io.pfaumc.pfauprotect.attribution.energyAt
+import io.pfaumc.pfauprotect.capture.item.Intent
+import io.pfaumc.pfauprotect.capture.item.Stack
+import io.pfaumc.pfauprotect.capture.item.bookHeld
+import io.pfaumc.pfauprotect.capture.item.containerAt
+import io.pfaumc.pfauprotect.capture.item.equipmentSlotOf
+import io.pfaumc.pfauprotect.capture.item.positionOf
+import io.pfaumc.pfauprotect.capture.item.stackOf
+import io.pfaumc.pfauprotect.capture.item.unpackShulker
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.model.Kind
-import io.pfaumc.pfauprotect.storage.PlacedForms
-import io.pfaumc.pfauprotect.capture.item.Stack
-import org.bukkit.block.data.Brushable
-import org.bukkit.block.data.Directional
-import org.bukkit.Bukkit
-import org.bukkit.Tag
-import io.pfaumc.pfauprotect.storage.RocksItemLog
-import io.pfaumc.pfauprotect.capture.item.unpackShulker
+import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.capture.item.bookHeld
-import io.pfaumc.pfauprotect.capture.item.containerAt
-import io.pfaumc.pfauprotect.attribution.energyAt
-import io.pfaumc.pfauprotect.attribution.culprit
-import io.pfaumc.pfauprotect.attribution.carryOrigin
-import io.pfaumc.pfauprotect.capture.item.equipmentSlotOf
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.PlacedForms
+import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
-import io.pfaumc.pfauprotect.capture.item.positionOf
-import io.pfaumc.pfauprotect.capture.item.stackOf
+import net.minecraft.core.component.DataComponents
+import net.minecraft.world.item.ProjectileItem
+import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.Tag
 import org.bukkit.block.Block
 import org.bukkit.block.BlockState
 import org.bukkit.block.Campfire
 import org.bukkit.block.Furnace
 import org.bukkit.block.ShulkerBox
+import org.bukkit.block.data.Brushable
+import org.bukkit.block.data.Directional
 import org.bukkit.block.data.Levelled
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
-import org.bukkit.projectiles.BlockProjectileSource
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -62,13 +63,12 @@ import org.bukkit.event.entity.EntitySpawnEvent
 import org.bukkit.event.inventory.BrewEvent
 import org.bukkit.event.inventory.BrewingStandFuelEvent
 import org.bukkit.event.inventory.FurnaceBurnEvent
+import org.bukkit.projectiles.BlockProjectileSource
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
 import kotlin.math.floor
-import net.minecraft.core.component.DataComponents
-import net.minecraft.world.item.ProjectileItem
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import org.bukkit.block.Container as ContainerBlock
 import org.bukkit.inventory.ItemStack as BukkitItemStack
@@ -79,6 +79,7 @@ private const val FURNACE_RESULT_SLOT = 2
 private const val BREWING_BOTTLES = 3
 private const val BREWING_INGREDIENT_SLOT = 3
 private const val BREWING_FUEL_SLOT = 4
+
 // The scale runs to seven; the eighth state is the composter already turned into bone meal.
 private const val COMPOSTER_FULL_LEVEL = 7
 
@@ -100,11 +101,8 @@ internal fun Location.toWorldBlock() = WorldBlock(world.uid, blockX, blockY, blo
 // A two-position block is paid for once, on the half the placement event names, and the debit belongs
 // where the credit is whichever half the breaker struck; otherwise one half keeps a block that is gone
 // and the other gives up one it never got, which only the cross-check between the planes would notice.
-internal fun paidHalf(
-    struck: WorldBlock,
-    partner: WorldBlock?,
-    remembered: (WorldBlock) -> ByteArray?,
-): WorldBlock = partner?.takeIf { remembered(struck) == null && remembered(it) != null } ?: struck
+internal fun paidHalf(struck: WorldBlock, partner: WorldBlock?, remembered: (WorldBlock) -> ByteArray?): WorldBlock =
+    partner?.takeIf { remembered(struck) == null && remembered(it) != null } ?: struck
 
 // The block alone answers with the bare item, so what was put down is remembered and trusted only while
 // the position still holds that item; a block pushed or grown in would otherwise be given back as what
@@ -275,8 +273,10 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         // some other reason must not take the quantity out from under it.
         var left = count
         left -= take(into, key, left) { it.entity == entity }
-        if (thrower != null) left -= take(into, key, left) {
-            it.thrower == thrower && it.key == key && now <= it.until!!
+        if (thrower != null) {
+            left -= take(into, key, left) {
+                it.thrower == thrower && it.key == key && now <= it.until!!
+            }
         }
         left -= take(into, key, left) { placedFor(it, at, key) }
         left -= take(into, key, left) { it.rolled && it.key == key && near(it.at!!, at, it.reach) }
@@ -344,28 +344,24 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         return swept != null && now - swept >= NOTE_MILLIS
     }
 
-    private fun sameBox(expected: NmsItemStack, spawned: NmsItemStack) =
-        NmsItemStack.isSameItem(expected, spawned) &&
-            expected.get(DataComponents.CONTAINER) == spawned.get(DataComponents.CONTAINER)
+    private fun sameBox(expected: NmsItemStack, spawned: NmsItemStack) = NmsItemStack.isSameItem(expected, spawned) &&
+        expected.get(DataComponents.CONTAINER) == spawned.get(DataComponents.CONTAINER)
 }
 
-private fun near(origin: Spot, spawn: Spot, reach: Double = SPAWN_REACH) =
-    origin.world == spawn.world &&
-        abs(origin.x - spawn.x) <= reach &&
-        abs(origin.y - spawn.y) <= reach &&
-        abs(origin.z - spawn.z) <= reach
+private fun near(origin: Spot, spawn: Spot, reach: Double = SPAWN_REACH) = origin.world == spawn.world &&
+    abs(origin.x - spawn.x) <= reach &&
+    abs(origin.y - spawn.y) <= reach &&
+    abs(origin.z - spawn.z) <= reach
 
 // Which bottles the brew actually changed. A stand runs with slots empty and with bottles the recipe
 // has nothing to say about, and the results list is only as long as the game made it, so a slot counts
 // only when it held something before, holds something after, and the two are not the same thing.
-internal fun brewed(
-    before: List<ItemKey?>,
-    after: List<ItemKey?>,
-): List<Triple<Int, ItemKey, ItemKey>> = before.indices.mapNotNull { slot ->
-    val was = before[slot] ?: return@mapNotNull null
-    val became = after.getOrNull(slot) ?: return@mapNotNull null
-    if (was == became) null else Triple(slot, was, became)
-}
+internal fun brewed(before: List<ItemKey?>, after: List<ItemKey?>): List<Triple<Int, ItemKey, ItemKey>> =
+    before.indices.mapNotNull { slot ->
+        val was = before[slot] ?: return@mapNotNull null
+        val became = after.getOrNull(slot) ?: return@mapNotNull null
+        if (was == became) null else Triple(slot, was, became)
+    }
 
 // A shulker keeps what it held inside the item it drops, and that move is written elsewhere.
 // A jukebox, a bookshelf, a pot, a lectern, a shelf and a campfire spill what they hold just as a
@@ -581,9 +577,11 @@ class BlockMechanismListener(
         val cause = if (projectile && !mutated) Cause.DISPENSED_PROJECTILE else Cause.DISPENSER_BEHAVIOR
         val timestamp = System.currentTimeMillis()
         val kind = if (mutated) Kind.MUTATE else Kind.TRANSFER
-        sink(changes.map { change ->
-            slotRow(change.gain, containerAt(block, change.slot), Void, change.key, change.qty, cause, timestamp, kind, actor = actor)
-        })
+        sink(
+            changes.map { change ->
+                slotRow(change.gain, containerAt(block, change.slot), Void, change.key, change.qty, cause, timestamp, kind, actor = actor)
+            },
+        )
     }
 
     private fun placedFromDispenser(block: Block, change: SlotChange, front: Block, spent: NmsItemStack, actor: UUID?) {
@@ -599,7 +597,7 @@ class BlockMechanismListener(
                 qty = 1,
                 timestamp = timestamp,
                 actor = actor,
-            )
+            ),
         )
         if (Tag.SHULKER_BOXES.isTagged(front.type)) {
             unpackShulker(owners, front, spent) { from, to, child ->
@@ -644,13 +642,12 @@ class BlockMechanismListener(
         // movement and neither may name the other. Both face Void, and the shared tx_id is the only
         // thing that carries a walk of the graph across the break.
         val transaction = ArrayList<Transfer>(event.items.size + 1)
-        val position = paidHalf(broken.at, broken.partner, placed::formAt)
-        val remembered = placed.formAt(position)
-        // Cleared here because no other way for a block to leave says so, and on both halves because
-        // a half left alone would go on naming a block that stands nowhere.
-        placed.clearFormAt(broken.at)
-        broken.partner?.let(placed::clearFormAt)
-        gaveBack(remembered, codec.shellOf(state.blockData))?.let {
+        // Taken here because no other way for a block to leave says so, and from both halves because
+        // a half left alone would go on naming a block that stands nowhere. One batched read: this is
+        // the region thread, on every break.
+        val held = placed.takeFormsAt(listOfNotNull(broken.at, broken.partner))
+        val position = paidHalf(broken.at, broken.partner, held::get)
+        gaveBack(held[position], codec.shellOf(state.blockData))?.let {
             transaction += moved(position, Void, it, Cause.BLOCK_DROP, Attributed(actor), timestamp)
         }
         // Read once: every getItem call builds a fresh mirror of the slot, and the inner loop runs
@@ -663,8 +660,7 @@ class BlockMechanismListener(
             val entity = ItemEntityRef(dropped.uniqueId)
             var unspilled = stack.amount
             for (slot in contents.indices) {
-                if (unspilled <= 0) break
-                if (left[slot] <= 0 || contents[slot]?.isSimilar(stack) != true) continue
+                if (unspilled <= 0 || left[slot] <= 0 || contents[slot]?.isSimilar(stack) != true) continue
                 val qty = minOf(unspilled, left[slot])
                 left[slot] -= qty
                 unspilled -= qty
@@ -782,8 +778,17 @@ class BlockMechanismListener(
                 // item out of it. Booking the stack would write a loss of sixty-four every time a full
                 // furnace finished a single ingot.
                 slotRow(false, containerAt(block, FURNACE_INPUT_SLOT), Void, source, 1, Cause.SMELT, timestamp, Kind.MUTATE),
-                slotRow(true, containerAt(block, FURNACE_RESULT_SLOT), Void, result, event.result.amount, Cause.SMELT, timestamp, Kind.MUTATE),
-            )
+                slotRow(
+                    true,
+                    containerAt(block, FURNACE_RESULT_SLOT),
+                    Void,
+                    result,
+                    event.result.amount,
+                    Cause.SMELT,
+                    timestamp,
+                    Kind.MUTATE,
+                ),
+            ),
         )
     }
 

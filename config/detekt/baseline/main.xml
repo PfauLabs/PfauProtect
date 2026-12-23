@@ -180,7 +180,6 @@
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
     <ID>LoopWithTooManyJumpStatements:BlockCapture.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:BlockMechanismListener$for</ID>
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:SpawnOrigins$while</ID>
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:Confiscations$for</ID>
@@ -570,7 +569,6 @@
     <ID>MaxLineLength:Attribution.kt:Attribution$*</ID>
     <ID>MaxLineLength:Attribution.kt:Attribution$val confidence = if (row.confidence == Confidence.NEARBY || row.confidence == Confidence.AGGRO) row.confidence else Confidence.INFERRED</ID>
     <ID>MaxLineLength:BlockCodec.kt:EntityCodec$val death = if (version == WITH_DEATH) v.varInt().takeIf { it &gt; 0 }?.let { names.keyOf(RegistryNamespace.DAMAGE_TYPE, it - 1) } else null</ID>
-    <ID>MaxLineLength:BlockMechanisms.kt:BlockMechanismListener$slotRow(true, containerAt(block, FURNACE_RESULT_SLOT), Void, result, event.result.amount, Cause.SMELT, timestamp, Kind.MUTATE)</ID>
     <ID>MaxLineLength:ChatLog.kt:BookEdit$"$book$FIELD${clean(title.orEmpty())}" + pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until ender.size) left -= drainBox(ender.getItem(slot), form, left, now, actor, direct) { ender.setItem(slot, it) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }</ID>
