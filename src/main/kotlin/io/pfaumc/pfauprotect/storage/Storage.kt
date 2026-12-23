@@ -99,6 +99,7 @@ internal const val MAX_UNDO_DEPTH = 16
 
 private const val FORMS = 0
 private const val OWNERS = 1
+private const val UUID_SIZE = 16
 private const val MAX_REGION_SIDE_CHUNKS = 32
 private const val MAX_REGION_CHUNKS = MAX_REGION_SIDE_CHUNKS * MAX_REGION_SIDE_CHUNKS
 
@@ -944,12 +945,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             registries.load()
             forms.load()
             payloads.load()
-            db.forEachRow(nestedOwnersCf) { key, value ->
-                val reader = ByteReader(key)
-                val world = reader.uuid()
-                val (x, y, z) = Zcode.decode(reader.bytes(Zcode.SIZE))
-                boxOwners[WorldBlock(world, x, y, z)] = ByteReader(value).uuid()
-            }
+            loadBoxOwners()
             // After the registries: a spot entry names its world by number. The stamp follows the index, so a
             // crash between them starts the rebuild again.
             // A 7 or 8 base already has the chunk-time index, so only 4..6 rebuild it.
@@ -957,6 +953,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             if (storedAtOpen != SCHEMA_VERSION) db.put(metaCf, META_SCHEMA, longBytes(SCHEMA_VERSION))
             writerThread.start()
         }
+    }
+
+    // A damaged note costs one box its name, and must not keep the whole ledger from opening.
+    private fun loadBoxOwners() {
+        var damaged = 0
+        db.forEachRow(nestedOwnersCf) { key, value ->
+            if (key.size == UUID_SIZE + Zcode.SIZE && value.size == UUID_SIZE) {
+                val (x, y, z) = Zcode.decode(key, UUID_SIZE)
+                boxOwners[WorldBlock(ByteReader(key).uuid(), x, y, z)] = ByteReader(value).uuid()
+            } else {
+                damaged++
+            }
+        }
+        if (damaged > 0) LOGGER.warning("$damaged shulker box owner notes are damaged and were skipped")
     }
 
     private inline fun <T> failClosed(body: () -> T): T = cleaningUpOnFailure({ closeNatives() }, body)
