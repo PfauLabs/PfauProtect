@@ -878,6 +878,25 @@ class StorageTest : OneLedger() {
         assertTrue(openings.all { it.counterparty == Void && it.timestamp == cutoff }, "$openings")
     }
 
+    // The row naming a transaction's postings holds their whole keys, players and places among them: it goes with the
+    // first posting purged, also when the one numbered zero is the newer and stays.
+    @Test
+    fun `a purge forgets the index of a transaction it takes any posting of`() {
+        log.submit(
+            listOf(
+                Transfer(Cause.CONTAINER_ADD, aliceInv, chest, cobblestone, null, 1, T0 + 1_000),
+                Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, T0 + 40),
+            ),
+        )
+        log.drain()
+        reopen { assertEquals(1, rawRowsOf(dir, "tx").size) }
+
+        log.purgeBefore(T0 + 500, dryRun = false)
+
+        assertEquals(1, log.holderEntries(chest, T0 + 501, Long.MAX_VALUE).size)
+        reopen { assertEquals(emptyMap<String, String>(), rawRowsOf(dir, "tx")) }
+    }
+
     private val dropAt = WorldBlock(world, 500, 70, 500)
     private val aroundDrop = Box(499, 501, 69, 71, 499, 501)
     private val aroundChest = Box(chest.x, chest.x, chest.y, chest.y, chest.z, chest.z)

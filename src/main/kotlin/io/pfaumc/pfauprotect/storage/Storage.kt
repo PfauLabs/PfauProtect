@@ -1214,6 +1214,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         writing.withLock {
             WriteBatch().use { batch ->
                 val held = HashMap<Triple<Holder, Long, Int?>, Int>()
+                val broken = HashSet<Long>()
                 var deleted = 0
                 // A posting whose form cannot be read has no opening to stand for it, and deleting it would
                 // take its holder's balance with it: it stays.
@@ -1230,7 +1231,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                             )
                         }
                         deleted++
-                        if (!dryRun) deletePosting(batch, key, entry)
+                        if (!dryRun) deletePosting(batch, key, entry, broken)
                     }
                 }
                 val openings = held.filterValues { it != 0 }.map { (key, qty) ->
@@ -1256,14 +1257,14 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
-    private fun deletePosting(batch: WriteBatch, key: ByteArray, entry: LedgerEntry) {
+    // `broken` are the transactions some posting of went already: the row naming all of them goes with the first, once,
+    // since a delete per posting buries it under as many tombstones.
+    private fun deletePosting(batch: WriteBatch, key: ByteArray, entry: LedgerEntry, broken: MutableSet<Long>) {
         batch.delete(entriesCf, key)
         chunkKey(key)?.let { batch.delete(byChunkCf, it) }
         spotKey(key, entry, knownIds)?.let { batch.delete(byChunkCf, it) }
         actorKey(key, entry, knownIds)?.let { batch.delete(byActorCf, it) }
-        // Once per transaction, by the posting every one of them has: deleted by each, the same row was buried under
-        // a tombstone per posting.
-        if (entry.ordinal == 0) batch.delete(txCf, longBytes(entry.txId))
+        if (broken.add(entry.txId)) batch.delete(txCf, longBytes(entry.txId))
     }
 
     fun transactionEntries(entry: LedgerEntry): List<LedgerEntry> = transactionEntries(entry, Int.MAX_VALUE)!!
