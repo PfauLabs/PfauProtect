@@ -123,9 +123,7 @@ private const val NOTE_MILLIS = 1_000L
 
 // A block that puts an item into the world explains itself before that item exists: the event
 // carrying the reason fires first and the entity carrying the uuid appears inside the same call. A
-// note bridges the two, and a note nobody claims is dropped rather than guessed at. Callers of `expect`
-// that need no answer may drop it, hence the class-wide annotation.
-@CanIgnoreReturnValue
+// note bridges the two, and a note nobody claims is dropped rather than guessed at.
 class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> Long = System::currentTimeMillis) {
     // What a claimed note books. `from` is null when the movement is written by whoever filed the note:
     // a break already names both ends in one transaction, and the birth that follows must not be booked twice.
@@ -214,6 +212,7 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
     // `reach` is how far from its block the item may land: an explosion drops one pile per kind where the
     // first block of that kind stood, so its notes reach across the crater. The answer is how much of the
     // note spawns have taken so far, to tell an item that came out as an entity from one spent otherwise.
+    @CanIgnoreReturnValue
     fun expect(
         from: Holder,
         cause: Cause,

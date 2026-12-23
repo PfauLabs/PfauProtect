@@ -201,7 +201,10 @@ class CommandBrackets(
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
-            val areas = argumentOrNull({ Debug.log { "/$name is not bracketed: ${it.message}" } }) { areasOf(name, context) }
+            // Whatever goes wrong while the area is worked out, the command itself still has to run.
+            val areas = runCatching { areasOf(name, context) }
+                .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
+                .getOrNull()
             if (areas.isNullOrEmpty() || areas.any { it.volume > MAX_BRACKET_BLOCKS }) return original.run(context)
             val source = context.source
             val actor = (source.entity as? ServerPlayer)?.uuid
@@ -246,15 +249,12 @@ class CommandBrackets(
         }
     }
 
-    // An argument the command did not give, or one the parser would have refused. Optional arguments are
-    // absent in ordinary commands, so only a caller that expects one reports through `refused`.
-    private inline fun <T> argumentOrNull(refused: (Exception) -> Unit = {}, read: () -> T): T? = try {
+    // An optional argument the command did not give, or one the parser would have refused.
+    private inline fun <T> argumentOrNull(read: () -> T): T? = try {
         read()
-    } catch (e: CommandSyntaxException) {
-        refused(e)
+    } catch (_: CommandSyntaxException) {
         null
-    } catch (e: IllegalArgumentException) {
-        refused(e)
+    } catch (_: IllegalArgumentException) {
         null
     }
 

@@ -146,7 +146,7 @@ class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
     }
 }
 
-// Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
+// Long enough that a read-back that never ran (its chunk gone before the region got to it) does not
 // shut the position to every later touch.
 internal const val TOUCH_STALE_MILLIS = 5_000L
 

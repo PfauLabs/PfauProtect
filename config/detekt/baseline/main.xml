@@ -79,7 +79,7 @@
     <ID>LongParameterList:BlockMechanisms.kt:BlockMechanismListener</ID>
     <ID>LongParameterList:BlockMechanisms.kt:BlockMechanismListener$private fun settleDispense</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expect</ID>
-    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expect: () -&gt; Int</ID>
+    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$@CanIgnoreReturnValue fun expect: () -&gt; Int</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectAny</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectThrown</ID>
     <ID>LongParameterList:BlockMechanisms.kt:internal fun slotRow</ID>

@@ -9,6 +9,7 @@ import io.papermc.paper.registry.data.dialog.type.DialogType
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Settings
+import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.UNKNOWN_PLACE
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.attribution.AIRS
@@ -149,7 +150,7 @@ private fun dialogPage(player: Player, query: LookupQuery, page: ShownPage) {
     val arrows = listOfNotNull(arrow("«", query.page - 1, page.back), arrow("»", query.page + 1, page.forward))
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, BUTTON_WIDTH, null)
     val heading = Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(page.title)
-    if (page.back != null || page.forward != null) heading.append(Ui.text(" · ${tr("page", "стр.")} ${query.page}", Ui.MUTED))
+    if (page.back != null || page.forward != null) heading.append(Ui.text(" · ${Texts.page} ${query.page}", Ui.MUTED))
     // A window's title takes no click, so the place opens the body. One block rather than one per line: each block of a body
     // is set apart by a gap that would scroll the arrows out of sight. The body centres each line, so lines are padded to one width.
     val rows = TextWidth.aligned(listOfNotNull(page.place) + page.lines, player.locale(), DIALOG_WIDTH - TEXT_PADDING * 2)
@@ -199,14 +200,14 @@ private fun footer(page: Int, back: String?, forward: String?, player: Boolean, 
         player && (back != null || forward != null) -> {
             fun arrow(mark: String, to: Int, command: String?) =
                 if (command != null) Ui.button(mark, command, Ui.WHO, tr("Page $to", "Стр. $to")) else Ui.text(mark, Ui.FAINT)
-            Component.text().append(arrow("«", page - 1, back)).append(Ui.text(" ${tr("page", "стр.")} $page$last ", Ui.MUTED))
+            Component.text().append(arrow("«", page - 1, back)).append(Ui.text(" ${Texts.page} $page$last ", Ui.MUTED))
                 .append(arrow("»", page + 1, forward)).build()
         }
         forward != null -> Ui.text(
             tr("page $page · older rows: page:${page + 1}", "стр. $page · старые строки: page:${page + 1}"),
             Ui.MUTED,
         )
-        else -> Ui.text("${tr("page", "стр.")} $page$last", Ui.MUTED)
+        else -> Ui.text("${Texts.page} $page$last", Ui.MUTED)
     }
     return Component.text().append(RULE).append(Ui.text(" ")).append(said).append(Ui.text(" ")).append(RULE).build()
 }
@@ -622,13 +623,13 @@ internal class Names(
         is PlayerEnder -> Ui.hover(
             Component.text().append(Ui.text(playerName(holder.uuid), Ui.WHO)).append(Ui.text(" · ", Ui.FAINT))
                 .append(Ui.block("minecraft:ender_chest").color(Ui.MUTED)).build(),
-            tr("slot ${holder.slot}", "слот ${holder.slot}"),
+            Texts.slot(holder.slot),
         )
         is MenuSlot -> Ui.hover(Ui.text(menuName(holder.menuType), Ui.MUTED), tr("menu slot ${holder.slot}", "слот меню ${holder.slot}"))
         is Container -> Ui.hover(
             Ui.text(tr("container", "контейнер"), Ui.MUTED),
             placeText(holder.world, holder.x, holder.y, holder.z, hide),
-            tr("slot ${holder.slot}", "слот ${holder.slot}"),
+            Texts.slot(holder.slot),
         )
         is WorldBlock -> Ui.hover(Ui.text(tr("block", "блок"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide))
         is EntitySlot -> entitySlot(holder)
@@ -638,7 +639,7 @@ internal class Names(
     }
 
     private fun entitySlot(holder: EntitySlot): Component {
-        val slot = tr("slot ${holder.slot}", "слот ${holder.slot}")
+        val slot = Texts.slot(holder.slot)
         val name = knownName(holder.uuid)
             ?: return Ui.hover(Ui.text(tr("entity", "сущность"), Ui.MUTED), "${holder.uuid}", slot)
         return Ui.hover(Ui.text(name, Ui.WHO), tr("crafting grid, slot ${holder.slot}", "сетка крафта, слот ${holder.slot}"))

@@ -33,6 +33,10 @@ object Texts {
     val onlyPlayerInspects get() = tr("Only a player can use the inspector.", "Инспектором может пользоваться только игрок.")
     val chatFailed
         get() = tr("The chat lookup failed; the server log has the details.", "Поиск по чату не удался; подробности в логе сервера.")
+    val page get() = tr("page", "стр.")
+
+    fun slot(slot: Int) = tr("slot $slot", "слот $slot")
+
     val nothingSaid get() = tr("Nothing said or run matches.", "Ничего сказанного или выполненного не найдено.")
     val teleportSpectatorOnly get() = tr("Teleport only works in spectator mode.", "Телепорт работает только в режиме наблюдателя.")
     val creativeRefused get() = tr("That is not available in creative mode.", "Это недоступно в творческом режиме.")

@@ -1162,8 +1162,18 @@ class PfauProtectPlugin : JavaPlugin() {
             sender.say(tr("No import was started since the server started.", "С запуска сервера импорт не начинался."))
             return 0
         }
-        val state = job.outcome ?: if (thread.isAlive) "running" else "ended"
-        sender.say(tr("Import $state, table ${job.table} at row ${job.at}.", "Импорт: $state, таблица ${job.table}, строка ${job.at}."))
+        val state = when (val outcome = job.outcome) {
+            null -> if (thread.isAlive) Phrase("running", "идёт") else Phrase("ended", "прерван")
+            "done" -> Phrase(outcome, "завершён")
+            "stopped" -> Phrase(outcome, "остановлен")
+            else -> Phrase(outcome, "не удался, подробности в логе сервера")
+        }
+        sender.say(
+            tr(
+                "Import $state, table ${job.table} at row ${job.at}.",
+                "Импорт: ${state.ru}, таблица ${job.table}, строка ${job.at}.",
+            ),
+        )
         sender.say(tr("Import counts: ${job.counts}", "Счётчики импорта: ${job.counts}"))
     }
 

@@ -174,7 +174,7 @@ class PistonCycles(private val now: () -> Long = System::currentTimeMillis) {
 
     private val runs = HashMap<WorldBlock, Run>()
 
-    // Which pistons hold a move back over each position — two pushing one stone back and forth both do.
+    // Which pistons hold a move back over each position: two pushing one stone back and forth both do.
     // Its emptiness is read without the lock by every row filed anywhere; the sets change only under it.
     private val heldBy = ConcurrentHashMap<WorldBlock, MutableSet<WorldBlock>>()
 

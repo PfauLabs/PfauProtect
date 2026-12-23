@@ -29,6 +29,13 @@ class TextsCoverageTest {
         assertEquals(emptyList<String>(), bare, "wrap each in tr(english, russian) or give it a Texts getter")
     }
 
+    // A refusal handed back by a `when` is said by the caller through a variable, where the scan above cannot see it.
+    @Test
+    fun `no branch answers with a bare sentence`() {
+        val bare = sources.flatMap { (file, source) -> BRANCH.findAll(source).map { "$file: ${it.value}" }.toList() }
+        assertEquals(emptyList<String>(), bare, "wrap each in tr(english, russian)")
+    }
+
     @Test
     fun `every tr has a Russian text`() {
         val calls = sources.flatMap { (file, source) ->
@@ -104,6 +111,7 @@ class TextsCoverageTest {
     private companion object {
         val SAYING = Regex("""(?<![\w.])(?:say|sayNamed|said|LiteralMessage|Refused)\(|\.(?:say|sayNamed)\(""")
         val TR = Regex("""(?<![\w.])(?:tr|Phrase|report)\(""")
+        val BRANCH = Regex("""->\s*"[A-Z][^"]* [^"]*"""")
         val CYRILLIC = Regex("[а-яА-ЯёЁ]")
         val LETTER = Regex("[A-Za-z]")
         val TEMPLATE = Regex("""\$\{[^{}]*}""")

@@ -96,10 +96,8 @@ internal const val FOLD_MILLIS = 60_000L
 // A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours: at a minute's gap each was a line of its own.
 private const val MACHINE_FOLD_MILLIS = 3_600_000L
 
-// Lazy: Action's constants read this file's sets, so building it while the file loads would meet Action half made.
-private val MACHINE_CAUSES by lazy {
+private val MACHINE_CAUSES =
     Action.HOPPER.causes + Action.DISPENSER.causes + Cause.DISPENSER_EJECT + Cause.CRAFTER_CONSUME + Cause.CRAFTER_EMIT
-}
 
 internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldest: Long) {
     val twins: MutableList<LedgerEntry> = ArrayList(first.twins)
