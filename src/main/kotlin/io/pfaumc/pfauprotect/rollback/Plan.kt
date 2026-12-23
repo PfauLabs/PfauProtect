@@ -37,7 +37,13 @@ import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
 import io.pfaumc.pfauprotect.storage.Window
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.ListTag
+import net.minecraft.nbt.NbtOps
+import net.minecraft.nbt.Tag
+import net.minecraft.world.level.block.entity.SignText
 import java.util.UUID
+import kotlin.jvm.optionals.getOrNull
 import kotlin.math.abs
 
 // Rows one rollback may undo, per plane: those its filter keeps. A place with more of them in the window is
@@ -179,11 +185,9 @@ class Step(
     val payloadBefore: ByteArray?,
     val timestamp: Long = 0,
     val rollback: Boolean = false,
-    // Read only for a row that left the state as it was.
+    // Read only where the state stayed: it is the same whoever wrote last, and what the tag says tells.
     val payloadAfter: ByteArray? = null,
-) {
-    val rewrites get() = before == after && payloadBefore != null && payloadAfter != null
-}
+)
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
 class Settled(val back: Step?, val conflict: Boolean)
@@ -220,13 +224,54 @@ fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
  */
 fun settle(standing: String, steps: List<Step>): Settled = walk(standing, steps, Step::before, Step::after, ::same)
 
-/**
- * [settle] for steps that only rewrite a text, by the text: what somebody else wrote since stays. An earlier
- * rollback's own row is no edit of theirs, unless rollbacks are all there is to undo.
- */
-internal fun settleText(standing: ByteArray, steps: List<Step>): Settled =
-    walk(standing, steps.filterNot { it.rollback }.ifEmpty { steps }, Step::payloadBefore, Step::payloadAfter) { a, b -> a contentEquals b }
+// How a block was put: set with it, and changed by nothing but putting it anew.
+private val MOUNT = Regex("(?<=[\\[,])(face|facing|axis|half|hinge|rotation|orientation)=[^,\\]]+")
 
+private fun mountOf(state: String): List<String> {
+    val mount = MOUNT.findAll(state).map { it.value }.toList()
+    // A gate opened from its other side turns to face the opener.
+    return if (blockNameOf(state).endsWith("_fence_gate")) mount.map { it.replace("south", "north").replace("west", "east") } else mount
+}
+
+/** Mounted as neither the steps nor the origin had a block of that name, it is another one put there since. */
+internal fun remounted(standing: String, steps: List<Step>, origin: String?): Boolean {
+    val known = steps.flatMap { listOf(it.before, it.after) } + listOfNotNull(origin)
+    val mounts = known.filter { nameOf(it) == nameOf(standing) }.map(::mountOf)
+    return mounts.isNotEmpty() && mountOf(standing) !in mounts
+}
+
+/**
+ * [settle] for a block whose steps only rewrite its tag, a sign or a spawner, by what is written there: what somebody
+ * else wrote since stays. Null where the steps are anything else. An earlier rollback in the way may have undone somebody else's
+ * edit, which is not to be walked back into: the walk that runs into one is made again without them.
+ */
+internal fun settleText(standing: ByteArray, steps: List<Step>): Settled? {
+    if (steps.any { it.payloadBefore == null || it.payloadAfter == null }) return null
+    val before = steps.associateWith { writtenIn(it.payloadBefore) }
+    val after = steps.associateWith { writtenIn(it.payloadAfter) }
+    if ((before.values + after.values).all { it.isEmpty() }) return null
+    fun by(some: List<Step>) = walk(writtenIn(standing), some, before::getValue, after::getValue) { a, b -> a == b }
+    return by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps })
+}
+
+// What a hand or a command writes in a tag and the block never changes by itself. The rest of it moves on its own,
+// a spawner's countdown or a command block's last output, and other plugins keep their data there.
+private val WRITTEN = listOf("front_text", "back_text", "is_waxed", "SpawnPotentials", "Command", "auto", "profile", "patterns")
+
+private fun writtenIn(payload: ByteArray?): Map<String, Any> {
+    val tag = payload?.let(::nbtOf) ?: return emptyMap()
+    return WRITTEN.mapNotNull { key -> tag.get(key)?.let { key to written(key, it, tag) } }.toMap()
+}
+
+private fun written(key: String, value: Tag, tag: CompoundTag): Any = when (key) {
+    // By the letters: an imported text has none of the styling the sign itself keeps.
+    "front_text", "back_text" -> SignText.CODEC.parse(NbtOps.INSTANCE, value).result().getOrNull()
+        ?.let { side -> Triple(side.getMessages(false).map { it.string }, side.color, side.hasGlowingText()) } ?: value
+    // With nothing to choose from, a spawner keeps to the mob an egg gave it; otherwise it draws the next one itself.
+    "SpawnPotentials" -> (value as? ListTag)?.takeUnless { it.isEmpty() }
+        ?: tag.getCompoundOrEmpty("SpawnData").getCompoundOrEmpty("entity").getStringOr("id", "")
+    else -> value
+}
 private fun <S> walk(standing: S, steps: List<Step>, before: (Step) -> S, after: (Step) -> S, same: (S, S) -> Boolean): Settled {
     var state = standing
     var back: Step? = null
@@ -336,8 +381,6 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
-    // The text it holds now, where the steps only rewrite it.
-    val text: ByteArray? = null,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -633,16 +676,6 @@ class RollbackReader(
         }.toMap()
     }
 
-    // The text a position holds now, by its newest row, where the steps only rewrite it: the state is the same whoever
-    // wrote last, and the walk goes by the text instead. None at all where the block was put there anew without one.
-    private fun textAt(at: WorldBlock, steps: List<Step>): ByteArray? {
-        if (steps.isEmpty() || !steps.all { it.rewrites }) return null
-        val rows = blocks.get(at.world)?.rowsBefore(at.x, at.y, at.z, Long.MAX_VALUE, ORIGIN_WALK).orEmpty().filterNotNull()
-        fun block(state: Int) = state(state)?.let(::nameOf)
-        val newest = rows.firstOrNull { it.payloadAfter != null || block(it.stateBefore) != block(it.stateAfter) }
-        return newest?.let { row -> row.payloadAfter?.let(ledger::payload) ?: ByteArray(0) }
-    }
-
     private fun plan(
         world: UUID,
         rows: List<BlockRow>,
@@ -775,7 +808,6 @@ class RollbackReader(
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
                     origins[it],
-                    textAt(it, steps[it].orEmpty()),
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

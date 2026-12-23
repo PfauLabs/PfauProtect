@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.allayFollowing
 import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.parseLookupQuery
@@ -28,6 +29,7 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.TagParser
 import net.minecraft.core.Direction
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.Items
@@ -202,6 +204,59 @@ class RollbackRulesTest {
                 assertFalse(decide(was, null, { false }, plan).reshaped, "$was again, first $origin")
             }
         }
+    }
+
+    @Test
+    fun `a lever put there anew keeps how it is mounted`() {
+        val lever = { on: Boolean -> "minecraft:lever[face=floor,facing=north,powered=$on]" }
+        val another = "minecraft:lever[face=wall,facing=east,powered=true]"
+        val flipped = step(lever(false), lever(true))
+        val put = step(AIR, lever(false))
+        for (plan in listOf(planOf(flipped), planOf(flipped, origin = lever(false)), planOf(flipped, put, origin = AIR))) {
+            val decision = decide(another, null, { false }, plan)
+            assertTrue(decision.settled.conflict)
+            assertNull(decision.target)
+        }
+    }
+
+    // A gate opened from its other side turns round, and one put across the way is another gate.
+    @Test
+    fun `a gate opened from its other side is shut again`() {
+        val gate = { facing: String, open: Boolean -> "minecraft:oak_fence_gate[facing=$facing,in_wall=false,open=$open,powered=false]" }
+        val plan = planOf(step(gate("north", false), gate("north", true)))
+        assertEquals(gate("north", false), decide(gate("south", true), null, { false }, plan).target)
+        assertTrue(decide(gate("east", true), null, { false }, plan).settled.conflict)
+    }
+
+    @Test
+    fun `a block mounted as at the origin is not another one`() {
+        val lever = { facing: String -> "minecraft:lever[face=wall,facing=$facing,powered=false]" }
+        val decision = decide(lever("east"), null, { false }, planOf(step(lever("north"), AIR), origin = lever("east")))
+        assertFalse(decision.settled.conflict)
+        assertNull(decision.target)
+    }
+
+    // What the block changes in its tag by itself, or another plugin keeps there, is nobody's later edit.
+    @Test
+    fun `a tag is compared by what was written in it`() {
+        fun tag(snbt: String) = bytesOf(TagParser.parseCompoundFully(snbt))
+        fun spawner(mob: String, delay: Int) = tag("{Delay:$delay,SpawnPotentials:[],SpawnData:{entity:{id:'$mob'}}}")
+        fun sign(line: String, rest: String = "") = tag("{front_text:{messages:[$line,'','',''],color:'black'}$rest}")
+        fun decided(state: String, before: ByteArray, after: ByteArray, live: ByteArray, stands: String = state) =
+            decide(stands, live, { false }, planOf(Step(state, state, before, payloadAfter = after))).settled
+
+        val cage = "minecraft:spawner"
+        val board = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        val pig = spawner("minecraft:pig", 20)
+        val cow = spawner("minecraft:cow", 20)
+        assertSame(pig, decided(cage, pig, cow, live = spawner("minecraft:cow", 7)).back?.payloadBefore)
+        assertTrue(decided(cage, pig, cow, live = spawner("minecraft:bee", 7)).conflict)
+
+        val old = sign("'old'")
+        val styled = sign("{text:'new',color:'red'}", ",BukkitValues:{'other:mark':1b}")
+        assertSame(old, decided(board, old, sign("'new'"), live = styled).back?.payloadBefore)
+        assertTrue(decided(board, old, sign("'new'"), live = sign("'other'")).conflict)
+        assertTrue(decided(board, old, sign("'new'"), live = styled, stands = board.replace("=0", "=4")).conflict, "a sign put anew")
     }
 
     @Test

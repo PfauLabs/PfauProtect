@@ -8,11 +8,14 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.storage.BlockChange
+import net.minecraft.nbt.CompoundTag
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -95,8 +98,8 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(leaf, settle(AIR, position.steps, position.origin).back?.before)
     }
 
-    // A rewritten text leaves the state as it was, so whose text stands is told by the log alone. The window opens
-    // after the first row and takes in what comes up to 150.
+    // A rewritten text leaves the state as it was, so the walk goes by the text. The window takes in what comes from
+    // 50 to 150.
     @Test
     fun `a sign goes back to the text before the player's own and keeps what others wrote`() {
         assertEquals("b", rewritten("a>b alice 0", "b>c alice 100"))
@@ -107,15 +110,22 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals("c, stopped", rewritten("a>b alice 100", "b>c bob 110", "c>d carol 120", "d>c ROLLBACK 130"), "another's edit undone")
         assertEquals("a", rewritten("a>b alice 100", "b>a ROLLBACK 200"), "her own undone already")
         assertEquals("d, stopped", rewritten("a>b alice 100", "b> bob 200", " >d bob 210"), "another sign in its place")
+        assertEquals("d, stopped", rewritten("a>b alice 100", live = "d"), "rewritten since the plan was read")
+    }
+
+    // Of a place the whole window is undone, an earlier rollback in it included.
+    @Test
+    fun `a sign goes back to the window's start with the rollback of a place`() {
+        assertEquals("a", rewritten("x>a alice 0", "a>b alice 100", "b>x ROLLBACK 120", of = rollbackFilter()))
     }
 
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.
     private var column = 0
 
-    private fun rewritten(vararg edits: String): String {
+    private fun rewritten(vararg edits: String, live: String? = null, of: RowFilter = rollbackFilter(alice)): String {
         val x = ++column
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        fun text(of: String) = of.trim().takeIf { it.isNotEmpty() }?.toByteArray()
+        fun text(line: String) = line.trim().takeIf { it.isNotEmpty() }?.let { bytesOf(CompoundTag().apply { putString("Command", it) }) }
         var standing = ""
         for (edit in edits) {
             val (from, rest) = edit.split(">")
@@ -125,12 +135,12 @@ class RollbackWindowTest : PlannedRollbacks() {
             val (before, after) = listOf(from, to).map { if (text(it) == null) AIR else sign }
             val row = BlockChange(x, 64, 1, before, after, cause, T0 + at.toLong(), actor = actor)
             log.submit(listOf(row.copy(payloadBefore = text(from), payloadAfter = text(to))))
-            standing = to
+            standing = live ?: to
         }
         log.drain()
-        val position = positions(around(rollbackFilter(alice), from = T0 + 50, to = T0 + 150)).single { it.at.x == x }
+        val position = positions(around(of, from = T0 + 50, to = T0 + 150)).single { it.at.x == x }
         val decision = decide(sign, text(standing), { false }, position)
-        val left = if (decision.retagged) decision.settled.back?.payloadBefore?.decodeToString() else standing
+        val left = if (decision.retagged) decision.settled.back?.payloadBefore?.let { nbtOf(it).getStringOr("Command", "") } else standing
         return left + if (decision.settled.conflict) ", stopped" else ""
     }
 }
