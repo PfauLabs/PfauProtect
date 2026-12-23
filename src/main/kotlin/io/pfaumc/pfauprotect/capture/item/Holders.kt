@@ -154,7 +154,7 @@ class HolderListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onLecternTake(event: PlayerTakeLecternBookEvent) {
         val form = codec.encodeOrNull(event.book)?.form ?: return
-        val from = containerAt(event.lectern.block, 0)
+        val from = containerAt((event.lectern ?: return).block, 0)
         capture.intend(event.player, Intent(Cause.CONTAINER_REMOVE, from = from, form = form, qty = 1))
     }
 

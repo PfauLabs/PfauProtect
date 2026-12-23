@@ -569,4 +569,43 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(Cause.BLK_FADE, row.cause)
         assertEquals(alice, row.actor)
     }
+
+    // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
+    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
+    // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
+    @Test
+    fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
+        val attribution = Attribution(shared.registries, logs)
+        val cracked = WorldBlock(world, 5, 64, 5)
+        val beside = WorldBlock(world, 6, 64, 5)
+        attribution.placed(beside, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, beside, gone = false) { null })
+
+        attribution.cracked(cracked, bob)
+        val by = crackedBy(attribution, cracked, gone = true) { null }
+        assertEquals(bob, by?.actor)
+        shook(attribution, by, listOf(beside))
+        assertEquals(bob, crackedBy(attribution, beside, gone = false) { null }?.actor)
+        // The note went with the ice that gave way.
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
+
+        // Alice only stands on Bob's crack when it gives way: the crack is evidence, her presence is not.
+        attribution.cracked(cracked, bob)
+        assertEquals(bob, crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }?.actor)
+        val stander = crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }
+        assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
+        // A wild mob that cracks Bob's ice further takes it off him.
+        attribution.cracked(beside, bob)
+        attribution.cracked(beside, null)
+        assertNull(crackedBy(attribution, beside, gone = true) { null })
+        // Ice broken and put back is not the ice Bob cracked.
+        attribution.cracked(cracked, bob)
+        attribution.placed(cracked, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
+        // Presence is not noted: a shake by nobody takes the old crack off the ice next to it instead.
+        val far = WorldBlock(world, 20, 64, 21)
+        attribution.cracked(far, bob)
+        shook(attribution, stander, listOf(far))
+        assertNull(crackedBy(attribution, far, gone = false) { null })
+    }
 }

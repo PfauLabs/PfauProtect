@@ -65,6 +65,7 @@ import net.minecraft.world.level.material.FlowingFluid
 import net.minecraft.world.level.material.PushReaction
 import org.bukkit.Bukkit
 import org.bukkit.ExplosionResult
+import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
@@ -128,6 +129,7 @@ import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.world.PortalCreateEvent
 import org.bukkit.event.world.StructureGrowEvent
 import org.bukkit.plugin.Plugin
+import org.bukkit.util.BoundingBox
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -774,6 +776,31 @@ internal fun handMade(before: String, after: String): Boolean {
     }
 }
 
+/**
+ * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
+ * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
+ * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
+ * left on it. With no note, whoever stands on it is only present, not seen to break it, and is handed over as such.
+ */
+internal fun crackedBy(attribution: Attribution, at: WorldBlock, gone: Boolean, standingOn: () -> Attributed?): Attributed? {
+    val by = attribution.crackerAt(at, gone) ?: standingOn() ?: return null
+    if (!gone) by.noted()?.let { attribution.cracked(at, it) }
+    return by
+}
+
+// How far over a block's top face feet still stand on it.
+private const val FOOT_REACH = 0.1
+
+/**
+ * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
+ * whoever wore this one through; with nobody to answer for it, a crack noted there before goes, as a wild mob's
+ * crack takes it, so ice put back by a rollback or worn by others does not lend the old cracker on.
+ */
+internal fun shook(attribution: Attribution, by: Attributed?, around: List<WorldBlock>) {
+    val actor = by.noted()
+    for (at in around) attribution.cracked(at, actor)
+}
+
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
 // shut the position to every later touch.
 private const val TOUCH_STALE_MILLIS = 5_000L
@@ -1283,7 +1310,30 @@ class BlockDestructionListener(
         // read-back comes round. That read-back files the burn, plank to air, on whoever lit it; a row of
         // the fade's own here would make it take the change as filed and leave the plank unaccounted for.
         if (blockNameOf(block.blockData.asString) in FIRES && readBacks.pending(positionOf(block))) return
-        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by = null)
+        val by = if (block.type == Material.BRITTLE_ICE) brittleIceFaded(block, event.newState.type.isAir) else null
+        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by)
+    }
+
+    // Only the step on the last crack has anybody standing on the ice, and only that block shakes its faces: ice that
+    // gave way from being shaken does not shake on.
+    private fun brittleIceFaded(block: Block, gone: Boolean): Attributed? {
+        val standers = if (gone) livingOn(block) else emptyList()
+        val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId, Confidence.NEARBY) }
+        val by = crackedBy(attribution, positionOf(block), gone) { player }
+        if (standers.isNotEmpty()) {
+            val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
+            shook(attribution, by, around.map(::positionOf))
+        }
+        return by
+    }
+
+    // What stands on this block's top face, edge included; not what stands a level higher beside it.
+    private fun livingOn(block: Block): List<Entity> {
+        val top = block.y + 1.0
+        val face = BoundingBox(block.x.toDouble(), top, block.z.toDouble(), block.x + 1.0, top + FOOT_REACH, block.z + 1.0)
+        return block.world.getNearbyEntities(face) {
+            it is LivingEntity && it.isOnGround && (it !is Player || it.gameMode != GameMode.SPECTATOR && !it.isFlying)
+        }.toList()
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1389,6 +1439,8 @@ class BlockDestructionListener(
             val after = event.blockData.asString
             if (!handMade(block.blockData.asString, after)) return
             val by = entity.witnessed()
+            // Brittle ice cracked underfoot gives way at the last crack with no name on it: see crackedBy.
+            if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
                 codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
@@ -1404,7 +1456,9 @@ class BlockDestructionListener(
         val cause = entityBlockCause(entity.type) ?: return
         // A mob dying under weaving leaves cobwebs: whoever killed it put them there, as far as anything can say.
         val killer = (entity as? LivingEntity)?.takeIf { it.isDead }?.killer?.let { Attributed(it.uniqueId) }
-        changed(block, block.blockData, event.blockData.asString, cause, behindChange(entity) ?: killer)
+        val by = behindChange(entity) ?: killer
+        if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), by.noted())
+        changed(block, block.blockData, event.blockData.asString, cause, by)
     }
 
     /**

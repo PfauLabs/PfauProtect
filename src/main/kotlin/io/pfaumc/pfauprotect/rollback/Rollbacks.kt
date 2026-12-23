@@ -751,9 +751,7 @@ class ChunkRollback(
 
     // The running liquid joined to `start`, and whether a source of it touches any of it. One too big to walk is
     // taken as fed.
-    private fun flowFrom(
-        start: BlockPos, level: ServerLevel, seen: MutableSet<BlockPos>,
-    ): Pair<Map<BlockPos, BlockState>, Boolean> {
+    private fun flowFrom(start: BlockPos, level: ServerLevel, seen: MutableSet<BlockPos>): Pair<Map<BlockPos, BlockState>, Boolean> {
         val fluid = level.getBlockState(start).fluidState.type
         val flow = LinkedHashMap<BlockPos, BlockState>()
         val queue = ArrayDeque(listOf(start))
@@ -767,9 +765,12 @@ class ChunkRollback(
                 // Another region's block cannot be read here, and a source may stand there: left as fed.
                 if (!owned(level, near)) return flow to true
                 val state = level.getBlockState(near)
-                if (!state.fluidState.type.isSame(fluid)) continue
-                if (state.fluidState.isSource) fed = true
-                else if (state.block is LiquidBlock && seen.add(near)) queue += near
+                if (!state.fluidState.`is`(fluid)) continue
+                if (state.fluidState.isSource) {
+                    fed = true
+                } else if (state.block is LiquidBlock && seen.add(near)) {
+                    queue += near
+                }
             }
             if (flow.size > FLOW_LIMIT) return flow to true
         }

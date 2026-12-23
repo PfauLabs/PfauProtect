@@ -149,14 +149,17 @@ class Attribution(
     private val flights = Notes<UUID, Flight>(FLIGHT_MILLIS, now)
     private val felled = Notes<WorldBlock, Note>(FELLED_MILLIS, now)
     private val kills = Notes<WorldBlock, Note>(KILL_MILLIS, now)
+    private val cracks = Notes<WorldBlock, Note>(NOTE_MILLIS, now)
 
     /**
      * `state` is what was put down, and a note answers for that block and no other. A break notes the
      * position it emptied as much as a placement does, so without it the breaker would go on to
-     * answer for whatever moves into the hole while the note stands.
+     * answer for whatever moves into the hole while the note stands. A crack noted there was of the block
+     * that stood before, so it goes.
      */
     fun placed(at: WorldBlock, state: String, actor: UUID) {
         placements[at] = Note(actor, now(), state)
+        cracks.remove(at)
     }
 
     /**
@@ -268,6 +271,18 @@ class Attribution(
         kills[at] = Note(actor, now())
     }
 
+    /**
+     * Brittle ice cracked under a player, or shaken by ice that gave way under one. Apart from placements: ice
+     * somebody put down is no evidence of who cracked it. A crack nobody answers for clears the note: whoever cracked
+     * the ice before is not behind what a wild mob wears through.
+     */
+    fun cracked(at: WorldBlock, actor: UUID?) {
+        if (actor == null) cracks.remove(at) else cracks[at] = Note(actor, now())
+    }
+
+    // Ice that gave way takes its note along, so ice put back there later is cracked afresh.
+    fun crackerAt(at: WorldBlock, gone: Boolean): Attributed? = (if (gone) cracks.remove(at) else cracks[at])?.let { Attributed(it.actor) }
+
     fun killerNear(at: WorldBlock, reach: Int): Attributed? =
         kills.fresh()
             .filter { (where, _) ->
@@ -342,6 +357,7 @@ class Attribution(
         placements.sweep()
         flights.sweep()
         felled.sweep()
+        cracks.sweep()
     }
 
     private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String? = null): Note? {

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-PfauProtect: Canvas (Folia fork) plugin, Minecraft 26.3, Canvas build 956. Item ledger + per-world block log + rollback. Kotlin 2.4, JVM 25.
+PfauProtect: Canvas (Folia fork) plugin, Minecraft 26.4.1, Canvas build 1066. Item ledger + per-world block log + rollback. Kotlin 2.4, JVM 25.
 
 ## Commands
 
