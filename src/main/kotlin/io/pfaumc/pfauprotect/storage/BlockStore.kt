@@ -8,7 +8,6 @@ import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.ReadOptions
 import org.rocksdb.RocksDB
-import org.rocksdb.RocksIterator
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import java.nio.file.Files
@@ -18,10 +17,7 @@ import java.util.PriorityQueue
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.logging.Level
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
 // What a world's base takes in one submission: changes to blocks, and to the entities standing among them.
 sealed interface WorldChange {
@@ -204,21 +200,18 @@ class BlockLog(
     val failing: Boolean get() = progress.failure != null
 
     /** How many rows each family holds, as RocksDB estimates it without reading them. */
-    fun estimatedRows(): Map<String, Long> = dbLock.read {
-        if (closed) return emptyMap()
+    fun estimatedRows(): Map<String, Long> = gate.reading({ emptyMap() }) {
         mapOf("rows" to rowsCf, "entities" to entitiesCf, "by_actor" to byActorCf)
             .mapValues { (_, cf) -> db.getLongProperty(cf, ESTIMATED_KEYS) }
     }
 
-    fun compactionDebt(): Long = dbLock.read { if (closed) 0 else db.compactionDebt(cfHandles) }
+    fun compactionDebt(): Long = gate.reading({ 0 }) { db.compactionDebt(cfHandles) }
 
     @Volatile
     private var running = true
 
-    @Volatile
-    private var closed = false
-
-    private val dbLock = ReentrantReadWriteLock()
+    private val gate = BaseGate()
+    private val label = "the block log of ${dir.fileName}"
 
     private var nextEventId = 0L
     private val stamps = NewestStamp()
@@ -228,7 +221,8 @@ class BlockLog(
 
     init {
         RocksDB.loadLibrary()
-        Files.createDirectories(dir)
+        // The options above and the lent cache are held from here: a directory that cannot be made must give them back.
+        cleaningUpOnFailure({ closeOptions() }) { Files.createDirectories(dir) }
         val path = dir.toAbsolutePath().toString()
         // Read before the open, as the ledger's is, so a base refused for its schema is left as it was found.
         val stored = cleaningUpOnFailure({ closeOptions() }) {
@@ -255,8 +249,8 @@ class BlockLog(
         byActorCf = cfHandles[3]
         entitiesCf = cfHandles[4]
         byChunkCf = cfHandles[5]
-        broken = BrokenBlocks(db, cfHandles[BROKEN_FAMILY], rowsCf, shared.registries, dbLock) { !closed }
-        parked = ParkedEntities(db, cfHandles[PARKED_FAMILY], writeOptions, dbLock) { !closed }
+        broken = BrokenBlocks(db, cfHandles[BROKEN_FAMILY], rowsCf, shared.registries, gate)
+        parked = ParkedEntities(db, cfHandles[PARKED_FAMILY], writeOptions, gate)
 
         cleaningUpOnFailure({ closeNatives() }) {
             if (stored == INDEXED_FROM) indexActors()
@@ -308,8 +302,7 @@ class BlockLog(
      * row stands over, which is what the attribution asks a position. The index entries of those rows and
      * the entity rows older than the cutoff go too. Answers how many of each went.
      */
-    fun purgeBefore(cutoff: Long, dryRun: Boolean): Pair<Int, Int> = dbLock.read {
-        if (closed) return 0 to 0
+    fun purgeBefore(cutoff: Long, dryRun: Boolean): Pair<Int, Int> = gate.reading({ 0 to 0 }) {
         val families = PurgedFamilies(rowsCf, entitiesCf, byChunkCf, byActorCf, cfHandles[BROKEN_FAMILY])
         BlockPurge(db, families, shared.registries, writeOptions, cutoff).run(dryRun)
     }
@@ -318,9 +311,8 @@ class BlockLog(
      * Where an actor's rows in the window stand: the positions, from the index, without reading a row.
      * `budget` bounds the index rows walked, and a walk that reaches it says so.
      */
-    fun touchedBy(actor: UUID, fromTs: Long, toTs: Long, budget: Int): ActorTouches = dbLock.read {
+    fun touchedBy(actor: UUID, fromTs: Long, toTs: Long, budget: Int): ActorTouches = gate.reading({ ActorTouches(emptySet(), false) }) {
         val number = shared.registries.lookupUuid(RegistryNamespace.PLAYER, actor)
-        if (closed) return ActorTouches(emptySet(), false)
         if (number == null) return ActorTouches(emptySet(), true)
         val prefix = actorPrefix(number)
         val start = ByteWriter(12).bytes(prefix).longBE(fromTs).toByteArray()
@@ -351,9 +343,8 @@ class BlockLog(
         keepBlock: (BlockRow) -> Boolean,
         box: Box? = null,
         keepEntity: (EntityRow) -> Boolean,
-    ): ActorRows = dbLock.read {
+    ): ActorRows = gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
         val number = shared.registries.lookupUuid(RegistryNamespace.PLAYER, actor)
-        if (closed) return ActorRows(emptyList(), emptyList(), false)
         if (number == null) return ActorRows(emptyList(), emptyList(), true)
         val prefix = actorPrefix(number)
         val blocks = ArrayList<BlockRow>()
@@ -401,11 +392,11 @@ class BlockLog(
     fun submit(written: List<WorldChange>): Boolean {
         val off = Settings.disabledCauses
         val changes = written.filter { it.cause !in off && keeps(it) }
-        // Not `closed`: that is only set once the writer has been joined, and from the moment the
+        // Not the gate's `closed`: that is only set once the writer has been joined, and from the moment the
         // writer stops there is nobody left to take the queue. A change accepted in between would be
         // counted as submitted, sit in the queue and never be written, and `drain` would not wait for
-        // it either.
-        if (!running || closed || changes.isEmpty()) return false
+        // it either. `running` is cleared before the gate closes, so it covers a closed base too.
+        if (!running || changes.isEmpty()) return false
         // A rollback's rows are kept even then, as the ledger keeps its transfers.
         if (!progress.offer(queue, changes, changes.size, bounded = changes.none { it.cause == Cause.ROLLBACK })) return false
         val blocks = changes.filterIsInstance<BlockChange>()
@@ -416,7 +407,7 @@ class BlockLog(
     fun submit(one: WorldChange): Boolean = submit(listOf(one))
 
     fun drain() {
-        if (!closed) progress.drain()
+        if (!gate.closed) progress.drain()
     }
 
     /**
@@ -431,8 +422,7 @@ class BlockLog(
      * writer drops one, and so is a position touched more often in one event than an ordinal holds: the
      * answer is those changes.
      */
-    fun importEvents(events: List<Pair<Long, List<WorldChange>>>): List<WorldChange> = dbLock.read {
-        check(!closed) { "the block log is closed" }
+    fun importEvents(events: List<Pair<Long, List<WorldChange>>>): List<WorldChange> = gate.reading({ error("the block log is closed") }) {
         shared.holdingWriter {
             val dropped = ArrayList<WorldChange>()
             WriteBatch().use { batch ->
@@ -467,9 +457,9 @@ class BlockLog(
         }
     }
 
-    fun at(x: Int, y: Int, z: Int, fromTs: Long, toTs: Long, limit: Int, reverse: Boolean): List<BlockRow> = dbLock.read {
+    fun at(x: Int, y: Int, z: Int, fromTs: Long, toTs: Long, limit: Int, reverse: Boolean): List<BlockRow> = gate.reading({ emptyList() }) {
         val found = ArrayList<BlockRow>()
-        if (closed || limit <= 0) return found
+        if (limit <= 0) return found
         val prefix = BlockCodec.positionPrefix(x, y, z)
         // The timestamp follows a position prefix directly, so the walk starts at the window's near end and is
         // already in time order: the window is nothing but the rows it drops, and past its far end nothing is kept.
@@ -508,13 +498,9 @@ class BlockLog(
         // chunk's history to find its own rows, and a rare filter runs out of steps there. Read by position, a
         // small box costs a seek per position and plane and then only its own rows, newest first.
         if (box.positions > POSITION_READ_MAX) return inBox(box, fromTs, toTs, wanted, steps, keep, counts)
-        return dbLock.read {
-            if (closed) {
-                ActorRows(emptyList(), emptyList(), false)
-            } else {
-                val planes = listOf(rowsCf to ::blockRow, entitiesCf to ::entityRow)
-                PositionRead(fromTs..toTs, wanted, steps, keep, counts).read(db, box, planes)
-            }
+        return gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
+            val planes = listOf(rowsCf to ::blockRow, entitiesCf to ::entityRow)
+            PositionRead(fromTs..toTs, wanted, steps, keep, counts).read(db, box, planes)
         }
     }
 
@@ -535,8 +521,7 @@ class BlockLog(
         steps: Steps,
         keep: (Any) -> Boolean,
         counts: (Any) -> Boolean,
-    ): ActorRows = dbLock.read {
-        if (closed) return ActorRows(emptyList(), emptyList(), false)
+    ): ActorRows = gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
         var unreadable = 0
         val page = db.newestInBox<Any>(byChunkCf, NOTHING, box, fromTs, toTs, wanted, steps, { index ->
             val key = ChunkTime.rowKey(index, 0, NOTHING)
@@ -586,8 +571,7 @@ class BlockLog(
         budget: Int,
         within: (Int, Int, Int) -> Boolean,
         decode: (ByteArray, ByteArray) -> T?,
-    ): Window<T> = dbLock.read {
-        if (closed) return Window(emptyList(), 0, false, 0)
+    ): Window<T> = gate.reading({ Window(emptyList(), 0, false, 0) }) {
         val rows = ArrayList<T>()
         var unreadable = 0
         var walked = 0
@@ -614,8 +598,7 @@ class BlockLog(
      * The last row of a position, which is what stands there now: the log is a journal of states, so
      * nothing has to be replayed to get at it.
      */
-    fun standingAt(x: Int, y: Int, z: Int): BlockStanding = dbLock.read {
-        if (closed) return BlockStanding(null, torn = true)
+    fun standingAt(x: Int, y: Int, z: Int): BlockStanding = gate.reading({ BlockStanding(null, torn = true) }) {
         var found = false
         var row: BlockRow? = null
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
@@ -630,8 +613,7 @@ class BlockLog(
      * The last row of a position older than `ts`: what stood there at that moment, and who left it so. The
      * walk steps back over the newer rows, which a caller asking this has just read anyway.
      */
-    fun standingBefore(x: Int, y: Int, z: Int, ts: Long): BlockRow? = dbLock.read {
-        if (closed) return null
+    fun standingBefore(x: Int, y: Int, z: Int, ts: Long): BlockRow? = gate.reading({ null }) {
         var found: BlockRow? = null
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
             val row = blockRow(key, value) ?: return@forEachUnder true
@@ -643,8 +625,7 @@ class BlockLog(
     }
 
     /** The first row the position has, or null for none; what stood there before it is what the plane never saw. */
-    fun oldestAt(x: Int, y: Int, z: Int): BlockRow? = dbLock.read {
-        if (closed) return null
+    fun oldestAt(x: Int, y: Int, z: Int): BlockRow? = gate.reading({ null }) {
         var row: BlockRow? = null
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = false) { key, value ->
             row = blockRow(key, value)
@@ -657,8 +638,7 @@ class BlockLog(
      * The rows of a position older than `ts`, newest first, at most `limit` of them. One this build cannot
      * read comes back as null, where it stood, so a walk back over them stops there rather than past it.
      */
-    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> = dbLock.read {
-        if (closed) return emptyList()
+    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> = gate.reading({ emptyList() }) {
         val found = ArrayList<BlockRow?>()
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
             val row = blockRow(key, value)
@@ -669,9 +649,7 @@ class BlockLog(
         found
     }
 
-    // Reads run on any thread, so the native handles may only be freed once every reader has left,
-    // and a write arriving from a region thread during shutdown would dereference a freed handle and
-    // take the JVM down. Hence: writers first, handles after.
+    // Writers first, handles after: see [BaseGate].
     override fun close() {
         running = false
         writerThread.join()
@@ -680,12 +658,7 @@ class BlockLog(
         if (unwritten > 0 && progress.failure == null) {
             LOGGER.log(Level.SEVERE, "block writer stopped with $unwritten changes unwritten")
         }
-        dbLock.write {
-            if (closed) return
-            closed = true
-            runCatching { db.flushWal(true) }
-            closeNatives()
-        }
+        gate.close(db, label, ::closeNatives)
     }
 
     private inline fun forEachUnder(
@@ -953,25 +926,25 @@ private class PositionRead(
         // One snapshot for every walk: each iterator would take its own as it opens, and an event written between
         // two of them would be read at one position and not at another.
         val snapshot = db.snapshot
+        var options: ReadOptions? = null
         try {
-            ReadOptions().setTotalOrderSeek(true).setSnapshot(snapshot).use { options ->
-                for (prefix in positionPrefixes(box)) {
-                    planes.mapTo(walks) { (cf, decode) -> start(db.newIterator(cf, options), prefix, decode) }
-                }
-                return newest(walks.filterTo(PriorityQueue(NEWEST_ROW)) { it.inWindow() }).also {
-                    walks.forEach { walk -> walk.walk.iter.status() }
+            options = ReadOptions().setTotalOrderSeek(true).setSnapshot(snapshot)
+            for (prefix in positionPrefixes(box)) {
+                for ((cf, decode) in planes) {
+                    val walk = PlaneWalk(ChunkWalk(db.newIterator(cf, options), prefix, BlockCodec.KEY_SIZE), decode)
+                    walks += walk
+                    walk.walk.iter.seekForPrev(lastUnder(prefix + longBytes(window.last)))
                 }
             }
+            return newest(walks.filterTo(PriorityQueue(NEWEST_ROW)) { it.inWindow() }).also {
+                walks.forEach { walk -> walk.walk.iter.status() }
+            }
         } finally {
+            // The iterators read through the options and the snapshot, so they go first.
             walks.forEach { it.walk.iter.close() }
+            options?.close()
             db.releaseSnapshot(snapshot)
         }
-    }
-
-    private fun start(iter: RocksIterator, prefix: ByteArray, decode: (ByteArray, ByteArray) -> Any?): PlaneWalk {
-        val walk = PlaneWalk(ChunkWalk(iter, prefix, BlockCodec.KEY_SIZE), decode)
-        iter.seekForPrev(lastUnder(prefix + longBytes(window.last)))
-        return walk
     }
 
     // Onto the walk's next row, which counts only inside the window.

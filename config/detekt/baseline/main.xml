@@ -51,7 +51,6 @@
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks.Run$private fun report</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun pairChests: Map&lt;BlockPos, BlockState&gt;</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun putBack: Int</ID>
-    <ID>CyclomaticComplexMethod:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>CyclomaticComplexMethod:Verbs.kt:internal fun verb: Component</ID>
@@ -701,7 +700,6 @@
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun revert</ID>
     <ID>ReturnCount:Storage.kt:ChunkWalk$fun settle: Boolean</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog$private fun gapOf: String?</ID>
-    <ID>ReturnCount:Storage.kt:RocksItemLog$private fun note: ByteArray?</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog.InternTable$fun idOf: Long</ID>
     <ID>ReturnCount:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>

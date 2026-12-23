@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rocksdb.RocksDBException
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
@@ -643,6 +644,24 @@ class BlockStoreTest : BothPlanes() {
         logs.close()
 
         assertThrows(IllegalStateException::class.java) { logs.open(UUID.randomUUID()) }
+    }
+
+    // A base that fails before it is open must hand back what it took, or the ledger can never free the cache it lent
+    // and the next start of the ledger finds the file lock held.
+    @Test
+    fun `a base whose directory cannot be made gives back what it borrowed`() {
+        val file = Files.createFile(dir.resolve("a-file"))
+
+        assertThrows(IOException::class.java) { BlockLog(file, shared, { }, { true }) }
+        assertThrows(IOException::class.java) { RocksItemLog(file) }
+        logs.close()
+        shared.close()
+
+        assertFalse(shared.blockCache.isOwningHandle, "the ledger kept its cache for a base that never opened")
+        openPlanes()
+        log.submit(listOf(placed(1, 64, 1)))
+        log.drain()
+        assertEquals(1, log.rowsAt(1, 64, 1).size)
     }
 
     // The cache and the memtable budget are the ledger's, lent to every base. A base still open when the

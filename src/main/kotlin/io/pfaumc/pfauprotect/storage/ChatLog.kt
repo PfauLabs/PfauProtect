@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.idIndex
 import org.rocksdb.Options
 import org.rocksdb.RocksDB
+import org.rocksdb.RocksDBException
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import java.nio.file.Files
@@ -12,10 +13,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.logging.Level
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
 /**
  * What a player said, ran or did on the way in and out, and whom they hit: what an investigation reads beside
@@ -109,18 +107,29 @@ class ChatLog(dir: Path) : AutoCloseable {
 
     // A lookup reads from the async scheduler and the writer may be mid-put when the plugin is disabled;
     // RocksDB must not be closed under either, and a freed handle in RocksJava is a crash, not an error.
-    private val dbLock = ReentrantReadWriteLock()
-    private var closed = false
+    private val gate = BaseGate()
 
     init {
         RocksDB.loadLibrary()
-        Files.createDirectories(dir)
-        db = cleaningUpOnFailure({ options.close() }) { RocksDB.open(options, dir.toAbsolutePath().toString()) }
+        db = cleaningUpOnFailure({ options.close() }) {
+            Files.createDirectories(dir)
+            RocksDB.open(options, dir.toAbsolutePath().toString())
+        }
     }
 
     fun submit(line: ChatLine) {
         val key = keyOf(line.timestamp, sequence.getAndIncrement())
-        runCatching { writer.execute { dbLock.read { if (!closed) db.put(key, encode(line)) } } }
+        // Silent once the writer is shut down: a line that arrives after close has nowhere to go.
+        runCatching {
+            writer.execute {
+                try {
+                    gate.reading({}) { db.put(key, encode(line)) }
+                } catch (failure: RocksDBException) {
+                    // Neither the line nor the player: what was said stays out of the log file.
+                    LOGGER.log(Level.WARNING, "a chat line could not be written", failure)
+                }
+            }
+        }
     }
 
     /**
@@ -128,8 +137,7 @@ class ChatLog(dir: Path) : AutoCloseable {
      * came from, so writing the same lines again lands on the same keys instead of beside them. Written at once,
      * not through the writer, and only for times older than anything this log has seen.
      */
-    fun importLines(lines: List<Pair<ChatLine, Int>>) = dbLock.read {
-        check(!closed) { "the chat log is closed" }
+    fun importLines(lines: List<Pair<ChatLine, Int>>) = gate.reading({ error("the chat log is closed") }) {
         WriteBatch().use { batch ->
             for ((line, seq) in lines) {
                 require(seq >= 0) { "a sequence is kept positive" }
@@ -141,9 +149,8 @@ class ChatLog(dir: Path) : AutoCloseable {
     }
 
     /** Lines from `fromTs` to `toTs`, newest first, those the filter keeps, at most `limit`. */
-    fun read(fromTs: Long, toTs: Long, limit: Int, keeps: (ChatLine) -> Boolean): List<ChatLine> = dbLock.read {
+    fun read(fromTs: Long, toTs: Long, limit: Int, keeps: (ChatLine) -> Boolean): List<ChatLine> = gate.reading({ emptyList() }) {
         val out = ArrayList<ChatLine>()
-        if (closed) return out
         db.newIterator().use { iter ->
             iter.seekForPrev(keyOf(toTs, Int.MAX_VALUE))
             while (iter.isValid && out.size < limit) {
@@ -161,8 +168,7 @@ class ChatLog(dir: Path) : AutoCloseable {
      * Deletes every line older than [cutoff] and says how many there were; [dryRun] only counts them. Nothing
      * else hangs on a line, so unlike the planes nothing is kept back.
      */
-    fun purgeBefore(cutoff: Long, dryRun: Boolean): Long = dbLock.read {
-        if (closed) return 0
+    fun purgeBefore(cutoff: Long, dryRun: Boolean): Long = gate.reading({ 0 }) {
         // Sequences are kept positive, so the first key of the cutoff's millisecond is at sequence zero.
         val end = keyOf(cutoff, 0)
         var lines = 0L
@@ -188,11 +194,7 @@ class ChatLog(dir: Path) : AutoCloseable {
         if (!writer.awaitTermination(10, TimeUnit.SECONDS)) {
             LOGGER.log(Level.WARNING, "the chat log closed with ${writer.shutdownNow().size} lines unwritten")
         }
-        dbLock.write {
-            if (closed) return
-            closed = true
-            // Closing does not sync the log, and every line was written without a sync.
-            runCatching { db.flushWal(true) }.onFailure { LOGGER.log(Level.WARNING, "the chat log's last lines may not be on disk", it) }
+        gate.close(db, "the chat log") {
             db.close()
             options.close()
         }
