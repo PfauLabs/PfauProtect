@@ -6,7 +6,6 @@ import io.pfaumc.pfauprotect.DIRT
 import io.pfaumc.pfauprotect.GRASS
 import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
-import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
@@ -54,7 +53,7 @@ import java.util.UUID
 
 
 @ExtendWith(Vanilla::class)
-class RollbackTest : BothPlanes() {
+class RollbackTest : PlannedRollbacks() {
     private val diamond = byteArrayOf(9)
 
     // Alice's dirt stair grew grass, which nobody answers for: the walk passes it and the dirt goes. Grass
@@ -197,21 +196,6 @@ class RollbackTest : BothPlanes() {
         assertEquals(2, RollbackReader(shared, logs).leftByThemBefore(listOf(planned), setOf(alice), T0 + 50))
     }
 
-    // Alice put stone down before the window and blew it up inside; an earlier rollback had already put the
-    // air back. From the window's start the position would get her stone again; it stands as before
-    // her, so there is nothing to do. Where it does not, the window's start is still what it goes back to.
-    @Test
-    fun `a position standing as before the player first touched it is left alone`() {
-        log.submit(listOf(BlockChange(1, 64, 1, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
-        log.submit(listOf(BlockChange(1, 64, 1, STONE, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
-        log.drain()
-
-        val planned = around(rollbackFilter(alice), from = T0 + 50)
-        val position = positions(planned).single()
-        assertEquals(AIR, position.origin)
-        assertNull(settle(AIR, position.steps, position.origin).back)
-    }
-
     // Bob's dynamite stood before the window, and Alice's blast set it off inside. A rollback of the place puts
     // the crater back, but not the dynamite: set again beside the fire or the trap that lit it, it goes off a
     // second time. Dynamite somebody broke by hand is only a block, and comes back.
@@ -238,49 +222,6 @@ class RollbackTest : BothPlanes() {
         val planned = positions(around(RowFilter(shared, LookupQuery(), emptyList(), emptyMap(), rollback = true), from = T0 + 50))
         val back = planned.mapNotNull { p -> settle(AIR, p.steps, p.origin).back?.let { p.at.x to it.before } }.toMap()
         assertEquals(mapOf(2 to STONE, 4 to tnt, 5 to STONE), back)
-    }
-
-    // Alice built a chest long ago and a creeper blew it up inside the window. A rollback of the place names
-    // nobody, so there is no "before her" to stop at: the window is undone and the chest stands again.
-    @Test
-    fun `a rollback of a place puts back what stood at the window's start whoever built it`() {
-        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
-        log.submit(listOf(BlockChange(1, 64, 1, AIR, chest, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
-        log.submit(listOf(BlockChange(1, 64, 1, chest, AIR, Cause.BLK_CREEPER, T0 + 100, Confidence.AGGRO, actor = bob)))
-        log.drain()
-
-        val position = positions(around(RowFilter(shared, LookupQuery(), emptyList(), emptyMap(), rollback = true), from = T0 + 50)).single()
-        assertNull(position.origin)
-        assertEquals(chest, settle(AIR, position.steps, position.origin).back?.before)
-    }
-
-    // A row stamped with the window's very start is the window's: undone, and not also read as what the
-    // position stood as before it, where Bob's stone would otherwise be taken for her beginning.
-    @Test
-    fun `a row at the window's start is in the window and not before it`() {
-        log.submit(listOf(BlockChange(1, 64, 1, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = bob)))
-        log.submit(listOf(BlockChange(1, 64, 1, STONE, DIRT, Cause.BLK_PLAYER_PLACE, T0 + 100, actor = alice)))
-        log.drain()
-
-        val position = positions(around(rollbackFilter(alice), from = T0 + 100)).single()
-        assertEquals(listOf(STONE to DIRT), position.steps.map { it.before to it.after })
-        assertNull(position.origin)
-    }
-
-    // Alice burnt a leaf before the window; a command put it back inside it, and she burnt it again. Air stands
-    // as before her first burning, but the window opens on the command's leaf, and that is what goes back.
-    @Test
-    fun `a position somebody else changed inside the window goes back to the window's start`() {
-        val leaf = "minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]"
-        log.submit(listOf(BlockChange(1, 64, 1, leaf, AIR, Cause.BLK_FIRE_BURN, T0, actor = alice)))
-        log.submit(listOf(BlockChange(1, 64, 1, AIR, leaf, Cause.BLK_COMMAND, T0 + 100)))
-        log.submit(listOf(BlockChange(1, 64, 1, leaf, AIR, Cause.BLK_FIRE_BURN, T0 + 200, actor = alice)))
-        log.drain()
-
-        val planned = around(rollbackFilter(alice), from = T0 + 50)
-        val position = positions(planned).single()
-        assertNull(position.origin)
-        assertEquals(leaf, settle(AIR, position.steps, position.origin).back?.before)
     }
 
     // Standing near a lever someone else pulled is a fact about where a player stood, not about what
@@ -799,16 +740,4 @@ class RollbackTest : BothPlanes() {
         assertTrue((refused as Refused).reason.startsWith("that window holds more item history"), refused.reason)
         assertTrue(lines.any { "refused: item history over the item rows cap" in it }, lines.joinToString("\n"))
     }
-
-    private fun around(filter: RowFilter, from: Long = 0, column: Boolean = false, to: Long = Long.MAX_VALUE): Planned {
-        val reading = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, from, to, filter, column)
-        return reading as? Planned ?: throw AssertionError((reading as Refused).reason)
-    }
-
-    private fun rollbackFilter(vararg users: UUID, causes: Set<Cause>? = null) =
-        RowFilter(shared, LookupQuery(causes = causes), users.map { setOf(it) }, rollback = true)
-
-    private fun positions(planned: Planned) = planned.chunks.flatMap { it.positions }
-
-    private fun steps(planned: Planned) = positions(planned).flatMap { it.steps }
 }

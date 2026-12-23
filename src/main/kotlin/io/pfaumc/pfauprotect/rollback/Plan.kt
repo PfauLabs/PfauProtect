@@ -317,6 +317,8 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
+    // Only its text is to go back, and somebody has written it anew since: no state tells that, only their row.
+    val overwritten: Boolean = false,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -612,6 +614,19 @@ class RollbackReader(
         }.toMap()
     }
 
+    // The positions where the rows only rewrite a text, and the newest text there is none of theirs: another player's
+    // inside the window, or anybody's after it. An earlier rollback's own row is not somebody writing.
+    private fun overwritten(world: UUID, rows: List<BlockRow>): Set<WorldBlock> {
+        val log = blocks.get(world) ?: return emptySet()
+        return rows.groupBy { it.spot }.filter { (spot, theirs) ->
+            val (x, y, z) = spot
+            theirs.all { it.stateBefore == it.stateAfter } &&
+                log.rowsBefore(x, y, z, Long.MAX_VALUE, ORIGIN_WALK)
+                    .firstOrNull { it != null && it.stateBefore == it.stateAfter && it.payloadAfter != null && it.cause != Cause.ROLLBACK }
+                    ?.let { ROW_ORDER.compare(it, theirs.maxWith(ROW_ORDER)) > 0 } == true
+        }.keys.mapTo(HashSet()) { (x, y, z) -> WorldBlock(world, x, y, z) }
+    }
+
     private fun plan(
         world: UUID,
         rows: List<BlockRow>,
@@ -733,6 +748,7 @@ class RollbackReader(
         val positions = steps.keys + refills.keys + entities.keys
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
         val breaks = losses.groupBy { it.holder as WorldBlock }
+        val overwritten = overwritten(world, rows)
         val chunks = positions
             .map {
                 PositionPlan(
@@ -743,6 +759,7 @@ class RollbackReader(
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
                     origins[it],
+                    it in overwritten,
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }

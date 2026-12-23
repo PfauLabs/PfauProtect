@@ -184,8 +184,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
     }
 }
 
-internal fun refusal(code: String, message: String) =
-    ToolResult(tree(mapOf("error" to mapOf("code" to code, "message" to message))), code)
+internal fun refusal(code: String, message: String) = ToolResult(tree(mapOf("error" to mapOf("code" to code, "message" to message))), code)
 
 private fun JsonObject.string(key: String): String? = get(key)?.takeIf { !it.isJsonNull }?.let {
     if (!it.isJsonPrimitive) throw BadArguments("$key must be a string")

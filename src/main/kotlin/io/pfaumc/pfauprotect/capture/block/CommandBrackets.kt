@@ -70,6 +70,8 @@ internal class Area(
     private val maxChunkX: Int get() = maxX shr CHUNK_SHIFT
     private val maxChunkZ: Int get() = maxZ shr CHUNK_SHIFT
 
+    fun contains(level: ServerLevel, x: Int, y: Int, z: Int) = level === this.level && x in minX..maxX && y in minY..maxY && z in minZ..maxZ
+
     fun owned() = TickThread.isTickThreadFor(level, minChunkX, minChunkZ, maxChunkX, maxChunkZ)
 
     // x outermost and z innermost: a read and the settle after it pair positions by this order.
@@ -210,13 +212,15 @@ class CommandBrackets(
             val source = context.source
             val actor = (source.entity as? ServerPlayer)?.uuid
             val kind = if (name == "clone") Writes.CLONE else Writes.WRITE
+            // A clone only reads its source, unless it moves the blocks: a change there meanwhile is not its doing.
+            val written = if (name == "clone" && context.nodes.none { it.node.name == "move" }) areas.drop(1) else areas
             // Run here when nothing has to hop: the count of a fill is what `execute store` and a
             // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
             // before the command has run.
             return if (areas.all { it.owned() }) {
-                bracket(areas, kind, actor, source, rethrow = true) { original.run(context) }
+                bracket(written, kind, actor, source, rethrow = true) { original.run(context) }
             } else {
-                areas.first().onRegion { bracket(areas, kind, actor, source) { original.run(context) } }
+                areas.first().onRegion { bracket(written, kind, actor, source) { original.run(context) } }
                 Command.SINGLE_SUCCESS
             }
         }
@@ -245,7 +249,11 @@ class CommandBrackets(
                 source.sendFailure(ComponentUtils.fromMessage(failure.rawMessage))
                 return 0
             }
-            areas.forEachIndexed { index, area -> area.onRegion { settle(area, before[index], kind, actor, retry = true) } }
+            // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
+            areas.forEachIndexed { index, area ->
+                val elsewhere = areas.drop(index + 1)
+                area.onRegion { before[index]?.let { settle(Before(area, it, elsewhere), kind, actor, retry = true) } }
+            }
             return result
         }
     }
@@ -307,21 +315,24 @@ class CommandBrackets(
         return out.toTypedArray()
     }
 
-    private fun settle(area: Area, before: Array<Standing>?, kind: Writes, actor: UUID?, retry: Boolean) {
-        if (before == null) return
+    // An area as it stood before the command; what lies in [elsewhere] too is settled there.
+    private class Before(val area: Area, val stood: Array<Standing>, val elsewhere: List<Area>)
+
+    private fun settle(before: Before, kind: Writes, actor: UUID?, retry: Boolean) {
+        val area = before.area
         val after = read(area)
         val world = area.level.world.uid
         val difference = Difference(world, Cause.BLK_COMMAND, kind.emptied, kind.filled, kind.made, actor, System.currentTimeMillis())
         var index = 0
         area.forEachPosition { x, y, z ->
-            difference.add(x, y, z, before[index], after[index])
+            if (before.elsewhere.none { it.contains(area.level, x, y, z) }) difference.add(x, y, z, before.stood[index], after[index])
             index++
         }
         // The server may finish the write a tick after the call that asked for it; read again once.
         if (difference.rows.isEmpty()) {
             if (retry && plugin.isEnabled) {
                 Bukkit.getRegionScheduler().runDelayed(plugin, area.level.world, area.minChunkX, area.minChunkZ, {
-                    settle(area, before, kind, actor, retry = false)
+                    settle(before, kind, actor, retry = false)
                 }, 1)
             }
             return
