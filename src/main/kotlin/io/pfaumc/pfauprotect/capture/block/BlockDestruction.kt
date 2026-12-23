@@ -42,8 +42,6 @@ import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
-import io.pfaumc.pfauprotect.storage.Registries
-import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.WorldChange
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
@@ -67,6 +65,7 @@ import net.minecraft.world.level.material.FlowingFluid
 import net.minecraft.world.level.material.PushReaction
 import org.bukkit.Bukkit
 import org.bukkit.ExplosionResult
+import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
@@ -130,6 +129,7 @@ import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.world.PortalCreateEvent
 import org.bukkit.event.world.StructureGrowEvent
 import org.bukkit.plugin.Plugin
+import org.bukkit.util.BoundingBox
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -606,8 +606,16 @@ private const val FILED_MILLIS = 5_000L
  * never run, because the world unloaded or the plugin went down. Held for ever, such a claim would
  * refuse every later read-back of that position for as long as the server runs.
  */
-internal class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
+class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
     private val queued = ConcurrentHashMap<WorldBlock, Long>()
+
+    // The newest row any capture got accepted at each position, for as long as a read-back may still be
+    // that same change. Kept off the journal: a read-back runs on the region thread, which must not seek
+    // the base, and the base only has a row once its writer gets to it.
+    private val journalled = ConcurrentHashMap<WorldBlock, Filed>()
+
+    // Only the per-tick settle task sweeps.
+    private var journalSwept = 0L
 
     // What a capture has just filed for itself, kept here because the journal cannot answer in time:
     // a submit only queues the row for a writer thread of its own, so a read-back a tick later asking
@@ -618,7 +626,7 @@ internal class ReadBacks(private val now: () -> Long = System::currentTimeMillis
 
     private class Filed(val before: String, val after: String, val at: Long)
 
-    val isEmpty: Boolean get() = queued.isEmpty() && recent.isEmpty()
+    val isEmpty: Boolean get() = queued.isEmpty() && recent.isEmpty() && journalled.isEmpty()
 
     fun claim(at: WorldBlock): Boolean {
         val taking = now()
@@ -658,10 +666,39 @@ internal class ReadBacks(private val now: () -> Long = System::currentTimeMillis
         return filed
     }
 
+    /** Every change a world's log accepted, from any capture: what [rowFiled] answers from. */
+    fun journalled(world: UUID, changes: List<BlockChange>) {
+        // A change missing a side is refused by the writer and never becomes a row.
+        for (change in changes) {
+            if (change.before == null || change.after == null) continue
+            val filed = Filed(change.before, change.after, change.timestamp)
+            val at = WorldBlock(world, change.x, change.y, change.z)
+            // The writer stores a row submitted later at no earlier a time than the position's newest, so
+            // the later one is the newest whatever time it carries. Rows of one position are all submitted on
+            // the region that owns it, so they come here in the order the writer's queue took them.
+            journalled.merge(at, filed) { held, next -> if (next.at >= held.at) next else Filed(next.before, next.after, held.at) }
+        }
+    }
+
+    /**
+     * Whether the newest row at the position is this very change, filed a moment ago: one filed long before
+     * is another change, after which something that writes no row put the block back.
+     */
+    fun rowFiled(at: WorldBlock, before: String, after: String): Boolean {
+        val row = journalled[at] ?: return false
+        return now() - row.at <= FILED_MILLIS && row.before == before && row.after == after
+    }
+
     fun sweep() {
         val cutoff = now() - READ_BACK_MILLIS
         recent.values.removeIf { it.at < cutoff }
         queued.values.removeIf { it < cutoff }
+        // A rollback or a big fill puts hundreds of thousands of rows in here at once, too many to walk every
+        // tick; a row outlives its window by one more at most, and rowFiled ages it on its own.
+        val stale = now() - FILED_MILLIS
+        if (journalSwept >= stale) return
+        journalSwept = now()
+        journalled.values.removeIf { it.at < stale }
     }
 }
 
@@ -737,6 +774,31 @@ internal fun handMade(before: String, after: String): Boolean {
     return changedKeys(before, after).any {
         it !in SIGNAL_PROPERTIES && it !in shape && it != reverting && !(it == "lit" && litBySignal(name))
     }
+}
+
+/**
+ * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
+ * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
+ * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
+ * left on it. With no note, whoever stands on it is only present, not seen to break it, and is handed over as such.
+ */
+internal fun crackedBy(attribution: Attribution, at: WorldBlock, gone: Boolean, standingOn: () -> Attributed?): Attributed? {
+    val by = attribution.crackerAt(at, gone) ?: standingOn() ?: return null
+    if (!gone) by.noted()?.let { attribution.cracked(at, it) }
+    return by
+}
+
+// How far over a block's top face feet still stand on it.
+private const val FOOT_REACH = 0.1
+
+/**
+ * Brittle ice that gave way cracks the brittle ice on its faces right after, in the same tick. Each is noted on
+ * whoever wore this one through; with nobody to answer for it, a crack noted there before goes, as a wild mob's
+ * crack takes it, so ice put back by a rollback or worn by others does not lend the old cracker on.
+ */
+internal fun shook(attribution: Attribution, by: Attributed?, around: List<WorldBlock>) {
+    val actor = by.noted()
+    for (at in around) attribution.cracked(at, actor)
 }
 
 // Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
@@ -1012,7 +1074,6 @@ internal fun builderOf(placers: List<Attributed?>, positions: List<WorldBlock>, 
  */
 class BlockDestructionListener(
     private val plugin: Plugin,
-    private val registries: Registries,
     private val logs: BlockLogs,
     private val attribution: Attribution,
     private val codec: ItemFormCodec,
@@ -1024,11 +1085,12 @@ class BlockDestructionListener(
     private val energy: Energy = Energy(),
     private val touches: HandTouches = HandTouches(),
     private val pistonCycles: PistonCycles = PistonCycles(),
+    // Shared with the world logs, which tell it every row they accept.
+    private val readBacks: ReadBacks,
     private val later: (Location, () -> Unit) -> Unit,
 ) : Listener {
 
     internal val growing = GrowClaims()
-    private val readBacks = ReadBacks()
 
     // The shaped neighbours waiting for their read, one per position and tick: the first look is the
     // state the tick found, and the next change beside it in that tick would only see it half rewritten.
@@ -1248,7 +1310,30 @@ class BlockDestructionListener(
         // read-back comes round. That read-back files the burn, plank to air, on whoever lit it; a row of
         // the fade's own here would make it take the change as filed and leave the plank unaccounted for.
         if (blockNameOf(block.blockData.asString) in FIRES && readBacks.pending(positionOf(block))) return
-        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by = null)
+        val by = if (block.type == Material.BRITTLE_ICE) brittleIceFaded(block, event.newState.type.isAir) else null
+        changed(block, block.blockData, event.newState.blockData.asString, Cause.BLK_FADE, by)
+    }
+
+    // Only the step on the last crack has anybody standing on the ice, and only that block shakes its faces: ice that
+    // gave way from being shaken does not shake on.
+    private fun brittleIceFaded(block: Block, gone: Boolean): Attributed? {
+        val standers = if (gone) livingOn(block) else emptyList()
+        val player = standers.firstOrNull { it is Player }?.let { Attributed(it.uniqueId, Confidence.NEARBY) }
+        val by = crackedBy(attribution, positionOf(block), gone) { player }
+        if (standers.isNotEmpty()) {
+            val around = SIX_FACES.map(block::getRelative).filter { it.type == Material.BRITTLE_ICE }
+            shook(attribution, by, around.map(::positionOf))
+        }
+        return by
+    }
+
+    // What stands on this block's top face, edge included; not what stands a level higher beside it.
+    private fun livingOn(block: Block): List<Entity> {
+        val top = block.y + 1.0
+        val face = BoundingBox(block.x.toDouble(), top, block.z.toDouble(), block.x + 1.0, top + FOOT_REACH, block.z + 1.0)
+        return block.world.getNearbyEntities(face) {
+            it is LivingEntity && it.isOnGround && (it !is Player || it.gameMode != GameMode.SPECTATOR && !it.isFlying)
+        }.toList()
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1354,6 +1439,8 @@ class BlockDestructionListener(
             val after = event.blockData.asString
             if (!handMade(block.blockData.asString, after)) return
             val by = entity.witnessed()
+            // Brittle ice cracked underfoot gives way at the last crack with no name on it: see crackedBy.
+            if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
                 codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
@@ -1369,7 +1456,9 @@ class BlockDestructionListener(
         val cause = entityBlockCause(entity.type) ?: return
         // A mob dying under weaving leaves cobwebs: whoever killed it put them there, as far as anything can say.
         val killer = (entity as? LivingEntity)?.takeIf { it.isDead }?.killer?.let { Attributed(it.uniqueId) }
-        changed(block, block.blockData, event.blockData.asString, cause, behindChange(entity) ?: killer)
+        val by = behindChange(entity) ?: killer
+        if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), by.noted())
+        changed(block, block.blockData, event.blockData.asString, cause, by)
     }
 
     /**
@@ -2099,7 +2188,7 @@ class BlockDestructionListener(
             val now = block.blockData.asString
             if (!wentAway(before.asString, now)) return@onRegionOf
             val log = logs.get(block.world.uid) ?: return@onRegionOf
-            if (alreadyFiled(log, at, before.asString, now)) return@onRegionOf
+            if (alreadyFiled(at, before.asString, now)) return@onRegionOf
             val site = Site(block, before, now, payload)
             log.submit(row(site, cause, by, timestamp))
             by.noted()?.let { noteRemoval(at, now, it) }
@@ -2117,19 +2206,9 @@ class BlockDestructionListener(
      * own break already wrote the row a moment earlier, so the read-back asks the position what its
      * newest row says: one that already runs from this state to that one is this same change, filed
      * by a capture that knew more about it.
-     *
-     * A seek per confirmed give-away, which is what keeps it affordable: nothing is asked for a block
-     * that survived its physics tick.
      */
-    private fun alreadyFiled(log: BlockLog, at: WorldBlock, before: String, after: String): Boolean {
-        if (readBacks.settled(at)) return true
-        val row = log.standingAt(at.x, at.y, at.z).row ?: return false
-        // That same change, filed a moment ago: one filed long before is another change, after which
-        // something that writes no row put the block back.
-        if (System.currentTimeMillis() - row.timestamp > FILED_MILLIS) return false
-        return registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateBefore) == before &&
-            registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) == after
-    }
+    private fun alreadyFiled(at: WorldBlock, before: String, after: String): Boolean =
+        readBacks.settled(at) || readBacks.rowFiled(at, before, after)
 
     // Who stands behind an entity that changed a block: the shooter of an arrow, a trident or a thrown
     // potion, whoever steers a boat, whoever a bolt answers to, and otherwise whoever brought the entity

@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.rocksdb.RocksDBException
 import java.nio.file.Path
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -565,6 +566,20 @@ class StorageTest : OneLedger() {
             set = { log.setOwnerAt(it.world, it.x, it.y, it.z, owner) },
             clear = { log.clearOwnerAt(it.world, it.x, it.y, it.z) },
         )
+    }
+
+    @Test
+    fun `a damaged owner note costs only its own box`() {
+        log.setOwnerAt(world, 1, 64, 1, alice)
+        log.setOwnerAt(world, 2, 64, 2, bob)
+        log.drain()
+        reopen {
+            val damaged = rawRowsOf(dir, "nested_owners").entries.single { it.value == alice.toString().replace("-", "") }.key
+            rawPut(dir, "nested_owners", HexFormat.of().parseHex(damaged), ByteArray(3))
+            rawPut(dir, "nested_owners", ByteArray(5), ByteArray(16))
+        }
+        assertNull(log.ownerAt(world, 1, 64, 1))
+        assertEquals(bob, log.ownerAt(world, 2, 64, 2))
     }
 
     // A block answers with the bare item whatever was put down, so the position has to give back the

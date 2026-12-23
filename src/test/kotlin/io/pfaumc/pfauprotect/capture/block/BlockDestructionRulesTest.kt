@@ -286,6 +286,31 @@ class BlockDestructionRulesTest {
         assertTrue(readBacks.isEmpty)
     }
 
+    // An explosion's own capture files the break, and the physics read-back of the same position a tick
+    // later must find that row without reading the base, written or still queued.
+    @Test
+    fun `a read-back finds the newest row any capture filed, for a few seconds`() {
+        var clock = T0
+        val readBacks = ReadBacks { clock }
+        val at = WorldBlock(world, 7, 64, 7)
+        fun row(before: String, after: String, timestamp: Long) =
+            BlockChange(at.x, at.y, at.z, before, after, Cause.BLK_EXPLOSION, timestamp)
+
+        readBacks.journalled(world, listOf(row(TORCH, AIR, T0)))
+        assertTrue(readBacks.rowFiled(at, TORCH, AIR))
+        assertFalse(readBacks.rowFiled(at, DIRT, AIR))
+        // A row submitted later is the newest in the base whatever time it carries: the writer stores it
+        // no earlier than the position's newest.
+        readBacks.journalled(world, listOf(row(AIR, TORCH, T0 - 1)))
+        assertFalse(readBacks.rowFiled(at, TORCH, AIR))
+        assertTrue(readBacks.rowFiled(at, AIR, TORCH))
+
+        clock += 5_001
+        assertFalse(readBacks.rowFiled(at, AIR, TORCH))
+        readBacks.sweep()
+        assertTrue(readBacks.isEmpty)
+    }
+
     /**
      * A blast traces its positions one at a time and reaches one half of a door; the other half is
      * cleared by the server under no event of its own, and its credit would stand for ever — the

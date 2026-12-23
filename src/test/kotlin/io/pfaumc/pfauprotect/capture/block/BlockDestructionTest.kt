@@ -1,58 +1,56 @@
 package io.pfaumc.pfauprotect.capture.block
+import com.destroystokyo.paper.event.block.BlockDestroyEvent
 import io.pfaumc.pfauprotect.AIR
+import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
 import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.SOURCE_WATER
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
-import io.pfaumc.pfauprotect.worldStub
-import io.pfaumc.pfauprotect.disabledPlugin
-import io.pfaumc.pfauprotect.BothPlanes
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.bob
-import com.destroystokyo.paper.event.block.BlockDestroyEvent
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockRow
-import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.attribution.Falling
+import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
+import io.pfaumc.pfauprotect.disabledPlugin
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.model.Kind
-import io.pfaumc.pfauprotect.storage.RegistryNamespace
-import io.pfaumc.pfauprotect.ServerRegistries
-import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.BlockRow
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.RegistryNamespace
+import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.Direction
-import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
+import org.bukkit.World
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
 import org.bukkit.block.data.BlockData
 import org.bukkit.craftbukkit.inventory.CraftItemStack
-import org.bukkit.World
 import org.bukkit.entity.Creeper
 import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.FallingBlock
 import org.bukkit.entity.Player
 import org.bukkit.entity.TNTPrimed
-import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.entity.EntityChangeBlockEvent
+import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.entity.EntityRemoveEvent
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -60,7 +58,9 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
+import net.minecraft.world.item.ItemStack as NmsItemStack
 
 private const val OAK_LOG = "minecraft:oak_log[axis=y]"
 private const val SHULKER_BOX = "minecraft:shulker_box[facing=up]"
@@ -102,7 +102,6 @@ class BlockDestructionTest : BothPlanes() {
     ) = BlockDestructionListener(
         // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
         plugin = disabledPlugin(),
-        registries = shared.registries,
         logs = logs,
         attribution = attribution,
         codec = codec,
@@ -112,6 +111,7 @@ class BlockDestructionTest : BothPlanes() {
         owners = shared,
         sink = sink,
         touches = touches,
+        readBacks = ReadBacks { now },
         later = later,
     )
 
@@ -221,7 +221,7 @@ class BlockDestructionTest : BothPlanes() {
             listOf(
                 BlockChange(4, 64, 4, AIR, WHITE_BED_FOOT, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice),
                 BlockChange(5, 64, 4, AIR, WHITE_BED_HEAD, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice),
-            )
+            ),
         )
         drainBoth()
 
@@ -265,19 +265,16 @@ class BlockDestructionTest : BothPlanes() {
             listOf(
                 BlockChange(1, 64, 0, AIR, DIRT, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice),
                 BlockChange(2, 64, 0, AIR, GRASS, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice),
-            )
+            ),
         )
         drainBoth()
 
         // A piston at 0 64 0 facing east, with dirt and grass in front of it and air behind them.
-        val grass = blockStub(world, 2, 64, 0, Blocks.GRASS_BLOCK.defaultBlockState().asBlockData(), mapOf(BlockFace.EAST to blockStub(world, 3, 64, 0, airData)))
+        val grassData = Blocks.GRASS_BLOCK.defaultBlockState().asBlockData()
+        val pistonData = Blocks.PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.EAST).asBlockData()
+        val grass = blockStub(world, 2, 64, 0, grassData, mapOf(BlockFace.EAST to blockStub(world, 3, 64, 0, airData)))
         val dirt = blockStub(world, 1, 64, 0, Blocks.DIRT.defaultBlockState().asBlockData(), mapOf(BlockFace.EAST to grass))
-        val base = blockStub(
-            world,
-            0, 64, 0,
-            Blocks.PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.EAST).asBlockData(),
-            mapOf(BlockFace.EAST to dirt),
-        )
+        val base = blockStub(world, 0, 64, 0, pistonData, mapOf(BlockFace.EAST to dirt))
         listener.onPistonExtend(BlockPistonExtendEvent(base, listOf(dirt, grass), BlockFace.EAST))
 
         val moves = written.flatten()
@@ -294,9 +291,7 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(listOf(AIR, PISTON_HEAD), left.drop(1).map { nameOf(it.stateAfter) })
         assertEquals(listOf(AIR, DIRT), through.drop(1).map { nameOf(it.stateAfter) })
         assertEquals(GRASS, nameOf(log.standingAt(3, 64, 0).row!!.stateAfter))
-        assertEquals(listOf(PISTON to PISTON_EXTENDED), rowsAt(0, 64, 0).map {
-            nameOf(it.stateBefore) to nameOf(it.stateAfter)
-        })
+        assertEquals(listOf(PISTON to PISTON_EXTENDED), rowsAt(0, 64, 0).map { nameOf(it.stateBefore) to nameOf(it.stateAfter) })
 
         assertEquals(0, shared.holderEntries(first, 0, Long.MAX_VALUE).sumOf { it.qty })
         val holding = shared.holderEntries(middle, 0, Long.MAX_VALUE)
@@ -495,18 +490,35 @@ class BlockDestructionTest : BothPlanes() {
         val dirt = Blocks.DIRT.defaultBlockState().asBlockData()
         val tntAt = WorldBlock(world, 20, 64, 0)
         attribution.placed(tntAt, BlockDestructionListener.TNT, carol)
-        val ground = stub(World::class.java, mapOf(
-            "getUID" to world,
-            "getBlockAt" to { _: Array<out Any?> -> blockStub(world, tntAt.x, tntAt.y, tntAt.z, Blocks.TNT.defaultBlockState().asBlockData()) },
-        ))
-        fun tnt(source: Player?) = stub(TNTPrimed::class.java, mapOf(
-            "getUniqueId" to UUID.randomUUID(),
-            "getSource" to source,
-            "getType" to EntityType.TNT,
-            "getLocation" to Location(ground, 20.5, 64.0, 0.5),
-        ), lenient = true)
+        val ground = stub(
+            World::class.java,
+            mapOf(
+                "getUID" to world,
+                "getBlockAt" to { _: Array<out Any?> ->
+                    blockStub(world, tntAt.x, tntAt.y, tntAt.z, Blocks.TNT.defaultBlockState().asBlockData())
+                },
+            ),
+        )
+        fun tnt(source: Player?) = stub(
+            TNTPrimed::class.java,
+            mapOf(
+                "getUniqueId" to UUID.randomUUID(),
+                "getSource" to source,
+                "getType" to EntityType.TNT,
+                "getLocation" to Location(ground, 20.5, 64.0, 0.5),
+            ),
+            lenient = true,
+        )
         fun blowUp(source: Entity, x: Int): BlockRow {
-            listener.onEntityExplode(EntityExplodeEvent(source, Location(ground, x + 0.5, 64.0, 0.5), mutableListOf(blockStub(world, x, 64, 0, dirt)), 1f, ExplosionResult.DESTROY))
+            listener.onEntityExplode(
+                EntityExplodeEvent(
+                    source,
+                    Location(ground, x + 0.5, 64.0, 0.5),
+                    mutableListOf(blockStub(world, x, 64, 0, dirt)),
+                    1f,
+                    ExplosionResult.DESTROY,
+                ),
+            )
             log.drain()
             return rowsAt(x, 64, 0).single()
         }
@@ -522,7 +534,12 @@ class BlockDestructionTest : BothPlanes() {
 
         assertEquals(carol to Confidence.INFERRED, blowUp(tnt(null), 32).let { it.actor to it.confidence })
 
-        val creeper = stub(Creeper::class.java, mapOf("getType" to EntityType.CREEPER, "getTarget" to player(alice), "getUniqueId" to UUID.randomUUID()), lenient = true)
+        val creeper =
+            stub(
+                Creeper::class.java,
+                mapOf("getType" to EntityType.CREEPER, "getTarget" to player(alice), "getUniqueId" to UUID.randomUUID()),
+                lenient = true,
+            )
         val earlier = written.size
         assertEquals(alice to Confidence.AGGRO, blowUp(creeper, 33).let { it.actor to it.confidence })
         // The one it went off at answers for the blast, the item rows included; only the block row says how.
@@ -550,5 +567,44 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(ItemEntityRef(entity), row.to)
         assertEquals(Cause.BLK_FADE, row.cause)
         assertEquals(alice, row.actor)
+    }
+
+    // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
+    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
+    // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
+    @Test
+    fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
+        val attribution = Attribution(shared.registries, logs)
+        val cracked = WorldBlock(world, 5, 64, 5)
+        val beside = WorldBlock(world, 6, 64, 5)
+        attribution.placed(beside, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, beside, gone = false) { null })
+
+        attribution.cracked(cracked, bob)
+        val by = crackedBy(attribution, cracked, gone = true) { null }
+        assertEquals(bob, by?.actor)
+        shook(attribution, by, listOf(beside))
+        assertEquals(bob, crackedBy(attribution, beside, gone = false) { null }?.actor)
+        // The note went with the ice that gave way.
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
+
+        // Alice only stands on Bob's crack when it gives way: the crack is evidence, her presence is not.
+        attribution.cracked(cracked, bob)
+        assertEquals(bob, crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }?.actor)
+        val stander = crackedBy(attribution, cracked, gone = true) { Attributed(alice, Confidence.NEARBY) }
+        assertEquals(alice to Confidence.NEARBY, stander?.let { it.actor to it.confidence })
+        // A wild mob that cracks Bob's ice further takes it off him.
+        attribution.cracked(beside, bob)
+        attribution.cracked(beside, null)
+        assertNull(crackedBy(attribution, beside, gone = true) { null })
+        // Ice broken and put back is not the ice Bob cracked.
+        attribution.cracked(cracked, bob)
+        attribution.placed(cracked, "minecraft:brittle_ice[age=0]", alice)
+        assertNull(crackedBy(attribution, cracked, gone = true) { null })
+        // Presence is not noted: a shake by nobody takes the old crack off the ice next to it instead.
+        val far = WorldBlock(world, 20, 64, 21)
+        attribution.cracked(far, bob)
+        shook(attribution, stander, listOf(far))
+        assertNull(crackedBy(attribution, far, gone = false) { null })
     }
 }
