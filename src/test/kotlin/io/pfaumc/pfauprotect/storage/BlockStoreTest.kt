@@ -27,6 +27,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
 import java.util.UUID
+import kotlin.random.Random
 
 private const val WATER = "minecraft:water"
 private const val STAIRS = "minecraft:oak_stairs[facing=north]"
@@ -503,6 +504,22 @@ class BlockStoreTest : BothPlanes() {
             assertEquals(1, rawRowsOf(base, "by_broken").size, "the break of the one old row left")
             assertEquals(3, rawRowsOf(base, "by_actor").size, "that break and the two rows after the cutoff")
         }
+    }
+
+    // The purge looks for entries without a row only when the entries do not add up to the rows left.
+    @Test
+    fun `a purge takes entries without a row whose hashes cancel out`() {
+        val random = Random(1)
+        val seen = HashMap<Int, ByteArray>()
+        val pair = (0L until 1_000_000L).firstNotNullOf { event ->
+            val key = actorKey(1, BlockCodec.key(random.nextInt(20_000), 64, random.nextInt(20_000), T0, event, 0))
+            seen[-key.contentHashCode()]?.let { listOf(it, key) }.also { seen[key.contentHashCode()] = key }
+        }
+        whileClosed { base -> rawEdit(base) { raw, family -> for (key in pair) raw.put(family("by_actor"), key, ByteArray(0)) } }
+
+        log.purgeBefore(T0 + 100, dryRun = false)
+
+        whileClosed { base -> assertEquals(emptyMap<String, String>(), rawRowsOf(base, "by_actor")) }
     }
 
     // Every reopen flushes what was written since to a file of its own, enough of them for the rows to be

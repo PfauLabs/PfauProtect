@@ -97,5 +97,7 @@ internal class BlockPurge(
 
     private fun old(entry: ByteArray) = entry.size == ACTOR_KEY_SIZE && timeAt(entry, ACTOR_NO_SIZE) < cutoff
 
-    private fun hashOf(entry: ByteArray): Long = entry.contentHashCode().toLong()
+    // Always above zero: every row left has its entries, so an entry no row accounts for can only add to the sum, and
+    // two of them never cancel out as signed hashes could.
+    private fun hashOf(entry: ByteArray): Long = Integer.toUnsignedLong(entry.contentHashCode()) + 1
 }
