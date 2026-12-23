@@ -461,8 +461,7 @@ class BlockLog(
                         }
                     }
                 }
-                shared.payloads.sync()
-                WriteOptions().setSync(true).use { db.write(it, batch) }
+                WriteOptions().setSync(true).use { synced -> shared.payloads.filing { db.write(synced, batch) } }
             }
             dropped
         }
@@ -767,8 +766,7 @@ class BlockLog(
             // Once for the batch, as the event counter: a put per event only stacked versions of one key in the memtable.
             batch.put(metaCf, META_EVENT_ID, longBytes(nextEventId))
             batch.put(metaCf, META_LAST_TS, longBytes(stamps.newest))
-            shared.payloads.sync()
-            db.write(writeOptions, batch)
+            shared.payloads.filing { db.write(writeOptions, batch) }
         }
     }
 

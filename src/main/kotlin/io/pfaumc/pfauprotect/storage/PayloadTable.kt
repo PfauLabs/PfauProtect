@@ -28,8 +28,9 @@ internal class PayloadTable(
         override fun removeEldestEntry(eldest: Map.Entry<FormKey, Long>) = size > RECENT_PAYLOADS
     }
 
-    // The highest number handed to this thread since it last synced: what the batch it is filling cites.
-    private val cited = ThreadLocal<Long?>()
+    // What the batch this thread is filling cites, kept until the batch is written: a base that refuses it has it filled
+    // again every half minute, and numbered anew each time its payloads would be stored over and over.
+    private val cited = ThreadLocal.withInitial { HashMap<FormKey, Long>() }
 
     // Held for a write and its fsync, apart from the lock on the maps: numbers are handed out while another world's
     // payloads are on their way to the disk.
@@ -41,17 +42,24 @@ internal class PayloadTable(
 
     // A number seen in `recent` may be another writer's, minted and not yet synced; it counts as cited here too, so
     // this caller's own sync covers it.
-    // `staged` is asked too: a batch a failing disk refuses is minted again at every retry, and one of more payloads
-    // than `recent` holds would stage another copy of each.
-    @Synchronized
     fun idOf(value: ByteArray): Long {
         val key = FormKey(value)
-        val id = recent[key] ?: staged[key] ?: nextId++.also {
-            staged[key] = it
-            recent[key] = it
-        }
-        cited.set(maxOf(id, cited.get() ?: id))
-        return id
+        return cited.get().getOrPut(key) { numbered(key) }
+    }
+
+    // `staged` is asked too: numbered again once `recent` forgot it, a value would take the place of its first number
+    // there, and a row citing that one would name nothing.
+    @Synchronized
+    private fun numbered(key: FormKey): Long = recent[key] ?: staged[key] ?: nextId++.also {
+        staged[key] = it
+        recent[key] = it
+    }
+
+    /** Runs [write], which files the batch this thread filled, once every payload it cites is on disk. */
+    fun filing(write: () -> Unit) {
+        sync()
+        write()
+        cited.remove()
     }
 
     /**
@@ -62,10 +70,9 @@ internal class PayloadTable(
      * must not hold up a world whose rows need nothing from it, nor a slow one make it wait.
      */
     fun sync() {
-        val last = cited.get() ?: return
+        val last = cited.get().values.maxOrNull() ?: return
         // Asked again under the lock: the write waited for may have been the one this batch needed.
         if (!onDisk(last)) synchronized(writing) { if (!onDisk(last)) writeStaged() }
-        cited.remove()
     }
 
     // Staged in the order of their numbers and written all at once: every number below the first is on disk.

@@ -55,6 +55,26 @@ class PayloadTableTest {
         assertEquals(5_000L, table.idOf("new".toByteArray()))
     }
 
+    // The ledger takes its payloads and the world's own base refuses the rows: the retry comes after the other worlds have
+    // pushed the values out of memory, and storing them again each time would fill the disk for as long as it lasts.
+    @Test
+    fun `a batch its own base refuses stores its payloads once however often it is tried`(@TempDir dir: Path) = withTable(dir) { table ->
+        var writes = 0
+        beforeWrite = { writes++ }
+        val batch = (0 until 5_000).map { longBytes(it.toLong()) }
+        val first = batch.map(table::idOf)
+        assertThrows(IOException::class.java) { table.filing { throw IOException("the world's disk is full") } }
+        CompletableFuture.runAsync {
+            for (i in 5_000 until 10_000) table.idOf(longBytes(i.toLong()))
+            table.sync()
+        }.join()
+
+        assertEquals(first, batch.map(table::idOf))
+        table.filing {}
+
+        assertEquals(2, writes, "one for each world")
+    }
+
     // Each world's writer is a thread of its own. One stuck on a payload the ledger refuses must not stop the others: a
     // world that waits drops what its queue no longer holds.
     @Test
