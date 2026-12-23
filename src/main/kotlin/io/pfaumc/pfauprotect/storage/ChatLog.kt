@@ -100,7 +100,7 @@ data class ChatLine(
  * in the world. Written by one thread of its own, read from any.
  */
 class ChatLog(dir: Path) : AutoCloseable {
-    private val options = Options().setCreateIfMissing(true)
+    private val options = Options().setCreateIfMissing(true).setKeepLogFileNum(KEEP_LOG_FILES)
     private val db: RocksDB
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "pfauprotect-chat-writer").apply { isDaemon = true } }
     // Starts at an arbitrary point, which makes it unlikely that a restart within one millisecond reuses the

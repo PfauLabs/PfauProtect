@@ -29,6 +29,8 @@ import org.junit.jupiter.api.io.TempDir
 import org.rocksdb.RocksDBException
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class StorageTest : OneLedger() {
@@ -400,6 +402,7 @@ class StorageTest : OneLedger() {
     fun `interned forms and payloads keep their stored layout`() {
         assertEquals(0L, log.payloads.idOf(byteArrayOf(0x0A, 0x0B)))
         assertEquals(1L, log.payloads.idOf(byteArrayOf(0x0C)))
+        log.payloads.sync()
         val stored = HashMap<String, Map<String, String>>()
         reopen { for (family in listOf("item_forms", "block_payloads", "meta")) stored[family] = rawRowsOf(dir, family) }
 
@@ -407,7 +410,32 @@ class StorageTest : OneLedger() {
         assertEquals(mapOf("0000000000000000" to "0a0b", "0000000000000001" to "0c"), stored["block_payloads"])
         assertEquals("0000000000000002", stored.getValue("meta")["item_form_id".toByteArray().hex()])
         assertEquals("0000000000000002", stored.getValue("meta")["block_payload_id".toByteArray().hex()])
-        assertEquals(0L, log.payloads.lookup(byteArrayOf(0x0A, 0x0B)), "found by its bytes after a reopen")
+        assertArrayEquals(byteArrayOf(0x0A, 0x0B), log.payload(0), "read by its number after a reopen")
+        assertEquals(2L, log.payloads.idOf(byteArrayOf(0x0D)), "numbered on from the stored counter")
+    }
+
+    // Each world's writer mints in turn and syncs before its own batch, the other's numbers among what it writes: a
+    // counter filed behind any of them would hand the number out again after a restart.
+    @Test
+    fun `payloads minted by several writers are all read back and never renumbered after a restart`() {
+        val minted = ConcurrentHashMap<Long, Byte>()
+        val writers = (0 until 4).map { w ->
+            CompletableFuture.runAsync {
+                for (i in 0 until 25) {
+                    val value = (w * 25 + i).toByte()
+                    minted[log.payloads.idOf(byteArrayOf(value))] = value
+                    if (i % 3 == w % 3) log.payloads.sync()
+                }
+                log.payloads.sync()
+            }
+        }
+        writers.forEach { it.join() }
+        assertEquals(100, minted.size)
+
+        reopen {}
+
+        for ((id, value) in minted) assertArrayEquals(byteArrayOf(value), log.payload(id), "payload $id")
+        assertEquals(100L, log.payloads.idOf(byteArrayOf(1, 2)))
     }
 
     @Test

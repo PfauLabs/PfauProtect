@@ -15,6 +15,7 @@ import org.rocksdb.Cache
 import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.ColumnFamilyOptions
+import org.rocksdb.CompressionOptions
 import org.rocksdb.CompressionType
 import org.rocksdb.DBOptions
 import org.rocksdb.Filter
@@ -206,7 +207,12 @@ internal fun openingOptions(writeBuffers: WriteBufferManager): DBOptions = DBOpt
     // The default keeps every table file open for the life of the database, so descriptors grow with
     // the file count until the whole server cannot open a socket or a region file.
     .setMaxOpenFiles(MAX_OPEN_FILES)
+    .setKeepLogFileNum(KEEP_LOG_FILES)
     .also { if (BULK) it.setMaxBackgroundJobs(Runtime.getRuntime().availableProcessors()) }
+
+// Every open starts a new info log and keeps the last; RocksDB's default keeps a thousand, and a server restarted
+// often had two thirds of a small base's folder in them.
+internal const val KEEP_LOG_FILES = 10L
 
 // The handles before the database that issued them; the options are the caller's to free after both.
 internal fun RocksDB.closeWithHandles(handles: List<ColumnFamilyHandle>) {
@@ -219,7 +225,15 @@ internal fun RocksDB.closeWithHandles(handles: List<ColumnFamilyHandle>) {
 internal fun compressed() = ColumnFamilyOptions()
     .setCompressionType(CompressionType.LZ4_COMPRESSION)
     .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
+    .setBottommostCompressionOptions(BOTTOM_COMPRESSION)
     .also { if (BULK) it.setWriteBufferSize(BULK_WRITE_BUFFER_BYTES) }
+
+// ZSTD's level 6 rather than its default 3: a base of 100 million events came out 4.9% smaller for a fifth more
+// compaction time, with lookups no slower; level 9 saved 0.7% more for two thirds more time and slower lookups.
+// The options copy it, so one native object serves every family for the life of the process. Lazy: made at class
+// load, it would come before anything loaded RocksDB's native library.
+private const val BOTTOM_ZSTD_LEVEL = 6
+private val BOTTOM_COMPRESSION by lazy { CompressionOptions().setEnabled(true).setLevel(BOTTOM_ZSTD_LEVEL) }
 
 private const val BULK_WRITE_BUFFER_BYTES = 256L * 1024 * 1024
 private const val MAX_OPEN_FILES = 1024
@@ -517,12 +531,21 @@ internal fun <T> RocksDB.newestInBox(
     }
 }
 
-// Every row of a family in key order: every key starts with the empty prefix.
-internal inline fun RocksDB.forEachRow(cf: ColumnFamilyHandle, action: (ByteArray, ByteArray) -> Unit) =
-    forEachUnder(cf, ByteArray(0), reverse = false) { key, value ->
-        action(key, value)
-        true
+// Every row of a family in key order. Read once and not kept in the block cache, where a whole family would push out
+// what lookups had read.
+internal inline fun RocksDB.forEachRow(cf: ColumnFamilyHandle, action: (ByteArray, ByteArray) -> Unit) {
+    ReadOptions().setTotalOrderSeek(true).setFillCache(false).use { options ->
+        newIterator(cf, options).use { iter ->
+            iter.seekToFirst()
+            while (iter.isValid) {
+                action(iter.key(), iter.value())
+                iter.next()
+            }
+            // As in forEachUnder: a walk cut short by an error looks finished until asked.
+            iter.status()
+        }
     }
+}
 
 // How many rows a walk over a whole family writes per batch: a purge, a base being indexed.
 private const val WALK_BATCH_ROWS = 10_000
@@ -787,9 +810,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // own log on a timer of its own. Write order alone does not survive a crash: the row citing the
     // number can reach the disk while the interning that produced it is still in this log, and on
     // restart the counter has rewound and hands the same number to a different value, so the surviving
-    // row decodes to something it never named. Fsyncing here is what orders the two. Interning is a
-    // first-encounter cost, with the startup fill a single batch, so the flush is paid once per new value
-    // rather than once per row.
+    // row decodes to something it never named. Fsyncing here is what orders the two. A registry number is a
+    // first-encounter cost, with the startup fill and an import's batch a single write each; payloads are new
+    // with nearly every mob, so they are flushed once per batch of block rows (see PayloadTable).
     private val syncWriteOptions = WriteOptions().setSync(true)
 
     private val cfHandles = ArrayList<ColumnFamilyHandle>()
@@ -928,7 +951,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     val forms = InternTable(itemFormsCf, META_ITEM_FORM_ID)
 
     // Block rows in the world bases cite these ids, so interning is synced (see syncWriteOptions).
-    val payloads = InternTable(blockPayloadsCf, META_BLOCK_PAYLOAD_ID)
+    internal val payloads = PayloadTable(db, blockPayloadsCf, metaCf, META_BLOCK_PAYLOAD_ID, ::writeSynced)
 
     // Unregistered ids map to -1, which encodes to a number neither registry hands out, so a scan for
     // them finds nothing.
@@ -1184,13 +1207,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                             )
                         }
                         deleted++
-                        if (!dryRun) {
-                            batch.delete(entriesCf, key)
-                            chunkKey(key)?.let { batch.delete(byChunkCf, it) }
-                            spotKey(key, entry, knownIds)?.let { batch.delete(byChunkCf, it) }
-                            actorKey(key, entry, knownIds)?.let { batch.delete(byActorCf, it) }
-                            batch.delete(txCf, longBytes(entry.txId))
-                        }
+                        if (!dryRun) deletePosting(batch, key, entry)
                     }
                 }
                 val openings = held.filterValues { it != 0 }.map { (key, qty) ->
@@ -1205,6 +1222,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                     pendingBatch = batch
                     try {
                         for (opening in openings) writeTransaction(batch, listOf(opening))
+                        batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                     } finally {
                         pendingBatch = null
                     }
@@ -1213,6 +1231,16 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 return deleted to openings.size
             }
         }
+    }
+
+    private fun deletePosting(batch: WriteBatch, key: ByteArray, entry: LedgerEntry) {
+        batch.delete(entriesCf, key)
+        chunkKey(key)?.let { batch.delete(byChunkCf, it) }
+        spotKey(key, entry, knownIds)?.let { batch.delete(byChunkCf, it) }
+        actorKey(key, entry, knownIds)?.let { batch.delete(byActorCf, it) }
+        // Once per transaction, by the posting every one of them has: deleted by each, the same row was buried under
+        // a tombstone per posting.
+        if (entry.ordinal == 0) batch.delete(txCf, longBytes(entry.txId))
     }
 
     fun transactionEntries(entry: LedgerEntry): List<LedgerEntry> = transactionEntries(entry, Int.MAX_VALUE)!!
@@ -1242,7 +1270,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     fun form(itemFormId: Long): ByteArray? = forms.valueOf(itemFormId)
 
-    fun payload(payloadId: Long): ByteArray? = payloads.valueOf(payloadId)
+    fun payload(payloadId: Long): ByteArray? = dbLock.read { if (closed) null else payloads.valueOf(payloadId) }
 
     /**
      * What the ledger books to every slot under these holders, by form, counting only rows written up
@@ -1578,7 +1606,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun writeAll(transactions: List<List<Transfer>>) {
         val txIdBefore = nextTxId
         forms.recording()
-        payloads.recording()
         try {
             WriteBatch().use { batch ->
                 pendingBatch = batch
@@ -1586,7 +1613,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                     for (transaction in transactions.flatMap(::fitting)) {
                         batch.setSavePoint()
                         val formsBefore = forms.recorded()
-                        val payloadsBefore = payloads.recorded()
                         try {
                             writeTransaction(batch, transaction)
                         } catch (failure: Exception) {
@@ -1595,13 +1621,15 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                             // The forms this transaction named left with it; still interned, their numbers would
                             // go to later postings with no form row behind them.
                             forms.forgetRecorded(formsBefore)
-                            payloads.forgetRecorded(payloadsBefore)
                             LOGGER.log(Level.SEVERE, "a movement could not be written and was dropped", failure)
                         }
                     }
                 } finally {
                     pendingBatch = null
                 }
+                // Once for the batch, after the last number it took: written per transaction, each was another
+                // version of the same key in the memtable, and the meta family flushed every few seconds.
+                batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                 beforeWrite()
                 db.write(writeOptions, batch)
             }
@@ -1609,12 +1637,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             // The same for the whole batch: its retry has to mint and stage them again. The transaction
             // numbers go back too, so the retry writes the very rows this attempt would have.
             forms.forgetRecorded()
-            payloads.forgetRecorded()
             nextTxId = txIdBefore
             throw failure
         } finally {
             forms.stopRecording()
-            payloads.stopRecording()
         }
     }
 
@@ -1655,15 +1681,18 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         holdingWriter {
             var dropped = 0
             WriteBatch().use { batch ->
-                for ((txId, transfer) in transfers) {
-                    require(txId < 0) { "imported transactions are numbered below the writer's" }
-                    batch.setSavePoint()
-                    try {
-                        writeTransaction(batch, listOf(transfer), txId)
-                    } catch (failure: Exception) {
-                        if (failure.isIoError()) throw failure
-                        batch.rollbackToSavePoint()
-                        dropped++
+                // The players a batch names for the first time are fsynced together, not one at a time.
+                registries.batched {
+                    for ((txId, transfer) in transfers) {
+                        require(txId < 0) { "imported transactions are numbered below the writer's" }
+                        batch.setSavePoint()
+                        try {
+                            writeTransaction(batch, listOf(transfer), txId)
+                        } catch (failure: Exception) {
+                            if (failure.isIoError()) throw failure
+                            batch.rollbackToSavePoint()
+                            dropped++
+                        }
                     }
                 }
                 db.write(syncWriteOptions, batch)
@@ -1706,7 +1735,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     private fun writeTransaction(batch: WriteBatch, transaction: List<Transfer>, given: Long? = null) {
         val txId = given ?: nextTxId++
-        if (given == null) batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
         val keys = ArrayList<ByteArray>(transaction.size * 2)
         for (transfer in transaction) {
             val itemFormId = forms.idOf(transfer.form)
@@ -1881,7 +1909,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             db.forEachRow(cf) { key, value -> remember(ByteReader(key).longBE(), value) }
         }
 
-        // One lock for the same mint race as `Registries`: the block plane interns from a writer thread of its own.
+        // One lock for the same mint race as `Registries`.
         // Handed out only once staged, so a failed write never leaves a cached number nothing was written under.
         fun idOf(value: ByteArray): Long {
             val key = FormKey(value)

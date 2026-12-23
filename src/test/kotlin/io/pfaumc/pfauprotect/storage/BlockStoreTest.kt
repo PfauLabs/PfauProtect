@@ -453,6 +453,26 @@ class BlockStoreTest : BothPlanes() {
         assertEquals(listOf(Triple<UUID?, Int, Int>(bob, 1, 1)), brokenOf("minecraft:diamond_ore"))
     }
 
+    // Read raw: a reader skips an entry whose row is gone, so one left behind shows only here. A death is filed under
+    // the victim as well as the killer.
+    @Test
+    fun `a purge leaves no index entry of a row it deletes and every one of a row it keeps`() {
+        fun broken(x: Int, ts: Long) = BlockChange(x, 12, 1, "minecraft:diamond_ore", AIR, Cause.BLK_PLAYER_BREAK, ts, actor = alice)
+        fun death(ts: Long) =
+            EntityChange(5, 64, 7, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", alice, ts, actor = bob)
+        // Two old breaks of one position, of which the newer stays, and one after the cutoff elsewhere.
+        for (change in listOf(broken(1, T0), broken(1, T0 + 10), broken(2, T0 + 200))) log.submit(listOf(change))
+        for (ts in listOf(T0, T0 + 200)) log.submit(listOf(death(ts)))
+        log.drain()
+
+        assertEquals(1 to 1, log.purgeBefore(T0 + 100, dryRun = false))
+
+        whileClosed { base ->
+            assertEquals(2, rawRowsOf(base, "by_broken").size, "a break kept old and a break kept new")
+            assertEquals(4, rawRowsOf(base, "by_actor").size, "the two breaks, and one death under its killer and its victim")
+        }
+    }
+
     // Every reopen flushes what was written since to a file of its own, enough of them for the rows to be
     // compacted, and the newest entities stay in the memtable: the purge has to walk all of it, chunk after
     // chunk, across the prefix extractor both families have.

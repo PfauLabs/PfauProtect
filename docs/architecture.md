@@ -55,7 +55,8 @@ the player's number as the value; schema 6, built from the rows on the first ope
 (`ParkedEntities.kt`, schema 7: the chunk a mob a player had a hand in was last unloaded with, keyed by its UUID and
 written over at every unload; a rollback loads that chunk, of whichever world is newest, to find one led off and left
 where nobody is near). Block-state ids and block-entity payloads are interned in the shared ledger, and referenced
-data is written first so a block row never points at nothing.
+data is written first so a block row never points at nothing. New payloads (`PayloadTable`) are fsynced once per
+batch of block rows, just before it, and are read from disk rather than kept in memory.
 
 **Write path.**
 - Block and entity capture (`BlockCaptureListener`, `EntityCapture`) write through `BlockLogs` directly. Mechanism

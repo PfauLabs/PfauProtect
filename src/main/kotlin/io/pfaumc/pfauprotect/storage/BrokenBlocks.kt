@@ -62,9 +62,12 @@ class BrokenBlocks internal constructor(
 
     private fun rowOf(key: ByteArray, value: ByteArray): BlockRow? = BlockCodec.decodeOrNull(key, value, registries)
 
-    /** Deletes through [batch] the entries older than [cutoff] whose row a purge has taken. */
-    internal fun prune(batch: ChunkedBatch, cutoff: Long, gone: (ByteArray) -> Boolean) = db.forEachRow(cf) { key, _ ->
-        if (key.size == ACTOR_KEY_SIZE && timeAt(key, ACTOR_NO_SIZE) < cutoff && gone(rowKeyOf(key))) batch.delete(cf, key)
+    /**
+     * Deletes through [delete] what [file] filed for [row] under [key], for a purge that takes the row. A row whose
+     * player the registry cannot name any more reads as having none and was filed all the same, so the actor is not asked.
+     */
+    internal fun unfile(row: BlockRow, key: ByteArray, delete: (ColumnFamilyHandle, ByteArray) -> Unit) {
+        if (row.cause in BROKEN_CAUSES) delete(cf, actorKey(row.stateBefore, key))
     }
 
     /**
