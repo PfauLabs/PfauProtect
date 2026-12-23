@@ -135,12 +135,9 @@ private val DESTROYING = setOf(ExplosionResult.DESTROY, ExplosionResult.DESTROY_
 
 internal const val AIR = "minecraft:air"
 
-// One position of one change: where it is, what stood there, and what stands there now. The block
-// entity goes with the block, so it is read as the site is built rather than when the row is: a
-// read-back builds its site after the block is already gone and hands in what it took earlier.
-//
-// `went` is where the block that stood here has gone, for the positions a movement emptied rather
-// than a disappearance. It decides nothing about the row and everything about the item side.
+// One position of one change. The block entity is read as the site is built, not when the row is: a
+// read-back builds its site after the block is gone. `went` is where the block moved to, for positions
+// a movement emptied; it decides nothing about the row, only the item side.
 internal class Site(
     val block: Block,
     val before: BlockData,
@@ -228,17 +225,18 @@ private val ENTITY_CAUSES = mapOf(
 
 internal fun explosionCause(source: EntityType): Cause = ENTITY_CAUSES[source] ?: Cause.BLK_EXPLOSION
 
-internal fun explosionCause(exploded: String): Cause = when {
-    blockNameOf(exploded).endsWith("_bed") -> Cause.BLK_BED_EXPLOSION
-    blockNameOf(exploded) == "minecraft:respawn_anchor" -> Cause.BLK_RESPAWN_ANCHOR
-    else -> Cause.BLK_EXPLOSION
+internal fun explosionCause(exploded: String): Cause {
+    val name = blockNameOf(exploded)
+    return when {
+        name.endsWith("_bed") -> Cause.BLK_BED_EXPLOSION
+        name == "minecraft:respawn_anchor" -> Cause.BLK_RESPAWN_ANCHOR
+        else -> Cause.BLK_EXPLOSION
+    }
 }
 
 /**
- * The player behind an entity that goes off, read from the platform's own record rather than kept a
- * second time here. Dynamite remembers who primed it, and a creeper remembers whoever lit it: the
- * server writes that down for anything in its creeper-igniters tag — flint and steel and a fire
- * charge alike — and for a plugin igniting one through the API.
+ * The player behind an entity that goes off, read from the platform's own record: dynamite remembers who
+ * primed it, a creeper whoever lit it (flint, fire charge, or a plugin through the API).
  */
 internal fun litBy(source: Entity): Player? = when (source) {
     is TNTPrimed -> source.source as? Player
@@ -312,13 +310,8 @@ internal fun liquidOf(state: NmsBlockState): String = if (state.block is LiquidB
 }
 
 /**
- * Whether the liquid about to arrive destroys what stands in the position or merely runs past it.
- * This is the server's own rule, and without it every block water ever ran over would be booked as a
- * loss: `FlowingFluid.spreadTo` hands the position to `beforeDestroyingBlock` only where it holds a
- * block that is neither air nor able to take the liquid inside itself, and `canHoldAnyFluid` is the
- * test deciding whether the liquid may enter the position at all.
- *
- * A position already holding a fluid is a level changing rather than anything being destroyed.
+ * The server's own rule (`FlowingFluid.spreadTo`, `canHoldAnyFluid`): without it every block water ran over
+ * would be booked as a loss. A position already holding a fluid is a level changing, not a destruction.
  */
 internal fun liquidDestroys(state: NmsBlockState): Boolean = !state.isAir &&
     state.fluidState.isEmpty &&
@@ -326,11 +319,9 @@ internal fun liquidDestroys(state: NmsBlockState): Boolean = !state.isAir &&
     FlowingFluid.canHoldAnyFluid(state)
 
 /**
- * What a bucket puts into the world at the position the event names, and null where nothing goes into
- * the world at all. Filling a cauldron raises the same event with the cauldron's own position as the
- * block that changed, and what the bucket held goes inside the cauldron rather than into the world;
- * the fluid is the bucket's own, so a bucket of fish puts down water and a bucket of milk puts down
- * nothing.
+ * What a bucket puts into the world at the event's position, null where nothing goes in. Filling a cauldron
+ * raises the same event with the cauldron as the changed block and the fluid goes inside it; a bucket of
+ * fish puts down water, a bucket of milk nothing.
  */
 internal fun bucketPlaced(bucket: Material, target: NmsBlockState): String? {
     if (target.block is AbstractCauldronBlock) return null
@@ -355,10 +346,9 @@ internal fun wentAway(before: String, now: String) = blockNameOf(before) != bloc
 internal fun blockBehind(state: String): NmsBlock = BuiltInRegistries.BLOCK.getValue(Identifier.parse(blockNameOf(state)))
 
 /**
- * The item a block is made of. A stem — twisting and weeping vines, kelp, cave vines — is a block of its
- * own with no item: a tip turns into one the moment something is put or grows on top of it, and what was
- * put down there was the tip. Without this the stem gives back nothing when it breaks, and the position
- * holds the tip's item for ever. The game names each stem after its tip, and gives no public way to ask.
+ * The item a block is made of. A stem (kelp, twisting/weeping/cave vines) has no item: a tip turns into one
+ * when something grows on it, and what was put down was the tip. Without this the stem gives back nothing and
+ * the position holds the tip's item for ever. The game offers no public way to ask.
  */
 internal fun itemOf(block: NmsBlock): Item {
     val own = block.asItem()
@@ -379,12 +369,8 @@ internal fun ItemFormCodec.shellOf(block: NmsBlock): ByteArray? {
 internal fun ItemFormCodec.shellOf(data: BlockData): ByteArray? = shellOf((data as CraftBlockData).state.block)
 
 /**
- * The form the position is holding, which falls back to the block's own shell where nothing was
- * remembered: a position the item plane never credited still answers with something.
- *
- * A block standing in two positions was paid for once and its form was remembered in one of them, so
- * only that position may speak for it: a half with nothing remembered says nothing rather than giving
- * the block up a second time.
+ * The form the position holds, falling back to the block's own shell where nothing was remembered. A block
+ * in two positions was paid for once and remembered in one, so only that one may speak for it.
  */
 internal fun heldForm(remembered: ByteArray?, shell: ByteArray?, twoPositions: Boolean): ByteArray? {
     if (twoPositions && remembered == null) return null
@@ -392,10 +378,8 @@ internal fun heldForm(remembered: ByteArray?, shell: ByteArray?, twoPositions: B
 }
 
 /**
- * The item side of a block that changed position rather than disappearing: one transfer naming both
- * ends, which is what lets a walk of the graph follow the block across the move. Written off at the
- * one end and born again at the other, one block would be two, and the position it left would hand its
- * form back a second time when whatever stands there now is broken.
+ * One transfer naming both ends of a block that changed position: written off at one end and born at the
+ * other, one block would be two and the old position would hand its form back a second time.
  */
 internal fun moved(from: WorldBlock, to: Holder, form: ByteArray, cause: Cause, by: Attributed?, timestamp: Long) = Transfer(
     cause = cause,
@@ -409,18 +393,16 @@ internal fun moved(from: WorldBlock, to: Holder, form: ByteArray, cause: Cause, 
 )
 
 /**
- * The item side of a position whose block turned into another block that has an item form of its own.
- * Nothing was destroyed and nothing dropped, so a write-off would invent a loss; left alone, the credit
- * the position was given stands for ever where no self-check can reach it, since what is standing there
- * backs an item and reads as a holding. The position holds something still and it is no longer what it
- * held, which is the shape the ledger already gives an item changed in place: the old form leaving and
- * the new form arriving, both facing the void, submitted together so they share a transaction.
+ * A position whose block turned into another with an item form of its own: nothing was destroyed or dropped,
+ * so a write-off would invent a loss, and left alone the credit stands for ever where no self-check reaches
+ * it. The old form leaves and the new arrives, both facing the void, in one transaction.
  */
-internal fun tookOver(at: WorldBlock, held: ByteArray, taken: ByteArray, cause: Cause, by: Attributed?, timestamp: Long): List<Transfer> =
-    listOf(
-        Transfer(cause, at, Void, held, null, 1, timestamp, Kind.MUTATE, actor = by.culprit()),
-        Transfer(cause, Void, at, taken, null, 1, timestamp, Kind.MUTATE, actor = by.culprit()),
-    )
+internal fun tookOver(at: WorldBlock, held: ByteArray, taken: ByteArray, cause: Cause, by: Attributed?, timestamp: Long): List<Transfer> {
+    val actor = by.culprit()
+    fun mutation(from: Holder, to: Holder, form: ByteArray) =
+        Transfer(cause, from, to, form, null, 1, timestamp, Kind.MUTATE, actor = actor)
+    return listOf(mutation(at, Void, held), mutation(Void, at, taken))
+}
 
 /** The blocks plus the other half of each two-position block, which the server clears with no event. */
 internal fun withOtherHalves(blocks: List<Block>): Set<Block> = LinkedHashSet(blocks + blocks.mapNotNull(::otherHalfOf))
@@ -449,12 +431,10 @@ private fun litBySignal(name: String) = name == "minecraft:redstone_lamp" || nam
 
 private val PISTON_PARTS = setOf(Material.PISTON, Material.STICKY_PISTON, Material.PISTON_HEAD, Material.MOVING_PISTON)
 
+// Kept as constants: shapeKeysOf is asked for every neighbour of a change.
 private val SIDES = setOf("north", "south", "east", "west", "up", "attached")
-
 private val STAIR_SHAPE = setOf("shape")
-
 private val GATE_IN_WALL = setOf("in_wall")
-
 private val SNOWY = setOf("snowy")
 
 /**
@@ -514,10 +494,9 @@ internal fun handMade(before: String, after: String): Boolean {
 }
 
 /**
- * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
- * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
- * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
- * left on it. With no note, whoever stands on it is only present, not seen to break it, and is handed over as such.
+ * Who wore brittle ice through. A crack under a player is noted; the last step fades the ice and shakes a
+ * crack into its neighbours with no name on it. The ice that gave way takes its own crack's note, the shaken
+ * one the note [shook] left; with none, whoever stands on it is only present, and is handed over as such.
  */
 internal fun crackedBy(attribution: Attribution, at: WorldBlock, gone: Boolean, standingOn: () -> Attributed?): Attributed? {
     val by = attribution.crackerAt(at, gone) ?: standingOn() ?: return null
@@ -565,10 +544,8 @@ internal fun builderOf(placers: List<Attributed?>, positions: List<WorldBlock>, 
 
 /**
  * Files every change to a block that no player signed, in both planes, reading back on the owning region
- * anything whose outcome is unknown while the event is handled and filing it, at the event's time, only
- * if the block really went. A piston or gravity moves a block rather than taking it, so it writes two
- * rows and one transfer between them: one row saying a position became air would duplicate the block
- * when the journal is played backwards.
+ * what the event cannot settle. A piston or gravity moves a block: two rows and one transfer, since one row
+ * saying a position became air would duplicate the block when the journal is played backwards.
  */
 class BlockDestructionListener(
     private val plugin: Plugin,
@@ -710,10 +687,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Whatever a dispenser does to the block in front of it: a liquid put down or taken up, a shulker
-     * box, a carved pumpkin, powder snow, a fire, a beehive drained. The behaviour runs after the
-     * event, so the position is read back, and whoever set the dispenser off is who the energy around
-     * it names. What it throws and the entities it places are the item plane's.
+     * Whatever a dispenser does to the block in front of it. The behaviour runs after the event, so the
+     * position is read back; who set the dispenser off is who the energy around it names. What it throws and
+     * the entities it places are the item plane's.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onDispensed(event: BlockDispenseEvent) {
@@ -766,13 +742,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Who set the fire burning at this position. A fire burns a minute and more, longer than its note,
-     * and the journal has the row that set it there. A find is noted again, so what this fire sets
-     * alight next carries on from it. A seek, only where the note has run out.
-     *
-     * The fire on the event may be out already: one that lost its footing goes out at the top of its tick
-     * and still leaps and burns in the rest of it. It was plain fire either way, since soul fire does
-     * neither, so that is what is asked about rather than what stands there now.
+     * Who set the fire burning here: it outlives its note, so the journal row is asked and a find noted again.
+     * The event's fire may be out already (one that lost its footing goes out at the top of its tick but still
+     * burns); it was plain fire either way, so that is asked about, not what stands there now.
      */
     private fun fireStartedBy(fire: Block): Attributed? = attribution.placerOrJournal(positionOf(fire), FIRE, FIRING_CAUSES, renote = true)
 
@@ -851,13 +823,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * The destination of a flowing liquid. What arrives there is a level the server works out after
-     * the event, so the row waits for the read-back; the culprit does not, because the note on the
-     * position the liquid came from is freshest now.
-     *
-     * The carry runs on every step, destroying or not. Nearly every step of a liquid is into air, and
-     * a step that wrote no note where the liquid arrived would leave the next step with nothing to
-     * find — which is the whole chain, since the window only ever covers one step of it.
+     * The destination of a flowing liquid. The level arrives after the event, so the row waits for the
+     * read-back, but the culprit comes from the source's note, freshest now. The carry runs on every step,
+     * destroying or not: a step into air that wrote no note leaves the next step nothing to find.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onFromTo(event: BlockFromToEvent) {
@@ -904,10 +872,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Who poured the liquid acting now. Lava sets fire minutes after its bucket and runs on into what
-     * the fire left, long after the note of the pour ran out; the source it runs from still has the
-     * bucket's row. A find is noted here again, so the chain off it carries on as from a fresh pour.
-     * A seek per source asked, and only where a row is about to be written anyway.
+     * Who poured the liquid acting now. Lava runs on long after its bucket's note ran out, but the source
+     * still has the bucket's row; a find is noted again so the chain carries on as from a fresh pour. One
+     * seek per source, only where a row is about to be written anyway.
      */
     private fun pouredBy(liquid: Block): Attributed? {
         val at = positionOf(liquid)
@@ -960,15 +927,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * The net under everything a hand changes that raises no event of its own: a door, a trapdoor, a
-     * gate, a repeater, a comparator, a note block, a daylight sensor, a cake, a candle, a composter.
-     * Every touch is read back at the start of the next tick, and whatever changed there and no other
-     * capture filed is written on the player. Not behind the cancellation, which refuses the block and
-     * may leave the item in hand to change it; a touch refused both is not read at all, since whatever
-     * the read finds there a clock or somebody else did — an inspector's click on a running piston.
-     *
-     * A piston's every part is filed by the piston, and between the click and the read a clock may move
-     * it under the hand.
+     * The net under every hand change that raises no event of its own (door, repeater, candle, composter):
+     * read back next tick, what no capture filed goes on the player. Not behind the cancellation (the item in
+     * hand may still change it); a touch refused both ways is not read, nor are piston parts (a clock may
+     * move them under the hand).
      */
     @EventHandler(priority = EventPriority.MONITOR)
     fun onTouch(event: PlayerInteractEvent) {
@@ -987,7 +949,10 @@ class BlockDestructionListener(
         if (!plugin.isEnabled) return
         val touched = blocks
             .filter { !commanded(it) && touches.touch(positionOf(it), cause, by) }
-            .map { Site(it, it.blockData, it.blockData.asString) }
+            .map {
+                val data = it.blockData
+                Site(it, data, data.asString)
+            }
         val first = touched.firstOrNull()?.block ?: return
         val marks = touched.associate { it.at to markOf(it.block) }
         val timestamp = System.currentTimeMillis()
@@ -1044,15 +1009,9 @@ class BlockDestructionListener(
     fun onPistonRetract(event: BlockPistonRetractEvent) = piston(event.block, event.blocks, Cause.BLK_PISTON_RETRACT, extending = false)
 
     /**
-     * A flight that ended in anything but a landing: the block was destroyed in the air, fell out of
-     * the world, or turned into an item. The position it left really did lose its block then, so what
-     * it was holding leaves it here rather than being handed on. A landing takes the flight itself, so
-     * what reaches here is only what nothing else claimed.
-     *
-     * A block that breaks on a torch is removed first and drops itself right after, inside the same
-     * call, and that item is what the position gave up: the drop is expected out of the position. Only
-     * what no drop took by the next tick — a block gone out of the world, drops switched off — is
-     * written off there.
+     * A flight that ended in anything but a landing: what the position held leaves it here instead of being
+     * handed on. A block that breaks on a torch drops itself inside the same call, so the drop is expected out
+     * of the position, and only what no drop took by the next tick is written off.
      */
     @EventHandler(priority = EventPriority.MONITOR)
     fun onEntityRemove(event: EntityRemoveEvent) {
@@ -1073,10 +1032,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A tree, whichever path grew it; only one nobody fertilized is filed from here ([GrowClaims]).
-     *
-     * The snapshots are read into sites now and not when the filing runs: the block behind each of
-     * them still holds the old state only while the placement is waiting on the event that gates it.
+     * A tree, whichever path grew it; only one nobody fertilized is filed from here ([GrowClaims]). The
+     * snapshots are read into sites now: the block behind them holds the old state only while the placement
+     * waits on its event.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onStructureGrow(event: StructureGrowEvent) {
@@ -1127,11 +1085,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block whose support went. The event is raised for every neighbour update there is — and the
-     * server only raises it at all while somebody is listening — so the server's own question, can
-     * this block still stand here, is what bounds it, and whether the block really goes is settled by
-     * the read-back rather than guessed at: a torch that survived its physics tick must not be
-     * journalled as broken, and the item plane must not lose a torch nobody dropped.
+     * A block whose support went. Raised for every neighbour update, so the server's own can-it-stand question
+     * bounds it and the read-back settles whether the block really goes: a torch that survived its physics
+     * tick must not be journalled as broken, nor the item plane lose a torch nobody dropped.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPhysics(event: BlockPhysicsEvent) {
@@ -1221,14 +1177,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * Dynamite set off in place: by a flint, a fire charge or a burning arrow, by redstone, by a
-     * dispenser's flint. The block goes into the primed entity in the same call, so the row is written
-     * here and not read back. An explosion, a fire and a hand breaking unstable dynamite have filed the
-     * block through their own capture already.
-     *
-     * The row takes the block away, and with it the journal's answer to who put the dynamite there,
-     * which is what the explosion asks four seconds later. So a note is left over the position naming
-     * whoever lit it, or failing that whoever put it down.
+     * Dynamite set off in place. The block goes into the primed entity in the same call, so the row is written
+     * here, not read back (an explosion, a fire or a hand filed it through their own capture already). The row
+     * takes away the journal's answer to who put it there, so a note is left naming whoever lit it, else who
+     * put it down.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPrime(event: TNTPrimeEvent) {
@@ -1318,15 +1270,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * A portal lit or built on the far side of a journey. The event hands over the new states while
-     * the world still stands as it was, so both sides are read here; the frame a lit portal hands back
-     * unchanged is no change. The pair built for a traveller clears and overwrites whatever stood where
-     * it goes, and that is filed as taken away by the portal, on the traveller when that is a player.
-     *
-     * Overwriting drops nothing, but the frame goes down with its neighbours told, and a plant standing
-     * where the portal will be — crimson roots on nylium the frame replaces — breaks off and drops before
-     * the portal fills its place. The break finds its position already filed and leaves the drop to the
-     * capture that filed it, so this one has to expect it.
+     * A portal lit or built on the far side of a journey. The event hands over new states while the world still
+     * stands as it was, so both sides are read here; the frame a lit portal hands back unchanged is no change.
+     * What the traveller's portal overwrites is filed as taken away by it. A plant where the portal goes breaks
+     * off and drops, finds its position already filed and leaves the drop to this capture, so expect it here.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPortalCreate(event: PortalCreateEvent) {
@@ -1346,15 +1293,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block the server means to destroy rather than merely set to air. A cactus and a sugar cane
-     * do not go from the shape update when their support does: they schedule a block tick and remove
-     * themselves from it, which raises none of the events above and happens after the read-back of
-     * the tick that took the support has already run and found them standing.
-     *
-     * Everything reaching here through a capture of its own — a mob griefing, a block giving way
-     * under physics — is filed by that one, drops and all, and the read-back is what refuses the second
-     * row: a position already waiting for one takes no other, and a position whose newest row already
-     * runs between these two states has had this change filed by a capture that knew more about it.
+     * A block the server means to destroy rather than set to air: a cactus or sugar cane removes itself from a
+     * scheduled tick, after the tick's read-back found it standing, raising none of the events above. What a
+     * capture of its own already filed is refused by the read-back: a position already waiting takes no second
+     * row, nor one whose newest row already runs between these two states.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockDestroy(event: BlockDestroyEvent) {
@@ -1394,13 +1336,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Everything is read while the event runs because that is the only moment it can be read: the
-     * piston raises it before it touches anything, and a tick later every position it emptied is air.
-     *
-     * Whoever fired it is who the energy around it names: the redstone that reached the base carries
-     * the player who set the chain off, and the rows it writes carry that player on to what an observer
-     * sees move. The player who last touched the piston is not behind every block the redstone
-     * around it shifts afterwards, so nothing else is asked.
+     * Everything is read while the event runs: the piston raises it before touching anything, and a tick later
+     * every emptied position is air. Whoever fired it is who the energy around it names; nobody else is asked,
+     * since the player who last touched the piston is not behind every block the redstone shifts afterwards.
      */
     private fun piston(base: Block, moving: List<Block>, cause: Cause, extending: Boolean) {
         val world = base.world.uid
@@ -1504,10 +1442,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Every position of one change: one submit, so they share an event id, and one round trip to the
-     * placed-form table for the whole set. A wither or a large cannon clears a few thousand positions
-     * in one event, and a point read and a delete apiece would be a few thousand trips through JNI on
-     * the thread ticking the region, which is the one place they have no business happening.
+     * Every position of one change: one submit (shared event id) and one round trip to the placed-form table.
+     * A wither clears thousands of positions in one event, and a read and a delete apiece would be thousands
+     * of JNI trips on the thread ticking the region.
      */
     private fun file(
         log: BlockLog,
@@ -1563,10 +1500,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A shulker box a piston or an explosion breaks keeps what it held: the contents fall out inside
-     * the item. They are filed into the box's own name the way a hand's break files them, or they stay
-     * booked to a position that holds nothing and come back as births nobody explains once the box is
-     * opened. The name is handed back for the drop to carry.
+     * A shulker box a piston or an explosion breaks keeps its contents inside the item. They are filed into
+     * the box's own name as a hand's break files them, or they stay booked to an empty position and come back
+     * as births nobody explains.
      */
     private fun packBox(site: Site, by: Attributed?, timestamp: Long): UUID? {
         val box = site.block.getState(false) as? ShulkerBox ?: return null
@@ -1700,10 +1636,8 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block an explosion takes away also receives a physics update for that very removal, and its
-     * own break already wrote the row a moment earlier, so the read-back asks the position what its
-     * newest row says: one that already runs from this state to that one is this same change, filed
-     * by a capture that knew more about it.
+     * A block an explosion takes also gets a physics update for that removal, and its own break wrote the row
+     * a moment earlier: a newest row already running from this state to that one is this same change.
      */
     private fun alreadyFiled(at: WorldBlock, before: String, after: String): Boolean =
         readBacks.settled(at) || readBacks.rowFiled(at, before, after)

@@ -29,18 +29,15 @@ import java.util.concurrent.atomic.AtomicInteger
 internal val AIR_DATA: BlockData by lazy { Blocks.AIR.defaultBlockState().asBlockData() }
 
 /**
- * Whether a piston breaks this block where it stands instead of moving it. A piston event hands over
- * the blocks it moves and the blocks it destroys in one list and never says which is which; the push
- * reaction of what stands there is what the server itself decides by, and a block filed as moved when
- * it was broken would credit a position it never reached.
+ * Whether a piston breaks this block instead of moving it. The event hands moved and destroyed blocks in one
+ * list; the push reaction is what the server decides by, and a broken block filed as moved would credit a
+ * position it never reached.
  */
 internal fun pistonDestroys(data: BlockData) = (data as CraftBlockData).state.pistonPushReaction == PushReaction.POPPED
 
 /**
- * A block the piston breaks takes its other half with it ([withOtherHalves]).
- *
- * A piston writes plain air over every position it empties, whatever the block was standing in, so a
- * waterlogged block takes its water with it rather than leaving a source behind.
+ * A block the piston breaks takes its other half with it ([withOtherHalves]). A piston writes plain air over
+ * every position it empties, so a waterlogged block takes its water with it rather than leaving a source.
  */
 internal fun pistonSites(moving: List<Block>, step: BlockFace): Pair<ArrayList<Site>, ArrayList<Site>> {
     val emptied = ArrayList<Site>(moving.size + 1)
@@ -49,12 +46,12 @@ internal fun pistonSites(moving: List<Block>, step: BlockFace): Pair<ArrayList<S
         val was = block.blockData
         if (pistonDestroys(was)) {
             for (half in withOtherHalves(block)) {
-                emptied += Site(half, half.blockData, AIR, payloadAt(half))
+                emptied += Site(half, half.blockData, AIR)
             }
             continue
         }
         val to = block.getRelative(step)
-        emptied += Site(block, was, AIR, payloadAt(block), went = positionOf(to))
+        emptied += Site(block, was, AIR, went = positionOf(to))
         filled += Site(to, AIR_DATA, was.asString, payload = null)
     }
     return emptied to filled
@@ -103,12 +100,9 @@ internal fun pistonHead(facing: Direction, sticky: Boolean): BlockData = Blocks.
     .asBlockData()
 
 /**
- * The base of a piston taking its head back, asked of the head. A sticky piston that cannot pull what
- * stands in front of it raises no retract event at all: the server removes the head quietly, and the
- * block plane went on saying a head stood there. What it does not hide is the physics update the base
- * sends its neighbours once it has turned into the moving block, while the head is still standing to
- * be read. An extending piston never looks like this: its base stays a piston, and the moving block
- * stands where the head is going.
+ * The base of a piston taking its head back, asked of the head. A sticky piston that cannot pull its block
+ * raises no retract event: the server removes the head quietly, and the physics update the base sends once it
+ * has turned into the moving block (head still standing) is the only trace. An extending piston never looks so.
  */
 internal fun retractingBase(head: Block): Block? {
     // Asked on every physics update in the world, so the cheap question goes first.
@@ -120,10 +114,9 @@ internal fun retractingBase(head: Block): Block? {
 }
 
 /**
- * The piston itself, which is the same block before and after and differs only in being extended. Both
- * sides are derived, because the base of a retracting sticky piston is already the moving block by the
- * time the event is raised: the row would otherwise start from an animation frame nobody asked about
- * and no longer meet the row the extension left.
+ * The piston itself, differing before and after only in being extended. Both sides are derived: the base of
+ * a retracting sticky piston is already the moving block when the event is raised, which would start the row
+ * from an animation frame and break the match with the row the extension left.
  */
 internal fun pistonBase(facing: Direction, sticky: Boolean, extended: Boolean): BlockData =
     (if (sticky) Blocks.STICKY_PISTON else Blocks.PISTON)
@@ -141,23 +134,19 @@ internal const val PISTON_CYCLE_MILLIS = 3_000L
 private const val PISTON_ROUND = 4
 
 /**
- * A clock drives its piston out and back over the same positions several times a second, all day. The
- * first round is filed; a move that repeats one of the last few is not, as long as the moves from that
- * one on put everything back as they found it, and the moves left out since the journal last stood
- * where the world does are kept, to be filed once the clock stops. A piston that only ever pushes one
- * way, with another one bringing the blocks back — a flying machine stuck at a wall — repeats itself
- * without a round of its own, and every move of it is filed.
+ * A clock drives its piston out and back over the same positions several times a second. The first round is
+ * filed; a move repeating one of the last few is not, while the moves from there on put everything back as
+ * found, and the moves left out are kept to be filed once the clock stops. A piston that only pushes one way
+ * (a flying machine stuck at a wall) has no round, and every move of it is filed.
  *
- * A push that moves nothing is not filed while the journal has the piston in, and neither is the head
- * going back after one. A sticky piston on a short pulse spits its block and goes back in with no event
- * at all, and the journal has it out after that: its next push, idle or not, is filed, or a rollback puts
- * it back standing out.
+ * A push that moves nothing is not filed while the journal has the piston in, nor is the head going back
+ * after one. A sticky piston on a short pulse spits its block and goes back in with no event, so its next
+ * push is filed, or a rollback puts it back standing out.
  *
- * Every call for one piston comes from the region that owns it, so the writes handed back are run there,
- * in order, outside the lock. A move held back is filed ahead of any other row of a position it touched,
- * through [heldOver]: filed after one, it would sort behind it and stand as the newest state of a block
- * somebody has broken since. A rollback reading the journal [pause]s this first and has everything held
- * filed: it compares the world with the journal, and a clock it is about to stop would stand a move ahead.
+ * Calls for one piston come from its own region, so handed-back writes run there, in order, outside the lock.
+ * A move held back is filed ahead of any other row of a position it touched ([heldOver]), else it would sort
+ * behind and stand as the newest state of a block somebody has since broken. A rollback [pause]s this first
+ * and has everything held filed: a clock it is about to stop would stand a move ahead of the journal.
  */
 class PistonCycles(private val now: () -> Long = System::currentTimeMillis) {
     // A move left out, with when it was made: two pistons' moves over one position go in in that order.
@@ -211,18 +200,8 @@ class PistonCycles(private val now: () -> Long = System::currentTimeMillis) {
         if (extending) outOnFile += base else outOnFile -= base
         val time = now()
         val run = runs[base]?.takeIf { time - it.at <= PISTON_CYCLE_MILLIS }
-        if (move != null && run != null && pauses.get() == 0 && run.repeats(move)) {
-            run.saw(move, time)
-            if (move.signature == run.written) {
-                release(run)
-            } else {
-                run.held += Held(time, write)
-                for (at in move.net.keys) {
-                    run.heldAt += at
-                    heldBy.getOrPut(at) { HashSet() } += base
-                }
-            }
-            run.flushing = false
+        if (move != null && pauses.get() == 0 && run?.repeats(move) == true) {
+            holdBack(run, move, write, time)
             return emptyList()
         }
         val writes = ArrayList<() -> Unit>()
@@ -235,6 +214,20 @@ class PistonCycles(private val now: () -> Long = System::currentTimeMillis) {
             }
         }
         return writes
+    }
+
+    private fun holdBack(run: Run, move: PistonMove, write: () -> Unit, time: Long) {
+        run.saw(move, time)
+        if (move.signature == run.written) {
+            release(run)
+        } else {
+            run.held += Held(time, write)
+            for (at in move.net.keys) {
+                run.heldAt += at
+                heldBy.getOrPut(at) { HashSet() } += run.base
+            }
+        }
+        run.flushing = false
     }
 
     /**

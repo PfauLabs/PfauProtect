@@ -11,12 +11,11 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Growing a tree raises two events and only one may file it, since a second row would leave the
- * position's newest row out of step with what stands there. The fertilize event files the tree
- * wherever it fires, because the server gates the placement on it alone; the structure event, which
- * runs first and also fires for a tree nobody fertilized, only leaves a claim, and the two are handed
- * the same list, so identity matches them. The next tick's settle files what no fertilize event took:
- * the sweep runs on the global region, so settling in the same tick could land between the two events.
+ * Growing a tree raises two events and only one may file it, else a second row leaves the newest row out of
+ * step. Fertilize files wherever it fires (the server gates the placement on it alone); the structure event
+ * runs first, also fires for unfertilized trees, and only leaves a claim matched by list identity. The next
+ * tick's settle files the rest: the sweep runs on the global region, so settling in the same tick could land
+ * between the two events.
  */
 internal class GrowClaims {
     private class Claim(val blocks: List<BlockState>, val tick: Long, val file: () -> Unit)
@@ -47,16 +46,12 @@ internal const val READ_BACK_MILLIS = 50L
 private const val FILED_MILLIS = 5_000L
 
 /**
- * The positions a read-back is already queued for. Two physics events reach one position in one tick:
- * `Level.setBlock` fires one through `updateNeighborsAt`, and the neighbour shape update behind it
- * fires a second from `VegetationBlock.updateShape` before that returns air. Both read back air and
- * both file it, which is one disappearance booked twice and a position driven below zero on the item
- * plane.
+ * The positions a read-back is already queued for. Two physics events reach one position in one tick
+ * (`Level.setBlock` through `updateNeighborsAt`, and `VegetationBlock.updateShape` behind it); both read back
+ * air and both file it, which books one disappearance twice and drives the item plane below zero.
  *
- * A claim expires with the tick it was made in. Two steps between taking it and the task that releases
- * it can fail — the block-entity read and the queueing itself — and a task that was queued can still
- * never run, because the world unloaded or the plugin went down. Held for ever, such a claim would
- * refuse every later read-back of that position for as long as the server runs.
+ * A claim expires with its tick: the block-entity read or the queueing can fail and a queued task can never
+ * run (world unloaded, plugin down), and a claim held for ever would refuse every later read-back there.
  */
 class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
     private val queued = ConcurrentHashMap<WorldBlock, Long>()
@@ -83,8 +78,7 @@ class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
     fun claim(at: WorldBlock): Boolean {
         val taking = now()
         val held = queued.putIfAbsent(at, taking) ?: return true
-        if (taking - held <= READ_BACK_MILLIS) return false
-        return queued.replace(at, held, taking)
+        return taking - held > READ_BACK_MILLIS && queued.replace(at, held, taking)
     }
 
     fun done(at: WorldBlock) {
@@ -102,10 +96,8 @@ class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
         fresh(at)?.let { it.before == before && it.after == after } == true
 
     /**
-     * Whether any capture has filed a change at this position within the tick, whatever the change was.
-     * A read-back carries the state the position held when it was queued, and a change filed behind its
-     * back makes that state stale: whatever the read finds now, the row it would write names as old a
-     * block that had already been replaced.
+     * Whether any capture filed a change here within the tick: a read-back carries the state from when it was
+     * queued, and a change filed behind its back would make its row name as old a block already replaced.
      */
     fun settled(at: WorldBlock): Boolean = fresh(at) != null
 
@@ -159,10 +151,9 @@ class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
 internal const val TOUCH_STALE_MILLIS = 5_000L
 
 /**
- * Positions a player or a mechanism has just touched, waiting for the read a tick later that files
- * what the touch changed. Every row any capture submits passes through [filed], so a touch whose change
- * was already written by the capture that made it — a placement, a break, a switch, a sign — is left
- * to that row.
+ * Positions just touched, waiting for the read a tick later that files what the touch changed. Every row any
+ * capture submits passes through [filed], so a touch already written by the capture that made it is left to
+ * that row.
  */
 class HandTouches(private val now: () -> Long = System::currentTimeMillis) {
     private class Touch(val at: Long, @Volatile var cause: Cause, val by: Attributed?) {
