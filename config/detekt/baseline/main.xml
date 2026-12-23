@@ -615,8 +615,6 @@
     <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
     <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
-    <ID>NestedBlockDepth:BlockStore.kt:BlockLog$private fun writeBatch</ID>
-    <ID>NestedBlockDepth:Storage.kt:RocksItemLog$private fun writeAll</ID>
     <ID>NestedBlockDepth:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>NestedBlockDepth:Storage.kt:internal fun storedSchema: Long?</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ fromPile(pile, it, actor, sender, gone, taken) }</ID>
@@ -705,7 +703,6 @@
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
-    <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Codec.kt:failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Confiscation.kt:Confiscations$failure: Exception</ID>
@@ -720,7 +717,6 @@
     <ID>TooGenericExceptionCaught:Rollbacks.kt:ChunkRollback$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Rollbacks.kt:Rollbacks$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Rollbacks.kt:Rollbacks.Run$failure: Throwable</ID>
-    <ID>TooGenericExceptionCaught:Storage.kt:RocksItemLog$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Storage.kt:RocksItemLog$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Storage.kt:WriterProgress$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Storage.kt:failure: Throwable</ID>
@@ -764,7 +760,6 @@
     <ID>UnnecessarySafeCall:BlockDestruction.kt:BlockDestructionListener$(block.world as CraftWorld).handle.currentWorldData?.captureBlockStates</ID>
     <ID>UnsafeCallOnNullableType:Attribution.kt:Confidence.byId(confidence.toInt())!!</ID>
     <ID>UnsafeCallOnNullableType:BlockCapture.kt:Material.matchMaterial(it)!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockStore.kt:BlockLog$seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -&gt; old + 1 }!!</ID>
     <ID>UnsafeCallOnNullableType:CopperGolems.kt:CopperGolemListener$before!!</ID>
     <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$plan.before!!</ID>

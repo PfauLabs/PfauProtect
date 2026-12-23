@@ -169,7 +169,7 @@ private val IMPORTED_MOVES = setOf(Cause.CP_CONTAINER_ADD, Cause.CP_CONTAINER_RE
 // An actor-time entry: the player's number, the time, then the posting's `entries` key.
 private const val ACTOR_HEAD_SIZE = 12
 
-private fun actorIndexKey(player: Int, ts: Long, key: ByteArray = ByteArray(0)): ByteArray =
+private fun actorIndexKey(player: Int, ts: Long, key: ByteArray): ByteArray =
     ByteWriter(ACTOR_HEAD_SIZE + key.size).intBE(player).longBE(ts).bytes(key).toByteArray()
 
 // What a positional holder's key holds before its position: its type, then its world.
@@ -190,6 +190,21 @@ internal val LOGGER: Logger = Logger.getLogger("PfauProtect")
 // A base that cannot write, a full disk above all, rather than a row that cannot be: the whole batch is
 // worth another try. Anything else, corruption included, would fail the same way every time.
 internal fun Throwable.isIoError() = this is RocksDBException && status?.code == Status.Code.IOError
+
+// One row's writes within a batch: a row that throws is taken back out and handed to [onDrop], so it cannot take the
+// rest with it. A base that cannot write throws on through.
+// Any exception: whatever a row's encoding throws, the row is all that is lost to it.
+@Suppress("TooGenericExceptionCaught")
+internal inline fun WriteBatch.attempt(onDrop: (Exception) -> Unit, write: () -> Unit) {
+    setSavePoint()
+    try {
+        write()
+    } catch (failure: Exception) {
+        if (failure.isIoError()) throw failure
+        rollbackToSavePoint()
+        onDrop(failure)
+    }
+}
 
 internal fun longBytes(v: Long): ByteArray = ByteWriter(8).longBE(v).toByteArray()
 
@@ -298,18 +313,25 @@ internal fun storedSchema(path: String, metaCf: ByteArray, key: ByteArray): Long
     }
 }
 
-// Padded rather than the key after the prefix: a backward seek lands on the last key at or before its
-// target, and the key after the prefix may itself be a key, one that already belongs to the next prefix.
 internal const val ESTIMATED_KEYS = "rocksdb.estimate-num-keys"
 
 /** Bytes compaction still has to rewrite across the families, with each compaction running counted as one. */
 internal fun RocksDB.compactionDebt(handles: List<ColumnFamilyHandle>): Long =
     handles.sumOf { getLongProperty(it, "rocksdb.estimate-pending-compaction-bytes") } + getLongProperty("rocksdb.num-running-compactions")
 
+// Padded rather than the key after the prefix: a backward seek lands on the last key at or before its
+// target, and the key after the prefix may itself be a key, one that already belongs to the next prefix.
 internal fun lastUnder(prefix: ByteArray): ByteArray = ByteWriter(prefix.size + KEY_TAIL_PAD)
     .bytes(prefix)
     .bytes(ByteArray(KEY_TAIL_PAD) { 0xFF.toByte() })
     .toByteArray()
+
+// Where a walk of keys that run on from [prefix] into their time starts at [ts]: walking back, past every key of
+// that very time, whatever its tail.
+internal fun seekKey(prefix: ByteArray, ts: Long, reverse: Boolean): ByteArray {
+    val at = ByteWriter(prefix.size + Long.SIZE_BYTES).bytes(prefix).longBE(ts).toByteArray()
+    return if (reverse) lastUnder(at) else at
+}
 
 internal fun ByteArray.startsWith(prefix: ByteArray): Boolean =
     size >= prefix.size && java.util.Arrays.equals(this, 0, prefix.size, prefix, 0, prefix.size)
@@ -484,7 +506,7 @@ internal fun <T> RocksDB.newestInBox(
             }
             val heads = java.util.PriorityQueue(newest)
             for (walk in walks) {
-                walk.iter.seekForPrev(lastUnder(walk.prefix + longBytes(toTs)))
+                walk.iter.seekForPrev(seekKey(walk.prefix, toTs, reverse = true))
                 if (walk.settle()) heads += walk
             }
             while (counted < wanted) {
@@ -1100,7 +1122,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         val found = ArrayList<LedgerEntry>()
         var walked = 0
         var unreadable = 0
-        val from = lastUnder(actorIndexKey(number, toTs))
+        val from = seekKey(prefix, toTs, reverse = true)
         db.forEachUnder(byActorCf, prefix, reverse = true, from = from) { index, _ ->
             if (timeAt(index, prefix.size) < fromTs || found.size > limit) return@forEachUnder false
             if (walked++ >= steps) return@forEachUnder false
@@ -1556,18 +1578,13 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 pendingBatch = batch
                 try {
                     for (transaction in transactions.flatMap(::fitting)) {
-                        batch.setSavePoint()
                         val formsBefore = forms.recorded()
-                        try {
-                            writeTransaction(batch, transaction)
-                        } catch (failure: Exception) {
-                            if (failure.isIoError()) throw failure
-                            batch.rollbackToSavePoint()
+                        batch.attempt({ failure ->
                             // The forms this transaction named left with it; still interned, their numbers would
                             // go to later postings with no form row behind them.
                             forms.forgetRecorded(formsBefore)
                             LOGGER.log(Level.SEVERE, "a movement could not be written and was dropped", failure)
-                        }
+                        }) { writeTransaction(batch, transaction) }
                     }
                 } finally {
                     pendingBatch = null
@@ -1632,14 +1649,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 registries.batched {
                     for ((txId, transfer) in transfers) {
                         require(txId < 0) { "imported transactions are numbered below the writer's" }
-                        batch.setSavePoint()
-                        try {
-                            writeTransaction(batch, listOf(transfer), txId)
-                        } catch (failure: Exception) {
-                            if (failure.isIoError()) throw failure
-                            batch.rollbackToSavePoint()
-                            dropped++
-                        }
+                        batch.attempt({ dropped++ }) { writeTransaction(batch, listOf(transfer), txId) }
                     }
                 }
                 db.write(syncWriteOptions, batch)
@@ -1798,8 +1808,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (limit <= 0) return EntryPage(found, false)
         // A holder's keys run straight on into the time, so its walk starts at the window and stops where it
         // ends: the rows outside it would otherwise use up `steps` before the window is reached.
-        val from = ByteWriter(prefix.size + 8).bytes(prefix).longBE(if (reverse) toTs else fromTs).toByteArray()
-            .let { if (reverse) lastUnder(it) else it }
+        val from = seekKey(prefix, if (reverse) toTs else fromTs, reverse)
         var unreadable = 0
         var walked = 0
         // One row past the limit is what separates a scan that ended from one that was cut off, and

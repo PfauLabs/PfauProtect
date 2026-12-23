@@ -137,8 +137,8 @@ class BrokenBlocks internal constructor(
     // One state's entries in the window, from the end [reverse] names, until [action] says stop.
     private inline fun walk(state: Int, window: LongRange, reverse: Boolean, crossinline action: (ByteArray, ByteArray) -> Boolean) {
         val prefix = actorPrefix(state)
-        val edge = ByteWriter(prefix.size + Long.SIZE_BYTES).bytes(prefix).longBE(if (reverse) window.last else window.first).toByteArray()
-        db.forEachUnder(cf, prefix, reverse, from = if (reverse) lastUnder(edge) else edge) { key, value ->
+        val from = seekKey(prefix, if (reverse) window.last else window.first, reverse)
+        db.forEachUnder(cf, prefix, reverse, from) { key, value ->
             key.size == ACTOR_KEY_SIZE && timeAt(key, prefix.size) in window && action(key, value)
         }
     }

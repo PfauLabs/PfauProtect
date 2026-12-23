@@ -315,7 +315,7 @@ class BlockLog(
         val number = shared.registries.lookupUuid(RegistryNamespace.PLAYER, actor)
         if (number == null) return ActorTouches(emptySet(), true)
         val prefix = actorPrefix(number)
-        val start = ByteWriter(12).bytes(prefix).longBE(fromTs).toByteArray()
+        val start = seekKey(prefix, fromTs, reverse = false)
         val positions = HashSet<List<Int>>()
         var walked = 0
         db.forEachUnder(byActorCf, prefix, reverse = false, from = start) { key, _ ->
@@ -351,7 +351,7 @@ class BlockLog(
         val entities = ArrayList<EntityRow>()
         var walked = 0
         var complete = true
-        val from = lastUnder(prefix + longBytes(toTs))
+        val from = seekKey(prefix, toTs, reverse = true)
         db.forEachUnder(byActorCf, prefix, reverse = true, from = from) { key, _ ->
             if (key.size != ACTOR_KEY_SIZE || timeAt(key, prefix.size) < fromTs) return@forEachUnder false
             if (blocks.size + entities.size >= wanted) return@forEachUnder false
@@ -432,21 +432,16 @@ class BlockLog(
                         require(eventId < 0) { "imported events are numbered below the writer's" }
                         val seen = HashMap<Triple<Int, Int, Int>, Int>()
                         for (change in changes) {
-                            val ordinal = seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -> old + 1 }!!
+                            val ordinal = seen.nextOrdinal(change)
                             if (ordinal > BlockCodec.MAX_ORDINAL) {
                                 dropped += change
                                 continue
                             }
-                            batch.setSavePoint()
-                            try {
+                            batch.attempt({ dropped += change }) {
                                 when (change) {
                                     is BlockChange -> putChange(batch, change, eventId, ordinal, change.timestamp)
                                     is EntityChange -> writeEntity(batch, change, eventId, ordinal)
                                 }
-                            } catch (failure: Exception) {
-                                if (failure.isIoError()) throw failure
-                                batch.rollbackToSavePoint()
-                                dropped += change
                             }
                         }
                     }
@@ -463,11 +458,7 @@ class BlockLog(
         val prefix = BlockCodec.positionPrefix(x, y, z)
         // The timestamp follows a position prefix directly, so the walk starts at the window's near end and is
         // already in time order: the window is nothing but the rows it drops, and past its far end nothing is kept.
-        val from = if (reverse) {
-            lastUnder(ByteWriter(prefix.size + 8).bytes(prefix).longBE(toTs).toByteArray())
-        } else {
-            ByteWriter(prefix.size + 8).bytes(prefix).longBE(fromTs).toByteArray()
-        }
+        val from = seekKey(prefix, if (reverse) toTs else fromTs, reverse)
         db.forEachUnder(rowsCf, prefix, reverse, from) { key, value ->
             val ts = if (key.size >= BlockCodec.KEY_SIZE) timeAt(key, Zcode.SIZE) else null
             if (ts != null && (if (reverse) ts < fromTs else ts > toTs)) return@forEachUnder false
@@ -613,41 +604,45 @@ class BlockLog(
      * The last row of a position older than `ts`: what stood there at that moment, and who left it so. The
      * walk steps back over the newer rows, which a caller asking this has just read anyway.
      */
-    fun standingBefore(x: Int, y: Int, z: Int, ts: Long): BlockRow? = gate.reading({ null }) {
+    fun standingBefore(x: Int, y: Int, z: Int, ts: Long): BlockRow? {
         var found: BlockRow? = null
-        forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
-            val row = blockRow(key, value) ?: return@forEachUnder true
-            if (row.timestamp >= ts) return@forEachUnder true
-            found = row
-            false
+        walkPosition(x, y, z, reverse = true) { row ->
+            found = row?.takeIf { it.timestamp < ts }
+            found == null
         }
-        found
+        return found
     }
 
     /** The first row the position has, or null for none; what stood there before it is what the plane never saw. */
-    fun oldestAt(x: Int, y: Int, z: Int): BlockRow? = gate.reading({ null }) {
-        var row: BlockRow? = null
-        forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = false) { key, value ->
-            row = blockRow(key, value)
+    fun oldestAt(x: Int, y: Int, z: Int): BlockRow? {
+        var oldest: BlockRow? = null
+        walkPosition(x, y, z, reverse = false) { row ->
+            oldest = row
             row == null
         }
-        row
+        return oldest
     }
 
     /**
      * The rows of a position older than `ts`, newest first, at most `limit` of them. One this build cannot
      * read comes back as null, where it stood, so a walk back over them stops there rather than past it.
      */
-    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> = gate.reading({ emptyList() }) {
+    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> {
         val found = ArrayList<BlockRow?>()
-        forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
-            val row = blockRow(key, value)
+        walkPosition(x, y, z, reverse = true) { row ->
             // Its time is in the key, which decodes when the rest does not.
-            if (row == null) found += null else if (row.timestamp < ts) found += row
+            if (row == null || row.timestamp < ts) found += row
             found.size < limit
         }
-        found
+        return found
     }
+
+    // One position's rows under the base's lock, newest first when [reverse], each null where this build cannot
+    // read it, until [step] says stop. A closed base has none.
+    private inline fun walkPosition(x: Int, y: Int, z: Int, reverse: Boolean, crossinline step: (BlockRow?) -> Boolean) =
+        gate.reading({ }) {
+            forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse) { key, value -> step(blockRow(key, value)) }
+        }
 
     // Writers first, handles after: see [BaseGate].
     override fun close() {
@@ -697,17 +692,12 @@ class BlockLog(
                 // but none of them more than a handful of times.
                 val seen = HashMap<Triple<Int, Int, Int>, Int>()
                 for (change in changes) {
-                    batch.setSavePoint()
-                    try {
-                        val ordinal = seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -> old + 1 }!!
+                    batch.attempt({ LOGGER.log(Level.SEVERE, "a block change could not be written and was dropped", it) }) {
+                        val ordinal = seen.nextOrdinal(change)
                         when (change) {
                             is BlockChange -> writeChange(batch, change, eventId, ordinal, batchTs)
                             is EntityChange -> writeEntity(batch, change, eventId, ordinal)
                         }
-                    } catch (failure: Exception) {
-                        if (failure.isIoError()) throw failure
-                        batch.rollbackToSavePoint()
-                        LOGGER.log(Level.SEVERE, "a block change could not be written and was dropped", failure)
                     }
                 }
             }
@@ -896,6 +886,12 @@ internal fun EntityRow.indexedUnder(): List<UUID> = listOfNotNull(actor, uuid.ta
 
 private fun diedOrPopped(kind: EntityKind) = kind == EntityKind.PLAYER_DIED || kind == EntityKind.TOTEM_POPPED
 
+// The ordinal of [change] among the changes of its own position that its event has counted in this map, from 0.
+private fun HashMap<Triple<Int, Int, Int>, Int>.nextOrdinal(change: WorldChange): Int {
+    val position = Triple(change.x, change.y, change.z)
+    return getOrDefault(position, 0).also { put(position, it + 1) }
+}
+
 private fun positionPrefixes(box: Box) = sequence {
     for (x in box.minX..box.maxX) for (y in box.minY..box.maxY) for (z in box.minZ..box.maxZ) yield(BlockCodec.positionPrefix(x, y, z))
 }
@@ -933,7 +929,7 @@ private class PositionRead(
                 for ((cf, decode) in planes) {
                     val walk = PlaneWalk(ChunkWalk(db.newIterator(cf, options), prefix, BlockCodec.KEY_SIZE), decode)
                     walks += walk
-                    walk.walk.iter.seekForPrev(lastUnder(prefix + longBytes(window.last)))
+                    walk.walk.iter.seekForPrev(seekKey(prefix, window.last, reverse = true))
                 }
             }
             return newest(walks.filterTo(PriorityQueue(NEWEST_ROW)) { it.inWindow() }).also {
