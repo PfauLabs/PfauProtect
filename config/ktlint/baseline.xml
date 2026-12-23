@@ -1083,7 +1083,7 @@
         <error line="76" column="18" source="standard:statement-wrapping" />
         <error line="76" column="49" source="standard:statement-wrapping" />
         <error line="76" column="91" source="standard:statement-wrapping" />
-        <error line="358" column="85" source="standard:function-signature" />
+        <error line="350" column="85" source="standard:function-signature" />
     </file>
     <file name="src/main/kotlin/io/pfaumc/pfauprotect/storage/ItemForms.kt">
         <error line="30" column="48" source="standard:function-signature" />
@@ -2451,45 +2451,45 @@
         <error line="289" column="43" source="standard:argument-list-wrapping" />
         <error line="289" column="58" source="standard:argument-list-wrapping" />
         <error line="290" column="18" source="standard:trailing-comma-on-call-site" />
-        <error line="496" column="14" source="standard:trailing-comma-on-call-site" />
-        <error line="857" column="1" source="standard:max-line-length" />
-        <error line="857" column="33" source="standard:argument-list-wrapping" />
-        <error line="857" column="40" source="standard:argument-list-wrapping" />
-        <error line="857" column="44" source="standard:argument-list-wrapping" />
-        <error line="857" column="53" source="standard:argument-list-wrapping" />
-        <error line="857" column="62" source="standard:argument-list-wrapping" />
-        <error line="857" column="71" source="standard:argument-list-wrapping" />
-        <error line="857" column="80" source="standard:argument-list-wrapping" />
-        <error line="857" column="89" source="standard:argument-list-wrapping" />
-        <error line="857" column="96" source="standard:argument-list-wrapping" />
-        <error line="857" column="99" source="standard:argument-list-wrapping" />
-        <error line="857" column="102" source="standard:argument-list-wrapping" />
-        <error line="857" column="118" source="standard:argument-list-wrapping" />
-        <error line="857" column="124" source="standard:argument-list-wrapping" />
-        <error line="857" column="130" source="standard:argument-list-wrapping" />
-        <error line="857" column="136" source="standard:argument-list-wrapping" />
-        <error line="857" column="137" source="standard:argument-list-wrapping" />
-        <error line="933" column="1" source="standard:max-line-length" />
-        <error line="933" column="20" source="standard:argument-list-wrapping" />
-        <error line="933" column="73" source="standard:argument-list-wrapping" />
-        <error line="933" column="90" source="standard:argument-list-wrapping" />
-        <error line="933" column="147" source="standard:argument-list-wrapping" />
-        <error line="949" column="1" source="standard:max-line-length" />
-        <error line="949" column="20" source="standard:argument-list-wrapping" />
-        <error line="949" column="75" source="standard:argument-list-wrapping" />
-        <error line="949" column="92" source="standard:argument-list-wrapping" />
-        <error line="949" column="153" source="standard:argument-list-wrapping" />
-        <error line="949" column="160" source="standard:argument-list-wrapping" />
-        <error line="949" column="165" source="standard:argument-list-wrapping" />
-        <error line="949" column="173" source="standard:argument-list-wrapping" />
-        <error line="949" column="176" source="standard:argument-list-wrapping" />
-        <error line="949" column="178" source="standard:argument-list-wrapping" />
-        <error line="983" column="59" source="standard:statement-wrapping" />
-        <error line="983" column="76" source="standard:statement-wrapping" />
-        <error line="983" column="98" source="standard:statement-wrapping" />
-        <error line="983" column="115" source="standard:statement-wrapping" />
-        <error line="983" column="126" source="standard:statement-wrapping" />
-        <error line="983" column="128" source="standard:statement-wrapping" />
+        <error line="504" column="14" source="standard:trailing-comma-on-call-site" />
+        <error line="854" column="1" source="standard:max-line-length" />
+        <error line="854" column="33" source="standard:argument-list-wrapping" />
+        <error line="854" column="40" source="standard:argument-list-wrapping" />
+        <error line="854" column="44" source="standard:argument-list-wrapping" />
+        <error line="854" column="53" source="standard:argument-list-wrapping" />
+        <error line="854" column="62" source="standard:argument-list-wrapping" />
+        <error line="854" column="71" source="standard:argument-list-wrapping" />
+        <error line="854" column="80" source="standard:argument-list-wrapping" />
+        <error line="854" column="89" source="standard:argument-list-wrapping" />
+        <error line="854" column="96" source="standard:argument-list-wrapping" />
+        <error line="854" column="99" source="standard:argument-list-wrapping" />
+        <error line="854" column="102" source="standard:argument-list-wrapping" />
+        <error line="854" column="118" source="standard:argument-list-wrapping" />
+        <error line="854" column="124" source="standard:argument-list-wrapping" />
+        <error line="854" column="130" source="standard:argument-list-wrapping" />
+        <error line="854" column="136" source="standard:argument-list-wrapping" />
+        <error line="854" column="137" source="standard:argument-list-wrapping" />
+        <error line="930" column="1" source="standard:max-line-length" />
+        <error line="930" column="20" source="standard:argument-list-wrapping" />
+        <error line="930" column="73" source="standard:argument-list-wrapping" />
+        <error line="930" column="90" source="standard:argument-list-wrapping" />
+        <error line="930" column="147" source="standard:argument-list-wrapping" />
+        <error line="946" column="1" source="standard:max-line-length" />
+        <error line="946" column="20" source="standard:argument-list-wrapping" />
+        <error line="946" column="75" source="standard:argument-list-wrapping" />
+        <error line="946" column="92" source="standard:argument-list-wrapping" />
+        <error line="946" column="153" source="standard:argument-list-wrapping" />
+        <error line="946" column="160" source="standard:argument-list-wrapping" />
+        <error line="946" column="165" source="standard:argument-list-wrapping" />
+        <error line="946" column="173" source="standard:argument-list-wrapping" />
+        <error line="946" column="176" source="standard:argument-list-wrapping" />
+        <error line="946" column="178" source="standard:argument-list-wrapping" />
+        <error line="980" column="59" source="standard:statement-wrapping" />
+        <error line="980" column="76" source="standard:statement-wrapping" />
+        <error line="980" column="98" source="standard:statement-wrapping" />
+        <error line="980" column="115" source="standard:statement-wrapping" />
+        <error line="980" column="126" source="standard:statement-wrapping" />
+        <error line="980" column="128" source="standard:statement-wrapping" />
     </file>
     <file name="src/test/kotlin/io/pfaumc/pfauprotect/storage/StoredNumbersTest.kt">
         <error line="292" column="1" source="standard:max-line-length" />

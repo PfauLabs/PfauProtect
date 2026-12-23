@@ -239,14 +239,6 @@ object EntryCodec {
         return w.toByteArray()
     }
 
-    fun blockChunkPrefixes(world: UUID, chunkX: Int, chunkZ: Int, ids: IdResolver): List<ByteArray> {
-        val worldNo = ids.id(RegistryNamespace.WORLD, world)
-        val chunk = Zcode.chunkPrefix(chunkX, chunkZ)
-        return HolderType.POSITIONAL.map { typeId ->
-            ByteWriter(CHUNK_PREFIX_SIZE).byte(typeId).shortBE(worldNo).bytes(chunk).toByteArray()
-        }
-    }
-
     // The trailing damage varint carries no presence flag, so it is only decodable while nothing can
     // follow it. Adding another field after it would need a new record version with a presence flag
     // in the reserved header bits.

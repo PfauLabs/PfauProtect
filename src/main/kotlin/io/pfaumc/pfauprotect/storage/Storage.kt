@@ -102,15 +102,11 @@ private const val FORMS = 0
 private const val OWNERS = 1
 private const val UUID_SIZE = 16
 private const val MAX_REGION_SIDE_CHUNKS = 32
-private const val MAX_REGION_CHUNKS = MAX_REGION_SIDE_CHUNKS * MAX_REGION_SIDE_CHUNKS
 
 // The widest radius whose square fits the region read wherever its centre falls: 2r blocks starting on
 // a chunk's last block reach into ceil(2r / 16) chunks after it.
 internal const val MAX_REGION_RADIUS = (MAX_REGION_SIDE_CHUNKS - 1) * 8
 
-// What one region query may hold in memory at once. Reached only by a query over an area whose
-// history is larger than any answer could carry, and a read that reaches it says it did.
-private const val MAX_REGION_ROWS = 100_000
 internal const val MAX_BATCH = 256
 internal const val WRITER_POLL_MILLIS = 50L
 internal const val WAL_FLUSH_INTERVAL_NANOS = 1_000_000_000L
@@ -1042,7 +1038,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = dbLock.read {
         if (closed) return EntryPage(emptyList(), false)
-        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs, toTs, reverse, limit, keep, steps, timed = true)
+        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs, toTs, reverse, limit, keep, steps)
     }
 
     /**
@@ -1142,58 +1138,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
-    fun regionPage(
-        world: UUID,
-        minX: Int,
-        minZ: Int,
-        maxX: Int,
-        maxZ: Int,
-        fromTs: Long,
-        toTs: Long,
-        reverse: Boolean = false,
-        limit: Int = 100,
-        // The scan reads whole chunks. A caller that wants less than a chunk has to say so here and
-        // not afterwards: filtered after the limit, the newest rows of the rest of the chunk crowd the
-        // asked-for positions out of the page.
-        within: ((Holder) -> Boolean)? = null,
-    ): EntryPage {
-        val chunkX = (minOf(minX, maxX) shr 4)..(maxOf(minX, maxX) shr 4)
-        val chunkZ = (minOf(minZ, maxZ) shr 4)..(maxOf(minZ, maxZ) shr 4)
-        val chunks = (chunkX.last - chunkX.first + 1).toLong() * (chunkZ.last - chunkZ.first + 1).toLong()
-        require(chunks <= MAX_REGION_CHUNKS) {
-            "region spans $chunks chunks, at most $MAX_REGION_CHUNKS can be scanned in one query"
-        }
-        if (registries.lookupUuid(RegistryNamespace.WORLD, world) == null) {
-            return EntryPage(emptyList(), true)
-        }
-        return dbLock.read {
-            if (closed) return EntryPage(emptyList(), false)
-            val found = ArrayList<LedgerEntry>()
-            var complete = true
-            var unreadable = 0
-            // Keys in a chunk sort by position before time, so every row is collected before sorting
-            // and applying the limit.
-            for (cx in chunkX) {
-                for (cz in chunkZ) {
-                    for (prefix in EntryCodec.blockChunkPrefixes(world, cx, cz, knownIds)) {
-                        val room = MAX_REGION_ROWS - found.size
-                        if (room <= 0) {
-                            complete = false
-                            continue
-                        }
-                        val page = scan(prefix, fromTs, toTs, reverse, room)
-                        found += if (within == null) page.entries else page.entries.filter { within(it.holder) }
-                        complete = complete && page.complete
-                        unreadable += page.unreadable
-                    }
-                }
-            }
-            val byTime = compareBy<LedgerEntry>({ it.timestamp }, { it.txId })
-            val ordered = found.sortedWith(if (reverse) byTime.reversed() else byTime)
-            EntryPage(ordered.take(limit), complete && ordered.size <= limit, unreadable)
-        }
-    }
-
     // The entries family is keyed by holder, not by time, so a time window is a walk over all of it.
     internal fun forEachEntry(action: (LedgerEntry) -> Unit) = dbLock.read {
         if (closed) return
@@ -1243,13 +1187,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                     }
                 }
                 if (!dryRun) {
-                    pendingBatch = batch
-                    try {
-                        for (opening in openings) writeTransaction(batch, listOf(opening))
-                        batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
-                    } finally {
-                        pendingBatch = null
-                    }
+                    for (opening in openings) writeTransaction(batch, listOf(opening))
+                    batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                     db.write(writeOptions, batch)
                 }
                 return deleted to openings.size
@@ -1882,18 +1821,13 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         limit: Int,
         keep: (LedgerEntry) -> Boolean = { true },
         steps: Int = Int.MAX_VALUE,
-        // A holder's keys run straight on into the time, so its walk starts at the window and stops where it
-        // ends: the rows outside it would otherwise use up `steps` before the window is reached.
-        timed: Boolean = false,
     ): EntryPage {
         val found = ArrayList<LedgerEntry>()
         if (limit <= 0) return EntryPage(found, false)
-        val from = if (!timed) {
-            null
-        } else {
-            ByteWriter(prefix.size + 8).bytes(prefix).longBE(if (reverse) toTs else fromTs).toByteArray()
-                .let { if (reverse) lastUnder(it) else it }
-        }
+        // A holder's keys run straight on into the time, so its walk starts at the window and stops where it
+        // ends: the rows outside it would otherwise use up `steps` before the window is reached.
+        val from = ByteWriter(prefix.size + 8).bytes(prefix).longBE(if (reverse) toTs else fromTs).toByteArray()
+            .let { if (reverse) lastUnder(it) else it }
         var unreadable = 0
         var walked = 0
         // One row past the limit is what separates a scan that ended from one that was cut off, and
@@ -1901,12 +1835,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // ends exactly on the limit reads as cut off, and rows dropped by the time window read as
         // room to spare.
         forEachUnder(prefix, reverse, from) { key, value ->
-            // A chunk prefix stops three position bytes short of the timestamp, so no byte range
-            // under it can express a time window; the window is applied to the decoded entry instead.
-            // A row that does not decode cannot say when it was written, so it counts whatever the window.
-            if (timed && timeAt(key, prefix.size).let { if (reverse) it < fromTs else it > toTs }) return@forEachUnder false
+            if (timeAt(key, prefix.size).let { if (reverse) it < fromTs else it > toTs }) return@forEachUnder false
             if (walked++ >= steps) return@forEachUnder false
             val entry = EntryCodec.decodeOrNull(key, value, registries)
+            // A row that does not decode cannot say when it was written, so it counts whatever the window.
             if (entry == null) unreadable++ else if (entry.timestamp in fromTs..toTs && keep(entry)) found += entry
             found.size <= limit
         }

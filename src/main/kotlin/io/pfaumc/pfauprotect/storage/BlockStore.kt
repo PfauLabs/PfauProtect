@@ -488,31 +488,6 @@ class BlockLog(
         found
     }
 
-    // Inside a chunk the key sorts by position and only then by time, so a walk answers in position
-    // order: `reverse` would mean the far corner of the chunk rather than the newest change, and a
-    // limit would cut the answer off at a position rather than at a time. Every row under the prefix
-    // has to be in hand and back in time order before either can be applied.
-    fun inChunk(
-        chunkX: Int,
-        chunkZ: Int,
-        fromTs: Long,
-        toTs: Long,
-        limit: Int,
-        reverse: Boolean,
-        // Applied before the limit for the same reason the limit waits for the whole chunk.
-        within: (BlockRow) -> Boolean = { true },
-    ): List<BlockRow> = dbLock.read {
-        if (closed || limit <= 0) return emptyList()
-        val found = ArrayList<BlockRow>()
-        forEachUnder(Zcode.chunkPrefix(chunkX, chunkZ), reverse = false) { key, value ->
-            val row = blockRow(key, value)
-            if (row != null && row.timestamp in fromTs..toTs && within(row)) found += row
-            true
-        }
-        val byTime = compareBy<BlockRow>({ it.timestamp }, { it.eventId }, { it.ordinal })
-        found.sortedWith(if (reverse) byTime.reversed() else byTime).take(limit)
-    }
-
     /**
      * The newest rows of either plane standing in the box that the filters keep, see [newestInBox], and the
      * rollback rows among them whatever the filters say: those mark a row given back, and take no place on

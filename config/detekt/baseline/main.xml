@@ -87,7 +87,6 @@
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun byActor: ActorRows</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun entitiesAt: Window&lt;EntityRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun entitiesInChunk: Window&lt;EntityRow&gt;</ID>
-    <ID>LongParameterList:BlockStore.kt:BlockLog$fun inChunk: List&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun newestInBox: ActorRows</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowAt: Window&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowInBox: ActorRows</ID>
@@ -151,7 +150,6 @@
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun holderPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun owe</ID>
-    <ID>LongParameterList:Storage.kt:RocksItemLog$fun regionPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun entryOf</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
@@ -702,7 +700,6 @@
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun flowFrom: Pair&lt;Map&lt;BlockPos, BlockState&gt;, Boolean&gt;</ID>
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun revert</ID>
     <ID>ReturnCount:Storage.kt:ChunkWalk$fun settle: Boolean</ID>
-    <ID>ReturnCount:Storage.kt:RocksItemLog$fun regionPage: EntryPage</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog$private fun gapOf: String?</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog$private fun note: ByteArray?</ID>
     <ID>ReturnCount:Storage.kt:RocksItemLog.InternTable$fun idOf: Long</ID>

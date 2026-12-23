@@ -417,45 +417,4 @@ class CodecTest {
         assertFalse(EntryCodec.key(holder.copy(x = -81), 1L, 1L, 0, registries).startsWith(prefix))
         assertTrue(EntryCodec.key(holder.copy(slot = 26), 1L, 1L, 0, registries).startsWith(prefix))
     }
-
-    // The store sizes a prefix extractor for this length and hands every key shorter than it to a
-    // plain scan, so a world number whose width followed how many worlds the server has would move
-    // the chunk out from under the extractor once there are more worlds than a byte holds.
-    @Test
-    fun `chunk prefix catches every block of its chunk and nothing else`() {
-        val fillers = List(0x100) { UUID.nameUUIDFromBytes("w$it".toByteArray()) }
-        for (world in fillers) registries.id(RegistryNamespace.WORLD, world)
-        assertEquals(0x100, registries.id(RegistryNamespace.WORLD, worldA))
-        val chunkX = -5
-        val chunkZ = 7
-        val prefixes = EntryCodec.blockChunkPrefixes(worldA, chunkX, chunkZ, registries)
-        assertEquals(2, prefixes.size)
-        for (prefix in prefixes + EntryCodec.blockChunkPrefixes(fillers.first(), chunkX, chunkZ, registries)) {
-            assertEquals(EntryCodec.CHUNK_PREFIX_SIZE, prefix.size)
-        }
-        for (localX in 0..15) {
-            for (localZ in 0..15) {
-                for (y in listOf(-64, 0, 319)) {
-                    val x = chunkX * 16 + localX
-                    val z = chunkZ * 16 + localZ
-                    for (holder in listOf(Container(worldA, x, y, z, localX), WorldBlock(worldA, x, y, z))) {
-                        val key = EntryCodec.key(holder, 1L, 1L, 0, registries)
-                        assertTrue(prefixes.any { key.startsWith(it) }) { "$holder" }
-                    }
-                }
-            }
-        }
-        for (neighbour in listOf(
-            Container(worldA, chunkX * 16 - 1, 0, chunkZ * 16, 0),
-            Container(worldA, chunkX * 16 + 16, 0, chunkZ * 16, 0),
-            Container(worldA, chunkX * 16, 0, chunkZ * 16 - 1, 0),
-            Container(worldA, chunkX * 16, 0, chunkZ * 16 + 16, 0),
-            Container(worldB, chunkX * 16, 0, chunkZ * 16, 0),
-            WorldBlock(worldA, chunkX * 16 - 1, 0, chunkZ * 16),
-            WorldBlock(worldB, chunkX * 16, 0, chunkZ * 16),
-        )) {
-            val key = EntryCodec.key(neighbour, 1L, 1L, 0, registries)
-            assertFalse(prefixes.any { key.startsWith(it) }) { "$neighbour" }
-        }
-    }
 }
