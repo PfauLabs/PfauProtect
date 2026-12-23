@@ -150,7 +150,7 @@ object EntityCodec {
         val death = if (version == WITH_DEATH) named(RegistryNamespace.DAMAGE_TYPE) else null
         val via = if (version == WITH_DEATH) named(RegistryNamespace.ENTITY_TYPE) else null
         val k = ByteReader(key)
-        val pos = Zcode.decode(k.bytes(Zcode.SIZE))
+        val pos = k.position()
         return EntityRow(
             x = pos[0], y = pos[1], z = pos[2],
             timestamp = k.longBE(), eventId = k.longBE(), ordinal = k.byte(),
@@ -248,7 +248,7 @@ object BlockCodec {
         val payloadAfter = if (header and AFTER_FLAG != 0) v.varLong() else null
 
         val k = ByteReader(key)
-        val pos = Zcode.decode(k.bytes(Zcode.SIZE))
+        val pos = k.position()
         return BlockRow(
             x = pos[0],
             y = pos[1],

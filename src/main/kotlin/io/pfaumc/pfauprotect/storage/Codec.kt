@@ -139,6 +139,9 @@ class ByteReader(private val buf: ByteArray) {
     }
 
     fun uuid(): UUID = UUID(longBE(), longBE())
+
+    // Out of the buffer itself: every row decoded has one, and a copy of its bytes cost a quarter of reading its key.
+    fun position(): IntArray = Zcode.decode(buf, pos).also { pos += Zcode.SIZE }
 }
 
 object Zcode {
@@ -400,7 +403,7 @@ private fun ByteWriter.writePosition(world: UUID, x: Int, y: Int, z: Int, ids: I
 
 private fun readPosition(r: ByteReader, names: IdLookup): WorldBlock {
     val world = worldUuid(r, names)
-    val pos = Zcode.decode(r.bytes(Zcode.SIZE))
+    val pos = r.position()
     return WorldBlock(world, pos[0], pos[1], pos[2])
 }
 
