@@ -7,6 +7,9 @@ run/
 !/config/ktlint/
 !/config/archunit/
 logs/
+# What a crashed JVM, a Gradle daemon out of memory among them, leaves in the project root.
+hs_err_pid*.log
+replay_pid*.log
 .idea/
 *.iml
 .DS_Store

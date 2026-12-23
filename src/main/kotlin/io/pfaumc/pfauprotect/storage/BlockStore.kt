@@ -107,8 +107,8 @@ private const val WITHOUT_VICTIMS = 4L
 private const val INDEXED_FROM = 1L
 
 // The tag of a chunk-time entry: which family its row is in.
-private const val BLOCK_PLANE = 0
-private const val ENTITY_PLANE = 1
+internal const val BLOCK_PLANE = 0
+internal const val ENTITY_PLANE = 1
 
 // The registry number in front of an index key: a player's in `by_actor`, a block state's in `by_broken`.
 internal const val ACTOR_NO_SIZE = 4
@@ -283,9 +283,8 @@ class BlockLog(
     private fun indexVictims() = rebuilding { batch ->
         db.forEachRow(entitiesCf) { key, value ->
             if (key.size != BlockCodec.KEY_SIZE) return@forEachRow
-            val row = entityRow(key, value) ?: return@forEachRow
-            if (diedOrPopped(row.kind) && row.uuid != row.actor) {
-                batch.put(byActorCf, actorKey(shared.registries.id(RegistryNamespace.PLAYER, row.uuid), key), NOTHING)
+            for (named in entityRow(key, value)?.indexedUnder().orEmpty()) {
+                batch.put(byActorCf, actorKey(shared.registries.id(RegistryNamespace.PLAYER, named), key), NOTHING)
             }
         }
     }
@@ -311,50 +310,8 @@ class BlockLog(
      */
     fun purgeBefore(cutoff: Long, dryRun: Boolean): Pair<Int, Int> = dbLock.read {
         if (closed) return 0 to 0
-        var rows = 0
-        var entities = 0
-        ChunkedBatch(db, writeOptions).use { batch ->
-            fun delete(cf: ColumnFamilyHandle, key: ByteArray) {
-                if (!dryRun) batch.delete(cf, key)
-            }
-            var position: ByteArray? = null
-            var held: ByteArray? = null
-            db.forEachRow(rowsCf) { key, _ ->
-                val here = key.copyOfRange(0, Zcode.SIZE)
-                if (!here.contentEquals(position)) {
-                    position = here
-                    held = null
-                }
-                // Any later row of the position, old or not, means the one held is no longer its newest old row.
-                held?.let {
-                    delete(rowsCf, it)
-                    delete(byChunkCf, chunkKey(it, BLOCK_PLANE))
-                    rows++
-                }
-                held = key.takeIf { timeAt(it, Zcode.SIZE) < cutoff }
-            }
-            db.forEachRow(entitiesCf) { key, _ ->
-                if (timeAt(key, Zcode.SIZE) < cutoff) {
-                    delete(entitiesCf, key)
-                    delete(byChunkCf, chunkKey(key, ENTITY_PLANE))
-                    entities++
-                }
-            }
-            batch.flush()
-        }
-        if (!dryRun) {
-            ChunkedBatch(db, writeOptions).use { batch ->
-                // After the rows are gone: an entry is kept exactly when its row was, whichever plane it names.
-                db.forEachRow(byActorCf) { key, _ ->
-                    if (key.size != ACTOR_KEY_SIZE || timeAt(key, 4) >= cutoff) return@forEachRow
-                    val row = rowKeyOf(key)
-                    if (db.get(rowsCf, row) == null && db.get(entitiesCf, row) == null) batch.delete(byActorCf, key)
-                }
-                broken.prune(batch, cutoff) { db.get(rowsCf, it) == null }
-                batch.flush()
-            }
-        }
-        rows to entities
+        val families = PurgedFamilies(rowsCf, entitiesCf, byChunkCf, byActorCf, cfHandles[BROKEN_FAMILY])
+        BlockPurge(db, families, shared.registries, writeOptions, cutoff).run(dryRun)
     }
 
     /**
@@ -467,40 +424,44 @@ class BlockLog(
      * it, written at once rather than through the writer. They are all older than anything this base was
      * told, so none is clamped; numbered below every number the writer hands out, they also sort before its
      * rows wherever the event number orders them; and numbered from the source, writing the same rows again
-     * lands on the same keys with the same bytes. Nobody watches them and no plugin is asked: they happened
-     * before either was there. Interned under the ledger writer's lock (see `RocksItemLog.importTransfers`) and
-     * synced, as the mark that says how far an import got is. A change that cannot be written is dropped, as the
-     * writer drops one, and so is a position touched more often in one event than an ordinal holds: the answer
-     * is those changes.
+     * lands on the same keys with the same bytes, but for the numbers of payloads a restart forgot, which
+     * are stored once more. Nobody watches them and no plugin is asked: they happened before either was
+     * there. Interned under the ledger writer's lock (see `RocksItemLog.importTransfers`) and synced, as
+     * the mark that says how far an import got is. A change that cannot be written is dropped, as the
+     * writer drops one, and so is a position touched more often in one event than an ordinal holds: the
+     * answer is those changes.
      */
     fun importEvents(events: List<Pair<Long, List<WorldChange>>>): List<WorldChange> = dbLock.read {
         check(!closed) { "the block log is closed" }
         shared.holdingWriter {
             val dropped = ArrayList<WorldChange>()
             WriteBatch().use { batch ->
-                for ((eventId, changes) in events) {
-                    require(eventId < 0) { "imported events are numbered below the writer's" }
-                    val seen = HashMap<Triple<Int, Int, Int>, Int>()
-                    for (change in changes) {
-                        val ordinal = seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -> old + 1 }!!
-                        if (ordinal > BlockCodec.MAX_ORDINAL) {
-                            dropped += change
-                            continue
-                        }
-                        batch.setSavePoint()
-                        try {
-                            when (change) {
-                                is BlockChange -> putChange(batch, change, eventId, ordinal, change.timestamp)
-                                is EntityChange -> writeEntity(batch, change, eventId, ordinal)
+                // The players and states this batch names for the first time are fsynced together, not one at a time.
+                shared.registries.batched {
+                    for ((eventId, changes) in events) {
+                        require(eventId < 0) { "imported events are numbered below the writer's" }
+                        val seen = HashMap<Triple<Int, Int, Int>, Int>()
+                        for (change in changes) {
+                            val ordinal = seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -> old + 1 }!!
+                            if (ordinal > BlockCodec.MAX_ORDINAL) {
+                                dropped += change
+                                continue
                             }
-                        } catch (failure: Exception) {
-                            if (failure.isIoError()) throw failure
-                            batch.rollbackToSavePoint()
-                            dropped += change
+                            batch.setSavePoint()
+                            try {
+                                when (change) {
+                                    is BlockChange -> putChange(batch, change, eventId, ordinal, change.timestamp)
+                                    is EntityChange -> writeEntity(batch, change, eventId, ordinal)
+                                }
+                            } catch (failure: Exception) {
+                                if (failure.isIoError()) throw failure
+                                batch.rollbackToSavePoint()
+                                dropped += change
+                            }
                         }
                     }
                 }
-                WriteOptions().setSync(true).use { db.write(it, batch) }
+                WriteOptions().setSync(true).use { synced -> shared.payloads.filing { db.write(synced, batch) } }
             }
             dropped
         }
@@ -783,7 +744,6 @@ class BlockLog(
             val batchTs = HashMap<Triple<Int, Int, Int>, Long>()
             for (changes in submissions) {
                 val eventId = nextEventId++
-                batch.put(metaCf, META_EVENT_ID, longBytes(nextEventId))
                 // Counted per position rather than across the whole event, because the ordinal is
                 // one byte and an event is not small: an explosion changes thousands of positions,
                 // but none of them more than a handful of times.
@@ -803,8 +763,10 @@ class BlockLog(
                     }
                 }
             }
+            // Once for the batch, as the event counter: a put per event only stacked versions of one key in the memtable.
+            batch.put(metaCf, META_EVENT_ID, longBytes(nextEventId))
             batch.put(metaCf, META_LAST_TS, longBytes(stamps.newest))
-            db.write(writeOptions, batch)
+            shared.payloads.filing { db.write(writeOptions, batch) }
         }
     }
 
@@ -822,8 +784,7 @@ class BlockLog(
         )
         val key = BlockCodec.key(change.x, change.y, change.z, change.timestamp, eventId, ordinal)
         batch.put(entitiesCf, key, EntityCodec.value(row, shared.registries))
-        indexActor(batch, change.actor, key)
-        if (diedOrPopped(change.kind) && change.uuid != change.actor) indexActor(batch, change.uuid, key)
+        for (named in row.indexedUnder()) indexActor(batch, named, key)
         batch.put(byChunkCf, chunkKey(key, ENTITY_PLANE), NOTHING)
     }
 
@@ -975,12 +936,15 @@ internal fun actorKey(actor: Int, rowKey: ByteArray): ByteArray = ByteWriter(ACT
 internal fun rowKeyOf(actorKey: ByteArray): ByteArray =
     actorKey.copyOfRange(ACTOR_KEY_SIZE - Zcode.SIZE, ACTOR_KEY_SIZE) + actorKey.copyOfRange(ACTOR_NO_SIZE, ACTOR_KEY_SIZE - Zcode.SIZE)
 
-private fun chunkKey(key: ByteArray, plane: Int) = ChunkTime.key(NOTHING, plane, key, 0)
+internal fun chunkKey(key: ByteArray, plane: Int) = ChunkTime.key(NOTHING, plane, key, 0)
 
 private fun rollback(row: Any) = (row as? BlockRow)?.cause == Cause.ROLLBACK || (row as? EntityRow)?.cause == Cause.ROLLBACK
 
 private fun kept(row: Any, keepBlock: (BlockRow) -> Boolean, keepEntity: (EntityRow) -> Boolean) =
     if (row is BlockRow) keepBlock(row) else keepEntity(row as EntityRow)
+
+// The actor, and the victim of a death or a popped totem beside them.
+internal fun EntityRow.indexedUnder(): List<UUID> = listOfNotNull(actor, uuid.takeIf { diedOrPopped(kind) && it != actor })
 
 private fun diedOrPopped(kind: EntityKind) = kind == EntityKind.PLAYER_DIED || kind == EntityKind.TOTEM_POPPED
 
