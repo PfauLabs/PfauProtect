@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect
+import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL
 import net.minecraft.SharedConstants
 import net.minecraft.commands.Commands
 import net.minecraft.core.RegistryAccess
@@ -57,12 +58,12 @@ object ServerRegistries {
         val staticLookups =
             TagLoader.buildUpdatedLookups(layers.getAccessForLoading(RegistryLayer.WORLD), pendingTags)
         val worldgen = RegistryDataLoader
-            .load(resources, staticLookups, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor())
+            .load(resources, staticLookups, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor(), INITIAL)
             .join()
         layers = layers.replaceFrom(RegistryLayer.WORLD, worldgen)
         val worldgenLookups = staticLookups + worldgen.listRegistries().toList()
         val dimensions = RegistryDataLoader
-            .load(resources, worldgenLookups, RegistryDataLoader.DIMENSION_REGISTRIES, Util.backgroundExecutor())
+            .load(resources, worldgenLookups, RegistryDataLoader.DIMENSION_REGISTRIES, Util.backgroundExecutor(), INITIAL)
             .join()
         layers = layers.replaceFrom(RegistryLayer.DIMENSIONS, dimensions)
 
@@ -75,6 +76,7 @@ object ServerRegistries {
             PermissionSet.ALL_PERMISSIONS,
             Util.backgroundExecutor(),
             Util.backgroundExecutor(),
+            INITIAL,
         ).join().updateComponentsAndStaticRegistryTags()
 
         return layers.compositeAccess().freeze()
@@ -82,17 +84,20 @@ object ServerRegistries {
 
     // Block behaviour asks the global configuration whether a block may be destroyed at all, and the
     // piston push reaction is one of the answers behind that. Only a running server ever loads one,
-    // so the defaults stand in for it here.
+    // so the defaults stand in for it here. Since 26.4 the advancement manager reads whether advancements
+    // are disabled from it as well, while the reloadable resources load.
     private fun installGlobalConfiguration() {
         val type = Class.forName("io.papermc.paper.configuration.GlobalConfiguration")
         val instance = type.getDeclaredField("instance").apply { isAccessible = true }
         if (instance.get(null) != null) return
         val config = type.getDeclaredConstructor().newInstance()
-        val unsupported = Class.forName("io.papermc.paper.configuration.GlobalConfiguration\$UnsupportedSettings")
-            .getDeclaredConstructor(type)
-            .apply { isAccessible = true }
-            .newInstance(config)
-        type.getField("unsupportedSettings").set(config, unsupported)
+        for ((field, part) in listOf("unsupportedSettings" to "UnsupportedSettings", "advancements" to "Advancements")) {
+            val value = Class.forName("io.papermc.paper.configuration.GlobalConfiguration\$$part")
+                .getDeclaredConstructor(type)
+                .apply { isAccessible = true }
+                .newInstance(config)
+            type.getField(field).set(config, value)
+        }
         instance.set(null, config)
     }
 }

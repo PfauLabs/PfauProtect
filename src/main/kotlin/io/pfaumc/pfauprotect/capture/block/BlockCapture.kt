@@ -96,9 +96,10 @@ internal fun brokenAfter(
     waterEvaporates: Boolean,
 ): NmsBlockState {
     val removed = leftBehind(state)
-    if (state.block !is IceBlock || !dropsBlock || waterEvaporates) return removed
+    val ice = state.block as? IceBlock
+    if (ice == null || !dropsBlock || waterEvaporates) return removed
     if (EnchantmentHelper.hasTag(tool, EnchantmentTags.PREVENTS_ICE_MELTING)) return removed
-    return if (below.`is`(BlockTags.ICE_MELTS_WHEN_DESTROYED_ABOVE) || below.liquid()) IceBlock.meltsInto() else removed
+    return if (below.`is`(BlockTags.ICE_MELTS_WHEN_DESTROYED_ABOVE) || below.liquid()) ice.meltsInto() else removed
 }
 
 internal fun connectedChestPos(pos: BlockPos, state: NmsBlockState): BlockPos? {
@@ -281,7 +282,7 @@ internal fun ranFrom(
             val near = at.relative(direction)
             if (found.size >= DRAIN_LIMIT || !seen.add(near) || !owned(near)) continue
             val state = stateAt(near)
-            if (state.block !is LiquidBlock || state.fluidState.isSource || !state.fluidState.type.isSame(fluid)) continue
+            if (state.block !is LiquidBlock || state.fluidState.isSource || !state.fluidState.`is`(fluid)) continue
             found += near to state
             queue += near
         }

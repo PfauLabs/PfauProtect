@@ -4,7 +4,7 @@ block, item, entity and enchantment name in English and Russian, in half pixels.
 A dialog centres every line of its text, so a page is lined up on the left by padding each line to one width,
 and the server has neither the font nor the client's names to measure with. The table is read once from the
 client jar and the assets of the game version the plugin is built for. Run it again when that version changes:
-py -I scripts/text-widths.py 26.3   (needs Pillow)
+py -I scripts/text-widths.py 26.4.1   (needs Pillow)
 """
 import io
 import json
@@ -140,4 +140,4 @@ def main(version):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "26.3")
+    main(sys.argv[1] if len(sys.argv) > 1 else "26.4.1")

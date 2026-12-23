@@ -14,9 +14,9 @@ version = "1.4.0"
 
 // Canvas publishes the dev bundle to maven and the matching server jar to Jenkins under the same
 // CI number.
-val canvasBuild = "956"
-val canvasMinecraftVersion = "26.3"
-// 26.3 has no stable builds yet; the dev bundle's version carries the channel.
+val canvasBuild = "1066"
+val canvasMinecraftVersion = "26.4.1"
+// 26.4.1 has no stable builds yet; the dev bundle's version carries the channel.
 val canvasChannel = "alpha"
 val rocksdbVersion = "10.4.2"
 val prometheusVersion = "1.9.0"

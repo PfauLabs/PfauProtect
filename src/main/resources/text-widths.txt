@@ -1,4 +1,4 @@
-# half-pixel widths in the vanilla default font, from the 26.3 client; scripts/text-widths.py
+# half-pixel widths in the vanilla default font, from the 26.4.1 client; scripts/text-widths.py
 # c <first> <widths>: consecutive characters from the hex code point <first>, one width each as chr(48 + width)
 # n <key> <en> <ru>: names
 c 0 BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB848<<<<4888<4<4<<<<<<<<<<<44:<:<><<<<<<<<8<<<<<<<<<<<<<<<<<8<8<<6<<<<<:<<4<:6<<<<<<<8<<<<<<848>B
@@ -2690,6 +2690,7 @@ n block.minecraft.brick_slab 100 176
 n block.minecraft.brick_stairs 118 224
 n block.minecraft.brick_wall 94 188
 n block.minecraft.bricks 62 84
+n block.minecraft.brittle_ice 102 128
 n block.minecraft.brown_banner 140 176
 n block.minecraft.brown_bed 104 210
 n block.minecraft.brown_candle 134 188
@@ -2720,6 +2721,10 @@ n block.minecraft.cactus 68 70
 n block.minecraft.cactus_flower 142 160
 n block.minecraft.cake 46 48
 n block.minecraft.calcite 66 84
+n block.minecraft.calcite_pillar 126 222
+n block.minecraft.calcite_slab 116 200
+n block.minecraft.calcite_stairs 134 248
+n block.minecraft.calcite_wall 110 212
 n block.minecraft.calibrated_sculk_sensor 242 374
 n block.minecraft.campfire 86 72
 n block.minecraft.candle 66 60
@@ -2758,11 +2763,13 @@ n block.minecraft.chiseled_cinnabar 178 174
 n block.minecraft.chiseled_copper 162 224
 n block.minecraft.chiseled_deepslate 188 268
 n block.minecraft.chiseled_nether_bricks 228 278
+n block.minecraft.chiseled_packed_ice 200 212
 n block.minecraft.chiseled_polished_blackstone 288 306
 n block.minecraft.chiseled_quartz_block 218 242
 n block.minecraft.chiseled_red_sandstone 238 266
 n block.minecraft.chiseled_resin_bricks 212 270
 n block.minecraft.chiseled_sandstone 194 174
+n block.minecraft.chiseled_soulshale 186 198
 n block.minecraft.chiseled_stone_bricks 216 268
 n block.minecraft.chiseled_sulfur 154 128
 n block.minecraft.chiseled_tuff 134 116
@@ -3049,6 +3056,8 @@ n block.minecraft.horn_coral_block 170 236
 n block.minecraft.horn_coral_fan 154 256
 n block.minecraft.horn_coral_wall_fan 198 434
 n block.minecraft.ice 32 38
+n block.minecraft.ice_crystal 114 188
+n block.minecraft.icicle 54 94
 n block.minecraft.infested_chiseled_stone_bricks 310 398
 n block.minecraft.infested_cobblestone 216 226
 n block.minecraft.infested_cracked_stone_bricks 310 490
@@ -3287,6 +3296,10 @@ n block.minecraft.oxidized_cut_copper_slab 250 348
 n block.minecraft.oxidized_cut_copper_stairs 268 400
 n block.minecraft.oxidized_lightning_rod 220 248
 n block.minecraft.packed_ice 110 132
+n block.minecraft.packed_ice_brick_slab 218 388
+n block.minecraft.packed_ice_brick_stairs 236 434
+n block.minecraft.packed_ice_brick_wall 212 400
+n block.minecraft.packed_ice_bricks 180 272
 n block.minecraft.packed_mud 114 150
 n block.minecraft.pale_hanging_moss 182 254
 n block.minecraft.pale_moss_block 158 194
@@ -3356,6 +3369,14 @@ n block.minecraft.polished_blackstone_pressure_plate 360 486
 n block.minecraft.polished_blackstone_slab 248 346
 n block.minecraft.polished_blackstone_stairs 266 392
 n block.minecraft.polished_blackstone_wall 242 358
+n block.minecraft.polished_calcite 156 236
+n block.minecraft.polished_calcite_brick_slab 264 474
+n block.minecraft.polished_calcite_brick_stairs 282 520
+n block.minecraft.polished_calcite_brick_wall 258 486
+n block.minecraft.polished_calcite_bricks 226 366
+n block.minecraft.polished_calcite_slab 206 356
+n block.minecraft.polished_calcite_stairs 224 402
+n block.minecraft.polished_calcite_wall 200 368
 n block.minecraft.polished_cinnabar 178 246
 n block.minecraft.polished_cinnabar_slab 228 346
 n block.minecraft.polished_cinnabar_stairs 246 392
@@ -3571,6 +3592,10 @@ n block.minecraft.smooth_stone_slab 182 258
 n block.minecraft.sniffer_egg 116 132
 n block.minecraft.snow 48 46
 n block.minecraft.snow_block 108 112
+n block.minecraft.snow_brick_slab 156 284
+n block.minecraft.snow_brick_stairs 174 330
+n block.minecraft.snow_brick_wall 150 296
+n block.minecraft.snow_bricks 118 176
 n block.minecraft.soul_campfire 136 118
 n block.minecraft.soul_fire 90 104
 n block.minecraft.soul_lantern 130 122
@@ -3941,6 +3966,7 @@ n entity.minecraft.firework_rocket 160 110
 n entity.minecraft.fishing_bobber 148 94
 n entity.minecraft.fox 36 72
 n entity.minecraft.frog 48 80
+n entity.minecraft.frostbite 92 82
 n entity.minecraft.furnace_minecart 220 234
 n entity.minecraft.ghast 56 48
 n entity.minecraft.giant 48 70
@@ -3953,6 +3979,7 @@ n entity.minecraft.hoglin 58 70
 n entity.minecraft.hopper_minecart 208 242
 n entity.minecraft.horse 60 74
 n entity.minecraft.husk 46 74
+n entity.minecraft.ice_ball 76 86
 n entity.minecraft.illusioner 96 88
 n entity.minecraft.interaction 112 170
 n entity.minecraft.iron_golem 106 168
@@ -4347,6 +4374,7 @@ n item.minecraft.fox_spawn_egg 148 224
 n item.minecraft.friend_pottery_shard 216 272
 n item.minecraft.friend_pottery_sherd 216 272
 n item.minecraft.frog_spawn_egg 160 230
+n item.minecraft.frostbite_spawn_egg 204 244
 n item.minecraft.furnace_minecart 220 234
 n item.minecraft.ghast_spawn_egg 168 208
 n item.minecraft.ghast_tear 112 126
@@ -4409,6 +4437,7 @@ n item.minecraft.host_armor_trim_smithing_template.new 160 182
 n item.minecraft.howl_pottery_shard 194 260
 n item.minecraft.howl_pottery_sherd 194 260
 n item.minecraft.husk_spawn_egg 158 234
+n item.minecraft.ice_ball 76 86
 n item.minecraft.ink_sac 74 188
 n item.minecraft.iron_axe 88 170
 n item.minecraft.iron_boots 108 192
@@ -4456,6 +4485,7 @@ n item.minecraft.lingering_potion 160 164
 n item.minecraft.lingering_potion.effect.awkward 250 244
 n item.minecraft.lingering_potion.effect.empty 288 330
 n item.minecraft.lingering_potion.effect.fire_resistance 354 324
+n item.minecraft.lingering_potion.effect.freezing 286 292
 n item.minecraft.lingering_potion.effect.harming 274 234
 n item.minecraft.lingering_potion.effect.healing 268 280
 n item.minecraft.lingering_potion.effect.infested 308 280
@@ -4515,7 +4545,6 @@ n item.minecraft.music_disc_5.desc 174 196
 n item.minecraft.music_disc_blocks 100 106
 n item.minecraft.music_disc_blocks.desc 140 146
 n item.minecraft.music_disc_bounce 100 106
-n item.minecraft.music_disc_bounce.desc 198 198
 n item.minecraft.music_disc_cat 100 106
 n item.minecraft.music_disc_cat.desc 108 114
 n item.minecraft.music_disc_chirp 100 106
@@ -4526,8 +4555,8 @@ n item.minecraft.music_disc_creator_music_box 100 106
 n item.minecraft.music_disc_creator_music_box.desc 336 474
 n item.minecraft.music_disc_far 100 106
 n item.minecraft.music_disc_far.desc 110 116
+n item.minecraft.music_disc_flurry 100 106
 n item.minecraft.music_disc_lava_chicken 100 106
-n item.minecraft.music_disc_lava_chicken.desc 298 298
 n item.minecraft.music_disc_mall 100 106
 n item.minecraft.music_disc_mall.desc 112 118
 n item.minecraft.music_disc_mellohi 100 106
@@ -4545,7 +4574,6 @@ n item.minecraft.music_disc_stal.desc 114 120
 n item.minecraft.music_disc_strad 100 106
 n item.minecraft.music_disc_strad.desc 132 138
 n item.minecraft.music_disc_tears 100 106
-n item.minecraft.music_disc_tears.desc 204 204
 n item.minecraft.music_disc_wait 100 106
 n item.minecraft.music_disc_wait.desc 112 118
 n item.minecraft.music_disc_ward 100 106
@@ -4620,6 +4648,7 @@ n item.minecraft.potion 60 60
 n item.minecraft.potion.effect.awkward 150 140
 n item.minecraft.potion.effect.empty 188 226
 n item.minecraft.potion.effect.fire_resistance 254 220
+n item.minecraft.potion.effect.freezing 186 188
 n item.minecraft.potion.effect.harming 174 130
 n item.minecraft.potion.effect.healing 168 176
 n item.minecraft.potion.effect.infested 208 176
@@ -4762,6 +4791,7 @@ n item.minecraft.splash_potion 134 166
 n item.minecraft.splash_potion.effect.awkward 224 246
 n item.minecraft.splash_potion.effect.empty 262 332
 n item.minecraft.splash_potion.effect.fire_resistance 328 326
+n item.minecraft.splash_potion.effect.freezing 260 294
 n item.minecraft.splash_potion.effect.harming 248 236
 n item.minecraft.splash_potion.effect.healing 242 282
 n item.minecraft.splash_potion.effect.infested 282 282
@@ -4816,6 +4846,7 @@ n item.minecraft.tipped_arrow 132 224
 n item.minecraft.tipped_arrow.effect.awkward 132 224
 n item.minecraft.tipped_arrow.effect.empty 260 472
 n item.minecraft.tipped_arrow.effect.fire_resistance 254 232
+n item.minecraft.tipped_arrow.effect.freezing 186 200
 n item.minecraft.tipped_arrow.effect.harming 174 142
 n item.minecraft.tipped_arrow.effect.healing 168 188
 n item.minecraft.tipped_arrow.effect.infested 208 188

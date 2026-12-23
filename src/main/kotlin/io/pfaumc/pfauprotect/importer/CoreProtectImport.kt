@@ -472,8 +472,10 @@ class CoreProtectImport(
 
     private fun signText(lines: List<String?>, color: Int, glowing: Boolean): SignText {
         val messages = List<Component>(4) { Component.literal(lines[it].orEmpty()) }
-        // CoreProtect keeps the dye's own colour; black is a sign's default.
-        val dye = DyeColor.entries.firstOrNull { it.textureDiffuseColor and 0xFFFFFF == color and 0xFFFFFF } ?: DyeColor.BLACK
+        // CoreProtect keeps the dye's own colour (Bukkit's DyeColor.color); black is a sign's default.
+        // Since 26.4 the game's DyeColor no longer carries an RGB value, the Bukkit enum still does.
+        val dye = org.bukkit.DyeColor.entries.firstOrNull { it.color.asRGB() == color and 0xFFFFFF }
+            ?.let { DyeColor.byName(it.name.lowercase(), DyeColor.BLACK) } ?: DyeColor.BLACK
         return SignText(messages, messages, dye, glowing)
     }
 

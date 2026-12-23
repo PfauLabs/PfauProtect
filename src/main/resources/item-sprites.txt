@@ -1,4 +1,4 @@
-# item atlas sprite, from the 26.3 client; scripts/item-sprites.py
+# item atlas sprite, from the 26.4.1 client; scripts/item-sprites.py
 abandoned_camp_map items item/abandoned_camp_map
 acacia_boat items item/acacia_boat
 acacia_chest_boat items item/acacia_chest_boat
@@ -130,6 +130,7 @@ brewer_pottery_sherd items item/brewer_pottery_sherd
 brewing_stand items item/brewing_stand
 brick items item/brick
 bricks blocks block/bricks
+brittle_ice blocks block/brittle_ice_0
 brown_bed blocks block/brown_bed_head_up
 brown_bundle items item/brown_bundle
 brown_candle items item/brown_candle
@@ -164,6 +165,7 @@ cactus blocks block/cactus_side
 cactus_flower blocks block/cactus_flower
 cake items item/cake
 calcite blocks block/calcite
+calcite_pillar blocks block/calcite_pillar_side
 calibrated_sculk_sensor blocks block/calibrated_sculk_sensor_top
 camel_husk_spawn_egg items item/camel_husk_spawn_egg
 camel_spawn_egg items item/camel_spawn_egg
@@ -202,11 +204,13 @@ chiseled_cinnabar blocks block/chiseled_cinnabar
 chiseled_copper blocks block/chiseled_copper
 chiseled_deepslate blocks block/chiseled_deepslate
 chiseled_nether_bricks blocks block/chiseled_nether_bricks
+chiseled_packed_ice blocks block/chiseled_packed_ice
 chiseled_polished_blackstone blocks block/chiseled_polished_blackstone
 chiseled_quartz_block blocks block/chiseled_quartz_block
 chiseled_red_sandstone blocks block/chiseled_red_sandstone
 chiseled_resin_bricks blocks block/chiseled_resin_bricks
 chiseled_sandstone blocks block/chiseled_sandstone
+chiseled_soulshale blocks block/chiseled_soulshale
 chiseled_stone_bricks blocks block/chiseled_stone_bricks
 chiseled_sulfur blocks block/chiseled_sulfur
 chiseled_tuff blocks block/chiseled_tuff
@@ -453,6 +457,7 @@ fox_spawn_egg items item/fox_spawn_egg
 friend_pottery_sherd items item/friend_pottery_sherd
 frog_spawn_egg items item/frog_spawn_egg
 frogspawn blocks block/frogspawn
+frostbite_spawn_egg items item/frostbite_spawn_egg
 furnace blocks block/furnace_front
 furnace_minecart items item/furnace_minecart
 ghast_spawn_egg items item/ghast_spawn_egg
@@ -549,6 +554,9 @@ host_armor_trim_smithing_template items item/host_armor_trim_smithing_template
 howl_pottery_sherd items item/howl_pottery_sherd
 husk_spawn_egg items item/husk_spawn_egg
 ice blocks block/ice
+ice_ball items item/ice_ball
+ice_crystal items item/ice_crystal
+icicle items item/icicle
 ink_sac items item/ink_sac
 iron_axe items item/iron_axe
 iron_bars blocks block/iron_bars
@@ -717,6 +725,7 @@ music_disc_chirp items item/music_disc_chirp
 music_disc_creator items item/music_disc_creator
 music_disc_creator_music_box items item/music_disc_creator_music_box
 music_disc_far items item/music_disc_far
+music_disc_flurry items item/music_disc_flurry
 music_disc_lava_chicken items item/music_disc_lava_chicken
 music_disc_mall items item/music_disc_mall
 music_disc_mellohi items item/music_disc_mellohi
@@ -808,6 +817,7 @@ oxidized_copper_trapdoor blocks block/oxidized_copper_trapdoor
 oxidized_cut_copper blocks block/oxidized_cut_copper
 oxidized_lightning_rod blocks block/oxidized_lightning_rod
 packed_ice blocks block/packed_ice
+packed_ice_bricks blocks block/packed_ice_bricks
 packed_mud blocks block/packed_mud
 painting items item/painting
 pale_hanging_moss blocks block/pale_hanging_moss
@@ -866,6 +876,9 @@ polished_andesite blocks block/polished_andesite
 polished_basalt blocks block/polished_basalt_side
 polished_blackstone blocks block/polished_blackstone
 polished_blackstone_bricks blocks block/polished_blackstone_bricks
+polished_calcite blocks block/polished_calcite
+polished_calcite_bricks blocks block/polished_calcite_bricks
+polished_calcite_slab blocks block/polished_calcite_slab_side
 polished_cinnabar blocks block/polished_cinnabar
 polished_deepslate blocks block/polished_deepslate
 polished_diorite blocks block/polished_diorite
@@ -1026,6 +1039,7 @@ sniffer_spawn_egg items item/sniffer_spawn_egg
 snort_pottery_sherd items item/snort_pottery_sherd
 snout_armor_trim_smithing_template items item/snout_armor_trim_smithing_template
 snow blocks block/snow
+snow_bricks blocks block/snow_bricks
 snow_golem_spawn_egg items item/snow_golem_spawn_egg
 snowball items item/snowball
 snowy_village_map items item/snowy_village_map
