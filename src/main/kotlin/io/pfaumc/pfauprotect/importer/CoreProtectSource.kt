@@ -68,22 +68,23 @@ internal class CoreProtectSource(file: Path, copy: Boolean) : AutoCloseable {
      */
     fun skipFrom(table: String, after: Long): Long? {
         var broken = after
-        while (broken - after < LINEAR_PROBES) {
-            when (probe(table, broken + 1)) {
-                null -> return null
-                BROKEN -> broken++
-                else -> return broken
-            }
+        var probed: Long? = BROKEN
+        while (probed == BROKEN && broken - after < LINEAR_PROBES) {
+            probed = probe(table, broken + 1)
+            if (probed == BROKEN) broken++
         }
+        return when {
+            probed == null -> null
+            probed != BROKEN -> broken
+            else -> lookAhead(table, broken)
+        }
+    }
+
+    // The damage went on for all of LINEAR_PROBES: is there a row that reads, or the table's end, within MAX_STEP?
+    private fun lookAhead(table: String, broken: Long): Long? {
         var step = 1L
-        while (step <= MAX_STEP) {
-            when (probe(table, broken + step)) {
-                null -> return broken
-                BROKEN -> step *= 2
-                else -> return broken
-            }
-        }
-        return null
+        while (step <= MAX_STEP && probe(table, broken + step) == BROKEN) step *= 2
+        return broken.takeIf { step <= MAX_STEP }
     }
 
     // The first rowid at or past `from`: null when there is none, BROKEN when the way there does not read.
@@ -105,10 +106,12 @@ internal class CoreProtectSource(file: Path, copy: Boolean) : AutoCloseable {
         const val BROKEN = Long.MIN_VALUE
         const val MAX_STEP = 1L shl 40
         const val LINEAR_PROBES = 4096L
+        const val PRIMARY_CODE_MASK = 0xFF
+        const val SQLITE_CORRUPT = 11
 
         // SQLITE_CORRUPT and its extended codes; any other failure is not a page to step over.
         fun SQLException.corrupt(): Boolean =
-            errorCode and 0xFF == 11 || message?.contains("malformed") == true
+            errorCode and PRIMARY_CODE_MASK == SQLITE_CORRUPT || message?.contains("malformed") == true
 
         // The platform's own file URI, percent-encoded: SQLite reads `file:///D:/x` and `file:///data/x` alike.
         fun uriPath(file: Path): String = file.toAbsolutePath().toUri().rawPath

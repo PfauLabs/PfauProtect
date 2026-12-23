@@ -4,7 +4,6 @@
   <CurrentIssues>
     <ID>ComplexCondition:BlockCapture.kt:block is GameMasterBlock &amp;&amp; !player.canUseGameMasterBlocks() &amp;&amp; !(block is CommandBlock &amp;&amp; player.isCreative &amp;&amp; player.bukkitEntity.hasPermission("minecraft.commandblock"))</ID>
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
-    <ID>ComplexCondition:CoreProtectImport.kt:CoreProtectImport$open != null &amp;&amp; open.user == row.user &amp;&amp; open.time == row.time &amp;&amp; open.wid == row.wid</ID>
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
@@ -24,9 +23,6 @@
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onClick</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$private fun pass</ID>
     <ID>CyclomaticComplexMethod:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
-    <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun &lt;T : CpRow&gt; walk</ID>
-    <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun changesOf: List&lt;WorldChange&gt;</ID>
-    <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun importContainers</ID>
     <ID>CyclomaticComplexMethod:Holders.kt:HolderListener$@EventHandler(priority = EventPriority.MONITOR) fun onBlockUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
@@ -112,12 +108,6 @@
     <ID>LongParameterList:Confiscation.kt:internal fun trace: List&lt;Owed&gt;</ID>
     <ID>LongParameterList:ContainerCapture.kt:ContainerCaptureListener</ID>
     <ID>LongParameterList:ContainerCapture.kt:Netting$fun diff: List&lt;Edge&gt;</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport$private fun signTextAt: ByteArray?</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpBlock</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpItem</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpLine</ID>
-    <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpSign</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture$private fun changedSince</ID>
     <ID>LongParameterList:Ghosts.kt:internal fun nearest: List&lt;Ghost&gt;</ID>
@@ -159,8 +149,6 @@
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:Confiscations$for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$for</ID>
-    <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$while</ID>
     <ID>LoopWithTooManyJumpStatements:Ghosts.kt:Ghosts$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:RollbackReader$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:for</ID>
@@ -437,27 +425,6 @@
     <ID>MagicNumber:Codec.kt:Zcode$6</ID>
     <ID>MagicNumber:Codec.kt:Zcode$7</ID>
     <ID>MagicNumber:Codec.kt:Zcode$8</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$10</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$1000</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$11</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$12</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$13</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$20</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$3</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$30</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$4</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$5</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$6</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$7</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$8</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$9</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$0x0FFFFFFF</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$28</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$30</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$31</ID>
-    <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$32</ID>
-    <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$0xFF</ID>
-    <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$11</ID>
     <ID>MagicNumber:Ghosts.kt:0.5</ID>
     <ID>MagicNumber:Ghosts.kt:4</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$54</ID>
@@ -558,16 +525,6 @@
     <ID>MaxLineLength:Confiscation.kt:return ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0)).filter { it.itemFormId == formId &amp;&amp; it.qty &lt; 0 &amp;&amp; it.counterparty in undone }.sumOf { -it.qty }</ID>
     <ID>MaxLineLength:Contents.kt:val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))</ID>
     <ID>MaxLineLength:CopperGolems.kt:internal</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$"SELECT rowid, $SIGN_COLUMNS FROM co_sign WHERE wid = ? AND x = ? AND z = ? AND y = ? AND time &lt;= ? AND rowid &lt; ? ORDER BY time DESC, rowid DESC LIMIT 1"</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$"SELECT rowid, $SIGN_COLUMNS FROM co_sign WHERE wid = ? AND x = ? AND z = ? AND y = ? AND time BETWEEN ? AND ? AND action = 0 ORDER BY time DESC, rowid DESC LIMIT 1"</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$users = source.all("co_user", "id, user, uuid") { it.getInt(1) to CpUser(it.getString(2), it.getString(3)?.let(::uuidOrNull)) }</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$val (cause, from, to) = if (row.action == 1) Triple(Cause.CP_CONTAINER_ADD, Void, box) else Triple(Cause.CP_CONTAINER_REMOVE, box, Void)</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$val stack = row.metadata?.let { runCatching { meta(it, bare) }.getOrNull() ?: bare.also { counts.add("item meta lost") } } ?: bare</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpBlock(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getInt(8), it.getBytes(9)?.toString(Charsets.UTF_8), it.getInt(10), it.getInt(11)) }</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpItem(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getInt(8), it.getInt(9), it.getBytes(10), it.getInt(11), it.getInt(12)) }</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpLine(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getInt(8).toString()) }</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpLine(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getString(8).orEmpty()) }</ID>
-    <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport.Companion$fun parse</ID>
     <ID>MaxLineLength:EntityOrigin.kt:EntityOriginListener$is Player -&gt; origins.appeared(event.entity.uniqueId, source.uniqueId, if (source === damager) Confidence.FACT else Confidence.INFERRED)</ID>
     <ID>MaxLineLength:Ghosts.kt:fun distance</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(click.player, Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand))</ID>
@@ -655,7 +612,6 @@
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$private fun topHolders: ((Int) -&gt; Holder)?</ID>
     <ID>ReturnCount:ContainerCapture.kt:internal fun containerHolders: ((Int) -&gt; Holder)?</ID>
     <ID>ReturnCount:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
-    <ID>ReturnCount:CoreProtectSource.kt:CoreProtectSource$fun skipFrom: Long?</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPlayerHit</ID>
@@ -707,7 +663,6 @@
     <ID>TooGenericExceptionCaught:Codec.kt:failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Confiscation.kt:Confiscations$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:ContainerCapture.kt:ContainerCaptureListener$failure: Exception</ID>
-    <ID>TooGenericExceptionCaught:CoreProtectImport.kt:CoreProtectImport$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Lookup.kt:failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:McpServer.kt:McpServer$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:McpServer.kt:McpServer$failure: Throwable</ID>
@@ -734,7 +689,6 @@
     <ID>TooManyFunctions:Confiscation.kt:io.pfaumc.pfauprotect.rollback.Confiscation.kt</ID>
     <ID>TooManyFunctions:ContainerCapture.kt:ContainerCaptureListener : Listener</ID>
     <ID>TooManyFunctions:ContainerCapture.kt:io.pfaumc.pfauprotect.capture.item.ContainerCapture.kt</ID>
-    <ID>TooManyFunctions:CoreProtectImport.kt:CoreProtectImport</ID>
     <ID>TooManyFunctions:EntityCapture.kt:EntityCapture : Listener</ID>
     <ID>TooManyFunctions:Holders.kt:HolderListener : Listener</ID>
     <ID>TooManyFunctions:Lookup.kt:Lookups</ID>
