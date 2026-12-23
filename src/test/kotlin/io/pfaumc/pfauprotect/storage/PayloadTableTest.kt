@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.storage
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -12,10 +13,14 @@ import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class PayloadTableTest {
 
     private var full = false
+    private var beforeWrite: () -> Unit = {}
 
     private fun withTable(dir: Path, body: (PayloadTable) -> Unit) {
         RocksDB.loadLibrary()
@@ -23,6 +28,7 @@ class PayloadTableTest {
             body(
                 PayloadTable(db, db.defaultColumnFamily, db.defaultColumnFamily, "next".toByteArray()) { fill ->
                     if (full) throw IOException("disk full")
+                    beforeWrite()
                     WriteBatch().use { batch ->
                         fill(batch)
                         WriteOptions().use { db.write(it, batch) }
@@ -68,5 +74,36 @@ class PayloadTableTest {
         world().join()
         world(known).join()
         assertThrows(CompletionException::class.java) { world(refused).join() }
+    }
+
+    @Test
+    fun `a slow write of one world holds up no world that needs none of it`(@TempDir dir: Path) = withTable(dir) { table ->
+        val known = "known".toByteArray()
+        table.idOf(known)
+        table.sync()
+        val writing = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        beforeWrite = {
+            writing.countDown()
+            done.await()
+        }
+        val slow = thread {
+            table.idOf("slow".toByteArray())
+            table.sync()
+        }
+        try {
+            writing.await()
+            val other = CompletableFuture.supplyAsync {
+                table.idOf(known)
+                table.sync()
+                table.idOf("minted meanwhile".toByteArray())
+            }
+            assertEquals(2L, other.get(10, TimeUnit.SECONDS))
+        } finally {
+            done.countDown()
+            slow.join()
+        }
+        assertArrayEquals("slow".toByteArray(), table.valueOf(1))
+        assertNull(table.valueOf(2), "minted after the write had its payloads, so the next one takes it")
     }
 }
