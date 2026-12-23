@@ -277,6 +277,13 @@ class RollbackRulesTest {
         val drained = planOf(Step(wet, board, old), origin = board)
         assertNull(decide(board, old, { false }, drained).target, "dry as at first")
         assertTrue(decide(board, sign("'later'"), { false }, drained).settled.conflict, "rewritten since it was drained")
+        val rewrittenBack = poured(sign("'new'"), live = old)
+        assertEquals(board, rewrittenBack.target, "the text is back already, the water is not")
+        assertSame(old, rewrittenBack.settled.back?.payloadBefore)
+        val (water, text) = Step(board, wet, sign("'new'")) to Step(board, board, old, payloadAfter = sign("'new'"))
+        val earlier = Step(board, board, sign("'bob'"), rollback = true, payloadAfter = old)
+        val past = decide(wet, old, { false }, planOf(water, text, earlier))
+        assertSame(old, past.settled.back?.payloadBefore, "not past the earlier rollback, to what it undid")
         assertTrue(poured(sign("'new'"), live = sign("'later'")).let { it.settled.conflict && it.target == null }, "rewritten since")
         val between = sign("'between'")
         val stopped = poured(between, live = between).settled

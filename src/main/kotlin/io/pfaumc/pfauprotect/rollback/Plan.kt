@@ -256,13 +256,19 @@ internal fun readsAsFirst(standing: String, payload: ByteArray?, plan: PositionP
  * An earlier rollback in the way may have undone somebody else's edit, which is not to be walked back into: the walk
  * that runs into one is made again without them.
  */
-internal fun settleText(standing: ByteArray, steps: List<Step>): Settled? {
+internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>): Settled? {
     if (!steps.all(::tellsWriting)) return null
     val before = steps.associateWith { writtenIn(it.payloadBefore ?: it.payloadAfter) }
     val after = steps.associateWith { writtenIn(it.payloadAfter ?: it.payloadBefore) }
-    fun by(some: List<Step>) = walk(writtenIn(standing), some, before::getValue, after::getValue) { a, b -> a == b }
-    val settled = by(steps).takeUnless { it.conflict } ?: by(steps.filterNot { it.rollback }.ifEmpty { steps })
-    return settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
+    fun by(some: List<Step>) = walk(writtenIn(payload), some, before::getValue, after::getValue) { a, b -> a == b }
+    val walked = if (by(steps).conflict) steps.filterNot { it.rollback }.ifEmpty { steps } else steps
+    val settled = by(walked)
+    // The writing is back already, and the block still stands as the steps left it: the water poured in goes.
+    val left = quiet(standing) == quiet(walked.first().after) && quiet(standing) != quiet(walked.last().before)
+    return when {
+        settled.back == null && !settled.conflict && left -> Settled(walked.last(), conflict = false)
+        else -> settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
+    }
 }
 
 // One that changed the tag alone has to have both on record: with one it does not say what was written.

@@ -340,7 +340,7 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     val settled = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> payload.takeIf { sameBlock }?.let { settleText(it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
+        else -> payload.takeIf { sameBlock }?.let { settleText(standing, it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
     }
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
