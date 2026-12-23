@@ -185,7 +185,8 @@ internal class Difference(
 /**
  * Brackets each block command with a read of its area before and after, on the region that owns it, and
  * files whatever changed under whoever ran it. The node's own executor is swapped for the bracket, so the
- * console, a player, `execute … run` and a function all go through it.
+ * console, a player and `execute … run` all go through it. A datapack's function does not: the server
+ * compiles it, executors and all, before any plugin sees the tree.
  */
 class CommandBrackets(
     private val plugin: Plugin,
@@ -279,7 +280,8 @@ class CommandBrackets(
         val copied = Area.of(from, begin, end)
         val destination = BlockPosArgument.getBlockPos(context, "destination")
         val target = Area.of(
-            to, destination,
+            to,
+            destination,
             destination.offset(copied.maxX - copied.minX, copied.maxY - copied.minY, copied.maxZ - copied.minZ),
         )
         return listOf(copied, target)
@@ -331,29 +333,31 @@ class CommandBrackets(
 
     /**
      * Swaps every executor under the block commands for its bracket; a reload builds them anew. Returns the
-     * commands the server would still run without one.
+     * commands not found where the server runs them from.
      */
     fun wrap(commands: Commands): List<String> {
-        val root = commands.upstreamDispatcher.root
-        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CommandNode<CommandSourceStack>, Boolean>())
+        // The server runs a copy of the tree it shows to plugins, made before any of them saw it. The copy is
+        // changed in place: adding a node again would lose the server its counterpart, and with it the aliases
+        // other plugins redirect to it.
+        val shown = commands.upstreamDispatcher.root
+        val executed = commands.parseBox().dispatcher.root
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CommandNode<*>, Boolean>())
+        val missed = ArrayList<String>()
         for (name in BLOCK_COMMANDS) {
-            for (literal in listOfNotNull(root.getChild(name), root.getChild("minecraft:$name"))) {
+            for (label in listOf(name, "minecraft:$name")) {
+                val literal = shown.getChild(label) ?: continue
                 walk(literal, seen, name)
-                // The server runs a copy of the tree, made before any plugin saw it; adding a node renews its copy.
-                root.addChild(literal)
+                executed.getChild(label)?.let { walk(it, seen, name) } ?: missed.add(label)
             }
         }
-        val executed = commands.parseBox().dispatcher.root
-        return BLOCK_COMMANDS.flatMap { listOf(it, "minecraft:$it") }
-            .filter { name -> executed.getChild(name)?.let(::bracketed) == false }
+        return missed
     }
 
-    private fun bracketed(node: CommandNode<*>): Boolean =
-        (node.command == null || node.command is Bracketed) && node.children.all(::bracketed)
-
-    private fun walk(node: CommandNode<CommandSourceStack>, seen: MutableSet<CommandNode<CommandSourceStack>>, name: String) {
+    private fun walk(node: CommandNode<*>, seen: MutableSet<CommandNode<*>>, name: String) {
         if (!seen.add(node)) return
-        val command = node.command
+        // Whatever the copy is parsed with, the server hands its executors a CommandSourceStack.
+        @Suppress("UNCHECKED_CAST")
+        val command = node.command as Command<CommandSourceStack>?
         if (command != null && command !is Bracketed) COMMAND_FIELD.set(node, Bracketed(command, name))
         for (child in node.children) walk(child, seen, name)
     }

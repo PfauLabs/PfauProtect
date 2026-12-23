@@ -1,5 +1,7 @@
 package io.pfaumc.pfauprotect.capture.block
 
+import com.mojang.brigadier.Command
+import com.mojang.brigadier.tree.CommandNode
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.ServerRegistries
@@ -9,7 +11,7 @@ import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.Commands
 import net.minecraft.world.flag.FeatureFlags
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class CommandBracketsTest : BothPlanes() {
@@ -23,9 +25,18 @@ class CommandBracketsTest : BothPlanes() {
             true,
         )
         val brackets = CommandBrackets(disabledPlugin(), logs, codec, NoPlacedForms) {}
-        for (name in listOf("setblock", "fill", "clone", "place")) {
-            assertNotNull(commands.parseBox().dispatcher.root.getChild(name), name)
-        }
+        fun executors() = listOf("setblock", "fill", "clone", "place").flatMap { listOf(it, "minecraft:$it") }
+            .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
+
+        val vanilla = executors()
         assertEquals(emptyList<String>(), brackets.wrap(commands))
+        for ((name, bracketed) in executors()) {
+            assertTrue(bracketed.isNotEmpty(), name)
+            assertEquals(vanilla.getValue(name).size, bracketed.size, name)
+            assertTrue(bracketed.none { it in vanilla.getValue(name) }, name)
+        }
     }
+
+    private fun executorsUnder(node: CommandNode<*>): List<Command<*>> =
+        listOfNotNull(node.command) + node.children.flatMap(::executorsUnder)
 }

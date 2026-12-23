@@ -184,11 +184,19 @@ class RollbackRulesTest {
     }
 
     @Test
+    fun `a block only changed within the window and standing as at first is left alone`() {
+        val joined = "minecraft:diorite_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]"
+        val loose = "minecraft:diorite_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]"
+        assertNull(settle(joined, listOf(step(loose, joined)), joined).back)
+        assertEquals(joined, settle(loose, listOf(step(joined, loose)), joined).back?.before)
+    }
+
+    @Test
     fun `a block only changed within the window goes back to how the window found it`() {
         val door = { open: Boolean -> "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]" }
         val lever = { on: Boolean -> "minecraft:lever[face=floor,facing=north,powered=$on]" }
         for ((was, now) in listOf(door(false) to door(true), door(true) to door(false), lever(false) to lever(true))) {
-            for (origin in listOf(null, was, now)) {
+            for (origin in listOf(null, was)) {
                 val plan = planOf(step(was, now), origin = origin)
                 assertEquals(was, decide(now, null, { false }, plan).target, "$now, first $origin")
                 assertFalse(decide(was, null, { false }, plan).reshaped, "$was again, first $origin")

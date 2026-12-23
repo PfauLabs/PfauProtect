@@ -182,14 +182,20 @@ class Settled(val back: Step?, val conflict: Boolean)
  * A position the window opens on in the middle of the players' work, standing again as it did before they
  * first touched it, is done: undone from the window's start it would get back their own TNT, their own
  * burnt walls. A wall or a pane is that block only in the shape it had. Where the window only changed the
- * block that stands there (a door opened, a sign rewritten), its name says nothing and the steps decide.
+ * block that stands there, its name says nothing: a door opened is done when it is shut as at first, and a
+ * sign's state does not tell its text, so the steps decide.
  */
 fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
     // The block itself, with fire and running liquid kept as what they are: air a break left is not the
     // running water the stone was put into, and taking one for the other would skip the stone's break.
     val name = nameOf(standing)
     val replaced = steps.any { nameOf(it.before) != name || nameOf(it.after) != name }
-    val asBefore = replaced && origin != null && name == nameOf(origin) && !reshaped(standing, origin)
+    val rewritten = steps.any { it.before == it.after }
+    val asBefore = when {
+        origin == null -> false
+        replaced -> name == nameOf(origin) && !reshaped(standing, origin)
+        else -> !rewritten && quiet(standing) == quiet(origin)
+    }
     return if (asBefore) Settled(null, conflict = false) else settle(standing, steps)
 }
 
