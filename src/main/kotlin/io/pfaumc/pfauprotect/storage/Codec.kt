@@ -20,6 +20,18 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import java.util.UUID
 
+// A varint carries seven bits of the number in each byte, and the eighth says another byte follows.
+private const val VARINT_BITS = 7
+private const val VARINT_MASK = 0x7F
+private const val VARINT_MORE = 0x80
+
+// Ten bytes of seven bits are the most a varlong takes.
+private const val VARLONG_SHIFT_END = 10 * VARINT_BITS
+private const val UINT_MASK = 0xFFFF_FFFFL
+
+internal const val BYTE_MASK = 0xFF
+internal const val UUID_SIZE = 2 * Long.SIZE_BYTES
+
 // A plain array rather than a ByteArrayOutputStream: every method of that class is synchronized, and
 // a form is written a byte at a time, once per slot, on every inventory pass.
 class ByteWriter(initialCapacity: Int = 32) {
@@ -44,26 +56,26 @@ class ByteWriter(initialCapacity: Int = 32) {
     }
 
     // Widened unsigned, so a negative still takes five bytes, as it always has on disk.
-    fun varInt(v: Int): ByteWriter = varLong(v.toLong() and 0xFFFF_FFFFL)
+    fun varInt(v: Int): ByteWriter = varLong(v.toLong() and UINT_MASK)
 
     fun varLong(v: Long): ByteWriter {
         var rest = v
         while (true) {
-            val chunk = (rest and 0x7FL).toInt()
-            rest = rest ushr 7
+            val chunk = (rest and VARINT_MASK.toLong()).toInt()
+            rest = rest ushr VARINT_BITS
             if (rest == 0L) return byte(chunk)
-            byte(chunk or 0x80)
+            byte(chunk or VARINT_MORE)
         }
     }
 
-    fun zigZagInt(v: Int): ByteWriter = varInt((v shl 1) xor (v shr 31))
+    fun zigZagInt(v: Int): ByteWriter = varInt((v shl 1) xor (v shr (Int.SIZE_BITS - 1)))
 
-    fun shortBE(v: Int): ByteWriter = byte((v ushr 8) and 0xFF).byte(v and 0xFF)
+    fun shortBE(v: Int): ByteWriter = byte((v ushr Byte.SIZE_BITS) and BYTE_MASK).byte(v and BYTE_MASK)
 
-    fun intBE(v: Int): ByteWriter = shortBE(v ushr 16).shortBE(v)
+    fun intBE(v: Int): ByteWriter = shortBE(v ushr Short.SIZE_BITS).shortBE(v)
 
     fun longBE(v: Long): ByteWriter {
-        for (shift in 56 downTo 0 step 8) byte((v ushr shift).toInt() and 0xFF)
+        for (shift in Long.SIZE_BITS - Byte.SIZE_BITS downTo 0 step Byte.SIZE_BITS) byte((v ushr shift).toInt() and BYTE_MASK)
         return this
     }
 
@@ -72,8 +84,13 @@ class ByteWriter(initialCapacity: Int = 32) {
     fun toByteArray(): ByteArray = buf.copyOf(len)
 }
 
-internal inline fun <reified E : Exception, T> nullOn(read: () -> T): T? =
-    try { read() } catch (failure: Exception) { if (failure is E) null else throw failure }
+// The caller names what to swallow, and Kotlin cannot catch a reified type parameter: catch wide, throw the rest on.
+@Suppress("TooGenericExceptionCaught", "InstanceOfCheckForException")
+internal inline fun <reified E : Exception, T> nullOn(read: () -> T): T? = try {
+    read()
+} catch (failure: Exception) {
+    if (failure is E) null else throw failure
+}
 
 class ByteReader(private val buf: ByteArray) {
     private var pos = 0
@@ -82,7 +99,7 @@ class ByteReader(private val buf: ByteArray) {
 
     fun byte(): Int {
         require(pos < buf.size) { "read past end of buffer at position $pos" }
-        return buf[pos++].toInt() and 0xFF
+        return buf[pos++].toInt() and BYTE_MASK
     }
 
     fun bytes(n: Int): ByteArray {
@@ -92,16 +109,16 @@ class ByteReader(private val buf: ByteArray) {
         return result
     }
 
-    fun varInt(): Int = varLong().also { require(it ushr 32 == 0L) { "varint wider than 32 bits at position $pos" } }.toInt()
+    fun varInt(): Int = varLong().also { require(it ushr Int.SIZE_BITS == 0L) { "varint wider than 32 bits at position $pos" } }.toInt()
 
     fun varLong(): Long {
         var result = 0L
         var shift = 0
-        while (shift < 70) {
+        while (shift < VARLONG_SHIFT_END) {
             val b = byte()
-            result = result or ((b and 0x7F).toLong() shl shift)
-            if (b < 0x80) return result
-            shift += 7
+            result = result or ((b and VARINT_MASK).toLong() shl shift)
+            if (b < VARINT_MORE) return result
+            shift += VARINT_BITS
         }
         throw IllegalArgumentException("varlong longer than 10 bytes at position $pos")
     }
@@ -111,13 +128,13 @@ class ByteReader(private val buf: ByteArray) {
         return (v ushr 1) xor -(v and 1)
     }
 
-    fun shortBE(): Int = (byte() shl 8) or byte()
+    fun shortBE(): Int = (byte() shl Byte.SIZE_BITS) or byte()
 
-    fun intBE(): Int = (shortBE() shl 16) or shortBE()
+    fun intBE(): Int = (shortBE() shl Short.SIZE_BITS) or shortBE()
 
     fun longBE(): Long {
         var result = 0L
-        repeat(8) { result = (result shl 8) or byte().toLong() }
+        repeat(Long.SIZE_BYTES) { result = (result shl Byte.SIZE_BITS) or byte().toLong() }
         return result
     }
 
@@ -135,6 +152,15 @@ object Zcode {
     const val MIN_Y = -Y_BIAS
     const val MAX_Y = Y_BIAS - 1
 
+    // After the chunk comes one byte of x and z inside it, then two of y.
+    private const val CHUNK_BITS = 4
+    private const val LOCAL_MASK = (1 shl CHUNK_BITS) - 1
+    private const val LOCAL_AT = CHUNK_PREFIX_SIZE
+    private const val Y_AT = LOCAL_AT + 1
+
+    // A chunk's code is written highest byte first.
+    private const val CHUNK_TOP_SHIFT = (CHUNK_PREFIX_SIZE - 1) * Byte.SIZE_BITS
+
     // The 48-bit Morton code of a chunk: its z on the even bits, its x on the odd ones.
     private const val EVEN_BITS = 0x5555_5555_5555L
     private const val ODD_BITS = 0xAAAA_AAAA_AAAAL
@@ -142,11 +168,11 @@ object Zcode {
     fun encode(x: Int, y: Int, z: Int): ByteArray {
         require(y in MIN_Y..MAX_Y) { "y $y outside $MIN_Y..$MAX_Y" }
         val out = ByteArray(SIZE)
-        writeChunk(out, x shr 4, z shr 4)
-        out[6] = (((x and 15) shl 4) or (z and 15)).toByte()
+        writeChunk(out, x shr CHUNK_BITS, z shr CHUNK_BITS)
+        out[LOCAL_AT] = (((x and LOCAL_MASK) shl CHUNK_BITS) or (z and LOCAL_MASK)).toByte()
         val biasedY = y + Y_BIAS
-        out[7] = (biasedY ushr 8).toByte()
-        out[8] = biasedY.toByte()
+        out[Y_AT] = (biasedY ushr Byte.SIZE_BITS).toByte()
+        out[Y_AT + 1] = biasedY.toByte()
         return out
     }
 
@@ -159,15 +185,15 @@ object Zcode {
     fun decode(buf: ByteArray, off: Int = 0): IntArray {
         require(off >= 0 && off + SIZE <= buf.size) { "position needs $SIZE bytes at $off, buffer holds ${buf.size}" }
         var morton = 0L
-        for (i in 0 until CHUNK_PREFIX_SIZE) morton = (morton shl 8) or (buf[off + i].toLong() and 0xFF)
+        for (i in 0 until CHUNK_PREFIX_SIZE) morton = (morton shl Byte.SIZE_BITS) or (buf[off + i].toLong() and BYTE_MASK.toLong())
         val chunkX = java.lang.Long.compress(morton, ODD_BITS).toInt()
         val chunkZ = java.lang.Long.compress(morton, EVEN_BITS).toInt()
-        val local = buf[off + 6].toInt() and 0xFF
-        val biasedY = ((buf[off + 7].toInt() and 0xFF) shl 8) or (buf[off + 8].toInt() and 0xFF)
+        val local = buf[off + LOCAL_AT].toInt() and BYTE_MASK
+        val biasedY = ((buf[off + Y_AT].toInt() and BYTE_MASK) shl Byte.SIZE_BITS) or (buf[off + Y_AT + 1].toInt() and BYTE_MASK)
         return intArrayOf(
-            ((chunkX - CHUNK_BIAS) shl 4) or (local ushr 4),
+            ((chunkX - CHUNK_BIAS) shl CHUNK_BITS) or (local ushr CHUNK_BITS),
             biasedY - Y_BIAS,
-            ((chunkZ - CHUNK_BIAS) shl 4) or (local and 15),
+            ((chunkZ - CHUNK_BIAS) shl CHUNK_BITS) or (local and LOCAL_MASK),
         )
     }
 
@@ -176,7 +202,7 @@ object Zcode {
         require(chunkZ in MIN_CHUNK..MAX_CHUNK) { "chunk z $chunkZ outside $MIN_CHUNK..$MAX_CHUNK" }
         val morton = java.lang.Long.expand((chunkX + CHUNK_BIAS).toLong(), ODD_BITS) or
             java.lang.Long.expand((chunkZ + CHUNK_BIAS).toLong(), EVEN_BITS)
-        for (i in 0 until CHUNK_PREFIX_SIZE) out[i] = (morton ushr (40 - 8 * i)).toByte()
+        for (i in 0 until CHUNK_PREFIX_SIZE) out[i] = (morton ushr (CHUNK_TOP_SHIFT - Byte.SIZE_BITS * i)).toByte()
     }
 }
 
@@ -213,7 +239,12 @@ object EntryCodec {
     // in rows of their own.
     const val MAX_ORDINAL = 0xFF
 
-    private const val VERSION_MASK = 0x07
+    internal const val VERSION_MASK = 0x07
+
+    // The header byte: the kind in the two top bits, then the low bit of the confidence; flags and version below.
+    private const val KIND_SHIFT = 6
+    private const val KIND_MASK = 0x03
+    private const val CONFIDENCE_SHIFT = 5
 
     // The upper reserved bit flags an actor.
     private const val ACTOR_FLAG = 0x10
@@ -223,19 +254,19 @@ object EntryCodec {
     private const val CONFIDENCE_HIGH = 0x08
 
     fun header(kind: Kind, confidence: Confidence, actor: Boolean = false, spot: Boolean = false): Int =
-        (kind.id shl 6) or ((confidence.id and 1) shl 5) or (if (actor) ACTOR_FLAG else 0) or
+        (kind.id shl KIND_SHIFT) or ((confidence.id and 1) shl CONFIDENCE_SHIFT) or (if (actor) ACTOR_FLAG else 0) or
             (if (confidence.id and 2 != 0) CONFIDENCE_HIGH else 0) or (if (spot) SPOT_VERSION else VERSION)
 
     fun key(holder: Holder, timestamp: Long, txId: Long, ordinal: Int, ids: IdResolver): ByteArray {
         require(ordinal in 0..MAX_ORDINAL) { "posting ordinal $ordinal does not fit in a byte" }
         val w = ByteWriter(40)
-        writeKeyIdentity(w, holder, ids)
+        HolderCodec.writeKeyIdentity(w, holder, ids)
         return w.longBE(timestamp).longBE(txId).byte(ordinal).toByteArray()
     }
 
     fun holderPrefix(holder: Holder, ids: IdResolver): ByteArray {
         val w = ByteWriter(24)
-        writeKeyIdentity(w, holder, ids)
+        HolderCodec.writeKeyIdentity(w, holder, ids)
         return w.toByteArray()
     }
 
@@ -247,11 +278,11 @@ object EntryCodec {
         w.byte(header(entry.kind, entry.confidence, entry.actor != null, entry.spot != null))
         w.byte(entry.cause.id)
         w.varInt(entry.holder.slot)
-        writeHolder(w, entry.counterparty, ids, withSlot = true)
+        HolderCodec.writeHolder(w, entry.counterparty, ids, withSlot = true)
         w.varLong(entry.itemFormId)
         w.zigZagInt(entry.qty)
         if (entry.actor != null) w.varInt(playerNo(entry.actor, ids))
-        if (entry.spot != null) writePosition(w, entry.spot.world, entry.spot.x, entry.spot.y, entry.spot.z, ids)
+        if (entry.spot != null) w.writePosition(entry.spot.world, entry.spot.x, entry.spot.y, entry.spot.z, ids)
         if (entry.damage != null) w.varInt(entry.damage)
         return w.toByteArray()
     }
@@ -267,15 +298,15 @@ object EntryCodec {
         val header = v.byte()
         val version = header and VERSION_MASK
         if (version != VERSION && version != SPOT_VERSION) return null
-        val kindId = (header ushr 6) and 0x03
+        val kindId = (header ushr KIND_SHIFT) and KIND_MASK
         val kind = Kind.byId(kindId) ?: throw IllegalArgumentException("unknown entry kind $kindId")
-        val confidenceId = ((header ushr 5) and 0x01) or (if (header and CONFIDENCE_HIGH != 0) 2 else 0)
+        val confidenceId = ((header ushr CONFIDENCE_SHIFT) and 0x01) or (if (header and CONFIDENCE_HIGH != 0) 2 else 0)
         val confidence = Confidence.byId(confidenceId)
             ?: throw IllegalArgumentException("unknown confidence $confidenceId")
         val causeId = v.byte()
         val cause = Cause.byId(causeId) ?: Cause.UNKNOWN
         val slot = v.varInt()
-        val counterparty = readHolder(v, names, null)
+        val counterparty = HolderCodec.readHolder(v, names, null)
         val itemFormId = v.varLong()
         val qty = v.zigZagInt()
         val actor = if (header and ACTOR_FLAG != 0) names.uuid(RegistryNamespace.PLAYER, v.varInt()) else null
@@ -283,7 +314,7 @@ object EntryCodec {
         val damage = if (v.remaining > 0) v.varInt() else null
 
         val k = ByteReader(key)
-        val holder = readKeyIdentity(k, slot, names)
+        val holder = HolderCodec.readKeyIdentity(k, slot, names)
         return LedgerEntry(
             holder = holder,
             timestamp = k.longBE(),
@@ -300,16 +331,18 @@ object EntryCodec {
             spot = spot,
         )
     }
+}
 
-    // The key and the value write the same holder in the same layout; they differ only in the slot,
-    // which the key leaves out because it lives in the value of the row it belongs to.
-    private fun writeHolder(w: ByteWriter, holder: Holder, ids: IdResolver, withSlot: Boolean) {
+// A holder as bytes. The key and the value write the same holder in the same layout; they differ only in the slot,
+// which the key leaves out because it lives in the value of the row it belongs to.
+private object HolderCodec {
+    fun writeHolder(w: ByteWriter, holder: Holder, ids: IdResolver, withSlot: Boolean) {
         w.byte(holder.typeId)
         when (holder) {
             is PlayerHolder -> w.varInt(playerNo(holder.uuid, ids))
             is MenuSlot -> w.varInt(holder.menuType)
-            is Container -> writePosition(w, holder.world, holder.x, holder.y, holder.z, ids)
-            is WorldBlock -> writePosition(w, holder.world, holder.x, holder.y, holder.z, ids)
+            is Container -> w.writePosition(holder.world, holder.x, holder.y, holder.z, ids)
+            is WorldBlock -> w.writePosition(holder.world, holder.x, holder.y, holder.z, ids)
             is EntitySlot -> w.uuid(holder.uuid)
             is ItemEntityRef -> w.uuid(holder.uuid)
             is Nested -> w.uuid(holder.ownerId)
@@ -318,22 +351,17 @@ object EntryCodec {
         if (withSlot && holder.carriesSlot) w.varInt(holder.slot)
     }
 
-    private fun writeKeyIdentity(w: ByteWriter, holder: Holder, ids: IdResolver) {
+    fun writeKeyIdentity(w: ByteWriter, holder: Holder, ids: IdResolver) {
         require(holder.addressable) { "holder type ${holder.typeId} produces no ledger rows of its own" }
         writeHolder(w, holder, ids, withSlot = false)
     }
 
     // `keySlot` is the slot read out of the value for a key, and null for a counterparty, which
     // carries its own slot after the identity bytes.
-    private fun readHolder(r: ByteReader, names: IdLookup, keySlot: Int?): Holder {
+    fun readHolder(r: ByteReader, names: IdLookup, keySlot: Int?): Holder {
         val typeId = r.byte()
         fun slot() = keySlot ?: r.varInt()
         return when (typeId) {
-            HolderType.PLAYER_INV -> PlayerInv(playerUuid(r, names), slot())
-            HolderType.PLAYER_EQUIP -> PlayerEquip(playerUuid(r, names), slot())
-            HolderType.PLAYER_CURSOR -> PlayerCursor(playerUuid(r, names))
-            HolderType.PLAYER_ENDER -> PlayerEnder(playerUuid(r, names), slot())
-            HolderType.CREATIVE_STASH -> CreativeStash(playerUuid(r, names), slot())
             HolderType.MENU_SLOT -> MenuSlot(r.varInt(), slot())
             HolderType.CONTAINER -> readPosition(r, names).let { Container(it.world, it.x, it.y, it.z, slot()) }
 
@@ -343,35 +371,47 @@ object EntryCodec {
             HolderType.VOID -> Void
             HolderType.WORLD_BLOCK -> readPosition(r, names)
 
+            else -> readPlayerHolder(typeId, r, names, keySlot)
+        }
+    }
+
+    // The holders that lead with a player's number; a type that is not one of them is no holder at all.
+    private fun readPlayerHolder(typeId: Int, r: ByteReader, names: IdLookup, keySlot: Int?): Holder {
+        fun slot() = keySlot ?: r.varInt()
+        return when (typeId) {
+            HolderType.PLAYER_INV -> PlayerInv(playerUuid(r, names), slot())
+            HolderType.PLAYER_EQUIP -> PlayerEquip(playerUuid(r, names), slot())
+            HolderType.PLAYER_CURSOR -> PlayerCursor(playerUuid(r, names))
+            HolderType.PLAYER_ENDER -> PlayerEnder(playerUuid(r, names), slot())
+            HolderType.CREATIVE_STASH -> CreativeStash(playerUuid(r, names), slot())
             else -> throw IllegalArgumentException("unknown holder type $typeId")
         }
     }
 
-    private fun readKeyIdentity(k: ByteReader, slot: Int, names: IdLookup): Holder =
-        readHolder(k, names, slot).also {
-            require(it.addressable) { "holder type ${it.typeId} produces no ledger rows of its own" }
-        }
-
-    private fun writePosition(w: ByteWriter, world: UUID, x: Int, y: Int, z: Int, ids: IdResolver) {
-        w.shortBE(ids.id(RegistryNamespace.WORLD, world))
-        w.bytes(Zcode.encode(x, y, z))
+    fun readKeyIdentity(k: ByteReader, slot: Int, names: IdLookup): Holder = readHolder(k, names, slot).also {
+        require(it.addressable) { "holder type ${it.typeId} produces no ledger rows of its own" }
     }
+}
 
-    private fun readPosition(r: ByteReader, names: IdLookup): WorldBlock {
-        val world = worldUuid(r, names)
-        val pos = Zcode.decode(r.bytes(Zcode.SIZE))
-        return WorldBlock(world, pos[0], pos[1], pos[2])
-    }
+private fun ByteWriter.writePosition(world: UUID, x: Int, y: Int, z: Int, ids: IdResolver) {
+    shortBE(ids.id(RegistryNamespace.WORLD, world))
+    bytes(Zcode.encode(x, y, z))
+}
 
-    private fun playerNo(uuid: UUID, ids: IdResolver): Int = ids.id(RegistryNamespace.PLAYER, uuid)
+private fun readPosition(r: ByteReader, names: IdLookup): WorldBlock {
+    val world = worldUuid(r, names)
+    val pos = Zcode.decode(r.bytes(Zcode.SIZE))
+    return WorldBlock(world, pos[0], pos[1], pos[2])
+}
 
-    private fun playerUuid(r: ByteReader, names: IdLookup): UUID {
-        val no = r.varInt()
-        return names.uuid(RegistryNamespace.PLAYER, no) ?: throw IllegalArgumentException("unknown player number $no")
-    }
+private fun playerNo(uuid: UUID, ids: IdResolver): Int = ids.id(RegistryNamespace.PLAYER, uuid)
 
-    private fun worldUuid(r: ByteReader, names: IdLookup): UUID {
-        val no = r.shortBE()
-        return names.uuid(RegistryNamespace.WORLD, no) ?: throw IllegalArgumentException("unknown world number $no")
-    }
+private fun playerUuid(r: ByteReader, names: IdLookup): UUID {
+    val no = r.varInt()
+    return names.uuid(RegistryNamespace.PLAYER, no) ?: throw IllegalArgumentException("unknown player number $no")
+}
+
+private fun worldUuid(r: ByteReader, names: IdLookup): UUID {
+    val no = r.shortBE()
+    return names.uuid(RegistryNamespace.WORLD, no) ?: throw IllegalArgumentException("unknown world number $no")
 }

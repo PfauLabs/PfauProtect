@@ -27,8 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 class ItemKey(val form: ByteArray, val damage: Int?) {
-    override fun equals(other: Any?): Boolean =
-        other is ItemKey && damage == other.damage && form.contentEquals(other.form)
+    override fun equals(other: Any?): Boolean = other is ItemKey && damage == other.damage && form.contentEquals(other.form)
 
     private val hash = 31 * form.contentHashCode() + (damage?.hashCode() ?: 0)
     override fun hashCode(): Int = hash
@@ -122,7 +121,7 @@ class ItemFormCodec(
             if (codec != null) setDecoded(builder, type, codec, value)
         }
         repeat(nRemove) {
-            componentTypeOf(r.varInt())?.let { builder.remove(it) }
+            componentTypeOf(r.varInt())?.let { type -> builder.remove(type) }
         }
         if (damage != null) builder.set(DataComponents.DAMAGE, damage)
         return ItemStack(item, count, builder.build())
@@ -162,7 +161,7 @@ class ItemFormCodec(
     // inserted, so two equal items would otherwise reach different bytes and different form ids.
     private fun canonical(tag: Tag): Tag = when (tag) {
         is CompoundTag -> CompoundTag().also { out ->
-            for (key in tag.keySet().sorted()) out.put(key, canonical(tag.get(key)!!))
+            for (key in tag.keySet().sorted()) out.put(key, canonical(checkNotNull(tag.get(key))))
         }
 
         is ListTag -> ListTag().also { out -> tag.forEach { out.add(canonical(it)) } }
@@ -170,12 +169,7 @@ class ItemFormCodec(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun setDecoded(
-        builder: DataComponentPatch.Builder,
-        type: DataComponentType<*>,
-        codec: Codec<*>,
-        value: ByteArray,
-    ) {
+    private fun setDecoded(builder: DataComponentPatch.Builder, type: DataComponentType<*>, codec: Codec<*>, value: ByteArray) {
         val tag = NbtIo.readAnyTag(DataInputStream(ByteArrayInputStream(value)), NbtAccounter.defaultQuota())
         builder.set(type as DataComponentType<Any>, (codec as Codec<Any>).parse(registryOps, tag).getOrThrow())
     }

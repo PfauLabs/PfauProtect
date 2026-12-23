@@ -70,10 +70,13 @@ class OwedItem(
 // every key is parsed as something it never was. Version 4 moved menu numbers to a registry without
 // touching the layout; an ordinary entry's header byte is pinned to 0x00, so only this number can refuse
 // such a database. WIDENS_FROM differ only by families this build adds on open, and an older build then
-// refuses the result by the stamp. Version 7 added the chunk-time index, built from the rows on the first
-// open of an older base. Version 9 added the actor index, empty for older rows: none of them has a cause it holds.
+// refuses the result by the stamp. Version 7 added the chunk-time index, version 9 the actor index, which
+// stays empty for older rows: none of them has a cause it holds.
 private const val SCHEMA_VERSION = 9L
 private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
+
+// The widened schemas from before the chunk-time index, which is built from their rows on the first open.
+private val WITHOUT_CHUNK_INDEX = 4L..6L
 
 // How many times a giving back is followed to the giving back of itself: a rollback, its undo, the
 // undo of that. Past this a posting is taken as given back, which is the side that cannot mint items.
@@ -114,6 +117,20 @@ private val CONFISCATIONS_CF = "confiscations".toByteArray()
 private val BY_CHUNK_CF = "by_chunk".toByteArray()
 private val BY_ACTOR_CF = "by_actor".toByteArray()
 
+// Where each family stands in the list the ledger is opened with; 0 is the default one.
+private const val ENTRIES_FAMILY = 1
+private const val ITEM_FORMS_FAMILY = 2
+private const val REGISTRY_FAMILY = 3
+private const val META_FAMILY = 4
+private const val NESTED_OWNERS_FAMILY = 5
+private const val TX_FAMILY = 6
+private const val PLACED_FORMS_FAMILY = 7
+private const val BLOCK_PAYLOADS_FAMILY = 8
+private const val COMPENSATED_FAMILY = 9
+private const val CONFISCATIONS_FAMILY = 10
+private const val BY_CHUNK_FAMILY = 11
+private const val BY_ACTOR_FAMILY = 12
+
 // Rows that name their player only as the actor, with none of the player's own slots at either end, so the player's
 // holders never lead to them: a throw straight out of somebody's container, and CoreProtect's deposits and
 // withdrawals, which face the void.
@@ -138,7 +155,7 @@ private val META_BLOCK_PAYLOAD_ID = "block_payload_id".toByteArray()
 
 internal val LOGGER: Logger = Logger.getLogger("PfauProtect")
 
-internal fun longBytes(v: Long): ByteArray = ByteWriter(8).longBE(v).toByteArray()
+internal fun longBytes(v: Long): ByteArray = ByteWriter(Long.SIZE_BYTES).longBE(v).toByteArray()
 
 internal fun RocksDB.readCounter(cf: ColumnFamilyHandle, key: ByteArray): Long = get(cf, key)?.let { ByteReader(it).longBE() } ?: 0L
 
@@ -152,6 +169,8 @@ internal fun storedSchema(path: String, metaCf: ByteArray, key: ByteArray): Long
 // if something does. Counted in `unit`s, which `weight` tells per item: the ledger writer and its
 // transfers, a block writer and its changes. A writer `capacity` units behind drops what comes rather
 // than holding it: a disk that stays full must not take the heap with it.
+// A writer thread must not die of anything, so `run` keeps the batch over whatever it throws.
+@Suppress("TooGenericExceptionCaught")
 internal class WriterProgress<T>(
     private val writer: String,
     private val unit: String,
@@ -215,7 +234,8 @@ internal class WriterProgress<T>(
         while (behind() > 0) {
             failIfFailing()
             check(System.nanoTime() < deadline) {
-                "$writer writer did not catch up in ${DRAIN_TIMEOUT_NANOS / 1_000_000} ms, ${behind()} $unit are unwritten"
+                val millis = TimeUnit.NANOSECONDS.toMillis(DRAIN_TIMEOUT_NANOS)
+                "$writer writer did not catch up in $millis ms, ${behind()} $unit are unwritten"
             }
             Thread.sleep(1)
         }
@@ -271,7 +291,7 @@ internal class WriterProgress<T>(
                     LOGGER.log(Level.SEVERE, "$writer writer stopped at shutdown without writing, $backlog $unit are lost")
                     return
                 }
-                val until = System.nanoTime() + pause * 1_000_000
+                val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(pause)
                 while (!stopping() && System.nanoTime() < until) Thread.sleep(WRITER_POLL_MILLIS)
                 pause = minOf(pause * 2, WRITER_RETRY_MAX_MILLIS)
                 continue
@@ -298,13 +318,13 @@ internal class WriterProgress<T>(
         lastReport = now
         LOGGER.log(
             Level.WARNING,
-            "$writer writer cannot write for ${(now - failingSince) / 60_000} min now, " +
+            "$writer writer cannot write for ${TimeUnit.MILLISECONDS.toMinutes(now - failingSince)} min now, " +
                 "$backlog $unit wait, ${dropped.get() - droppedBefore} dropped: ${cause.message}",
         )
     }
 
     private fun recovered() {
-        val minutes = (System.currentTimeMillis() - failingSince) / 60_000
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(System.currentTimeMillis() - failingSince)
         failure = null
         LOGGER.log(
             Level.INFO,
@@ -481,18 +501,18 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             BY_ACTOR_CF to unfilteredOptions,
         ).map { (name, options) -> ColumnFamilyDescriptor(name, options) }
         db = cleaningUpOnFailure({ closeOptions() }) { RocksDB.open(dbOptions, path, descriptors, cfHandles) }
-        entriesCf = cfHandles[1]
-        itemFormsCf = cfHandles[2]
-        registryCf = cfHandles[3]
-        metaCf = cfHandles[4]
-        nestedOwnersCf = cfHandles[5]
-        txCf = cfHandles[6]
-        placedFormsCf = cfHandles[7]
-        blockPayloadsCf = cfHandles[8]
-        compensatedCf = cfHandles[9]
-        confiscationsCf = cfHandles[10]
-        byChunkCf = cfHandles[11]
-        byActorCf = cfHandles[12]
+        entriesCf = cfHandles[ENTRIES_FAMILY]
+        itemFormsCf = cfHandles[ITEM_FORMS_FAMILY]
+        registryCf = cfHandles[REGISTRY_FAMILY]
+        metaCf = cfHandles[META_FAMILY]
+        nestedOwnersCf = cfHandles[NESTED_OWNERS_FAMILY]
+        txCf = cfHandles[TX_FAMILY]
+        placedFormsCf = cfHandles[PLACED_FORMS_FAMILY]
+        blockPayloadsCf = cfHandles[BLOCK_PAYLOADS_FAMILY]
+        compensatedCf = cfHandles[COMPENSATED_FAMILY]
+        confiscationsCf = cfHandles[CONFISCATIONS_FAMILY]
+        byChunkCf = cfHandles[BY_CHUNK_FAMILY]
+        byActorCf = cfHandles[BY_ACTOR_FAMILY]
 
         storedAtOpen = stored
         failClosed {
@@ -526,8 +546,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             notes.loadBoxOwners()
             // After the registries: a spot entry names its world by number. The stamp follows the index, so a
             // crash between them starts the rebuild again.
-            // A 7 or 8 base already has the chunk-time index, so only 4..6 rebuild it.
-            if (storedAtOpen != null && storedAtOpen in 4L..6L) indexChunks()
+            if (storedAtOpen != null && storedAtOpen in WITHOUT_CHUNK_INDEX) indexChunks()
             if (storedAtOpen != SCHEMA_VERSION) db.put(metaCf, META_SCHEMA, longBytes(SCHEMA_VERSION))
             writerThread.start()
         }
@@ -611,7 +630,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // The chunk-time entry of a posting, or null for a holder with no position.
     private fun chunkKey(key: ByteArray): ByteArray? {
         if (key.size != POSITIONAL_HEAD_SIZE + Zcode.SIZE + ROW_TAIL_SIZE || key[0] !in POSITIONAL_TYPES) return null
-        return ChunkTime.key(key.copyOfRange(1, POSITIONAL_HEAD_SIZE), key[0].toInt() and 0xFF, key, POSITIONAL_HEAD_SIZE)
+        return ChunkTime.key(key.copyOfRange(1, POSITIONAL_HEAD_SIZE), key[0].toInt() and BYTE_MASK, key, POSITIONAL_HEAD_SIZE)
     }
 
     // The chunk-time entry of a player's posting that has a spot, which has no position in its key. Its
@@ -645,7 +664,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
         val number = registries.lookupUuid(RegistryNamespace.PLAYER, actor) ?: return EntryPage(emptyList(), true)
-        val prefix = ByteWriter(4).intBE(number).toByteArray()
+        val prefix = ByteWriter(Int.SIZE_BYTES).intBE(number).toByteArray()
         val found = ArrayList<LedgerEntry>()
         var walked = 0
         var unreadable = 0
@@ -670,7 +689,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             db.forEachRow(entriesCf) { key, value ->
                 chunkKey(key)?.let { batch.put(byChunkCf, it, NOTHING) }
                 // Only a version 1 value has a spot, so the others are not decoded.
-                if (value.isNotEmpty() && value[0].toInt() and 0x07 == EntryCodec.SPOT_VERSION) {
+                if (value.isNotEmpty() && value[0].toInt() and EntryCodec.VERSION_MASK == EntryCodec.SPOT_VERSION) {
                     EntryCodec.decodeOrNull(key, value, registries)?.let { entry ->
                         spotKey(key, entry, knownIds)?.let { batch.put(byChunkCf, it, key) }
                     }
@@ -719,7 +738,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                     }
                 }
                 val openings = held.filterValues { it != 0 }.map { (key, qty) ->
-                    val form = form(key.second)!!
+                    val form = checkNotNull(form(key.second))
                     if (qty > 0) {
                         Transfer(Cause.PURGE_OPENING, Void, key.first, form, key.third, qty, cutoff)
                     } else {
@@ -746,7 +765,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (broken.add(entry.txId)) batch.delete(txCf, longBytes(entry.txId))
     }
 
-    fun transactionEntries(entry: LedgerEntry): List<LedgerEntry> = transactionEntries(entry, Int.MAX_VALUE)!!
+    fun transactionEntries(entry: LedgerEntry): List<LedgerEntry> = checkNotNull(transactionEntries(entry, Int.MAX_VALUE))
 
     /** Null when the transaction's index names more than [atMost] postings, which are then not read. */
     fun transactionEntries(entry: LedgerEntry, atMost: Int): List<LedgerEntry>? = gate.reading({ listOf(entry) }) {
@@ -820,10 +839,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.takeFormsAt(positions)
 
-    fun formsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.formsAt(positions)
-
-    fun clearFormsAt(positions: List<WorldBlock>) = notes.clearFormsAt(positions)
-
     override fun close() {
         intake.withLock { running = false }
         writerThread.join()
@@ -852,7 +867,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // Loaded in part, the registry would mint fresh numbers over names it still holds on disk, so a
         // walk that meets an error throws rather than ending early.
         db.forEachRow(registryCf) { key, value ->
-            val ns = RegistryNamespace.byId(key[0].toInt() and 0xFF)
+            val ns = RegistryNamespace.byId(key[0].toInt() and BYTE_MASK)
             if (ns != null) rows += RegistryRow(ns, key.copyOfRange(1, key.size), ByteReader(value).varInt())
         }
         rows
@@ -871,7 +886,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     override fun persist(rows: List<RegistryRow>) = writeSynced { batch ->
         for (row in rows) {
             val key = ByteWriter(1 + row.keyBytes.size).byte(row.ns.id).bytes(row.keyBytes).toByteArray()
-            batch.put(registryCf, key, ByteWriter(5).varInt(row.id).toByteArray())
+            batch.put(registryCf, key, ByteWriter(VAR_INT_SIZE).varInt(row.id).toByteArray())
         }
         for (ns in rows.mapTo(HashSet()) { it.ns }) {
             batch.put(metaCf, registryCounterKey(ns), longBytes(registryCounters.getValue(ns)))
@@ -896,6 +911,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // A transaction that fails to encode is rolled back out of the batch and logged, so one bad row can't
     // silence the writer. A base that cannot write fails the whole batch instead, and the writer tries
     // it again as it was.
+    // Anything thrown, errors included, takes the forms and transaction numbers back before the retry.
+    @Suppress("TooGenericExceptionCaught")
     private fun writeAll(transactions: List<List<Transfer>>) {
         val txIdBefore = nextTxId
         forms.recording()
@@ -939,19 +956,18 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun fitting(transaction: List<Transfer>): List<List<Transfer>> {
         if (transaction.size * 2 <= EntryCodec.MAX_ORDINAL + 1) return listOf(transaction)
         val pieces = ArrayList<List<Transfer>>()
-        var piece = ArrayList<Transfer>()
+        var start = 0
         var postings = 0
-        for (transfer in transaction) {
+        transaction.forEachIndexed { index, transfer ->
             val count = listOf(transfer.from, transfer.to).count { it.addressable }
             if (postings + count > EntryCodec.MAX_ORDINAL + 1) {
-                pieces += piece
-                piece = ArrayList()
+                pieces += transaction.subList(start, index)
+                start = index
                 postings = 0
             }
-            piece += transfer
             postings += count
         }
-        pieces += piece
+        pieces += transaction.subList(start, transaction.size)
         return pieces
     }
 
@@ -1019,11 +1035,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         val keys = ArrayList<ByteArray>(transaction.size * 2)
         for (transfer in transaction) {
             val itemFormId = forms.idOf(transfer.form)
-            val postings = listOf(
-                entryOf(transfer, transfer.from, transfer.to, -transfer.qty, itemFormId, txId),
-                entryOf(transfer, transfer.to, transfer.from, transfer.qty, itemFormId, txId),
-            )
-            for (posting in postings) {
+            for (posting in postingsOf(transfer, itemFormId, txId)) {
                 if (!posting.holder.addressable) continue
                 val entry = posting.copy(ordinal = keys.size)
                 val key = EntryCodec.key(entry.holder, entry.timestamp, txId, entry.ordinal, registries)
@@ -1046,7 +1058,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
-    private fun refKey(ref: PostingRef): ByteArray = ByteWriter(9).longBE(ref.txId).byte(ref.ordinal).toByteArray()
+    private fun refKey(ref: PostingRef): ByteArray = ByteWriter(Long.SIZE_BYTES + 1).longBE(ref.txId).byte(ref.ordinal).toByteArray()
 
     /**
      * Which of these postings a rollback has already given back, each with the transaction that gave
@@ -1066,7 +1078,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 var giver = first
                 var givenBack = true
                 var ended = false
-                for (step in 0 until MAX_UNDO_DEPTH) {
+                var depth = 0
+                while (!ended && depth++ < MAX_UNDO_DEPTH) {
                     val prefix = longBytes(giver)
                     iter.seek(prefix)
                     // A chain cut short by an error flips the parity of everything after it.
@@ -1074,10 +1087,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                     val key = if (iter.isValid) iter.key() else null
                     if (key == null || !key.startsWith(prefix)) {
                         ended = true
-                        break
+                    } else {
+                        giver = ByteReader(iter.value()).longBE()
+                        givenBack = !givenBack
                     }
-                    giver = ByteReader(iter.value()).longBE()
-                    givenBack = !givenBack
                 }
                 if (givenBack || !ended) given[ref] = first
             }
@@ -1097,22 +1110,26 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         return List(r.varInt()) { r.bytes(r.varInt()) }
     }
 
-    private fun entryOf(transfer: Transfer, holder: Holder, counterparty: Holder, qty: Int, itemFormId: Long, txId: Long) = LedgerEntry(
-        holder = holder,
-        timestamp = transfer.timestamp,
-        txId = txId,
-        kind = transfer.kind,
-        cause = transfer.cause,
-        confidence = transfer.confidence,
-        counterparty = counterparty,
-        itemFormId = itemFormId,
-        qty = qty,
-        damage = transfer.damage,
-        actor = transfer.actor,
-        // The one place every write passes: a y the position code cannot hold (a player flung far above the
-        // build limit) would make the value and the index key throw and the movement be lost.
-        spot = transfer.spot?.takeIf { it.y in Zcode.MIN_Y..Zcode.MAX_Y },
-    )
+    // The two sides of a movement: what left its holder, then what arrived at the other one.
+    private fun postingsOf(transfer: Transfer, itemFormId: Long, txId: Long): List<LedgerEntry> {
+        val leaving = LedgerEntry(
+            holder = transfer.from,
+            timestamp = transfer.timestamp,
+            txId = txId,
+            kind = transfer.kind,
+            cause = transfer.cause,
+            confidence = transfer.confidence,
+            counterparty = transfer.to,
+            itemFormId = itemFormId,
+            qty = -transfer.qty,
+            damage = transfer.damage,
+            actor = transfer.actor,
+            // The one place every write passes: a y the position code cannot hold (a player flung far above the
+            // build limit) would make the value and the index key throw and the movement be lost.
+            spot = transfer.spot?.takeIf { it.y in Zcode.MIN_Y..Zcode.MAX_Y },
+        )
+        return listOf(leaving, leaving.copy(holder = transfer.to, counterparty = transfer.from, qty = transfer.qty))
+    }
 
     private inline fun forEachUnder(
         prefix: ByteArray,
@@ -1185,17 +1202,15 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // Handed out only once staged, so a failed write never leaves a cached number nothing was written under.
         fun idOf(value: ByteArray): Long {
             val key = FormKey(value)
-            idByValue[key]?.let { return it }
-            synchronized(this) {
-                idByValue[key]?.let { return it }
-                val id = nextId++
-                stage {
-                    it.put(cf, longBytes(id), value)
-                    it.put(metaCf, counterKey, longBytes(nextId))
+            return idByValue[key] ?: synchronized(this) {
+                idByValue[key] ?: nextId++.also { id ->
+                    stage {
+                        it.put(cf, longBytes(id), value)
+                        it.put(metaCf, counterKey, longBytes(nextId))
+                    }
+                    remember(id, value)
+                    minted.get()?.add(id)
                 }
-                remember(id, value)
-                minted.get()?.add(id)
-                return id
             }
         }
 
@@ -1229,8 +1244,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 }
-
-private const val UUID_SIZE = 16
 
 // What to make room for in a debt's value: its own numbers, then each slot's.
 private const val DEBT_SIZE = 34

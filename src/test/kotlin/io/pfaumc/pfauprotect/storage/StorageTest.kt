@@ -554,9 +554,10 @@ class StorageTest : OneLedger() {
 
         log.setFormAt(here, pickaxe)
         assertArrayEquals(pickaxe, log.formAt(here))
-        assertEquals(setOf(here, there), log.formsAt(listOf(here, there)).keys)
-        log.clearFormsAt(listOf(there))
-        assertEquals(setOf(here), log.formsAt(listOf(here, there)).keys)
+        // One still a note, the other written, and both gone the moment they are taken.
+        assertEquals(setOf(here, there), log.takeFormsAt(listOf(here, there)).keys)
+        assertEquals(emptySet<WorldBlock>(), log.takeFormsAt(listOf(here, there)).keys)
+        log.setFormAt(here, pickaxe)
 
         log.drain()
         assertArrayEquals(pickaxe, log.formAt(here))
@@ -635,19 +636,17 @@ class StorageTest : OneLedger() {
         log.setFormAt(also, cobblestone)
         log.drain()
 
-        val forms = log.formsAt(listOf(here, next, bare, elsewhere))
+        val forms = log.takeFormsAt(listOf(here, bare, also, elsewhere))
 
-        assertEquals(setOf(here, next), forms.keys)
+        assertEquals(setOf(here, also), forms.keys)
         assertArrayEquals(pickaxe, forms[here])
-        assertArrayEquals(torch, forms[next])
-        assertEquals(emptyMap<WorldBlock, ByteArray>(), log.formsAt(emptyList()))
-
-        log.clearFormsAt(listOf(here, bare, also))
+        assertArrayEquals(cobblestone, forms[also])
+        assertEquals(emptyMap<WorldBlock, ByteArray>(), log.takeFormsAt(emptyList()))
 
         assertNull(log.formAt(here))
         assertNull(log.formAt(also))
         assertArrayEquals(torch, log.formAt(next))
-        assertEquals(setOf(next), log.formsAt(listOf(here, next, bare, also)).keys)
+        assertEquals(setOf(next), log.takeFormsAt(listOf(here, next, bare, also)).keys)
     }
 
     // Read straight after being set, so the answers come from the notes not yet written.

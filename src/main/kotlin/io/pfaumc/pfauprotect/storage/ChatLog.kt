@@ -27,8 +27,20 @@ enum class ChatKind(val id: Int) {
     // signed, its `text` a [BookEdit]. CHAT_LOCAL and CHAT_GLOBAL are chat where it has the two halves; CHAT is
     // chat with no half known, as everything was before them.
     // The CP_ kinds are lines brought over from CoreProtect (`importer/`), kept apart so nobody takes them for ours.
-    CHAT(0), COMMAND(1), JOIN(2), QUIT(3), HIT(4), TOTEM(5), BOOK(6), CHAT_LOCAL(7), CHAT_GLOBAL(8),
-    CP_CHAT(9), CP_COMMAND(10), CP_JOIN(11), CP_QUIT(12);
+    CHAT(id = 0),
+    COMMAND(id = 1),
+    JOIN(id = 2),
+    QUIT(id = 3),
+    HIT(id = 4),
+    TOTEM(id = 5),
+    BOOK(id = 6),
+    CHAT_LOCAL(id = 7),
+    CHAT_GLOBAL(id = 8),
+    CP_CHAT(id = 9),
+    CP_COMMAND(id = 10),
+    CP_JOIN(id = 11),
+    CP_QUIT(id = 12),
+    ;
 
     val said: Boolean get() = this == CHAT || this == CHAT_LOCAL || this == CHAT_GLOBAL || this == CP_CHAT
 
@@ -53,8 +65,8 @@ data class BookEdit(val book: String, val title: String?, val pages: List<Page>)
 
     // A page is whatever the client sent, so the two separators are taken out of it: a page holding them would
     // otherwise read back as pages nobody wrote.
-    fun text(): String =
-        "$book$FIELD${clean(title.orEmpty())}" + pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }
+    fun text(): String = "$book$FIELD${clean(title.orEmpty())}" +
+        pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }
 
     companion object {
         private const val FIELD = '\u001F'
@@ -73,12 +85,11 @@ data class BookEdit(val book: String, val title: String?, val pages: List<Page>)
         }.getOrNull()
 
         /** The pages that differ between two versions of a book, counted from one; a page added or taken away is one of them. */
-        fun changed(before: List<String>, after: List<String>): List<Page> =
-            (0 until maxOf(before.size, after.size)).mapNotNull { i ->
-                val was = before.getOrElse(i) { "" }
-                val now = after.getOrElse(i) { "" }
-                if (was == now) null else Page(i + 1, was, now)
-            }
+        fun changed(before: List<String>, after: List<String>): List<Page> = (0 until maxOf(before.size, after.size)).mapNotNull { i ->
+            val was = before.getOrElse(i) { "" }
+            val now = after.getOrElse(i) { "" }
+            if (was == now) null else Page(i + 1, was, now)
+        }
     }
 }
 
@@ -104,6 +115,7 @@ class ChatLog(dir: Path) : AutoCloseable {
     private val options = Options().setCreateIfMissing(true).setKeepLogFileNum(KEEP_LOG_FILES)
     private val db: RocksDB
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "pfauprotect-chat-writer").apply { isDaemon = true } }
+
     // Starts at an arbitrary point, which makes it unlikely that a restart within one millisecond reuses the
     // numbers a line of that millisecond already has. Kept positive: the read seeks below Int.MAX_VALUE.
     private val sequence = AtomicInteger((System.nanoTime() and 0x3FFF_FFFF).toInt())
@@ -194,7 +206,7 @@ class ChatLog(dir: Path) : AutoCloseable {
     // ran out finds the base closed and is dropped, rather than reaching a freed handle.
     override fun close() {
         writer.shutdown()
-        if (!writer.awaitTermination(10, TimeUnit.SECONDS)) {
+        if (!writer.awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)) {
             LOGGER.log(Level.WARNING, "the chat log closed with ${writer.shutdownNow().size} lines unwritten")
         }
         gate.close(db, "the chat log") {
@@ -203,7 +215,7 @@ class ChatLog(dir: Path) : AutoCloseable {
         }
     }
 
-    private fun keyOf(ts: Long, seq: Int): ByteArray = ByteWriter(12).longBE(ts).intBE(seq).toByteArray()
+    private fun keyOf(ts: Long, seq: Int): ByteArray = ByteWriter(KEY_SIZE).longBE(ts).intBE(seq).toByteArray()
 
     // A hit's own fields sit between the place and the text. The other kinds keep the layout they had, and a
     // build from before hits stops at the kind, so the version stays.
@@ -232,13 +244,17 @@ class ChatLog(dir: Path) : AutoCloseable {
         val z = b.intBE()
         val hit = if (kind.struck) {
             Hit(b.uuid(), Float.fromBits(b.intBE()), Confidence.byId(b.byte()) ?: return null)
-        } else null
+        } else {
+            null
+        }
         val text = b.bytes(b.remaining).toString(Charsets.UTF_8)
         ChatLine(ts, kind, player, text, world, x, y, z, hit)
     }.getOrNull()
 
     private companion object {
         const val VERSION = 0
-        const val HIT_SIZE = 16 + 4 + 1
+        const val KEY_SIZE = Long.SIZE_BYTES + Int.SIZE_BYTES
+        const val HIT_SIZE = UUID_SIZE + Int.SIZE_BYTES + 1
+        const val CLOSE_WAIT_SECONDS = 10L
     }
 }

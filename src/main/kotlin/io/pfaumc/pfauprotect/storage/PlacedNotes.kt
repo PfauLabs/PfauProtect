@@ -25,7 +25,6 @@ interface PlacedForms {
 
 private const val FORMS = 0
 private const val OWNERS = 1
-private const val UUID_SIZE = 16
 
 // Notes are set from region threads, which must not wait on the writer, so a note goes into this
 // overlay at once (reads look here first) and the writer removes it once written. A null value is a
@@ -162,11 +161,6 @@ internal class PlacedNotes(
 
     override fun clearFormAt(at: WorldBlock) = overlay.putNote(FORMS, at, null)
 
-    override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = formsAt(positions).also { clearFormsAt(positions) }
-
-    fun formsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = overlay.notes(FORMS, positions)
-
-    fun clearFormsAt(positions: List<WorldBlock>) {
-        for (at in positions) overlay.putNote(FORMS, at, null)
-    }
+    override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
+        overlay.notes(FORMS, positions).also { positions.forEach(::clearFormAt) }
 }

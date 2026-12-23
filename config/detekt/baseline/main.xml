@@ -12,7 +12,6 @@
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>CyclomaticComplexMethod:BlockMechanisms.kt:internal fun dispenseChanges: List&lt;SlotChange&gt;</ID>
-    <ID>CyclomaticComplexMethod:Codec.kt:EntryCodec$private fun readHolder: Holder</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$fun take</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun fromPlayer</ID>
@@ -50,9 +49,7 @@
     <ID>CyclomaticComplexMethod:Verbs.kt:internal fun verb: Component</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:Ghosts.kt:Ghosts$val (_, x, y, z) = ghost.at</ID>
     <ID>DoubleMutabilityForCollection:Registry.kt:Registries$// The numbers a batch has minted and not yet written, seen only by the thread running it: every other // thread misses them in `ids` and waits in `assign` until the batch is on disk. private var batch: LinkedHashMap&lt;Pair&lt;RegistryNamespace, String&gt;, Int&gt;? = null</ID>
-    <ID>DoubleMutabilityForCollection:Storage.kt:RocksItemLog$var piece = ArrayList&lt;Transfer&gt;()</ID>
     <ID>ImplicitDefaultLocale:Tokens.kt:Tokens.Companion$"%02x".format(it)</ID>
-    <ID>InstanceOfCheckForException:Codec.kt:failure is E</ID>
     <ID>LargeClass:BlockDestruction.kt:BlockDestructionListener : Listener</ID>
     <ID>LargeClass:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>LargeClass:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
@@ -83,9 +80,6 @@
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun newestInBox: ActorRows</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowAt: Window&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowInBox: ActorRows</ID>
-    <ID>LongParameterList:BlockStore.kt:BlockLog$private fun &lt;T&gt; window: Window&lt;T&gt;</ID>
-    <ID>LongParameterList:BlockStore.kt:BlockLog$private fun inBox: ActorRows</ID>
-    <ID>LongParameterList:Codec.kt:EntryCodec$private fun writePosition</ID>
     <ID>LongParameterList:CommandBrackets.kt:Area</ID>
     <ID>LongParameterList:CommandBrackets.kt:CommandBrackets.Bracketed$private fun bracket: Int</ID>
     <ID>LongParameterList:CommandBrackets.kt:Difference</ID>
@@ -137,7 +131,6 @@
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun holderPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun owe</ID>
-    <ID>LongParameterList:Storage.kt:RocksItemLog$private fun entryOf</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
@@ -155,9 +148,6 @@
     <ID>MagicNumber:Api.kt:Api$4</ID>
     <ID>MagicNumber:BlockDestruction.kt:BlockDestructionListener$4</ID>
     <ID>MagicNumber:BlockMechanisms.kt:BlockMechanismListener$0.5</ID>
-    <ID>MagicNumber:BlockStore.kt:BlockLog$3</ID>
-    <ID>MagicNumber:BlockStore.kt:BlockLog$4</ID>
-    <ID>MagicNumber:BlockStore.kt:BlockLog$5</ID>
     <ID>MagicNumber:Cause.kt:Cause.ADVANCEMENT_REWARD$0x3E</ID>
     <ID>MagicNumber:Cause.kt:Cause.ANVIL_COMBINE$0x45</ID>
     <ID>MagicNumber:Cause.kt:Cause.ARMOR_STAND_SWAP$0x6B</ID>
@@ -384,43 +374,6 @@
     <ID>MagicNumber:Cause.kt:Cause.UNKNOWN$0xFF</ID>
     <ID>MagicNumber:Cause.kt:Cause.VAULT_REWARD$0x35</ID>
     <ID>MagicNumber:Cause.kt:Cause.WAX_APPLY$0x55</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.BOOK$6</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CHAT_GLOBAL$8</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CHAT_LOCAL$7</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CP_CHAT$9</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CP_COMMAND$10</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CP_JOIN$11</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.CP_QUIT$12</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.HIT$4</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.QUIT$3</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatKind.TOTEM$5</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatLog$10</ID>
-    <ID>MagicNumber:ChatLog.kt:ChatLog$12</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$0x7F</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$0x80</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$0xFF</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$16</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$32</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$7</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$70</ID>
-    <ID>MagicNumber:Codec.kt:ByteReader$8</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$0x80</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$0xFF</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$0xFFFF_FFFFL</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$16</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$31</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$56</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$7</ID>
-    <ID>MagicNumber:Codec.kt:ByteWriter$8</ID>
-    <ID>MagicNumber:Codec.kt:EntryCodec$5</ID>
-    <ID>MagicNumber:Codec.kt:EntryCodec$6</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$0xFF</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$15</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$4</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$40</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$6</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$7</ID>
-    <ID>MagicNumber:Codec.kt:Zcode$8</ID>
     <ID>MagicNumber:Ghosts.kt:0.5</ID>
     <ID>MagicNumber:Ghosts.kt:4</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$54</ID>
@@ -481,32 +434,12 @@
     <ID>MagicNumber:Settings.kt:Settings$60</ID>
     <ID>MagicNumber:Settings.kt:Settings$60_000</ID>
     <ID>MagicNumber:Settings.kt:Settings$65_535</ID>
-    <ID>MagicNumber:Storage.kt:8</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$0x07</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$0xFF</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$10</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$11</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$12</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$16</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$3</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$4</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$4L</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$5</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$6</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$6L</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$7</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$8</ID>
-    <ID>MagicNumber:Storage.kt:RocksItemLog$9</ID>
-    <ID>MagicNumber:Storage.kt:WriterProgress$1_000_000</ID>
-    <ID>MagicNumber:Storage.kt:WriterProgress$60_000</ID>
     <ID>MagicNumber:Ui.kt:Ui$8</ID>
     <ID>MaxLineLength:Access.kt:if (Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) return runCatching { LuckPermsAccess.has(access.player, permission) }.getOrNull()</ID>
     <ID>MaxLineLength:Api.kt:Api$(kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds &amp;&amp; line.kind.said) &amp;&amp; said(line) &amp;&amp; (request.world == null || near(line.world, line.x, line.y, line.z))</ID>
     <ID>MaxLineLength:Api.kt:Api$// Entries (a token each, when hidden) are made after the page is cut, not for every row before it. Stable: equal times keep their order.</ID>
     <ID>MaxLineLength:Attribution.kt:Attribution$*</ID>
     <ID>MaxLineLength:Attribution.kt:Attribution$val confidence = if (row.confidence == Confidence.NEARBY || row.confidence == Confidence.AGGRO) row.confidence else Confidence.INFERRED</ID>
-    <ID>MaxLineLength:BlockCodec.kt:EntityCodec$val death = if (version == WITH_DEATH) v.varInt().takeIf { it &gt; 0 }?.let { names.keyOf(RegistryNamespace.DAMAGE_TYPE, it - 1) } else null</ID>
-    <ID>MaxLineLength:ChatLog.kt:BookEdit$"$book$FIELD${clean(title.orEmpty())}" + pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until ender.size) left -= drainBox(ender.getItem(slot), form, left, now, actor, direct) { ender.setItem(slot, it) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$for (slot in 0 until inventory.size) left -= drainBox(inventory.getItem(slot), form, left, now, actor, direct) { inventory.setItem(slot, it) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (left &gt; 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }</ID>
@@ -572,7 +505,6 @@
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ pile.itemStack = it }</ID>
     <ID>NoNameShadowing:Confiscation.kt:{ it.taker is Lying }</ID>
     <ID>NoNameShadowing:Ghosts.kt:Ghosts${ it.at }</ID>
-    <ID>NoNameShadowing:ItemForms.kt:ItemFormCodec${ builder.remove(it) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ it.spot }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
@@ -598,7 +530,6 @@
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onFurnaceBurn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$private fun smelted</ID>
-    <ID>ReturnCount:BlockStore.kt:BlockLog$fun submit: Boolean</ID>
     <ID>ReturnCount:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onBlockPlace</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDropItem</ID>
@@ -645,13 +576,9 @@
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun entity</ID>
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun flowFrom: Pair&lt;Map&lt;BlockPos, BlockState&gt;, Boolean&gt;</ID>
     <ID>ReturnCount:Rollbacks.kt:ChunkRollback$private fun revert</ID>
-    <ID>ReturnCount:Storage.kt:RocksItemLog$private fun gapOf: String?</ID>
-    <ID>ReturnCount:Storage.kt:RocksItemLog.InternTable$fun idOf: Long</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
-    <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Throwable</ID>
-    <ID>TooGenericExceptionCaught:Codec.kt:failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Confiscation.kt:Confiscations$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:ContainerCapture.kt:ContainerCaptureListener$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Lookup.kt:failure: Throwable</ID>
@@ -663,8 +590,6 @@
     <ID>TooGenericExceptionCaught:Rollbacks.kt:ChunkRollback$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:Rollbacks.kt:Rollbacks$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Rollbacks.kt:Rollbacks.Run$failure: Throwable</ID>
-    <ID>TooGenericExceptionCaught:Storage.kt:RocksItemLog$failure: Throwable</ID>
-    <ID>TooGenericExceptionCaught:Storage.kt:WriterProgress$failure: Throwable</ID>
     <ID>TooGenericExceptionCaught:Tokens.kt:Tokens$failure: Exception</ID>
     <ID>TooManyFunctions:Api.kt:Api : PfauProtectApi</ID>
     <ID>TooManyFunctions:Attribution.kt:Attribution</ID>
@@ -674,7 +599,6 @@
     <ID>TooManyFunctions:BlockMechanisms.kt:BlockMechanismListener : Listener</ID>
     <ID>TooManyFunctions:BlockMechanisms.kt:SpawnOrigins</ID>
     <ID>TooManyFunctions:BlockStore.kt:BlockLog : AutoCloseable</ID>
-    <ID>TooManyFunctions:Codec.kt:EntryCodec</ID>
     <ID>TooManyFunctions:Confiscation.kt:Confiscations : Listener</ID>
     <ID>TooManyFunctions:Confiscation.kt:io.pfaumc.pfauprotect.rollback.Confiscation.kt</ID>
     <ID>TooManyFunctions:ContainerCapture.kt:ContainerCaptureListener : Listener</ID>
@@ -704,7 +628,6 @@
     <ID>UnsafeCallOnNullableType:Attribution.kt:Confidence.byId(confidence.toInt())!!</ID>
     <ID>UnsafeCallOnNullableType:BlockCapture.kt:Material.matchMaterial(it)!!</ID>
     <ID>UnsafeCallOnNullableType:CopperGolems.kt:CopperGolemListener$before!!</ID>
-    <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$plan.before!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$wanted.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:Rollbacks$radius!!</ID>
@@ -715,11 +638,8 @@
     <ID>UnsafeCallOnNullableType:Settings.kt:Settings$config.getString("mcp.gateway-secret", "")!!</ID>
     <ID>UnsafeCallOnNullableType:Settings.kt:Settings$config.getString("metrics.address", metricsAddress)!!</ID>
     <ID>UnsafeCallOnNullableType:Settings.kt:Settings$config.getString("server-name", serverName)!!</ID>
-    <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$form(key.second)!!</ID>
-    <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$transactionEntries(entry, Int.MAX_VALUE)!!</ID>
     <ID>UnsafeCallOnNullableType:Ui.kt:Ui$world!!</ID>
     <ID>UnusedVariable:Redstone.kt:step</ID>
-    <ID>UnusedVariable:Storage.kt:RocksItemLog$step</ID>
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: $used ids used, max ${ns.maxId}")</ID>
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: id $id exceeds max ${ns.maxId}, size $used")</ID>
     <ID>UseOrEmpty:BlockDestruction.kt:BlockDestructionListener$it?.name ?: ""</ID>

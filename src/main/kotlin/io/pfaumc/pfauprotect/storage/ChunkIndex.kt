@@ -62,7 +62,6 @@ internal const val ROW_TAIL_SIZE = 8 + 8 + 1
  */
 internal object ChunkTime {
     private const val POSITION_REST = Zcode.SIZE - Zcode.CHUNK_PREFIX_SIZE
-    private const val BYTE_MASK = 0xFF
 
     fun key(scope: ByteArray, tag: Int, rowKey: ByteArray, headSize: Int): ByteArray {
         val chunkEnd = headSize + Zcode.CHUNK_PREFIX_SIZE

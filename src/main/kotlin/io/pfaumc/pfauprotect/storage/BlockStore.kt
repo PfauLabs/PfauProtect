@@ -106,12 +106,11 @@ data class ActorRows(
     val cut: Boolean = false,
 )
 
-// Raised by a change to the key layout or to the set of column families. The record version in the
-// value covers neither: without the bump an older database opens and every key is parsed as something it
-// never was. A version 1 base gets its by-actor index built from its rows on first open; a version 2 base
-// simply has no entity rows yet. Anything before 4 gets its chunk-time index built the same way, and
-// anything before 5 gets its deaths filed under their victims, and anything before 6 its breaks under the block.
-// Anything before 7 has no mobs parked yet, and gets them as their chunks unload.
+// Raised by a change to the key layout or to the set of column families, neither of which the record version in
+// the value covers: without the bump an older database opens and every key is parsed as something it never was.
+// Built from the rows on the first open of an older base: the by-actor index for version 1, the chunk-time index
+// for 1..3, deaths filed under their victims for 1..4, breaks filed under the block for 1..5. Version 2 and older
+// simply have no entity rows yet, and anything before 7 has no mobs parked until their chunks unload.
 private const val BLOCK_SCHEMA_VERSION = 7L
 private const val WITHOUT_BROKEN = 5L
 private const val WITHOUT_VICTIMS = 4L
@@ -137,7 +136,12 @@ private val BY_CHUNK_CF = "by_chunk".toByteArray()
 private val BY_BROKEN_CF = "by_broken".toByteArray()
 private val PARKED_CF = "parked".toByteArray()
 
-// Where the two last families stand in the list a base is opened with.
+// Where each family stands in the list a base is opened with; 0 is the default one.
+private const val ROWS_FAMILY = 1
+private const val META_FAMILY = 2
+private const val BY_ACTOR_FAMILY = 3
+private const val ENTITIES_FAMILY = 4
+private const val BY_CHUNK_FAMILY = 5
 private const val BROKEN_FAMILY = 6
 private const val PARKED_FAMILY = 7
 
@@ -259,11 +263,11 @@ class BlockLog(
         ).map { (name, options) -> ColumnFamilyDescriptor(name, options) }
         // Each world load that retries a failed open would otherwise strand another set of natives.
         db = cleaningUpOnFailure({ closeOptions() }) { RocksDB.open(dbOptions, path, descriptors, cfHandles) }
-        rowsCf = cfHandles[1]
-        metaCf = cfHandles[2]
-        byActorCf = cfHandles[3]
-        entitiesCf = cfHandles[4]
-        byChunkCf = cfHandles[5]
+        rowsCf = cfHandles[ROWS_FAMILY]
+        metaCf = cfHandles[META_FAMILY]
+        byActorCf = cfHandles[BY_ACTOR_FAMILY]
+        entitiesCf = cfHandles[ENTITIES_FAMILY]
+        byChunkCf = cfHandles[BY_CHUNK_FAMILY]
         broken = BrokenBlocks(db, cfHandles[BROKEN_FAMILY], rowsCf, shared.registries, gate)
         parked = ParkedEntities(db, cfHandles[PARKED_FAMILY], writeOptions, gate)
 
@@ -391,6 +395,9 @@ class BlockLog(
         ActorRows(blocks, entities, complete)
     }
 
+    private val blockPlane = Plane(rowsCf, ::blockRow)
+    private val entityPlane = Plane(entitiesCf, ::entityRow)
+
     private val writerThread =
         Thread(::runWriter, "pfauprotect-block-writer-${dir.fileName}").apply { isDaemon = true }
 
@@ -411,12 +418,14 @@ class BlockLog(
         // writer stops there is nobody left to take the queue. A change accepted in between would be
         // counted as submitted, sit in the queue and never be written, and `drain` would not wait for
         // it either. `running` is cleared before the gate closes, so it covers a closed base too.
-        if (!running || changes.isEmpty()) return false
-        // A rollback's rows are kept even then, as the ledger keeps its transfers.
-        if (!progress.offer(queue, changes, changes.size, bounded = changes.none { it.cause == Cause.ROLLBACK })) return false
-        val blocks = changes.filterIsInstance<BlockChange>()
-        if (blocks.isNotEmpty()) watch(blocks)
-        return true
+        // A rollback's rows are kept past the backlog limit, as the ledger keeps its transfers.
+        val taken = running && changes.isNotEmpty() &&
+            progress.offer(queue, changes, changes.size, bounded = changes.none { it.cause == Cause.ROLLBACK })
+        if (taken) {
+            val blocks = changes.filterIsInstance<BlockChange>()
+            if (blocks.isNotEmpty()) watch(blocks)
+        }
+        return taken
     }
 
     fun submit(one: WorldChange): Boolean = submit(listOf(one))
@@ -503,10 +512,9 @@ class BlockLog(
         // The chunk-time index orders a chunk by time alone, so a small box in a busy chunk steps over the whole
         // chunk's history to find its own rows, and a rare filter runs out of steps there. Read by position, a
         // small box costs a seek per position and plane and then only its own rows, newest first.
-        if (box.positions > POSITION_READ_MAX) return inBox(box, fromTs, toTs, wanted, steps, keep, counts)
+        if (box.positions > POSITION_READ_MAX) return inBox(BoxQuery(NOTHING, box, fromTs..toTs, wanted, steps), keep, counts)
         return gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
-            val planes = listOf(rowsCf to ::blockRow, entitiesCf to ::entityRow)
-            PositionRead(fromTs..toTs, wanted, steps, keep, counts).read(db, box, planes)
+            PositionRead(fromTs..toTs, wanted, steps, keep, counts).read(db, box, listOf(blockPlane, entityPlane))
         }
     }
 
@@ -517,34 +525,26 @@ class BlockLog(
      * whole history. At most [wanted] rows that [counts] counts.
      */
     fun windowInBox(box: Box, fromTs: Long, toTs: Long, wanted: Int, steps: Steps, counts: (Any) -> Boolean): ActorRows =
-        inBox(box, fromTs, toTs, wanted, steps, { true }, counts)
+        inBox(BoxQuery(NOTHING, box, fromTs..toTs, wanted, steps), { true }, counts)
 
-    private fun inBox(
-        box: Box,
-        fromTs: Long,
-        toTs: Long,
-        wanted: Int,
-        steps: Steps,
-        keep: (Any) -> Boolean,
-        counts: (Any) -> Boolean,
-    ): ActorRows = gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
-        var unreadable = 0
-        val query = BoxQuery(NOTHING, box, fromTs..toTs, wanted, steps)
-        val rows = BoxRows<Any>({ index ->
-            val key = ChunkTime.rowKey(index, 0, NOTHING)
-            val row = if (ChunkTime.tag(index) == ENTITY_PLANE) {
-                db.get(entitiesCf, key)?.let { entityRow(key, it) ?: null.also { unreadable++ } }
-            } else {
-                db.get(rowsCf, key)?.let { blockRow(key, it) ?: null.also { unreadable++ } }
-            }
-            row
-        }, keep, counts)
-        val page = db.newestInBox(byChunkCf, query, rows)
-        ActorRows(page.rows.filterIsInstance<BlockRow>(), page.rows.filterIsInstance<EntityRow>(), page.complete, unreadable)
-    }
+    private fun inBox(query: BoxQuery, keep: (Any) -> Boolean, counts: (Any) -> Boolean): ActorRows =
+        gate.reading({ ActorRows(emptyList(), emptyList(), false) }) {
+            var unreadable = 0
+            val rows = BoxRows<Any>({ index ->
+                val key = ChunkTime.rowKey(index, 0, NOTHING)
+                val row = if (ChunkTime.tag(index) == ENTITY_PLANE) {
+                    db.get(entitiesCf, key)?.let { entityRow(key, it) ?: null.also { unreadable++ } }
+                } else {
+                    db.get(rowsCf, key)?.let { blockRow(key, it) ?: null.also { unreadable++ } }
+                }
+                row
+            }, keep, counts)
+            val page = db.newestInBox(byChunkCf, query, rows)
+            ActorRows(page.rows.filterIsInstance<BlockRow>(), page.rows.filterIsInstance<EntityRow>(), page.complete, unreadable)
+        }
 
     fun windowAt(x: Int, y: Int, z: Int, fromTs: Long, toTs: Long, budget: Int): Window<BlockRow> =
-        window(rowsCf, BlockCodec.positionPrefix(x, y, z), fromTs, toTs, budget, { _, _, _ -> true }, ::blockRow)
+        window(blockPlane, BlockCodec.positionPrefix(x, y, z), fromTs..toTs, budget) { _, _, _ -> true }
 
     /**
      * The entity plane's rows of a chunk inside the window and the box, in key order, with `budget` the most
@@ -558,10 +558,10 @@ class BlockLog(
         toTs: Long,
         budget: Int,
         within: (Int, Int, Int) -> Boolean,
-    ): Window<EntityRow> = window(entitiesCf, Zcode.chunkPrefix(chunkX, chunkZ), fromTs, toTs, budget, within, ::entityRow)
+    ): Window<EntityRow> = window(entityPlane, Zcode.chunkPrefix(chunkX, chunkZ), fromTs..toTs, budget, within)
 
     fun entitiesAt(x: Int, y: Int, z: Int, fromTs: Long, toTs: Long, budget: Int): Window<EntityRow> =
-        window(entitiesCf, BlockCodec.positionPrefix(x, y, z), fromTs, toTs, budget, { _, _, _ -> true }, ::entityRow)
+        window(entityPlane, BlockCodec.positionPrefix(x, y, z), fromTs..toTs, budget) { _, _, _ -> true }
 
     private fun indexActor(batch: WriteBatch, actor: UUID?, key: ByteArray) {
         if (actor != null) batch.put(byActorCf, actorKey(shared.registries.id(RegistryNamespace.PLAYER, actor), key), NOTHING)
@@ -571,31 +571,29 @@ class BlockLog(
 
     private fun entityRow(key: ByteArray, value: ByteArray): EntityRow? = EntityCodec.decodeOrNull(key, value, shared.registries)
 
-    private fun <T> window(
-        cf: ColumnFamilyHandle,
+    private fun <T : Any> window(
+        plane: Plane<T>,
         prefix: ByteArray,
-        fromTs: Long,
-        toTs: Long,
+        times: LongRange,
         budget: Int,
         within: (Int, Int, Int) -> Boolean,
-        decode: (ByteArray, ByteArray) -> T?,
     ): Window<T> = gate.reading({ Window(emptyList(), 0, false, 0) }) {
         val rows = ArrayList<T>()
         var unreadable = 0
         var walked = 0
         var complete = true
-        forEachUnder(prefix, reverse = false, cf) { key, value ->
+        forEachUnder(prefix, reverse = false, plane.cf) { key, value ->
             if (walked >= budget) {
                 complete = false
                 return@forEachUnder false
             }
             walked++
-            val row = decode(key, value)
+            val row = plane.decode(key, value)
             // The key alone says where and when, so a window and a box are asked of it, decoded or not.
             val at = if (key.size >= BlockCodec.KEY_SIZE) Zcode.decode(key) else null
             when {
                 row == null -> unreadable++
-                at != null && timeAt(key, Zcode.SIZE) in fromTs..toTs && within(at[0], at[1], at[2]) -> rows += row
+                at != null && timeAt(key, Zcode.SIZE) in times && within(at[0], at[1], at[2]) -> rows += row
             }
             true
         }
@@ -685,6 +683,8 @@ class BlockLog(
     // A change that cannot be written is dropped on its own, as a movement is in the ledger's writeAll,
     // and a base that cannot write fails the whole batch for the writer to try again. Its event numbers
     // and newest time go back with it: kept, the retry would clamp its rows against themselves.
+    // Anything thrown, errors included, takes the numbers back before the writer retries.
+    @Suppress("TooGenericExceptionCaught")
     private fun writeAll(submissions: List<List<WorldChange>>) {
         val eventIdBefore = nextEventId
         val newestBefore = stamps.newest
@@ -913,6 +913,9 @@ private fun positionPrefixes(box: Box) = sequence {
     for (x in box.minX..box.maxX) for (y in box.minY..box.maxY) for (z in box.minZ..box.maxZ) yield(BlockCodec.positionPrefix(x, y, z))
 }
 
+// One plane's family, and how its rows decode.
+private class Plane<out T : Any>(val cf: ColumnFamilyHandle, val decode: (ByteArray, ByteArray) -> T?)
+
 // A plane's walk back through one position's rows, and how its rows decode.
 private class PlaneWalk(val walk: ChunkWalk, val decode: (ByteArray, ByteArray) -> Any?)
 
@@ -934,7 +937,7 @@ private class PositionRead(
     private val keep: (Any) -> Boolean,
     private val counts: (Any) -> Boolean,
 ) {
-    fun read(db: RocksDB, box: Box, planes: List<Pair<ColumnFamilyHandle, (ByteArray, ByteArray) -> Any?>>): ActorRows {
+    fun read(db: RocksDB, box: Box, planes: List<Plane<Any>>): ActorRows {
         val walks = ArrayList<PlaneWalk>()
         // One snapshot for every walk: each iterator would take its own as it opens, and an event written between
         // two of them would be read at one position and not at another.
@@ -943,8 +946,8 @@ private class PositionRead(
         try {
             options = ReadOptions().setTotalOrderSeek(true).setSnapshot(snapshot)
             for (prefix in positionPrefixes(box)) {
-                for ((cf, decode) in planes) {
-                    val walk = PlaneWalk(ChunkWalk(db.newIterator(cf, options), prefix, BlockCodec.KEY_SIZE), decode)
+                for (plane in planes) {
+                    val walk = PlaneWalk(ChunkWalk(db.newIterator(plane.cf, options), prefix, BlockCodec.KEY_SIZE), plane.decode)
                     walks += walk
                     walk.walk.iter.seekForPrev(seekKey(prefix, window.last, reverse = true))
                 }
