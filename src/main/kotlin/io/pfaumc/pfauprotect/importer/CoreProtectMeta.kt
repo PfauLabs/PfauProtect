@@ -24,8 +24,8 @@ internal fun coreProtectMeta(metadata: ByteArray, stack: ItemStack): ItemStack {
         input.setObjectInputFilter(ALLOWED)
         input.readObject() as? List<*>
     } ?: return stack
-    // An item with no meta of its own has only CoreProtect's own notes there: a stand's slot, a frame's facing.
 
+    // An item with no meta of its own has only CoreProtect's own notes there: a stand's slot, a frame's facing.
     @Suppress("UNCHECKED_CAST")
     val fields = ((lists.firstOrNull() as? List<*>)?.firstOrNull() as? Map<String, Any?>)?.takeIf { "meta-type" in it } ?: return stack
     // Called straight rather than through ConfigurationSerialization, which logs a stack trace for every meta of an
