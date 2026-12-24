@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import java.util.UUID
@@ -35,8 +36,18 @@ internal class HandMove(
     val unread: Boolean = false,
 )
 
-/** The slots a player lost each form from, and when: it goes back there, as it was then. */
-internal class Origin(val slots: Map<Long, List<Int>> = emptyMap(), val at: Long = 0)
+/**
+ * The slots a player lost each form from, and when: it goes back there, as it was then. [spot] is where it happened. [undoes]
+ * is set where an earlier rollback's move is undone: only what is really got back goes on, to the player or, taken off the
+ * ground or out of a chest then, to where it lay.
+ */
+internal class Origin(
+    val slots: Map<Long, List<Int>> = emptyMap(),
+    val at: Long = 0,
+    val spot: WorldBlock? = null,
+    val undoes: Boolean = false,
+    val lay: WorldBlock? = null,
+)
 
 // A bench's inputs and what it made of them. The result is still in the hands, and its inputs given back as
 // well would be the item twice; the result taken away would lose the inputs. Read neither way.
@@ -96,7 +107,8 @@ internal class HandReader(
         val trails = Trails(ledger, Tracer(histories, spent))
         for ((form, entries) in taken) {
             val owed = trails.follow(player, form, entries.sumOf { it.second }, window.first)
-            moves += HandMove(player, back = false, listOf(owed), entries.map { marks.getValue(it.first) })
+            val spot = entries.firstNotNullOfOrNull { (entry, _) -> spotOf(entry) }
+            moves += HandMove(player, back = false, listOf(owed), entries.map { marks.getValue(it.first) }, Origin(spot = spot))
         }
         return moves.map { move ->
             if (move.owed.none { it.formId in histories.cut }) move else HandMove(player, move.back, move.owed, emptyList(), unread = true)
@@ -134,10 +146,12 @@ internal class HandReader(
     private fun giveBack(player: UUID, entry: LedgerEntry, owed: List<Owed>, mark: PostingRef): HandMove? {
         if (owed.isEmpty()) return null
         val slot = (entry.holder as? PlayerInv ?: entry.holder as? PlayerEquip)?.slot
-        val origin = Origin(slot?.let { mapOf(entry.itemFormId to listOf(it)) }.orEmpty(), entry.timestamp)
+        val origin = Origin(slot?.let { mapOf(entry.itemFormId to listOf(it)) }.orEmpty(), entry.timestamp, spotOf(entry))
         return HandMove(player, back = true, owed, listOf(mark), origin)
     }
 }
+
+private fun spotOf(entry: LedgerEntry): WorldBlock? = entry.spot ?: entry.counterparty.block
 
 private fun placeOf(holder: Holder): Any? = when (holder) {
     is Container -> holder.copy(slot = 0)
@@ -304,6 +318,8 @@ internal class Fallen(
     private val losses = Losses(ledger, death.uuid, histories, spent)
     private val read = death.drops.distinct().associateWith { histories.rowsOf(ItemEntityRef(it)) }
 
+    private val fell = world?.let { WorldBlock(it, death.x, death.y, death.z) }
+
     val player: UUID get() = death.uuid
 
     /** What more happened to than one rollback reads, by form: nothing of it can be given back. */
@@ -340,7 +356,6 @@ internal class Fallen(
             return listOf(Owed(Vanished(death.uuid), spent.itemFormId, -spent.qty))
         }
         val gone = restituted()
-        val fell = world?.let { WorldBlock(it, death.x, death.y, death.z) }
         val back = merged(read.keys.filter { it !in gone }.flatMap { losses.pileNow(it, death.timestamp, fell) })
         return back.filter { it.formId !in cut }
     }
@@ -348,7 +363,7 @@ internal class Fallen(
     /** The whole of `back` returned to the victim, every birth of a pile marked by it but what is [cut]. */
     fun move(back: List<Owed>): HandMove {
         val left = read.values.flatten().filter { it.itemFormId in cut }.mapTo(HashSet()) { it.ref }
-        return HandMove(death.uuid, back = true, back, births().values.flatten() - left, Origin(slots(), death.timestamp))
+        return HandMove(death.uuid, back = true, back, births().values.flatten() - left, Origin(slots(), death.timestamp, fell))
     }
 
     /**

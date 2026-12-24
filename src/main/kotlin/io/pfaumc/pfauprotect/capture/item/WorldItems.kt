@@ -152,6 +152,9 @@ class WorldItemListener(
         ghosts += item
     }
 
+    /** An item whose beginning is written by who puts it down, as a rollback putting a pile back does. Before it spawns. */
+    fun forgetBirth(item: UUID, qty: Int) = origins.accounted(item, qty)
+
     // Every path that adds an entity to a world comes through here, so this is the only place a birth
     // can be written and the only place one can be missed. Whatever no note explained is still
     // written, as a guess, rather than passed over.

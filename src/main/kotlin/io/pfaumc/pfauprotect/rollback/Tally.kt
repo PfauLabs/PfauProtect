@@ -1,5 +1,8 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.pfaumc.pfauprotect.attribution.backAsAir
+import io.pfaumc.pfauprotect.attribution.blockOf
+import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
@@ -9,6 +12,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.LOGGER
@@ -28,6 +32,15 @@ class Trace(val lead: Holder, val formId: Long, val qty: Int, val left: Leaving 
     internal constructor(refill: Refill, qty: Int) :
         this(refill.lead, refill.formId, qty, Leaving(refill.at, refill.posting.txId, refill.timestamp))
 }
+
+/**
+ * What a rollback of an earlier one undid of it: at `place`, by the row of `at`, so many of the form put in, or below zero
+ * taken out again; the whole of a block or an entity where no form is said. `spot` is where that is in the world.
+ */
+class Undid(val place: Holder, val spot: WorldBlock, val at: Long, val formId: Long? = null, val qty: Int = 0)
+
+/** An item entity that fell out of what came back, and what that was. */
+class Fell(val pile: UUID, val place: Holder)
 
 /** Work on a live entity, done on its own thread once every chunk has had its turn. */
 class EntityJob(val entity: Entity, val run: (Tally) -> Unit)
@@ -63,9 +76,14 @@ class Tally {
     // with it, and is not owed again.
     val undone = ArrayList<WorldBlock>()
     val traces = ArrayList<Trace>()
-    val piles = ArrayList<UUID>()
+    val piles = ArrayList<Fell>()
     val breaks = ArrayList<LedgerEntry>()
     val jobs = ArrayList<EntityJob>()
+
+    val undid = ArrayList<Undid>()
+
+    // The latest time a chunk filed its rows at, which may be past the clock.
+    var stamp = 0L
 
     // What crossed the hands of the players `action:inventory` or `action:item` names.
     internal val hands = ArrayList<HandMove>()
@@ -99,6 +117,8 @@ class Tally {
         traces += other.traces
         piles += other.piles
         breaks += other.breaks
+        undid += other.undid
+        stamp = maxOf(stamp, other.stamp)
         jobs += other.jobs
         buckets += other.buckets
         ghosts += other.ghosts
@@ -172,8 +192,24 @@ internal fun Tally.count(plan: PositionPlan, decision: Decision): Boolean {
     if (decision.reshaped) {
         undone += plan.at
         traces += plan.gone.plants
+        val undoes = plan.gone.undoes
+        // Only where the walk back went through it: a block somebody took since is not there to be taken out again.
+        if (undoes != null && plan.steps.indexOf(undoes) <= plan.steps.indexOf(decision.settled.back)) {
+            undid += Undid(plan.at, plan.at, undoes.timestamp)
+        }
     }
     return true
+}
+
+/** What follows from `moved` of one posting given back, or taken out where it is below zero. */
+internal fun Tally.follow(refill: Refill, moved: Int) {
+    val undoes = refill.undoes
+    if (undoes == null) {
+        traces += Trace(refill, moved)
+        return
+    }
+    val n = minOf(abs(undoes), abs(moved))
+    if (n > 0) undid += Undid(wholeOf(refill.at), checkNotNull(refill.at.block), refill.timestamp, refill.formId, if (moved > 0) n else -n)
 }
 
 /** The postings a chunk gives back, and the form a bare mark of them is written under when no slot moves to carry it. */
@@ -204,15 +240,29 @@ internal class Restocks {
         .flatMap { it.made?.restock.orEmpty() }.map { it.row(timestamp, actor) }
 }
 
+/** What a container held before the rollback: of an earlier rollback's giving back, no more goes back out than is still there. */
+internal class Held(contents: List<Pair<ItemKey, Int>?>?) {
+    private val left = contents.orEmpty().filterNotNull().groupingBy { ItemKey(it.first.form, null) }.fold(0) { sum, (_, n) -> sum + n }
+        .toMutableMap()
+
+    fun movedOf(refill: Refill): Int {
+        if (refill.undoes == null) return refill.qty
+        val key = ItemKey(refill.form, null)
+        val moved = if (refill.qty < 0) maxOf(refill.qty, -(left[key] ?: 0)) else refill.qty
+        left.merge(key, moved, Int::plus)
+        return moved
+    }
+}
+
 /** Gives one slot posting back into `container`, through `move`, or writes it off with the container gone. */
-internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Boolean, given: GivenBack, move: (Slots) -> Int) {
+internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Held?, given: GivenBack, move: (Slots) -> Int) {
     // What arrived in a container this rollback took away went with it, and the reading
     // below writes it off: that is this posting given back, not one that found nothing.
     // What left it is followed like any other: a hopper the griefer set under a chest is a stop on the
     // way, and where the far end is undone as well the two make up one hop that nobody owes.
-    if (container == null && removedHere) {
+    if (container == null && removedHere != null) {
         given.add(refill)
-        traces += Trace(refill, refill.qty)
+        follow(refill, removedHere.movedOf(refill))
         return
     }
     val moved = if (container == null) 0 else move(container)
@@ -221,7 +271,7 @@ internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Bool
         // What went in and came out again leaves the container as it was: nothing moves to carry
         // the mark on.
         given.add(refill)
-        traces += Trace(refill, if (refill.qty > 0) moved else -moved)
+        follow(refill, if (refill.qty > 0) moved else -moved)
     }
 }
 

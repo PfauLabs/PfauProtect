@@ -23,6 +23,7 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.Box
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.MemoryRegistryStore
@@ -124,6 +125,9 @@ internal class Spawns {
         return written
     }
 }
+
+internal fun RocksItemLog.owe(player: UUID, formId: Long, qty: Int, actor: UUID?, since: Long = 0) =
+    owe(player, Debt(formId, qty, actor, since))
 
 abstract class OneLedger {
     protected lateinit var dir: Path

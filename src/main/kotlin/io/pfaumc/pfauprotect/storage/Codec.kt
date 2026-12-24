@@ -396,6 +396,12 @@ private object HolderCodec {
     }
 }
 
+/** The holder with its slot, as a posting names its other end. */
+internal fun ByteWriter.holder(holder: Holder, ids: IdResolver): ByteWriter =
+    also { HolderCodec.writeHolder(it, holder, ids, withSlot = true) }
+
+internal fun ByteReader.holder(names: IdLookup): Holder = HolderCodec.readHolder(this, names, null)
+
 private fun ByteWriter.writePosition(world: UUID, x: Int, y: Int, z: Int, ids: IdResolver) {
     shortBE(ids.id(RegistryNamespace.WORLD, world))
     bytes(Zcode.encode(x, y, z))

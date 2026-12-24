@@ -215,6 +215,8 @@ class Transfer(
     val reverts: List<PostingRef> = emptyList(),
     // Both postings carry it; the player's own is also found by a radius, see [LedgerEntry.spot].
     val spot: WorldBlock? = null,
+    // What undoing a rollback goes by, filed with the movement; see [UndoNote].
+    val notes: List<UndoNote> = emptyList(),
 ) {
     constructor(
         cause: Cause,

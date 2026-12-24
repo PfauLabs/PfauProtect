@@ -1,0 +1,283 @@
+package io.pfaumc.pfauprotect.rollback
+
+import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.HandNote
+import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.Party
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.UndoNote
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.Answer
+import io.pfaumc.pfauprotect.storage.Debt
+import io.pfaumc.pfauprotect.storage.RunNote
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.UUID
+
+/** What undoing a rollback gives back and asks for again: the rollbacks are filed as they would be, none of them run. */
+class UndoingTest : TracedLoot() {
+    private val spot = WorldBlock(world, 1, 64, 1)
+    private val first = T0 + 10_000
+    private val second = T0 + 20_000
+    private val third = T0 + 30_000
+    private val inBob = PlayerInv(bob, 4)
+
+    private val id get() = log.forms.lookup(diamond)!!
+
+    private fun posting(holder: Holder, at: Long) = log.holderEntries(holder, at, at).single().ref
+
+    private fun steal(qty: Int, to: Holder = inBob) {
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, to, diamond, null, qty, T0))
+        log.drain()
+    }
+
+    private fun filed(run: Long, vararg notes: UndoNote) {
+        log.fileRun(RunNote(run, run + 100, alice))
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 50, notes = notes.toList()))
+        log.drain()
+    }
+
+    private fun paid(run: Long, qty: Int, party: Party, place: Holder = chest, swap: Swap? = null) =
+        Settlement(run, id, Share(place, qty), party, swap)
+
+    // What a rollback of the chest did to the diamonds: so many put in by the row of that moment, or taken out.
+    private fun undid(run: Long, qty: Int, place: Holder = chest) = Undid(place, spot, run + 10, id, qty)
+
+    private fun undo(at: Long, vararg undid: Undid, notes: List<HandNote> = emptyList()) =
+        Undoing(log, undid.toList(), notes, Order(alice, sender = null, at), Spent())
+
+    private fun Undoing.done() = apply {
+        log.fileRun(RunNote(second, second + 100, alice))
+        log.exchange(exchange())
+    }
+
+    private fun debts(player: UUID = bob) = log.owedBy(player).map { it.formId to it.qty }
+
+    // Bob's five were put back and taken from him; the undoing takes them out of the chest again and owes them to him, and
+    // undoing that in its turn asks him for them. The server is restarted in between.
+    @Test
+    fun `a thief gets the loot back with the undoing and pays again with the undoing of that`() {
+        steal(5)
+        filed(first, paid(first, 5, Party(PlayerInv(bob, 0), T0)))
+
+        reopen()
+        undo(second, undid(first, -5)).done()
+        assertEquals(listOf(id to -5), debts())
+        val answer = log.owedBy(bob).single().debt.answer!!
+        assertEquals(second to listOf(chest to -5), answer.run to answer.shares.map { it.place to it.qty })
+        assertEquals(emptyList<Settlement>(), log.settled(first, chest), "what is undone is settled no more")
+
+        // He joined and got them.
+        log.forgive(log.owedBy(bob))
+        log.submit(
+            Transfer(
+                Cause.ROLLBACK,
+                Void,
+                inBob,
+                diamond,
+                null,
+                5,
+                second + 500,
+                notes = listOf(paid(second, -5, Party(PlayerInv(bob, 0), second + 500))),
+            ),
+        )
+        reopen()
+        val again = undo(third, undid(second, 5))
+        assertEquals(mapOf(Carrier(bob) to 5), summed(again.owed))
+        assertEquals(listOf(chest to 5), again.owed.flatMap { it.shares.rest }.map { it.place to it.qty })
+        assertTrue(again.owing.isEmpty())
+    }
+
+    @Test
+    fun `no more goes back than the undoing took out, and the rest can still be undone`() {
+        steal(5)
+        filed(first, paid(first, 5, Party(PlayerInv(bob, 0), T0)))
+
+        undo(second, undid(first, -2)).done()
+        assertEquals(listOf(id to -2), debts())
+        assertEquals(listOf(3), log.settled(first, chest).map { it.share.qty })
+
+        val rest = undo(third, undid(first, -5))
+        assertEquals(listOf(bob to -3), rest.owing.map { (player, debt) -> player to debt.qty })
+    }
+
+    @Test
+    fun `a preview tells the same and leaves the record as it is`() {
+        steal(5)
+        filed(first, paid(first, 5, Party(PlayerInv(bob, 0), T0)))
+
+        assertEquals(listOf(bob to -5), undo(0, undid(first, -5)).owing.map { (player, debt) -> player to debt.qty })
+        assertEquals(listOf(5), log.settled(first, chest).map { it.share.qty })
+        assertTrue(debts().isEmpty())
+    }
+
+    // He never came to pay: with the undoing he owes nothing, and with the undoing of that he does again.
+    @Test
+    fun `a debt nobody paid is struck off and owed again`() {
+        steal(5)
+        filed(first)
+        log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(chest, 5)))))
+        // Another rollback's debt is none of this one's business.
+        log.owe(bob, Debt(id, 7, alice, T0, answer = Answer(first - 5_000, id, listOf(Share(chest, 7)))))
+
+        val undoing = undo(second, undid(first, -5)).done()
+        assertTrue(undoing.owing.isEmpty(), "he has them already")
+        assertEquals(mapOf(Carrier(bob) to 5), summed(undoing.released))
+        assertEquals(listOf(id to 7), debts())
+
+        assertEquals(mapOf(Carrier(bob) to 5), summed(undo(third, undid(second, 5)).owed))
+    }
+
+    @Test
+    fun `a debt struck off in part keeps the rest of what it answers for`() {
+        steal(5)
+        filed(first)
+        log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(chest, 3), Share(older, 2)))))
+
+        undo(second, undid(first, -3)).done()
+        val left = log.owedBy(bob).single()
+        assertEquals(id to 2, left.formId to left.qty)
+        assertEquals(listOf(older to 2), left.debt.answer!!.shares.map { it.place to it.qty })
+    }
+
+    // The loot was found in a chest of Bob's: undone there as well, it goes back into that chest by itself.
+    @Test
+    fun `loot taken out of a stash goes back to the stash where the undoing reaches it and to the thief where not`() {
+        steal(5)
+        log.submit(Transfer(Cause.CONTAINER_ADD, inBob, his, diamond, null, 5, T0 + 1))
+        val stash = his.copy(slot = 0)
+        log.fileRun(RunNote(first, first + 100, alice))
+        val party = Party(PlayerInv(bob, 0), T0, first + 9, stash)
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, first + 10, notes = listOf(paid(first, 5, party))))
+        log.drain()
+
+        val both = undo(0, undid(first, -5), undid(first, 5, stash))
+        assertTrue(both.owing.isEmpty() && both.laid.isEmpty(), "it is in his chest again")
+
+        val taken = posting(his, first + 10)
+        val outside = undo(second, undid(first, -5))
+        assertEquals(listOf(bob to -5), outside.owing.map { (player, debt) -> player to debt.qty })
+        assertEquals(listOf(taken), outside.marks, "or a rollback of the stash later would give it a second time")
+    }
+
+    // Nine diamonds made into a block and a bit: the block was taken and the change given.
+    @Test
+    fun `what was taken as something made of it goes back as that and only whole`() {
+        steal(7)
+        log.submit(Transfer(Cause.CRAFT_RESULT, Void, inBob, stone, null, 1, T0 + 1))
+        log.drain()
+        val block = log.forms.lookup(stone)!!
+        filed(first, paid(first, 7, Party(PlayerInv(bob, 0), T0), swap = Swap(block, 1, id, 2)))
+
+        val whole = undo(0, undid(first, -7)).owing.single().second
+        assertEquals(block to -1, whole.formId to whole.qty)
+        assertEquals(id to 2, whole.answer!!.swap!!.let { it.gaveForm to it.gaveQty })
+
+        val part = undo(0, undid(first, -4)).owing.single().second
+        assertEquals(id to -4, part.formId to part.qty)
+        assertEquals(null, part.answer!!.swap)
+    }
+
+    // The block Bob broke came back and its drop was taken from him: no form is named, the block goes with all of it.
+    @Test
+    fun `a block gives back everything that was settled for it`() {
+        steal(1)
+        filed(first, paid(first, 1, Party(PlayerInv(bob, 0), T0), spot), paid(first, 3, Party(PlayerInv(alice, 0), T0), spot))
+
+        val undoing = undo(0, Undid(spot, spot, first + 10))
+        assertEquals(setOf(bob to -1, alice to -3), undoing.owing.mapTo(HashSet()) { (player, debt) -> player to debt.qty })
+    }
+
+    @Test
+    fun `what was taken off the ground is put down where it lay`() {
+        val pile = pile()
+        steal(5, pile)
+        val lay = WorldBlock(world, 3, 64, 3)
+        filed(first, paid(first, 5, Party(pile, at = first, source = lay)))
+
+        val undoing = undo(second, undid(first, -5))
+        assertTrue(undoing.owing.isEmpty())
+        assertEquals(listOf(Triple(lay, id, 5)), undoing.laid.map { Triple(it.at, it.gift.formId, it.gift.qty) })
+    }
+
+    // Alice, killed by Bob, got her five back out of nothing. Undone, they are taken from her; asked a second time, the
+    // giving back does not stand any more.
+    @Test
+    fun `a giving back into a player's hands is undone once`() {
+        val pile = pile()
+        val died = T0 + 1
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 3), pile, diamond, null, 5, died))
+        log.drain()
+        val lost = posting(PlayerInv(alice, 3), died)
+        val hands = PlayerInv(alice, 1)
+        log.fileRun(RunNote(first, first + 100, bob))
+        log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(alice, 3), diamond, null, 5, first + 10))
+        log.submit(
+            Transfer(
+                Cause.ROLLBACK,
+                Void,
+                Void,
+                diamond,
+                null,
+                1,
+                first + 20,
+                reverts = listOf(lost),
+                notes = listOf(HandNote(first, hands, back = true, spot, lost), paid(first, 5, Party(Void), hands)),
+            ),
+        )
+        log.drain()
+
+        val note = log.handsOf(first).single()
+        assertEquals(Triple(alice, spot, lost), Triple(note.player, note.spot, note.mark))
+        val move = undo(second, notes = listOf(note)).done().moves.single()
+        assertFalse(move.back)
+        assertEquals(mapOf(Carrier(alice) to 5), owedBy(listOf(move)))
+        val given = log.compensated(listOf(lost)).getValue(lost)
+        assertEquals(listOf(PostingRef(given, 0)), move.marks)
+
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, second + 20, reverts = move.marks))
+        log.drain()
+        assertTrue(undo(third, notes = listOf(note)).moves.isEmpty())
+    }
+
+    @Test
+    fun `a rollback no record was kept of is said to be one`() {
+        steal(5)
+        assertTrue(undo(second, undid(first, -5)).unrecorded)
+        filed(first)
+        assertFalse(undo(second, undid(first, -5)).unrecorded)
+        // Nor does one that ran at another time answer for it.
+        assertTrue(undo(second, Undid(chest, spot, first + 5_000, id, -5)).unrecorded)
+    }
+
+    // Bob gave the five to Charlie and left. Put back into the chest they were taken from, they are looked for at
+    // Charlie's; only taken away from Bob, they are not.
+    @Test
+    fun `an offline thief's debt is followed to who has the loot only where its owner got it back`() {
+        steal(5)
+        val pile = pile()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, inBob, pile, diamond, null, 5, T0 + 1))
+        log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(charlie, 0), diamond, null, 5, T0 + 2))
+        log.drain()
+        fun passed(place: Holder): Map<Taker, Int> {
+            log.forgive(log.owedBy(bob))
+            log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(place, 5)))))
+            return summed(trailsOf(log, bob, log.owedBy(bob)).values.single().trail.passed)
+        }
+
+        assertEquals(mapOf(Carrier(charlie) to 5), passed(chest))
+        assertEquals(mapOf(Carrier(charlie) to 5), passed(PlayerInv(alice, 1)))
+        assertEquals(emptyMap<Taker, Int>(), passed(PlayerInv(bob, 1)))
+    }
+}

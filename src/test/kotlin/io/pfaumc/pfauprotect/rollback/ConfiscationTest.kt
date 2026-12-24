@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.owe
 import io.pfaumc.pfauprotect.storage.EntityRow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -222,7 +223,7 @@ class ConfiscationTest : TracedLoot() {
         log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 2), diamond, null, 3, T0 + 1))
         log.drain()
 
-        assertEquals(mapOf(Carrier(bob) to 3), owed(Tally().apply { piles += pile.uuid }))
+        assertEquals(mapOf(Carrier(bob) to 3), owed(Tally().apply { piles += Fell(pile.uuid, chest) }))
     }
 
     // The griefer's hopper under the broken chest swallowed what fell and passed two of the five down into his chest,
@@ -440,7 +441,7 @@ class ConfiscationTest : TracedLoot() {
         log.submit(Transfer(Cause.PICKUP, fell, PlayerInv(bob, 0), diamond, null, 5, T0 + 1))
         log.drain()
 
-        val tally = returned(fell, 5).apply { piles += fell.uuid }
+        val tally = returned(fell, 5).apply { piles += Fell(fell.uuid, chest) }
         assertEquals(mapOf(Carrier(bob) to 5), owed(tally))
     }
 

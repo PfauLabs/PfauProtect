@@ -1,9 +1,5 @@
-package io.pfaumc.pfauprotect.rollback
+package io.pfaumc.pfauprotect.attribution
 
-import io.pfaumc.pfauprotect.attribution.AIRS
-import io.pfaumc.pfauprotect.attribution.LIQUIDS
-import io.pfaumc.pfauprotect.attribution.blockNameOf
-import io.pfaumc.pfauprotect.attribution.flowing
 import io.pfaumc.pfauprotect.capture.block.FIRES
 
 /**

@@ -150,7 +150,7 @@ class ChunkRollback(
 
         protected fun undoEntities(apply: Boolean) {
             entities.run(level, positions.flatMap { it.entities }, actor, apply, tally)
-            for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.gone.dropped
+            for (plan in positions) if (plan.at in tally.restored) plan.gone.dropped.mapTo(tally.piles) { Fell(it, plan.at) }
         }
 
         protected fun move(refill: Refill, slots: Slots): Int {
@@ -171,7 +171,8 @@ class ChunkRollback(
             val shown = pairGhosts()
             positions.forEachIndexed { i, plan ->
                 tally.slots += plan.refills.size
-                plan.refills.mapTo(tally.traces) { Trace(it, it.qty) }
+                val held = Held(before[i].contents)
+                plan.refills.forEach { tally.follow(it, held.movedOf(it)) }
                 if (plan.refills.isNotEmpty()) {
                     contentsAfter(spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }
                 }
@@ -224,6 +225,7 @@ class ChunkRollback(
             // undoing this rollback would see its own marks. ponytail: a row filed between this and the rollback's
             // own still pushes them apart.
             val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
+            tally.stamp = stamp
             positions.forEachIndexed { i, plan -> if (tally.count(plan, decisions[i])) change(i, plan, stamp) }
             val put = spots.filterIndexed { i, _ -> touched[i] }
             val paired = pairHalves(put)
@@ -312,10 +314,11 @@ class ChunkRollback(
 
         // After the blocks, so a chest that came back is there to take its contents.
         private fun refill() = positions.forEachIndexed { i, plan ->
+            val removed = if (touched[i]) Held(before[i].contents) else null
             for (refill in plan.refills) {
                 tally.slots++
                 val container = slotsOf(level.getBlockEntity(BlockPos(refill.at.x, refill.at.y, refill.at.z)))
-                tally.giveBack(refill, container, removedHere = touched[i], givenBack) { slots ->
+                tally.giveBack(refill, container, removed, givenBack) { slots ->
                     move(refill, slots).also { if (it > 0) restocks.moved(refill) }
                 }
             }

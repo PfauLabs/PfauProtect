@@ -20,12 +20,17 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerEnder
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.rewriteStash
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.stashContents
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EncodedItem
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
@@ -73,7 +78,7 @@ internal class Pursuit(
                 is Carrier -> fromCarrier(taker.player, all)
                 is Lying -> fromLying(taker.entity, all)
                 is Stored -> for (item in all) {
-                    fromStashes(Owed(taker, item.formId, item.qty, Trail(stashes = listOf(taker.at))), item.qty)
+                    fromStashes(Owed(taker, item.formId, item.qty, Trail(stashes = listOf(taker.at))).answering(item.shares), item.qty)
                 }
                 is Vanished -> Unit
             }
@@ -83,7 +88,7 @@ internal class Pursuit(
     private fun fromCarrier(carrier: UUID, all: List<Owed>) {
         val oweAll = {
             for (item in all) {
-                ledger.owe(carrier, item.formId, item.qty, order.actor, item.since)
+                ledger.owe(carrier, Debt(item.formId, item.qty, order.actor, item.since, answer = order.answer(item)))
                 taken(item.formId, item.qty)
             }
         }
@@ -107,7 +112,10 @@ internal class Pursuit(
             if (haul.seen > 0) {
                 tools.capture.intend(player, Intent(Cause.ROLLBACK, to = Void, form = form, qty = haul.seen, actor = order.actor))
             }
-            if (haul.got > 0) taken(item.formId, haul.got)
+            if (haul.got > 0) {
+                taken(item.formId, haul.got)
+                tools.note(form, order.settle(item, haul.got, Party(PlayerInv(player.uniqueId, 0), item.since, now - 1)))
+            }
             tools.tell(order, tookBack(player.name, item, tools.name(item.formId), haul.got))
             // Nowhere else to look: gone, which a restitution gives out of nothing.
             if (haul.left > 0) if (item.trail.leads) fromStashes(item, haul.left) else gone(item.formId, haul.left)
@@ -124,8 +132,8 @@ internal class Pursuit(
             val haul = Haul(tools.codec, form, left, order.actor)
             when (val stash = places.removeFirstOrNull()) {
                 null -> fromBoxes(item, left)
-                is Container -> stashes.fromContainer(stash, item.formId, haul) { next(haul.left) }
-                is EntitySlot -> stashes.fromEntity(stash.uuid, item.formId, haul) { next(haul.left) }
+                is Container -> stashes.fromContainer(stash, item, haul) { next(haul.left) }
+                is EntitySlot -> stashes.fromEntity(stash, item, haul) { next(haul.left) }
                 else -> next(left)
             }
         }
@@ -141,7 +149,7 @@ internal class Pursuit(
             if (left <= 0) return
             val box = boxes.removeFirstOrNull() ?: return fromConversions(item, left)
             val haul = Haul(tools.codec, form, left, order.actor)
-            stashes.fromBox(box.entity, item.formId, haul) { next(haul.left) }
+            stashes.fromBox(box.entity, item, haul) { next(haul.left) }
         }
         next(need)
     }
@@ -162,11 +170,16 @@ internal class Pursuit(
                 .fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)))
             val covered = got * conversion.inputsEach
             if (covered > need) giving.give(player.uniqueId, Gift(item.formId, covered - need), order)
-            if (covered > 0) taken(item.formId, minOf(covered, need))
+            if (covered > 0) {
+                val n = minOf(covered, need)
+                taken(item.formId, n)
+                val swap = Swap(conversion.made, got, item.formId, covered - n)
+                tools.note(ledger.form(item.formId), order.settle(item, n, Party(PlayerInv(player.uniqueId, 0), item.since), swap))
+            }
             val rest = need - covered
             if (rest > 0) {
                 val others = Trail(conversions = item.trail.conversions.drop(1), passed = item.trail.passed)
-                fromConversions(Owed(item.taker, item.formId, rest, others, item.since), rest)
+                fromConversions(Owed(item.taker, item.formId, rest, others, item.since, item.shares), rest)
             }
         }
     }
@@ -178,7 +191,7 @@ internal class Pursuit(
         val next = item.trail.passed.mapNotNull { one ->
             val n = one.claim(minOf(one.qty, left))
             left -= n
-            if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since) else null
+            if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since, Shares(item.shares.take(n))) else null
         }
         if (left > 0) {
             val name = tools.name(item.formId)
@@ -211,7 +224,10 @@ internal class Pursuit(
         val now = System.currentTimeMillis()
         fun row(from: Holder, item: EncodedItem, qty: Int) =
             Transfer(Cause.ROLLBACK, from, Void, item.form, item.damage, qty, now, actor = order.actor)
-        val rows = arrayListOf(row(ItemEntityRef(pile.uniqueId), encoded, n))
+        val at = pile.location
+        val lay = WorldBlock(pile.world.uid, at.blockX, at.blockY, at.blockZ)
+        val party = Party(ItemEntityRef(pile.uniqueId), at = now - 1, source = lay)
+        val rows = ArrayList(order.answered(owed, listOf(row(ItemEntityRef(pile.uniqueId), encoded, n)), party))
         if (n == stack.amount) {
             // The removal is written here, contents and all, and the capture of item ends stands aside.
             for ((inside, child) in namedContents(CraftItemStack.asNMSCopy(stack), tools.codec)) rows += row(inside, child, child.count)
@@ -236,13 +252,13 @@ internal class Pursuit(
 
 /** What one step of a [Pursuit] takes out of a place an item was put into, written and told of on that place's own thread. */
 private class Stashes(private val tools: Tools, private val order: Order, private val taken: (Long, Int) -> Unit) {
-    fun fromContainer(stash: Container, formId: Long, haul: Haul, then: () -> Unit) {
+    fun fromContainer(stash: Container, item: Owed, haul: Haul, then: () -> Unit) {
         val world = Bukkit.getWorld(stash.world) ?: return then()
         val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
         Bukkit.getRegionScheduler().execute(tools.plugin, at) {
             val level = (world as CraftWorld).handle
             slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
-            settle(formId, haul, at) { got, place ->
+            settle(item, haul, at, wholeOf(stash)) { got, place ->
                 tr(
                     "  took back $got from the container at $place it was put into.",
                     "  изъято $got из контейнера $place, куда их положили.",
@@ -252,30 +268,31 @@ private class Stashes(private val tools: Tools, private val order: Order, privat
         }
     }
 
-    fun fromEntity(entity: UUID, formId: Long, haul: Haul, then: () -> Unit) = tools.onEntity<Entity>(entity, then) { holder ->
+    fun fromEntity(stash: EntitySlot, item: Owed, haul: Haul, then: () -> Unit) = tools.onEntity<Entity>(stash.uuid, then) { holder ->
         // A player's crafting grid is a slot of theirs, and empties into their hands by itself.
         if (holder !is Player) haul.outOf(holder, tools.captures.pockets)
-        settle(formId, haul, holder.location) { got, place ->
+        settle(item, haul, holder.location, wholeOf(stash)) { got, place ->
             val kind = holder.type.key.key
             tr("  took back $got from the $kind at $place that had it.", "  изъято $got у $kind на $place.")
         }
         then()
     }
 
-    fun fromBox(box: UUID, formId: Long, haul: Haul, then: () -> Unit) = tools.onEntity<Item>(box, then) { pile ->
+    fun fromBox(box: UUID, item: Owed, haul: Haul, then: () -> Unit) = tools.onEntity<Item>(box, then) { pile ->
         haul.outOfBox(pile.itemStack) { pile.itemStack = it }
-        settle(formId, haul, pile.location) { got, place ->
+        settle(item, haul, pile.location) { got, place ->
             tr("  took back $got out of a shulker box lying at $place.", "  изъято $got из шалкерового ящика, лежащего на $place.")
         }
         then()
     }
 
-    private fun settle(formId: Long, haul: Haul, at: Location, message: (got: String, place: String) -> String) {
+    private fun settle(item: Owed, haul: Haul, at: Location, source: Holder? = null, message: (got: String, place: String) -> String) {
         if (haul.got == 0) return
-        tools.sink(haul.rows)
-        taken(formId, haul.got)
+        val who = (item.taker as? Carrier)?.let { PlayerInv(it.player, 0) } ?: source ?: Void
+        tools.sink(order.answered(item, haul.rows, Party(who, item.since, haul.now - 1, source)))
+        taken(item.formId, haul.got)
         val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(order.sender))
-        order.sender?.sayNamed(message("${haul.got} ${tools.name(formId)}", place))
+        order.sender?.sayNamed(message("${haul.got} ${tools.name(item.formId)}", place))
     }
 }
 
@@ -342,7 +359,7 @@ internal class Haul(
     private val form: ByteArray,
     private val want: Int,
     private val actor: UUID?,
-    private val now: Long = System.currentTimeMillis(),
+    val now: Long = System.currentTimeMillis(),
 ) {
     val rows = ArrayList<Transfer>()
     var got = 0

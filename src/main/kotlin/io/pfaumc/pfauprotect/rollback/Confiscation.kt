@@ -14,17 +14,31 @@ import io.pfaumc.pfauprotect.hasStash
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.CreativeStash
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.HandNote
+import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Party
+import io.pfaumc.pfauprotect.model.PlayerHolder
+import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.UndoNote
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.rewriteStash
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.stashContents
+import io.pfaumc.pfauprotect.storage.Answer
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
 import org.bukkit.Bukkit
+import org.bukkit.Location
 import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Entity
@@ -43,6 +57,12 @@ import java.util.logging.Level
 // what is taken back has to come after that or the pass reads it as nothing having happened.
 private const val JOIN_DELAY_TICKS = 2L
 
+// The middle of a block.
+private const val HALF = 0.5
+
+// Whose a debt is that only stands for what lies in the world.
+private val NOBODYS = UUID(0, 0)
+
 /**
  * Takes back what a rollback put back from whoever carried it off. A player's slots are
  * written only by their pass, so what is taken from them leaves a reason for it, the way a `/clear`
@@ -60,6 +80,7 @@ class Confiscations(
     private val capture = captures.slots
     private val tools = Tools(plugin, ledger, codec, captures, sink)
     private val giving = Giving(tools)
+    internal val hands = HandWork(tools, giving)
     internal val reach = Reach(plugin, journal.blocks)
 
     // Players one by one; piles together, since there can be dozens of them and none has a name.
@@ -97,55 +118,34 @@ class Confiscations(
         return (players + stored + held + lying + vanished).joinToString("; ")
     }
 
-    /** Takes away what came into a player's hands, its postings marked as given back. */
-    fun takeAway(owed: List<Owed>, marks: List<PostingRef>, actor: UUID?, sender: CommandSender) {
-        take(owed, actor, sender)
-        mark(owed, marks, actor)
+    /** What undoing an earlier rollback comes to, on record first and then handed out. Off the region threads. */
+    internal fun carryOut(undoing: Undoing, order: Order) {
+        if (undoing.empty) return
+        ledger.exchange(undoing.exchange())
+        if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks) }
+        for (laid in undoing.laid) giving.layDown(laid, order)
+        for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1) }
     }
 
-    // Nothing moves, so no posting is written: only the mark.
-    private fun mark(owed: List<Owed>, marks: List<PostingRef>, actor: UUID?) {
-        val form = owed.firstNotNullOfOrNull { ledger.form(it.formId) } ?: return
-        if (marks.isEmpty()) return
-        sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, System.currentTimeMillis(), actor = actor, reverts = marks)))
+    /** Files that a taker's debt was paid out of a place of their own, which this rollback took it back from. */
+    internal fun notePaid(item: Owed, share: Share, from: Holder, order: Order) {
+        val taker = item.taker as? Carrier ?: return
+        val party = Party(PlayerInv(taker.player, 0), item.since, order.run, from)
+        tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, share, party)))
     }
 
     private fun amounts(owed: List<Owed>) =
         owed.groupBy { it.formId }.entries.joinToString(", ") { (form, all) -> "${all.sumOf { it.qty }} ${name(form)}" }
 
-    /**
-     * Gives a player back what left them: taken from whoever has it, as it is taken, and what is gone for good
-     * out of nothing.
-     */
-    internal fun restore(move: HandMove, actor: UUID?, sender: CommandSender) {
-        val order = Order(actor, sender)
-        // What went between the read and the take (a pile no longer there, what its taker used up and put
-        // nowhere to be found) is gone for good like a burned pile, and given out of nothing the same way,
-        // so every posting marked below was given back one way or the other.
-        val back = { formId: Long, n: Int ->
-            giving.give(move.player, Gift(formId, n, move.origin.slots[formId].orEmpty(), move.origin.at), order)
-        }
-        val (vanished, held) = move.owed.partition { it.taker is Vanished }
-        Pursuit(tools, giving, order, gone = back, taken = back).take(held)
-        for (item in vanished) back(item.formId, item.qty)
-        mark(move.owed, move.marks, actor)
-    }
-
-    /** Takes one form from a player and gives as much of another back: a bucket with a mob for the one it was. */
-    fun exchange(player: UUID, take: Long, give: Long, actor: UUID?, sender: CommandSender) {
-        val order = Order(actor, sender)
-        Pursuit(tools, giving, order, taken = { _, n -> giving.give(player, Gift(give, n), order) })
-            .take(listOf(Owed(Carrier(player), take, 1)))
-    }
-
-    fun take(owed: List<Owed>, actor: UUID?, sender: CommandSender) = Pursuit(tools, giving, Order(actor, sender)).take(owed)
+    internal fun take(owed: List<Owed>, order: Order) = Pursuit(tools, giving, order).take(owed)
 
     /** What was owed by a player while they were offline, taken on their join. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onJoin(event: PlayerJoinEvent) = collect(event.player, JOIN_DELAY_TICKS)
+
     // Whatever the take fails with is logged by name, and the debt stays for the next join.
     @Suppress("TooGenericExceptionCaught")
-    @EventHandler(priority = EventPriority.MONITOR)
-    fun onJoin(event: PlayerJoinEvent) {
-        val player = event.player
+    private fun collect(player: Player, delay: Long) {
         if (!plugin.isEnabled) return
         Bukkit.getAsyncScheduler().runNow(plugin) {
             val owedItems = ledger.owedBy(player.uniqueId)
@@ -167,26 +167,112 @@ class Confiscations(
             // booked against the slots as they stood before them.
             player.scheduler.runDelayed(plugin, {
                 capture.afterJoinRead(player) {
-                    val forgive = { done: List<OwedItem> -> tools.offThread { ledger.forgive(done) } }
+                    // One an undoing has struck off since it was read is not here to settle.
+                    val claimed = (owedItems - failed).filter(ledger::claim)
+                    val forgive = { done: List<OwedItem> ->
+                        tools.offThread {
+                            ledger.forgive(done)
+                            ledger.release(claimed)
+                        }
+                    }
                     try {
-                        settleEach((owedItems - failed).sortedBy { it.qty < 0 }, forgive) { item ->
-                            val order = Order(item.actor, sender = null)
+                        // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
+                        val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
+                        settleEach(turns, forgive) { item ->
+                            val order = Order(item.actor, sender = null, item.debt.answer?.run ?: 0)
                             val made = madeFor[item]
                             if (made == null) {
                                 Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
                             } else {
-                                giving.toPlayer(player, Gift(item.formId, -item.qty, item.slots, item.since), made, order)
+                                giving.toPlayer(player, Gift(item.formId, -item.qty, item.slots, item.since, item.debt.answer), made, order)
                             }
                         }
                     } catch (failure: Exception) {
                         plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
                     }
                 }
-            }, null, JOIN_DELAY_TICKS)
+            }, null, delay)
         }
     }
 
     fun name(formId: Long): String = tools.name(formId)
+}
+
+/** What a rollback puts into players' hands and takes out of them, where that is what it undoes. */
+internal class HandWork(private val tools: Tools, private val giving: Giving) {
+    private val ledger = tools.ledger
+
+    /** Takes away what came into a player's hands, its postings marked as given back. [hands] are theirs, by the move's number. */
+    fun takeAway(move: HandMove, hands: PlayerInv, order: Order) {
+        val lay = move.origin.lay
+        val taken = { formId: Long, n: Int ->
+            if (lay != null) giving.layDown(Laid(lay, Gift(formId, n, asOf = move.origin.at, answer = got(order, formId, hands, n))), order)
+        }
+        Pursuit(tools, giving, order, taken = taken).take(move.owed.map { it.at(hands) })
+        // What they were to get and never got is as good as taken.
+        for (item in move.owed.filter { it.taker is Vanished }) {
+            taken(item.formId, item.qty)
+            paidBy(PlayerInv(move.player, 0), item, hands, order)
+        }
+        mark(move, hands, order)
+    }
+
+    private fun got(order: Order, formId: Long, place: Holder, n: Int): Answer? =
+        if (order.run == 0L) null else Answer(order.run, formId, listOf(Share(place, -n)))
+
+    // On record as paid for what the hands of the move got, with nothing moved now.
+    private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order) {
+        if (order.run == 0L) return
+        tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), Party(who, order.run))))
+    }
+
+    // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.
+    private fun mark(move: HandMove, hands: PlayerInv, order: Order) {
+        val form = move.owed.firstNotNullOfOrNull { ledger.form(it.formId) } ?: return
+        if (move.marks.isEmpty()) return
+        val note = HandNote(order.run, hands, move.back, move.origin.spot, move.marks.first()).takeIf { order.run != 0L }
+        tools.mark(form, order.actor, move.marks, listOfNotNull(note))
+    }
+
+    /**
+     * Gives a player back what left them: taken from whoever has it, as it is taken, and what is gone for good
+     * out of nothing.
+     */
+    fun restore(move: HandMove, hands: PlayerInv, order: Order) {
+        val back = { formId: Long, n: Int ->
+            val answer = got(order, formId, hands, n)
+            giving.give(move.player, Gift(formId, n, move.origin.slots[formId].orEmpty(), move.origin.at, answer), order)
+        }
+        val fromNothing = { formId: Long, n: Int ->
+            back(formId, n)
+            paidBy(Void, Owed(Carrier(move.player), formId, n), hands, order)
+        }
+        // What went between the read and the take (a pile no longer there, what its taker used up and put
+        // nowhere to be found) is gone for good like a burned pile, and given out of nothing the same way,
+        // so every posting marked below was given back one way or the other. Not where an earlier giving back is undone:
+        // what its player no longer has, nobody gets.
+        val gone = if (move.origin.undoes) { _, _ -> } else fromNothing
+        val (vanished, held) = move.owed.partition { it.taker is Vanished }
+        // One let off a debt they had not paid gets nothing: they have it.
+        val (own, others) = held.partition { move.origin.undoes && it.taker == Carrier(move.player) }
+        for (item in own) paidBy(PlayerInv(move.player, 0), item, hands, order)
+        Pursuit(tools, giving, order, gone = gone, taken = back).take(others.map { it.at(hands) })
+        for (item in vanished) {
+            back(item.formId, item.qty)
+            val payer = (item.taker as Vanished).entity
+            paidBy(if (move.origin.undoes) PlayerInv(payer, 0) else Void, item, hands, order)
+        }
+        mark(move, hands, order)
+    }
+
+    /** Takes the bucket with the mob from whoever has it and gives as many of the one it was back. */
+    fun exchange(bucket: Bucketed, order: Order) {
+        val mob = EntitySlot(bucket.mob, 0)
+        val give = { _: Long, n: Int ->
+            giving.give(bucket.player, Gift(bucket.empty, n, answer = got(order, bucket.empty, mob, n)), order)
+        }
+        Pursuit(tools, giving, order, taken = give).take(listOf(Owed(Carrier(bucket.player), bucket.withMob, 1).at(mob)))
+    }
 }
 
 /** The debts whose item this ledger has no form for: nothing can be found or made by them. */
@@ -201,15 +287,39 @@ internal fun settleEach(owed: List<OwedItem>, forgive: (List<OwedItem>) -> Unit,
             settled += item
         }
     } finally {
-        if (settled.isNotEmpty()) forgive(settled)
+        forgive(settled)
     }
 }
 
 /** The captures a taking back goes past: each is told of what it writes itself. */
 class Captures(internal val slots: ContainerCaptureListener, internal val items: WorldItemListener, internal val pockets: MobInventories)
 
-/** Whose word a take or a give goes by, and who hears of it: nobody, on the join of a player who owed it. */
-internal class Order(val actor: UUID?, val sender: CommandSender?)
+/**
+ * Whose word a take or a give goes by, and who hears of it: nobody, on the join of a player who owed it. [run] is when the
+ * rollback began, under which it is all kept on record; 0 for a preview, and for a debt from before there were records.
+ */
+internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0) {
+    /** What a debt for [item] answers for, once its taker is not there to pay. */
+    fun answer(item: Owed): Answer? = answers(item, item.qty)?.let { Answer(run, item.formId, it) }
+
+    private fun answers(item: Owed, n: Int) = if (run == 0L) null else item.shares.take(n).takeIf { it.isNotEmpty() }
+
+    /** What [n] of [item] taken from [party] settle, place by place. With [swap] they were taken as something made of them. */
+    fun settle(item: Owed, n: Int, party: Party, swap: Swap? = null): List<Settlement> {
+        val shares = answers(item, n).orEmpty()
+        return shares.map { Settlement(run, item.formId, it, party, swap.takeIf { shares.size == 1 }) }
+    }
+
+    /** The rows of a take, cut where one place's share ends and the next one's begins, each with what it settles. */
+    fun answered(item: Owed, rows: List<Transfer>, party: Party): List<Transfer> = rows.flatMap { row ->
+        val settled = settle(item, row.qty, party)
+        val rest = row.qty - settled.sumOf { it.share.qty }
+        settled.map { row.part(it.share.qty, listOf(it)) } + listOfNotNull(if (rest > 0) row.part(rest, emptyList()) else null)
+    }
+}
+
+private fun Transfer.part(n: Int, notes: List<Settlement>) =
+    Transfer(cause, from, to, form, damage, n, timestamp, kind, confidence, actor, reverts, spot, notes)
 
 /** What taking from players and giving to them work with. */
 internal class Tools(
@@ -223,6 +333,16 @@ internal class Tools(
     val items get() = captures.items
 
     fun name(formId: Long): String = itemKey(ledger, formId) ?: "item form $formId"
+
+    /** A row for what moved nothing: the postings it gives back, and what undoing the rollback goes by. */
+    fun mark(form: ByteArray, actor: UUID?, reverts: List<PostingRef>, notes: List<UndoNote> = emptyList()) {
+        val now = System.currentTimeMillis()
+        sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, now, actor = actor, reverts = reverts, notes = notes)))
+    }
+
+    fun note(form: ByteArray?, notes: List<UndoNote>) {
+        if (form != null && notes.isNotEmpty()) mark(form, null, emptyList(), notes)
+    }
 
     fun offThread(action: () -> Unit) {
         Bukkit.getAsyncScheduler().runNow(plugin) { action() }
@@ -260,9 +380,16 @@ internal class Tools(
 
 /**
  * So many of a form for a player, into the slots it left first. A box or a bundle among them comes back as it
- * was at `asOf`; at 0, which is also what a debt from before that moment was kept says, as its form alone.
+ * was at `asOf`; at 0, which is also what a debt from before that moment was kept says, as its form alone. `answer` is what
+ * an earlier rollback took it for.
  */
-internal class Gift(val formId: Long, val qty: Int, val slots: List<Int> = emptyList(), val asOf: Long = 0)
+internal class Gift(
+    val formId: Long,
+    val qty: Int,
+    val slots: List<Int> = emptyList(),
+    val asOf: Long = 0,
+    val answer: Answer? = null,
+)
 
 /** Puts items out of nothing into players' hands, or on the list of what they are owed. */
 internal class Giving(private val tools: Tools) {
@@ -310,7 +437,51 @@ internal class Giving(private val tools: Tools) {
     }
 
     private fun owe(player: UUID, gift: Gift, order: Order) =
-        ledger.owe(player, gift.formId, -gift.qty, order.actor, since = gift.asOf, slots = gift.slots)
+        ledger.owe(player, Debt(gift.formId, -gift.qty, order.actor, gift.asOf, gift.slots, gift.answer))
+
+    // What the player got is on record as got at each place it was given for. Back into the hands it was lost from, there is
+    // none: the giving back itself is on record. What is left of the answer, for what did not fit.
+    private fun got(player: Player, gift: Gift, added: Int, form: ByteArray): Answer? {
+        val answer = gift.answer ?: return null
+        if (added == 0) return answer
+        val shares = Shares(answer.shares)
+        // ponytail: one made of several goes as a whole even where some of it did not fit; the rest is still given later.
+        val given = shares.take(if (answer.swap == null) added else Int.MAX_VALUE)
+        val now = System.currentTimeMillis()
+        val party = Party(PlayerInv(player.uniqueId, 0), now, now)
+        val places = given.filter { (it.place as? PlayerHolder)?.uuid != player.uniqueId }
+        tools.note(form, places.map { Settlement(answer.run, answer.formId, it, party) })
+        return shares.rest.takeIf { it.isNotEmpty() }?.let { Answer(answer.run, answer.formId, it) }
+    }
+
+    /** Puts items down where they lay when they were taken: nobody is there to hand them to. */
+    fun layDown(laid: Laid, order: Order) = tools.offThread {
+        val gift = laid.gift
+        val made = madeOwed(OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))) {}
+        val world = Bukkit.getWorld(laid.at.world)
+        if (made == null || world == null) return@offThread
+        val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
+        world.getChunkAtAsync(at).thenRun {
+            Bukkit.getRegionScheduler().execute(tools.plugin, at) { drop(at, laid, made, order) }
+        }
+    }
+
+    private fun drop(at: Location, laid: Laid, made: Made, order: Order) {
+        val form = ledger.form(laid.gift.formId) ?: return
+        val now = System.currentTimeMillis()
+        val shares = Shares(laid.gift.answer?.shares.orEmpty())
+        var left = laid.gift.qty
+        while (left > 0) {
+            val n = minOf(left, made.stack.maxStackSize)
+            left -= n
+            val stack = CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n))
+            val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
+            val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at)
+            val notes = shares.take(n).map { Settlement(order.run, laid.gift.formId, it, party) }
+            tools.sink(listOf(Transfer(Cause.ROLLBACK, Void, party.who, form, null, n, now, actor = order.actor, notes = notes)))
+        }
+        if (made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
+    }
 
     /** On the player's own thread. `made` is one of the form, made off it. */
     fun toPlayer(player: Player, gift: Gift, made: Made, order: Order) {
@@ -324,7 +495,12 @@ internal class Giving(private val tools: Tools) {
             tools.capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = order.actor))
         }
         if (added > 0 && made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(System.currentTimeMillis(), order.actor) })
-        if (left > 0) tools.offThread { owe(player.uniqueId, Gift(gift.formId, left, gift.slots, gift.asOf), order) }
+        val rest = got(player, gift, added, form)
+        if (left > 0) tools.offThread { owe(player.uniqueId, Gift(gift.formId, left, gift.slots, gift.asOf, rest), order) }
+        val change = gift.answer?.swap?.takeIf { added > 0 && it.gaveQty > 0 }
+        if (change != null) {
+            Pursuit(tools, this, order).fromPlayer(player, listOf(Owed(Carrier(player.uniqueId), change.gaveForm, change.gaveQty)))
+        }
         val name = tools.name(gift.formId)
         val message = if (left > 0) {
             Phrase(
@@ -341,11 +517,6 @@ internal class Giving(private val tools: Tools) {
     private fun fill(inventory: Inventory, made: Made, gift: Gift): Int {
         val free = { slot: Int -> slot in 0 until inventory.size && inventory.getItem(slot)?.type?.isAir != false }
         return addTo(inventory, made, intoFirstSlots(made, gift, free, inventory::setItem))
-    }
-
-    private fun addTo(inventory: Inventory, made: Made, qty: Int): Int {
-        if (qty == 0) return 0
-        return inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(qty))).values.sumOf { it.amount }
     }
 
     // Into the slots it was first in, while they are free. What is left.
@@ -390,4 +561,10 @@ internal class Giving(private val tools: Tools) {
         }
         return rest
     }
+}
+
+// What did not fit.
+private fun addTo(inventory: Inventory, made: Made, qty: Int): Int {
+    if (qty == 0) return 0
+    return inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(qty))).values.sumOf { it.amount }
 }

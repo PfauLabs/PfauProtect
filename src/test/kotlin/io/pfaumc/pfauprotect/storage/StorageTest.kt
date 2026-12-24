@@ -11,12 +11,17 @@ import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.owe
 import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -329,12 +334,52 @@ class StorageTest : OneLedger() {
     // value after `since`, which is written as zero to keep its place.
     @Test
     fun `a debt keeps the slots it goes back to`() {
-        log.owe(alice, 7, -1, bob, slots = listOf(40))
-        log.owe(alice, 8, -1, null, since = T0, slots = listOf(3, 4))
+        log.owe(alice, Debt(7, -1, bob, slots = listOf(40)))
+        log.owe(alice, Debt(8, -1, null, T0, listOf(3, 4)))
         log.owe(alice, 9, 2, null)
 
         assertEquals(listOf(listOf(40), listOf(3, 4), emptyList()), log.owedBy(alice).map { it.slots })
         assertEquals(listOf(0L, T0, 0L), log.owedBy(alice).map { it.since })
+    }
+
+    // What a debt answers for trails the slots, and one written before there was any reads as one without.
+    @Test
+    fun `a debt keeps what it answers for`() {
+        val swap = Swap(5, 1, 7, 2)
+        log.owe(alice, Debt(7, 5, bob, T0, answer = Answer(T0 + 9, 6, listOf(Share(chest, 3), Share(PlayerInv(bob, 2), -2)), swap)))
+        log.owe(alice, 8, 1, null, since = T0)
+        reopen()
+
+        val (kept, plain) = log.owedBy(alice).map { it.debt }
+        val answer = kept.answer!!
+        assertEquals(listOf(T0 + 9, 6L), listOf(answer.run, answer.formId))
+        assertEquals(listOf(chest to 3, PlayerInv(bob, 2) to -2), answer.shares.map { it.place to it.qty })
+        assertEquals(listOf<Number>(5L, 1, 7L, 2), answer.swap!!.let { listOf(it.tookForm, it.tookQty, it.gaveForm, it.gaveQty) })
+        assertNull(plain.answer)
+    }
+
+    // A rollback's records go with its rows: gone sooner, the rows could still be undone and nobody would get anything back.
+    @Test
+    fun `a purge leaves what a rollback settled for as long as any of its rows`() {
+        val form = byteArrayOf(1)
+        fun run(start: Long, end: Long) {
+            log.fileRun(RunNote(start, end, bob))
+            val settled = Settlement(start, 7, Share(chest, 5), Party(PlayerInv(alice, 0), start - 1))
+            log.submit(Transfer(Cause.ROLLBACK, Void, chest, form, null, 5, start, notes = listOf(settled)))
+        }
+        run(T0, T0 + 100)
+        run(T0 + 1_000, T0 + 3_000)
+        // The server stopped under this one.
+        run(T0 + 5_000, 0)
+        log.drain()
+
+        log.purgeBefore(T0 + 2_000, dryRun = true)
+        assertEquals(3, log.runs().size)
+        log.purgeBefore(T0 + 2_000, dryRun = false)
+        assertEquals(listOf(T0 + 1_000, T0 + 5_000), log.runs().map { it.start })
+        assertTrue(log.settled(T0, chest).isEmpty())
+        assertEquals(listOf(5), log.settled(T0 + 1_000, chest).map { it.share.qty })
+        assertEquals(listOf(T0 + 5_000), log.runsAt(T0 + 9_000).map { it.start })
     }
 
     // A box changed in the pass that first sees it: its rows are still with the writer when the question comes.

@@ -128,8 +128,8 @@ class EntityRollback(
             when {
                 alive == null && went -> {
                     tally.entitiesBack++
-                    plan.bucket?.let { tally.buckets += it }
-                    if (apply && bringBack(plan)) brought += plan.uuid
+                    plan.bucket?.takeIf { plan.undoes == null }?.let { tally.buckets += it }
+                    if (!apply) tally.undid += plan.undid else if (bringBack(plan)) brought += plan.uuid
                 }
                 kind == EntityKind.CREATED -> undoAppearance(alive, plan)
                 kind == EntityKind.REMOVED -> {
@@ -152,13 +152,13 @@ class EntityRollback(
         private fun undoAppearance(alive: Entity?, plan: EntityPlan) {
             if (alive != null) {
                 tally.entitiesTaken++
-                if (apply) tally.jobs += EntityJob(alive) { takeAway(alive, plan) }
+                if (apply) tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) } else tally.undid += plan.undid
                 return
             }
             // Gone already, but what fell out of it lies there: wool and mutton of a sheep the griefer let
             // loose on a roof, which fell off it and died.
             tally.entitiesAlready++
-            tally.piles += plan.drops
+            tally.piles += plan.fallen
         }
 
         // On the region that owns the place it went from.
@@ -174,18 +174,20 @@ class EntityRollback(
                 return false
             }
             slotsBack(plan, tally)
-            tally.piles += plan.drops
+            tally.piles += plan.fallen
+            tally.undid += plan.undid
             file(listOf(rowOf(plan, EntityKind.CREATED)))
             return true
         }
 
         // On the entity's own thread. Its slots go with it, and the capture writes them off as it does for
         // any entity taken out of the world.
-        private fun takeAway(entity: Entity, plan: EntityPlan) {
+        private fun takeAway(entity: Entity, plan: EntityPlan, total: Tally) {
             if (!entity.isValid) return
             val before = snapshotOf(entity)
             forget(entity.uniqueId)
             entity.remove()
+            synchronized(total) { total.undid += plan.undid }
             file(listOf(rowOf(plan, EntityKind.REMOVED, before = before)))
         }
 
@@ -197,7 +199,10 @@ class EntityRollback(
                 if (done || stopped) total.entitiesReverted--
                 if (done) total.entitiesAlready++
                 if (stopped) total.entitiesStopped++
-                if (!done && !stopped) total.piles += plan.drops
+                if (!done && !stopped) {
+                    total.piles += plan.fallen
+                    total.undid += plan.undid
+                }
             }
             if (apply && !done && !stopped) revert(entity, plan, total)
         }
@@ -252,7 +257,9 @@ class EntityRollback(
                 val form = formOf(posting.itemFormId) ?: return@mapNotNull null
                 val qty = -posting.qty
                 val left = Leaving(posting.holder, posting.txId, posting.timestamp)
-                synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty, left) }
+                if (!plan.settled(posting.timestamp)) {
+                    synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty, left) }
+                }
                 Transfer(
                     Cause.ROLLBACK, if (qty > 0) Void else posting.holder, if (qty > 0) posting.holder else Void,
                     form, posting.damage, abs(qty), now, actor = actor, reverts = listOf(posting.ref),

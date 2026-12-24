@@ -1,0 +1,314 @@
+package io.pfaumc.pfauprotect.storage
+
+import io.pfaumc.pfauprotect.model.HandNote
+import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.Party
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
+import io.pfaumc.pfauprotect.model.UndoNote
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
+import org.rocksdb.ColumnFamilyHandle
+import org.rocksdb.RocksDB
+import org.rocksdb.WriteBatch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+/**
+ * What a debt answers for: what the rollback begun at [run] put back of [formId], and where. With [swap], the debt gives back
+ * what was taken in its place, and what was given for that is taken again.
+ */
+class Answer(val run: Long, val formId: Long, val shares: List<Share>, val swap: Swap? = null)
+
+/**
+ * How many of a form a player owes a rollback, or below zero is owed by it, and who ran it. `since`, when the rollback's
+ * window opened, lets the join follow what the player no longer holds into where they put it. `slots` is where something owed
+ * to the player goes back to (a totem into the hand it was spent from).
+ */
+class Debt(
+    val formId: Long,
+    val qty: Int,
+    val actor: UUID?,
+    val since: Long = 0,
+    val slots: List<Int> = emptyList(),
+    val answer: Answer? = null,
+)
+
+/** A [Debt] on record. `key` is where it is kept, to be forgiven once settled. */
+class OwedItem(val player: UUID, val key: ByteArray, val debt: Debt) {
+    val formId: Long get() = debt.formId
+    val qty: Int get() = debt.qty
+    val actor: UUID? get() = debt.actor
+    val since: Long get() = debt.since
+    val slots: List<Int> get() = debt.slots
+
+    // The number the key ends in is never used again.
+    internal val number: Long get() = ByteReader(key.copyOfRange(UUID_SIZE, key.size)).longBE()
+}
+
+/** What undoing a rollback does to the records, in one write: after a crash either all of it stands or nothing does. */
+class Exchange(
+    val forgiven: List<OwedItem> = emptyList(),
+    val owed: List<Pair<UUID, Debt>> = emptyList(),
+    // How much of each settlement on record is undone.
+    val undone: Map<Settlement, Int> = emptyMap(),
+    val filed: List<Settlement> = emptyList(),
+)
+
+// What to make room for in a debt's value: its own numbers, then each slot's.
+private const val DEBT_SIZE = 34
+internal const val VAR_INT_SIZE = 5
+private const val NOTE_SIZE = 48
+
+// What rollbacks owe players who were not there to give it back, kept until they join: the player and an
+// ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
+internal class Debts(
+    private val db: RocksDB,
+    private val cf: ColumnFamilyHandle,
+    private val gate: BaseGate,
+    private val registries: Registries,
+    private val book: UndoBook,
+    private val writeSynced: ((WriteBatch) -> Unit) -> Unit,
+) {
+    private val nextOwed = AtomicLong(System.currentTimeMillis() * 1000)
+
+    // Those being settled, and those an undoing took off the record while a join may have them read already.
+    private val claimed = ConcurrentHashMap.newKeySet<Long>()
+
+    /**
+     * Owes a player's items to a rollback that could not reach them: they were offline. Written at once
+     * and fsynced, because the rollback has already put the items back where they came from and the
+     * only other record of the debt is in memory.
+     */
+    fun owe(player: UUID, debt: Debt) = writeSynced { put(it, player, debt) }
+
+    // `since`, the slots and the answer each trail what was kept before them, so an older debt reads as one without, and an
+    // older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
+    private fun put(batch: WriteBatch, player: UUID, debt: Debt) {
+        val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement()).toByteArray()
+        val slots = debt.slots
+        val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * slots.size)
+            .varLong(debt.formId).varInt(debt.qty).byte(if (debt.actor == null) 0 else 1)
+        debt.actor?.let { value.uuid(it) }
+        val listed = slots.isNotEmpty() || debt.answer != null
+        if (debt.since > 0 || listed) value.varLong(debt.since)
+        if (listed) {
+            value.varInt(slots.size)
+            for (slot in slots) value.varInt(slot)
+        }
+        debt.answer?.let { answer ->
+            value.varLong(answer.run).varLong(answer.formId).varInt(answer.shares.size)
+            for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty)
+            value.swap(answer.swap)
+        }
+        batch.put(cf, key, value.toByteArray())
+    }
+
+    fun owedBy(player: UUID): List<OwedItem> = under(ByteWriter(UUID_SIZE).uuid(player).toByteArray())
+
+    /** What everybody owes and is owed: as few as are offline between a rollback and their next join. */
+    fun all(): List<OwedItem> = under(ByteArray(0))
+
+    private fun under(prefix: ByteArray): List<OwedItem> = gate.reading({ emptyList() }) {
+        val found = ArrayList<OwedItem>()
+        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
+            val value = ByteReader(bytes)
+            val formId = value.varLong()
+            val qty = value.varInt()
+            val actor = if (value.byte() == 1) value.uuid() else null
+            val since = if (value.remaining > 0) value.varLong() else 0
+            val slots = if (value.remaining > 0) List(value.varInt()) { value.varInt() } else emptyList()
+            val answer = if (value.remaining > 0) answerIn(value) else null
+            found += OwedItem(ByteReader(key).uuid(), key, Debt(formId, qty, actor, since, slots, answer))
+            true
+        }
+        found
+    }
+
+    private fun answerIn(value: ByteReader): Answer {
+        val run = value.varLong()
+        val formId = value.varLong()
+        val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt()) }
+        return Answer(run, formId, shares, value.swap())
+    }
+
+    /** Whether the caller is the one to settle this debt: a join, or an undoing that takes it off the record. */
+    fun claim(item: OwedItem): Boolean = claimed.add(item.number)
+
+    /** Settled by the join that claimed them, or left for the next one. What an undoing claimed is never let go. */
+    fun release(items: List<OwedItem>) = items.forEach { claimed.remove(it.number) }
+
+    fun forgive(owed: List<OwedItem>) {
+        if (owed.isEmpty()) return
+        gate.reading({}) { writeSynced { batch -> for (item in owed) batch.delete(cf, item.key) } }
+    }
+
+    fun exchange(all: Exchange) = writeSynced { batch ->
+        for (item in all.forgiven) batch.delete(cf, item.key)
+        for ((player, debt) in all.owed) put(batch, player, debt)
+        for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
+        for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
+    }
+}
+
+/** One rollback on record. `end` is when its last row was written, 0 where the server stopped under it. */
+class RunNote(val start: Long, val end: Long, val actor: UUID?)
+
+// Runs, settlements and hands, each keyed by when the run began.
+private const val UNDO = "undo:"
+private val RUNS = "${UNDO}r".toByteArray()
+private val SETTLED = "${UNDO}s".toByteArray()
+private val HANDS = "${UNDO}h".toByteArray()
+
+// How many rollbacks back one that still ran at some moment is looked for: a run taken for lost overlaps the next one or two.
+private const val OVERLAPS = 4
+
+/**
+ * What each rollback took for what it put back, and gave to whom, so that undoing the rollback gives it back. Kept in the
+ * `meta` family beside the counters, which an older build reads by key and never walks.
+ */
+internal class UndoBook(
+    private val db: RocksDB,
+    private val cf: ColumnFamilyHandle,
+    private val gate: BaseGate,
+    private val registries: Registries,
+) {
+    // A place no row names has nothing settled, and asking must not number it.
+    private val known = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: -1 }
+
+    private fun runKey(kind: ByteArray, run: Long) = ByteWriter(kind.size + Long.SIZE_BYTES).bytes(kind).longBE(run)
+
+    fun fileRun(batch: WriteBatch, run: RunNote) {
+        val value = ByteWriter(Long.SIZE_BYTES + UUID_SIZE).longBE(run.end)
+        run.actor?.let { value.uuid(it) }
+        batch.put(cf, runKey(RUNS, run.start).toByteArray(), value.toByteArray())
+    }
+
+    /** Files a note, the [index]th under this [number]; [ref] is the posting that carried it out of the place it was in. */
+    fun file(batch: WriteBatch, note: UndoNote, number: Long, index: Int = 0, ref: PostingRef? = null) {
+        when (note) {
+            is Settlement -> {
+                val key = runKey(SETTLED, note.run).holder(note.share.place, registries).longBE(number).intBE(index)
+                batch.put(cf, key.toByteArray(), valueOf(note, note.share.qty, note.party.ref ?: ref))
+            }
+            is HandNote -> {
+                val value = ByteWriter(NOTE_SIZE).byte(if (note.back) 1 else 0).longBE(note.mark.txId).byte(note.mark.ordinal)
+                note.spot?.let { value.holder(it, registries) }
+                batch.put(cf, runKey(HANDS, note.run).holder(note.hands, registries).toByteArray(), value.toByteArray())
+            }
+        }
+    }
+
+    /** So many of a settlement undone: what is left of it stays on record. */
+    fun spend(batch: WriteBatch, settlement: Settlement, qty: Int) {
+        val key = checkNotNull(settlement.key) { "a settlement that is not on record was undone" }
+        val whole = settlement.share.qty
+        if (qty >= abs(whole)) return batch.delete(cf, key)
+        batch.put(cf, key, valueOf(settlement, if (whole > 0) whole - qty else whole + qty, settlement.party.ref))
+    }
+
+    private fun valueOf(note: Settlement, qty: Int, ref: PostingRef?): ByteArray {
+        val value = ByteWriter(NOTE_SIZE).varLong(note.formId).zigZagInt(qty).holder(note.party.who, registries)
+        value.varLong(note.party.since).varLong(note.party.at)
+        value.swap(note.swap)
+        note.party.source?.let { value.holder(it, registries) }
+        if (note.party.source != null && ref != null) value.longBE(ref.txId).byte(ref.ordinal)
+        return value.toByteArray()
+    }
+
+    /** What the rollback begun at [run] settled for what it put back at [place]. */
+    fun settled(run: Long, place: Holder): List<Settlement> = gate.reading({ emptyList() }) {
+        val prefix = runKey(SETTLED, run).holder(place, known).toByteArray()
+        val found = ArrayList<Settlement>()
+        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
+            val value = ByteReader(bytes)
+            val formId = value.varLong()
+            val share = Share(place, value.zigZagInt())
+            val who = value.holder(registries)
+            val since = value.varLong()
+            val at = value.varLong()
+            val swap = value.swap()
+            val source = if (value.remaining > 0) value.holder(registries) else null
+            val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
+            found += Settlement(run, formId, share, Party(who, since, at, source, ref), swap, key)
+            true
+        }
+        found
+    }
+
+    /** Whose hands the rollback begun at [run] gave back to or took from. */
+    fun hands(run: Long): List<HandNote> = gate.reading({ emptyList() }) {
+        val prefix = runKey(HANDS, run).toByteArray()
+        val found = ArrayList<HandNote>()
+        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
+            val hands = ByteReader(key.copyOfRange(prefix.size, key.size)).holder(registries) as PlayerInv
+            val value = ByteReader(bytes)
+            val back = value.byte() == 1
+            val mark = PostingRef(value.longBE(), value.byte())
+            found += HandNote(run, hands, back, if (value.remaining > 0) value.holder(registries) as WorldBlock else null, mark)
+            true
+        }
+        found
+    }
+
+    /** Every rollback on record, oldest first. */
+    fun runs(): List<RunNote> = gate.reading({ emptyList() }) {
+        val found = ArrayList<RunNote>()
+        db.forEachUnder(cf, RUNS, reverse = false) { key, bytes ->
+            found += runNote(key, bytes)
+            true
+        }
+        found
+    }
+
+    /** The rollbacks that ran at [time]; more than one where one taken for lost was still at work under the next. */
+    fun runsAt(time: Long): List<RunNote> = gate.reading({ emptyList() }) {
+        val found = ArrayList<RunNote>()
+        var seen = 0
+        db.forEachUnder(cf, RUNS, reverse = true, from = runKey(RUNS, time).toByteArray()) { key, bytes ->
+            val run = runNote(key, bytes)
+            // One the server stopped under ended where the next began.
+            if (run.end >= time || run.end == 0L && seen == 0) found += run
+            ++seen < OVERLAPS
+        }
+        found
+    }
+
+    private fun runNote(key: ByteArray, bytes: ByteArray): RunNote {
+        val value = ByteReader(bytes)
+        val end = value.longBE()
+        return RunNote(ByteReader(key.copyOfRange(RUNS.size, key.size)).longBE(), end, if (value.remaining > 0) value.uuid() else null)
+    }
+
+    /**
+     * Lets go of the rollbacks whose every row is older than [cutoff]: not before, the rows would find nothing to undo by.
+     * With them goes what a late join settled for one let go of already.
+     */
+    fun purge(batch: WriteBatch, cutoff: Long) {
+        val runs = runs()
+        val kept = runs.filterIndexed { i, run ->
+            (if (run.end > 0) run.end else runs.getOrNull(i + 1)?.start ?: Long.MAX_VALUE) >= cutoff
+        }.mapTo(HashSet()) { it.start }
+        for (kind in listOf(RUNS, SETTLED, HANDS)) {
+            db.forEachUnder(cf, kind, reverse = false) { key, _ ->
+                val run = ByteReader(key.copyOfRange(kind.size, kind.size + Long.SIZE_BYTES)).longBE()
+                if (run < cutoff && run !in kept) batch.delete(cf, key)
+                true
+            }
+        }
+    }
+}
+
+// With a leading byte that says whether there is one, as more may follow it.
+private fun ByteWriter.swap(swap: Swap?): ByteWriter {
+    if (swap == null) return byte(0)
+    return byte(1).varLong(swap.tookForm).varInt(swap.tookQty).varLong(swap.gaveForm).varInt(swap.gaveQty)
+}
+
+private fun ByteReader.swap(): Swap? = if (byte() == 0) null else Swap(varLong(), varInt(), varLong(), varInt())

@@ -1,12 +1,17 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Phrase
+import io.pfaumc.pfauprotect.attribution.mountOf
+import io.pfaumc.pfauprotect.attribution.nameOf
+import io.pfaumc.pfauprotect.attribution.quiet
+import io.pfaumc.pfauprotect.attribution.sameBlock
 import io.pfaumc.pfauprotect.capture.block.reshaped
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PostingRef
@@ -48,8 +53,10 @@ class Settled(val back: Step?, val conflict: Boolean) {
  * what arrived and is taken out again. `lead` is where it went or came from, which is where a rollback
  * that put it back goes looking for it. `made` is one of it as it was then, made with the plan where it is
  * made at all: a box or a bundle gets its contents from the ledger, which the region threads must not read.
+ * `undoes` is set where the rollback undoes an earlier one: how much of that one's own work this gives back, none where the
+ * two only cancel out. Whoever that rollback took it from is on record, and is not looked for anew.
  */
-class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null) {
+class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, val undoes: Int? = null) {
     val at = entry.holder as Container
     val formId: Long = entry.itemFormId
     val damage: Int? = entry.damage
@@ -85,8 +92,24 @@ class EntityPlan(
     val health: Float? = tags.health
     val left: ByteArray? = tags.left
 
+    private val told = story.sortedWith(ENTITY_ROW_ORDER)
+    private val unmatched = Unmatched(told, EntityRow::timestamp, { it.cause == Cause.ROLLBACK }) { rollback, row ->
+        when (rollback.kind) {
+            EntityKind.CREATED -> row.kind == EntityKind.REMOVED
+            EntityKind.REMOVED -> row.kind == EntityKind.CREATED
+            else -> row.kind == EntityKind.CHANGED || row.kind == EntityKind.MOVED
+        }
+    }
+
+    /** When the earlier rollback this one undoes worked on it; null for none. */
+    val undoes: Long? = unmatched.rollback?.timestamp
+
+    /** As its slot 0, by which what a rollback settles for it is kept. */
+    val place = EntitySlot(oldest.uuid, 0)
+
     // What fell out of it when it went, and what a hand took off it in passing: shorn wool.
-    val drops: List<UUID> = story.flatMap { it.drops }
+    val drops: List<UUID> = story.filterNot { unmatched.settled(it.timestamp) }.flatMap { it.drops }
+    val fallen: List<Fell> = drops.map { Fell(it, place) }
 
     // It went within the window even when its oldest row was a change: a wolf whose armour broke under the
     // blows that then killed it is brought back, not looked for alive to be changed back.
@@ -102,6 +125,41 @@ class EntityPlan(
     // Changed by a hand within the window, not only led: a horse tamed on the ride, an allay handed an item. Only
     // then does one led away get its NBT back too; one only walked off on a lead keeps what its owner did to it since.
     val changed = story.any { it.kind == EntityKind.CHANGED && it.cause != Cause.ENTITY_HURT }
+
+    /** What this undoes of an earlier rollback with the whole of it; nothing where it undoes none. */
+    val undid: List<Undid> = listOfNotNull(undoes?.let { Undid(place, at, it) })
+
+    /** Whether an earlier rollback answered already for what its slots did at this time. */
+    internal fun settled(at: Long) = unmatched.settled(at)
+}
+
+// An item leaves a block a moment before or after the row that says why.
+private const val SETTLED_SLACK_MILLIS = 50L
+
+/**
+ * What is left of the rows of one place, oldest first, once each rollback among them is set against what it undid: a break
+ * and the rollback of it come to nothing, and who has the drops was asked for them then.
+ */
+internal class Unmatched<S>(rows: List<S>, time: (S) -> Long, isRollback: (S) -> Boolean, undoes: (rollback: S, row: S) -> Boolean) {
+    private val left = ArrayList<S>()
+    private val settled = ArrayList<LongRange>()
+
+    init {
+        for (row in rows) {
+            val from = if (isRollback(row)) left.indexOfFirst { undoes(row, it) } else -1
+            if (from < 0) {
+                left += row
+            } else {
+                settled += time(left[from]) - SETTLED_SLACK_MILLIS until time(row)
+                left.subList(from, left.size).clear()
+            }
+        }
+    }
+
+    /** The newest rollback nothing undid since. */
+    val rollback: S? = left.lastOrNull(isRollback)
+
+    fun settled(at: Long) = settled.any { at in it }
 }
 
 internal val List<EntityRow>.isStruckOnly get() = all { it.cause == Cause.ENTITY_HURT }
@@ -110,7 +168,7 @@ internal val List<EntityRow>.isStruckOnly get() = all { it.cause == Cause.ENTITY
  * A mob taken up in a bucket: the bucket it went into, and the one it was before, in the slot of the
  * player who took it. Brought back, the mob would be in the world and in the bucket at once.
  */
-class Bucketed(val player: UUID, val withMob: Long, val empty: Long)
+class Bucketed(val player: UUID, val withMob: Long, val empty: Long, val mob: UUID)
 
 /** What a position held before the players first touched it, where the window opens on their work. */
 class Beginning(val state: String, val tag: ByteArray? = null)
@@ -124,9 +182,14 @@ class Around(val first: Beginning? = null, val retaken: Boolean = false)
 /**
  * What a position gave up: the item plane's side of the breaks, whose transactions also say what fell out of it,
  * and the items it dropped when something other than a hand broke it. `plants` is who took a plant out of the flower pot
- * there, and who put one in, below zero.
+ * there, and who put one in, below zero. `undoes` is the step of an earlier rollback that this one undoes.
  */
-class GivenUp(val breaks: List<LedgerEntry> = emptyList(), val dropped: List<UUID> = emptyList(), val plants: List<Trace> = emptyList())
+class GivenUp(
+    val breaks: List<LedgerEntry> = emptyList(),
+    val dropped: List<UUID> = emptyList(),
+    val plants: List<Trace> = emptyList(),
+    val undoes: Step? = null,
+)
 
 /**
  * Everything a rollback does at one position: its block rows newest first, its slot postings, and the
@@ -281,7 +344,8 @@ private val WRITTEN = listOf(
 /** The page a lectern's tag, or a turned page's, stands open at; null with no book on it. */
 internal fun pageOf(payload: ByteArray?): Int? = payload?.let(::nbtOf)?.getInt("Page")?.getOrNull()
 
-private fun writtenIn(payload: ByteArray?): Map<String, Any> {
+/** What a block's tag says, for two of them to be compared by, whatever else about them moved on by itself. */
+internal fun writtenIn(payload: ByteArray?): Map<String, Any> {
     val tag = payload?.let(::nbtOf) ?: return emptyMap()
     return WRITTEN.mapNotNull { key -> tag.get(key)?.let { key to written(key, it, tag) } }.toMap()
 }

@@ -10,6 +10,8 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
+import io.pfaumc.pfauprotect.attribution.passing
+import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
@@ -519,7 +521,7 @@ class RollbackRulesTest {
             hopper,
             carried,
             arrived,
-        )) tally.giveBack(r, null, removedHere = true, given) { error("no container to move into") }
+        )) tally.giveBack(r, null, removedHere = Held(null), given) { error("no container to move into") }
 
         assertEquals(listOf(PostingRef(9, 0), PostingRef(9, 1), PostingRef(9, 2)), given.postings)
         assertTrue(given.marker.contentEquals(diamond))
@@ -534,13 +536,13 @@ class RollbackRulesTest {
 
         val left = Tally()
         val none = GivenBack()
-        left.giveBack(hopper, null, removedHere = false, none) { error("no container to move into") }
+        left.giveBack(hopper, null, removedHere = null, none) { error("no container to move into") }
         assertEquals(1, left.missed, "a container that went some other way leaves the posting unmet")
         assertTrue(none.postings.isEmpty())
 
         val short = Tally()
         val some = GivenBack()
-        short.giveBack(hopper, ContainerSlots(SimpleContainer(1)), removedHere = false, some) { 1 }
+        short.giveBack(hopper, ContainerSlots(SimpleContainer(1)), removedHere = null, some) { 1 }
         assertEquals(1, short.missed)
         assertEquals(listOf(PostingRef(9, 0)), some.postings)
         assertEquals(listOf(1), short.traces.map { it.qty }, "what moved is followed, not what was asked")

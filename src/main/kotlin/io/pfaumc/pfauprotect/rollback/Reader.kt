@@ -3,6 +3,8 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Settings
+import io.pfaumc.pfauprotect.attribution.blockOf
+import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -82,7 +84,7 @@ internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): 
 }
 
 private val ROW_ORDER = compareBy<BlockRow> { it.eventId }.thenBy { it.ordinal }
-private val ENTITY_ROW_ORDER = compareBy<EntityRow> { it.eventId }.thenBy { it.ordinal }
+internal val ENTITY_ROW_ORDER = compareBy<EntityRow> { it.eventId }.thenBy { it.ordinal }
 
 internal val BlockRow.spot get() = Triple(x, y, z)
 
@@ -168,7 +170,7 @@ internal fun bucketOf(ledger: RocksItemLog, row: EntityRow): Bucketed? {
     val change = rows.groupBy { it.txId }.values
         .filter { tx -> tx.any { it.qty > 0 } && tx.any { it.qty < 0 } }
         .minByOrNull { tx -> abs(tx.first().timestamp - row.timestamp) } ?: return null
-    return Bucketed(player, change.first { it.qty > 0 }.itemFormId, change.first { it.qty < 0 }.itemFormId)
+    return Bucketed(player, change.first { it.qty > 0 }.itemFormId, change.first { it.qty < 0 }.itemFormId, row.uuid)
 }
 
 // Which plane's history a refused read had too much of.
@@ -527,6 +529,11 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
     }
 }
 
+// One walked past and undone since answers for nothing: what it undid is owed as if it had never run.
+private fun unmatched(steps: List<Step>, undoing: Boolean): Unmatched<Step>? =
+    Unmatched(steps.asReversed(), Step::timestamp, Step::rollback) { rollback, step -> blockOf(rollback.after) == blockOf(step.before) }
+        .takeIf { undoing || it.rollback == null }
+
 // Makes the rows of one read into what a rollback does, position by position.
 private class Planner(
     private val ledger: RocksItemLog,
@@ -555,6 +562,7 @@ private class Planner(
         val losses = read.losses.filter(::ofEvent).filter(standing)
         val steps = stepsOf(rows)
         val refills = refillsOf(entries)
+        val unmatched = steps.mapValues { (_, all) -> unmatched(all, undoing) }
         val stories = Stories(ledger, read)
         val entities = stories.plans()
         val positions = steps.keys + refills.keys + entities.keys
@@ -569,12 +577,20 @@ private class Planner(
         }
         if (refusal != null) return refusal
         val dropped = read.entityRows.filter { it.kind == EntityKind.DROPPED }.groupBy { WorldBlock(world, it.x, it.y, it.z) }
-            .mapValues { (at, rows) -> rows.filterNot { row -> under(at) { row.timestamp < it.timestamp } } }
+            .mapValues { (at, rows) ->
+                rows.filterNot { row -> under(at) { row.timestamp < it.timestamp } || unmatched[at]?.settled(row.timestamp) == true }
+            }
         val breaks = losses.groupBy { it.holder as WorldBlock }
         val plants = plantsOf(mine)
         val chunks = positions
             .map {
-                val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())
+                val settled = { time: Long -> unmatched[it]?.settled(time) == true }
+                val gone = GivenUp(
+                    breaks[it].orEmpty().filterNot { entry -> settled(entry.timestamp) },
+                    dropped[it].orEmpty().flatMap { row -> row.drops },
+                    plants[it].orEmpty().filterNot { plant -> settled(plant.left.at) },
+                    unmatched[it]?.rollback?.takeIf { undoing },
+                )
                 val here = steps[it].orEmpty()
                 val around = Around(firsts[it], retaken = others[it]?.last == true)
                 PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, around)
@@ -595,13 +611,27 @@ private class Planner(
     private fun countsAsDeath(row: EntityRow) =
         row.actor != null && (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED)
 
+    // Whether earlier rollbacks are what this one undoes, or it only walks past them.
+    private val undoing = read.asked.keeps.keepsRollbacks
+
     // Given back once already, a posting is skipped — unless what gave it back is being rolled back
     // in this same run. Undoing a rollback together with its own undo has to leave both halves in,
     // or the slots come out of it as the first rollback left them while the blocks do not.
-    private fun owing(kept: List<LedgerEntry>): List<LedgerEntry> {
-        val undoing = kept.mapTo(HashSet()) { it.txId }
-        val givenBack = ledger.compensated(kept.map { it.ref }).filterValues { it !in undoing }
-        return kept.filter { it.ref !in givenBack }
+    private fun owing(kept: List<LedgerEntry>): Map<LedgerEntry, Int?> {
+        val here = kept.mapTo(HashSet()) { it.txId }
+        val givenBack = ledger.compensated(kept.map { it.ref })
+        val (within, others) = kept.filter { it.ref !in givenBack || givenBack[it.ref] in here }.partition { it.ref in givenBack }
+        // What this rollback undoes along with the rollback of it: the two come to nothing, and only the rest of the
+        // earlier one's work there is undone.
+        val both = within.groupingBy { wholeOf(it.holder) to it.itemFormId }.fold(0) { sum, entry -> sum - entry.qty }.toMutableMap()
+        return within.associateWith { 0 } + others.associateWith { entry ->
+            if (entry.cause != Cause.ROLLBACK) return@associateWith null
+            val at = wholeOf(entry.holder) to entry.itemFormId
+            val against = both[at] ?: 0
+            val covered = if ((against > 0) == (entry.qty > 0)) minOf(abs(against), abs(entry.qty)) else 0
+            both[at] = if (against > 0) against - covered else against + covered
+            abs(entry.qty) - covered
+        }
     }
 
     // Newest first by the counters, not by the clock: within a position the time never goes back,
@@ -640,14 +670,15 @@ private class Planner(
         val change = state(row.stateBefore)?.let { before -> state(row.stateAfter)?.let { potted(before, it) } }
         val (planted, taken) = change ?: return emptyList()
         val hand = PlayerInv(checkNotNull(row.actor), 0)
+        val left = Leaving(WorldBlock(world, row.x, row.y, row.z), at = row.timestamp)
         return listOf(taken to 1, planted to -1).mapNotNull { (plant, qty) ->
-            formOf(plant.asItem())?.let { Trace(hand, it, qty) }
+            formOf(plant.asItem())?.let { Trace(hand, it, qty, left) }
         }
     }
 
-    private fun refillsOf(entries: List<LedgerEntry>): Map<WorldBlock, List<Refill>> {
+    private fun refillsOf(entries: Map<LedgerEntry, Int?>): Map<WorldBlock, List<Refill>> {
         val refills = HashMap<WorldBlock, MutableList<Refill>>()
-        for (entry in entries.sortedWith(compareByDescending<LedgerEntry> { it.txId }.thenByDescending { it.ordinal })) {
+        for (entry in entries.keys.sortedWith(compareByDescending<LedgerEntry> { it.txId }.thenByDescending { it.ordinal })) {
             val slot = entry.holder as Container
             val form = ledger.form(entry.itemFormId)
             if (form == null) {
@@ -655,7 +686,7 @@ private class Planner(
             } else {
                 // Only what goes back in is made; what is taken out is found by its form.
                 val made = if (entry.qty < 0) itemOf(form, entry.damage, entry.timestamp) else null
-                refills.getOrPut(WorldBlock(world, slot.x, slot.y, slot.z)) { ArrayList() } += Refill(entry, form, made)
+                refills.getOrPut(WorldBlock(world, slot.x, slot.y, slot.z)) { ArrayList() } += Refill(entry, form, made, entries[entry])
             }
         }
         return refills

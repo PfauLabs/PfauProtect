@@ -1,11 +1,13 @@
 package io.pfaumc.pfauprotect.storage
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.HolderType
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -53,17 +55,6 @@ import kotlin.concurrent.withLock
 // `complete` tells a walk that reached the end from one cut off by its budget, which the list size can't;
 // `unreadable` lets a rollback refuse to act over rows it couldn't decode.
 data class EntryPage(val entries: List<LedgerEntry>, val complete: Boolean, val unreadable: Int = 0)
-
-// What a rollback took back from a player who was not there to give it: the form, how many, and who ran
-// the rollback. `key` is where it is kept, to be forgiven once taken.
-class OwedItem(
-    val key: ByteArray,
-    val formId: Long,
-    val qty: Int,
-    val actor: UUID?,
-    val since: Long = 0,
-    val slots: List<Int> = emptyList(),
-)
 
 // Raised by a change to the key layout, the set of column families or the meaning of stored numbers:
 // the record version in the value covers none of them, so without the bump an older database opens and
@@ -536,7 +527,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // them finds nothing.
     private val knownIds = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: UNASSIGNED }
     private val checks = LedgerChecks(db, entriesCf, metaCf, gate, registries) { transactionEntries(it) }
-    private val debts = Debts(db, confiscationsCf, gate, syncWriteOptions, ::writeSynced)
+    private val undo = UndoBook(db, metaCf, gate, registries)
+    private val debts = Debts(db, confiscationsCf, gate, registries, undo, ::writeSynced)
 
     init {
         failClosed {
@@ -753,6 +745,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 }
                 if (!dryRun) {
                     for (opening in openings) writeTransaction(batch, listOf(opening))
+                    undo.purge(batch, cutoff)
                     batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                     db.write(writeOptions, batch)
                 }
@@ -824,12 +817,34 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     fun blockPostings(limit: Int): BlockPostingsPage = checks.blockPostings(limit)
 
-    fun owe(player: UUID, formId: Long, qty: Int, actor: UUID?, since: Long = 0, slots: List<Int> = emptyList()) =
-        debts.owe(player) { key -> OwedItem(key, formId, qty, actor, since, slots) }
+    fun owe(player: UUID, debt: Debt) = debts.owe(player, debt)
 
     fun owedBy(player: UUID): List<OwedItem> = debts.owedBy(player)
 
+    /** A form for a row that moves nothing to be written under, whichever; null in a ledger that has none. */
+    internal fun anyForm(): ByteArray? = forms.valueOf(0)
+
+    /** What everybody owes and is owed, for an undoing to find what the rollback it undoes left on record. */
+    internal fun allOwed(): List<OwedItem> = debts.all()
+
+    internal fun claim(item: OwedItem): Boolean = debts.claim(item)
+
+    internal fun release(items: List<OwedItem>) = debts.release(items)
+
     fun forgive(owed: List<OwedItem>) = debts.forgive(owed)
+
+    internal fun exchange(all: Exchange) = debts.exchange(all)
+
+    /** On record before the rollback's first row, and once more with its end when its last one is written. */
+    internal fun fileRun(run: RunNote) = writeSynced { undo.fileRun(it, run) }
+
+    internal fun runs(): List<RunNote> = undo.runs()
+
+    internal fun runsAt(time: Long): List<RunNote> = undo.runsAt(time)
+
+    internal fun settled(run: Long, place: Holder): List<Settlement> = undo.settled(run, place)
+
+    internal fun handsOf(run: Long): List<HandNote> = undo.hands(run)
 
     fun ownerAt(world: UUID, x: Int, y: Int, z: Int): UUID? = notes.ownerAt(world, x, y, z)
 
@@ -1039,8 +1054,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun writeTransaction(batch: WriteBatch, transaction: List<Transfer>, given: Long? = null) {
         val txId = given ?: nextTxId++
         val keys = ArrayList<ByteArray>(transaction.size * 2)
+        var notes = 0
         for (transfer in transaction) {
             val itemFormId = forms.idOf(transfer.form)
+            val leaving = PostingRef(txId, keys.size).takeIf { transfer.from.addressable }
+            for (note in transfer.notes) undo.file(batch, note, txId, notes++, leaving)
             for (posting in postingsOf(transfer, itemFormId, txId)) {
                 if (!posting.holder.addressable) continue
                 val entry = posting.copy(ordinal = keys.size)
@@ -1248,68 +1266,5 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             idByValue[FormKey(value)] = id
             valueById[id] = value
         }
-    }
-}
-
-// What to make room for in a debt's value: its own numbers, then each slot's.
-private const val DEBT_SIZE = 34
-private const val VAR_INT_SIZE = 5
-
-// What rollbacks owe players who were not there to give it back, kept until they join: the player and an
-// ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
-internal class Debts(
-    private val db: RocksDB,
-    private val cf: ColumnFamilyHandle,
-    private val gate: BaseGate,
-    private val syncWriteOptions: WriteOptions,
-    private val writeSynced: ((WriteBatch) -> Unit) -> Unit,
-) {
-    private val nextOwed = AtomicLong(System.currentTimeMillis() * 1000)
-
-    /**
-     * Owes a player's items to a rollback that could not reach them: they were offline. Written at once
-     * and fsynced, because the rollback has already put the items back where they came from and the
-     * only other record of the debt is in memory. `since`, when the rollback's window opened, lets the join
-     * follow what the player no longer holds into where they put it; it trails the value, so a debt written
-     * before it was kept reads as one with nothing to follow. `slots`, where something owed to the player
-     * goes back to (a totem into the hand it was spent from), trails `since` the same way, which is then
-     * written even when it is zero. An older build reads the value up to `since` and stops there.
-     */
-    fun owe(player: UUID, debt: (key: ByteArray) -> OwedItem) {
-        gate.reading({ error(LEDGER_CLOSED) }) {
-            val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement()).toByteArray()
-            val item = debt(key)
-            val slots = item.slots
-            val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * slots.size)
-                .varLong(item.formId).varInt(item.qty).byte(if (item.actor == null) 0 else 1)
-            item.actor?.let { value.uuid(it) }
-            if (item.since > 0 || slots.isNotEmpty()) value.varLong(item.since)
-            if (slots.isNotEmpty()) {
-                value.varInt(slots.size)
-                for (slot in slots) value.varInt(slot)
-            }
-            db.put(cf, syncWriteOptions, key, value.toByteArray())
-        }
-    }
-
-    fun owedBy(player: UUID): List<OwedItem> = gate.reading({ emptyList() }) {
-        val prefix = ByteWriter(UUID_SIZE).uuid(player).toByteArray()
-        val found = ArrayList<OwedItem>()
-        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
-            val value = ByteReader(bytes)
-            val formId = value.varLong()
-            val qty = value.varInt()
-            val actor = if (value.byte() == 1) value.uuid() else null
-            val since = if (value.remaining > 0) value.varLong() else 0
-            val slots = if (value.remaining > 0) List(value.varInt()) { value.varInt() } else emptyList()
-            found += OwedItem(key, formId, qty, actor, since, slots)
-            true
-        }
-        found
-    }
-
-    fun forgive(owed: List<OwedItem>) {
-        if (owed.isEmpty()) return
-        gate.reading({}) { writeSynced { batch -> for (item in owed) batch.delete(cf, item.key) } }
     }
 }

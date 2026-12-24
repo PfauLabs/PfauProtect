@@ -117,6 +117,9 @@ internal class RowFilter(
     private val amount = query.amount
     internal val event = query.event?.id
 
+    /** Whether earlier rollbacks are asked for by name, to be undone in their turn. */
+    internal val keepsRollbacks: Boolean get() = causes?.contains(Cause.ROLLBACK) ?: !rollback
+
     // Needed only when a group joins actions with `&` or names a crossing or a click direction; otherwise `causes` and `kinds` say it all.
     private val actions = query.actions.map { group -> allOf(group).mapNotNull { Action.of(it) } }
         .takeIf { groups -> groups.any { it.size > 1 || it.any { action -> action.crossing != null || action.boxed.isNotEmpty() } } }

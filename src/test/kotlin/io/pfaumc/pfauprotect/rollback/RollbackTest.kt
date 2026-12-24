@@ -557,9 +557,28 @@ class RollbackTest : PlannedRollbacks() {
         shared.drain()
 
         val planned = around(rollbackFilter(causes = Action.ROLLBACK.causes))
-        assertEquals(listOf(-5, 5), planned.chunks.single().positions.single().refills.map { it.qty }.sorted())
+        val refills = planned.chunks.single().positions.single().refills
+        assertEquals(listOf(-5, 5), refills.map { it.qty }.sorted())
+        assertEquals(listOf<Int?>(0, 0), refills.map { it.undoes }, "nobody gets or pays anything for the two")
         val plain = around(rollbackFilter())
         assertTrue(plain.chunks.isEmpty(), "a rollback's rows are not touched unless named")
+    }
+
+    // Five were stolen and put back. The rollback of that rollback answers for the five; one that takes the theft along
+    // answers for none, and one of the theft alone finds it given back.
+    @Test
+    fun `a posting put back by a rollback says how much of that rollback it undoes`() {
+        val chest = Container(world, 6, 64, 5, 0)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), diamond, null, 5, T0))
+        shared.drain()
+        val theft = shared.holderEntries(chest, 0, Long.MAX_VALUE).single()
+        shared.submit(Transfer(Cause.ROLLBACK, Void, chest, diamond, null, 5, T0 + 100, reverts = listOf(theft.ref)))
+        shared.drain()
+        fun undone(from: Long) = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes + Cause.CONTAINER_REMOVE), from = from))
+            .flatMap { p -> p.refills.map { it.qty to it.undoes } }.toSet()
+
+        assertEquals(setOf(-5 to 5), undone(T0 + 50))
+        assertEquals(setOf(-5 to 0, 5 to 0), undone(T0))
     }
 
     // Without a radius a player's history is found where it stands: the blocks they changed through the

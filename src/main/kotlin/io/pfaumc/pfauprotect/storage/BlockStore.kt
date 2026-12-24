@@ -149,6 +149,31 @@ private val META_SCHEMA_KEY = "schema".toByteArray()
 private val META_EVENT_ID = "event_id".toByteArray()
 private val META_LAST_TS = "last_ts".toByteArray()
 
+/**
+ * The newest time a block writer filed a row at. Key order is time order, so a row filed late must not sort behind
+ * its position's newest: a row at this time or later is stored at its own time, an older one is clamped to what its
+ * position already holds. Persisted by the writer, so a clock stepped back cannot skip the check after a restart.
+ */
+internal class NewestStamp {
+    // Volatile for readers off the writer (a rollback stamps its marks past it); written by the writer only.
+    @Volatile
+    var newest = 0L
+        private set
+
+    /** Set from the persisted value on open, or back to an earlier one when a batch fails and is retried. */
+    fun restore(value: Long) {
+        newest = value
+    }
+
+    /** The time a row of [timestamp] is stored at; [held] is the newest its position already holds. */
+    fun clamp(timestamp: Long, held: () -> Long): Long = if (timestamp >= newest) timestamp else maxOf(timestamp, held())
+
+    /** Once a row is in the batch: a row refused is not filed, and its time must not count as filed. */
+    fun filed(timestamp: Long) {
+        newest = maxOf(newest, timestamp)
+    }
+}
+
 // One world's block history. The world number is not in the key because the database is the world,
 // which is what makes deleting a world a matter of deleting a directory: registry numbers are never
 // reused, so rows of a world that is gone could otherwise only be got rid of by a range delete.

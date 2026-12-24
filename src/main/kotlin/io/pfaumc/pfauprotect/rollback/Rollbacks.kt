@@ -20,10 +20,13 @@ import io.pfaumc.pfauprotect.command.offThread
 import io.pfaumc.pfauprotect.command.offlineName
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.command.targetOr
+import io.pfaumc.pfauprotect.model.HandNote
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.world.item.ItemStack
 import org.bukkit.command.CommandSender
@@ -132,7 +135,9 @@ internal fun previewAsk(sender: CommandSender, target: LookupTarget, query: Look
 }
 
 /** Where a rollback looks and between what moments, and how its heading says that. */
-private class Span(val from: Long, val to: Long, val at: LookupTarget, val radius: Int?, val where: Phrase)
+private class Span(val from: Long, val to: Long, val at: LookupTarget, val radius: Int?, val where: Phrase) {
+    fun saw(run: RunNote) = run.start <= to && (run.end == 0L || run.end >= from)
+}
 
 // One event: a second either side of it, around where it happened. A window that ends in the
 // past, an event's or a span's, treats what came after as somebody's later change, which stops it.
@@ -320,19 +325,25 @@ class Rollbacks(
         val span = spanOf(ask.target, query, System.currentTimeMillis())
         Debug.log { "  users $users, window ${span.from}..${span.to}, radius ${span.radius} around ${span.at.label}" }
         val keeps = lookups.rowFilter(query, rollback = true)
-        val read = journal.read { handsOf(query, span, users, keeps) to readingsOf(query, span, users, keeps) }
+        val read = journal.read {
+            Read(handsOf(query, span, users, keeps), undoneHands(query, span, keeps), readingsOf(query, span, users, keeps))
+        }
         val refusal = if (read == null) Refusal(unfiled()) else refusalIn(read, query, span.radius)
         Debug.log { "  read in ${(System.nanoTime() - began) / NANOS_PER_MILLI} ms" }
         if (refusal != null) ask.refuse(refusal.why, refusal.hint)
-        return read?.takeIf { refusal == null }?.let { (hands, readings) ->
-            val plans = readings.filterIsInstance<Planned>()
+        return read?.takeIf { refusal == null }?.let {
+            val plans = it.readings.filterIsInstance<Planned>()
             val leftBefore = if (ask.apply || users.isEmpty()) 0 else reader.leftByThemBefore(plans, users, span.from)
-            Found(span.where, span.from, plans, hands.filterNotNull().flatten(), leftBefore, began)
+            Found(span.where, span.from, plans, Crossed(it.hands.filterNotNull().flatten(), it.undone), leftBefore, began)
         }
     }
 
-    private fun refusalIn(read: Pair<List<List<HandMove>?>, List<Reading>>, query: LookupQuery, radius: Int?): Refusal? {
-        val (hands, readings) = read
+    // What came of one reading: a null among the hands is a player who did more than one rollback reads.
+    private class Read(val hands: List<List<HandMove>?>, val undone: List<HandNote>, val readings: List<Reading>)
+
+    private fun refusalIn(read: Read, query: LookupQuery, radius: Int?): Refusal? {
+        val hands = read.hands
+        val readings = read.readings
         val positions = readings.sumOf { (it as? Planned)?.positions ?: 0 }
         val limit = Settings.maxRollbackPositions
         val refused = if (null in hands) tooManyHands() else readings.firstNotNullOfOrNull { it as? Refused }
@@ -365,6 +376,19 @@ class Rollbacks(
             keeps::keeps,
         )
         return users.map(reader::movesOf)
+    }
+
+    // What the earlier rollbacks asked for gave back to players or took from them, by where that happened: no row at a place
+    // says so. An item named narrows a rollback to rows of it, which these have none of.
+    private fun undoneHands(query: LookupQuery, span: Span, keeps: RowFilter): List<HandNote> {
+        val narrowed = query.crosses || query.event != null || query.included.isNotEmpty() || query.excluded.isNotEmpty()
+        if (narrowed || !keeps.keepsRollbacks) return emptyList()
+        val notes = ledger.runs().filter(span::saw)
+            .filter { !keeps.namesUsers || it.actor?.let(keeps::names) == true }
+            .flatMap { ledger.handsOf(it.start) }
+        val box = span.radius?.takeIf { !query.global }?.let(span.at::box)?.let { if (keeps.namesUsers) it.column() else it }
+        val inside = { at: WorldBlock? -> box == null || at?.world == span.at.world && box.holds(at.x, at.y, at.z) }
+        return notes.filter { inside(it.spot) }
     }
 
     private fun readingsOf(query: LookupQuery, span: Span, users: Set<UUID>, keeps: RowFilter): List<Reading> {

@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
@@ -60,13 +61,51 @@ data class Vanished(val entity: UUID) : Taker
 // there, and what is no longer there is beyond reach.
 data class Stored(val at: Holder) : Taker
 
-class Owed(
+class Owed internal constructor(
     val taker: Taker,
     val formId: Long,
     val qty: Int,
-    val trail: Trail = Trail(),
-    val since: Long = 0,
-)
+    val trail: Trail,
+    val since: Long,
+    internal val shares: Shares,
+) {
+    constructor(taker: Taker, formId: Long, qty: Int, trail: Trail = Trail(), since: Long = 0) :
+        this(taker, formId, qty, trail, since, Shares())
+
+    /** The same, as what [place] got back. */
+    internal fun at(place: Holder) = Owed(taker, formId, qty, trail, since, Shares(listOf(Share(place, qty))))
+
+    internal fun answering(shares: Shares) = Owed(taker, formId, qty, trail, since, shares)
+}
+
+/** Which places what is owed went back to. Whatever is taken answers for them in turn, a place at a time. */
+internal class Shares(all: List<Share> = emptyList()) {
+    private val left = ArrayDeque(all.groupBy { it.place }.map { (place, some) -> Share(place, some.sumOf { it.qty }) })
+
+    /** What was paid already with what the rollback took back out of places of the taker's own, and which place it was. */
+    val paid: List<Pair<Share, Holder>>
+
+    init {
+        val (own, back) = left.partition { it.qty < 0 }
+        if (back.isNotEmpty()) left.removeAll(own)
+        paid = if (back.isEmpty()) emptyList() else own.flatMap { from -> take(-from.qty).map { it to from.place } }
+    }
+
+    val rest: List<Share> get() = left.toList()
+
+    /** The next [n] of them, or as many as there are; signed as they are. */
+    @Synchronized
+    fun take(n: Int): List<Share> = buildList {
+        var need = n
+        while (need > 0) {
+            val next = left.removeFirstOrNull() ?: break
+            val part = minOf(need, abs(next.qty))
+            need -= part
+            add(Share(next.place, if (next.qty > 0) part else -part))
+            if (abs(next.qty) > part) left.addFirst(Share(next.place, if (next.qty > 0) next.qty - part else next.qty + part))
+        }
+    }
+}
 
 /**
  * Where a carrier's loot went since the window opened. `stashes` are the containers and the entities they put it into,
@@ -121,7 +160,8 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { it.taker to i
         trails.flatMap { it.ways },
     )
     // From the earliest of them: a taker who is offline is followed again on their join, from there.
-    Owed(key.first, key.second, all.sumOf { it.qty }, trail, all.filter { it.since > 0 }.minOfOrNull { it.since } ?: 0)
+    val since = all.filter { it.since > 0 }.minOfOrNull { it.since } ?: 0
+    Owed(key.first, key.second, all.sumOf { it.qty }, trail, since, Shares(all.flatMap { it.shares.rest }))
 }
 
 /**
@@ -359,49 +399,100 @@ internal val MAKING = setOf(Cause.CRAFT_RESULT, Cause.SMELT, Cause.STONECUTTER, 
  * What is owed for what a rollback gave back: the slot postings it put back, followed to whoever holds
  * them, and what fell out of a block it put back. Only a break whose every position came back gives up
  * its drops: an explosion's drops cannot be told apart by position, and half a crater does not entitle
- * anyone to all of it. Two losses that ended in one place share it through `spent`. Off the region thread: it
- * reads the ledger.
+ * anyone to all of it. Two losses that ended in one place share it through `spent`. `paid` hears of what a taker owed that
+ * this same rollback took back out of a place of theirs. Off the region thread: it reads the ledger.
  */
-internal fun owedFor(ledger: RocksItemLog, tally: Tally, spent: Spent = Spent()): List<Owed> {
-    val histories = Histories(ledger, tally.since)
-    val (given, takenBack) = tally.traces.partition { it.qty > 0 }
-    val tracer = Tracer(histories, spent, undoneHops(takenBack))
-    val owed = ArrayList<Owed>()
+internal fun owedFor(
+    ledger: RocksItemLog,
+    tally: Tally,
+    spent: Spent = Spent(),
+    paid: (Owed, Share, from: Holder) -> Unit = { _, _, _ -> },
+): List<Owed> {
+    val claims = Claims(ledger, tally, spent)
+    val all = merged(claims.all())
+    for (item in all) for ((share, from) in item.shares.paid) paid(item, share, from)
+    return all.mapNotNull(claims::standing)
+}
+
+/** What a rollback gave back, as so much asked of whoever has it. */
+private class Claims(private val ledger: RocksItemLog, private val tally: Tally, spent: Spent) {
+    private val given = tally.traces.filter { it.qty > 0 }
+    private val takenBack = tally.traces.filter { it.qty <= 0 }
+    private val tracer = Tracer(Histories(ledger, tally.since), spent, undoneHops(takenBack))
+    private val trails = Trails(ledger, tracer)
+    private val undone = tally.undone.toHashSet()
+
+    // From when they got it: what they gave away before that was not this.
+    fun all(): List<Owed> = (settled() + slots() + piles() + drops()).map {
+        val undated = it.taker is Carrier && it.qty > 0 && it.since <= 0
+        if (undated) Owed(it.taker, it.formId, it.qty, it.trail, tally.since, it.shares) else it
+    }
+
     // Taken back out of a container a player had put it into: that much of what the player owes is
     // already back, and taking it from their hands as well would take their own.
-    for (one in takenBack) (one.lead as? PlayerHolder)?.let { owed += Owed(Carrier(it.uuid), one.formId, one.qty) }
-    // A hopper moves one at a time: a hundred postings along one hop are one load.
-    for ((hop, all) in given.groupBy { Triple(it.left.from?.let(::wholeOf), wholeOf(it.lead), it.formId) }) {
-        val (from, to, formId) = hop
-        owed += tracer.trace(to, Load(formId, all.sumOf { it.qty }), Leaving(from, all.minOf { it.left.txId }, all.minOf { it.left.at }))
+    private fun settled(): List<Owed> = takenBack.mapNotNull { one ->
+        val payer = one.lead as? PlayerHolder ?: return@mapNotNull null
+        val own = one.left.from?.let { listOf(Share(wholeOf(it), one.qty)) }.orEmpty()
+        Owed(Carrier(payer.uuid), one.formId, one.qty).answering(Shares(own))
     }
+
+    // A hopper moves one at a time: a hundred postings along one hop are one load.
+    private fun slots(): List<Owed> =
+        given.groupBy { Triple(it.left.from?.let(::wholeOf), wholeOf(it.lead), it.formId) }.flatMap { (hop, all) ->
+            val (from, to, formId) = hop
+            val left = Leaving(from, all.minOf { it.left.txId }, all.minOf { it.left.at })
+            val found = tracer.trace(to, Load(formId, all.sumOf { it.qty }), left)
+            if (from == null) found else found.map { it.at(from) }
+        }
+
     // What fell out of what came back, as a whole pile each: what it was born with is what it owes. A pile
     // a slot posting already leads to is followed there and not twice.
-    val led = given.mapNotNullTo(HashSet()) { (it.lead as? ItemEntityRef)?.uuid }
-    for (pile in tally.piles.toSet() - led) owed += tracer.wholePile(pile)
-    for (drop in dropsOf(ledger, tally)) owed += tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty))
+    private fun piles(): List<Owed> {
+        val led = given.mapNotNullTo(HashSet()) { (it.lead as? ItemEntityRef)?.uuid }
+        return tally.piles.distinctBy { it.pile }.filter { it.pile !in led }
+            .flatMap { fell -> tracer.wholePile(fell.pile).map { it.at(fell.place) } }
+    }
+
+    private fun drops(): List<Owed> = dropsOf(ledger, tally).flatMap { (drop, places) ->
+        val shares = Shares(places)
+        tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty)).map { it.answering(Shares(shares.take(it.qty))) }
+    }
+
     // What nobody has any more cannot be taken back from anybody, nor what went with a container this same rollback
     // took away. What a carrier set as blocks it takes away is back already.
-    val undone = tally.undone.toHashSet()
-    val trails = Trails(ledger, tracer)
-    // From when they got it: what they gave away before that was not this.
-    val dated = owed.map {
-        val undated = it.taker is Carrier && it.qty > 0 && it.since <= 0
-        if (undated) Owed(it.taker, it.formId, it.qty, it.trail, tally.since) else it
+    fun standing(item: Owed): Owed? {
+        val gone = item.taker is Vanished || (item.taker as? Stored)?.at?.block in undone
+        val carrier = (item.taker as? Carrier)?.player
+        return if (item.qty <= 0 || gone) null else if (carrier == null) item else heldBy(carrier, item)
     }
-    return merged(dated).filter { it.qty > 0 && it.taker !is Vanished && (it.taker as? Stored)?.at?.block !in undone }.mapNotNull { item ->
-        val carrier = item.taker as? Carrier ?: return@mapNotNull item
-        val qty = item.qty - trails.placedInto(carrier.player, item.formId, tally.since, undone)
-        if (qty <= 0) null else trails.pursue(carrier.player, item.formId, qty, item.since)
+
+    private fun heldBy(carrier: UUID, item: Owed): Owed? {
+        val placed = trails.placedInto(carrier, item.formId, tally.since, undone)
+        // ponytail: what a carrier set as blocks this rollback takes away answers for nothing on record. Undone where they
+        // stood it comes back there; undone without it, the carrier is that much short.
+        item.shares.take(placed)
+        val qty = item.qty - placed
+        return if (qty <= 0) null else trails.pursue(carrier, item.formId, qty, item.since).answering(item.shares)
     }
 }
 
-// The piles born of the breaks whose every position came back.
-private fun dropsOf(ledger: RocksItemLog, tally: Tally): List<LedgerEntry> {
+// The piles born of the breaks whose every position came back, each with the positions it answers for: those that gave up the
+// same item first, then the others, one each; what fell beyond that is the first one's.
+private fun dropsOf(ledger: RocksItemLog, tally: Tally): List<Pair<LedgerEntry, List<Share>>> {
     val restored = tally.restored.toHashSet()
     return tally.breaks.distinctBy { it.txId }.map(ledger::transactionEntries)
         .filter { whole -> restored.containsAll(whole.filter { it.qty < 0 }.mapNotNull { it.holder as? WorldBlock }) }
-        .flatMap { whole -> whole.filter { it.holder is ItemEntityRef && it.qty > 0 } }
+        .flatMap { whole ->
+            val from = whole.filter { it.qty < 0 && it.holder is WorldBlock }
+            val spent = Spent()
+            whole.filter { it.holder is ItemEntityRef && it.qty > 0 }.map { drop ->
+                val shares = ArrayList<Share>()
+                val alike = from.sortedBy { it.itemFormId != drop.itemFormId }
+                val covered = spent.share(alike, drop.qty) { at, n -> shares += Share(at.holder, n) }
+                if (covered < drop.qty) from.firstOrNull()?.let { shares += Share(it.holder, drop.qty - covered) }
+                drop to shares
+            }
+        }
 }
 
 // What the rollback took out again at the far end of a hop: it is back, and is not looked for past there.
@@ -413,12 +504,18 @@ private fun undoneHops(takenBack: List<Trace>): Map<Hop, Int> {
 
 /**
  * What a player who was offline owes, followed as a rollback run while they were online would follow it,
- * from when its window opened; only what is nowhere to be found is forgiven.
+ * from when its window opened; only what is nowhere to be found is forgiven. What somebody else has back already is looked
+ * for past what they passed on as well; what was only taken away from them, or no record says which, is not.
  */
 internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>): Map<OwedItem, Owed> {
     val debts = owed.filter { it.qty > 0 }
     val trails = Trails(ledger, Tracer(Histories(ledger, debts.minOfOrNull { it.since } ?: 0)))
-    return debts.associateWith { trails.follow(player, it.formId, it.qty, it.since) }
+    return debts.associateWith { item ->
+        val shares = item.debt.answer?.shares.orEmpty()
+        val returned = shares.any { (it.place as? PlayerHolder)?.uuid != player }
+        val followed = if (returned) trails::pursue else trails::follow
+        followed(player, item.formId, item.qty, item.since).answering(Shares(shares))
+    }
 }
 
 /** Finds where an item a player took went from their hands. Off the region thread: it reads the ledger. */
