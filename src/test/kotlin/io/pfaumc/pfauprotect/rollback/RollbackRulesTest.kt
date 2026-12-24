@@ -14,6 +14,8 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.likedOf
+import io.pfaumc.pfauprotect.capture.item.Made
+import io.pfaumc.pfauprotect.capture.item.Restock
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.ledgerEntry
@@ -21,6 +23,7 @@ import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Void
@@ -72,7 +75,7 @@ class RollbackRulesTest {
     private fun step(before: String, after: String) = Step(before, after, null)
 
     private fun planOf(vararg steps: Step, origin: String? = null) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), first = origin?.let(::Beginning))
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), around = Around(origin?.let(::Beginning)))
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
@@ -497,7 +500,7 @@ class RollbackRulesTest {
         val steps = listOf(Step(state, state, page(1), payloadAfter = page(2)))
         fun decided(vararg refills: Refill): Decision {
             val at = WorldBlock(world, 1, 64, 1)
-            val plan = PositionPlan(at, steps, refills.toList(), first = Beginning(state))
+            val plan = PositionPlan(at, steps, refills.toList(), around = Around(Beginning(state)))
             return decide(lectern(book = false), bytesOf(CompoundTag()), { true }, plan)
         }
 
@@ -538,7 +541,7 @@ class RollbackRulesTest {
         fun line(text: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$text','','',''],color:'black'}}"))
         val text = line("old")
         val at = WorldBlock(world, 1, 64, 1)
-        val blank = PositionPlan(at, listOf(step(AIR, sign), Step(sign, AIR, text)), first = Beginning(sign, text))
+        val blank = PositionPlan(at, listOf(step(AIR, sign), Step(sign, AIR, text)), around = Around(Beginning(sign, text)))
         assertTrue(decide(sign, line(""), { false }, blank).retagged)
         assertFalse(decide(sign, text, { false }, blank).let { it.retagged || it.settled.conflict }, "back already")
     }

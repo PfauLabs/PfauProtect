@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
@@ -20,6 +21,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLine
@@ -27,6 +29,7 @@ import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.world.level.block.Blocks
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin

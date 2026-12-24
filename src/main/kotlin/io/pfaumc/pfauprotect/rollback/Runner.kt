@@ -212,7 +212,6 @@ internal class Found(
 class Runner(
     private val plugin: Plugin,
     private val ledger: RocksItemLog,
-    private val blocks: BlockLogs,
     private val chunks: ChunkRollback,
     private val confiscations: Confiscations,
 ) {

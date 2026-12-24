@@ -370,7 +370,7 @@ internal fun flowFrom(start: BlockPos, seen: MutableSet<BlockPos>, stateAt: (Blo
         val at = queue.removeFirst()
         for (near in Direction.entries.map(at::relative)) {
             val state = stateAt(near) ?: return Flow(flow, fed = true)
-            if (near in flow || !first.fluidState.type.isSame(state.fluidState.type)) continue
+            if (near in flow || !state.fluidState.`is`(first.fluidState.type)) continue
             if (!running(state)) {
                 fed = fed || state.fluidState.isSource
             } else if (seen.add(near)) {

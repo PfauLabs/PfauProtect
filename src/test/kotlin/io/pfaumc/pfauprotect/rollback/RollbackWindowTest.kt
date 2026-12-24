@@ -124,18 +124,16 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals("a", rewritten("x>a alice 0", "a>b alice 100", "b>x ROLLBACK 120", of = rollbackFilter()))
     }
 
-    // Bob broke Alice's stone and put his own there: it stands just as hers did, and is his. So it is where he did it
-    // after the window closed, and where grass took his dirt since. Her own later block, one nature or an earlier
-    // rollback left, and air he left behind are no such thing.
     // A door she opened and shut all evening, then broke in the window: it goes back as she first found it.
     @Test
     fun `a place touched many times before the window goes back to how it was first found`() {
         fun door(open: Boolean) = "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]"
-        fun played(x: Int, times: Int) = log.submit(
-            List(times) { n ->
-                BlockChange(x, 64, 1, door(n % 2 == 1), door(n % 2 == 0), Cause.BLK_PLAYER_USE, T0 + n, actor = alice)
-            } + BlockChange(x, 64, 1, door(times % 2 == 1), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100_000, actor = alice),
-        )
+        fun played(x: Int, times: Int) {
+            for (n in 0 until times) {
+                log.submit(BlockChange(x, 64, 1, door(n % 2 == 1), door(n % 2 == 0), Cause.BLK_PLAYER_USE, T0 + n, actor = alice))
+            }
+            log.submit(BlockChange(x, 64, 1, door(times % 2 == 1), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100_000, actor = alice))
+        }
         played(1, 71)
         played(3, 5_001)
         log.drain()
@@ -144,12 +142,14 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(mapOf(1 to door(false), 3 to null), origins)
     }
 
+    // Bob broke Alice's stone and put his own there: it stands just as hers did, and is his. So it is where he did it
+    // after the window closed, and where grass took his dirt since. Her own later block, one nature or an earlier
+    // rollback left, and air he left behind are no such thing.
     @Test
     fun `the same block somebody else put there since is theirs`() {
-        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) =
-            changes.forEachIndexed { n, (before, after, by) ->
-                log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
-            }
+        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) = changes.forEachIndexed { n, (before, after, by) ->
+            log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
+        }
         val hers = Cause.BLK_PLAYER_PLACE to alice
         val his = Cause.BLK_PLAYER_PLACE to bob
         val broke = Cause.BLK_PLAYER_BREAK to bob

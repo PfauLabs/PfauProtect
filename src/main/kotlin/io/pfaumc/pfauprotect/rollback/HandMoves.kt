@@ -115,8 +115,11 @@ internal class HandReader(
     }
 
     // A plant in a flower pot, a candle on a cake and glowstone in an anchor sit in the block, which the void stands for.
-    private fun undoable(entry: LedgerEntry, player: UUID) = entry.cause !in NOT_DONE && entry.cause !in STATIONS &&
-        !(entry.cause == Cause.ITEM_INTO_SINGLE_BLOCK && entry.counterparty == Void) && entry.counterparty !is MenuSlot && entry.counterparty !is WorldBlock && !entry.counterparty.isOf(player)
+    private fun undoable(entry: LedgerEntry, player: UUID): Boolean {
+        val inBlock = entry.counterparty is WorldBlock || entry.cause == Cause.ITEM_INTO_SINGLE_BLOCK && entry.counterparty == Void
+        return entry.cause !in NOT_DONE && entry.cause !in STATIONS && !inBlock &&
+            entry.counterparty !is MenuSlot && !entry.counterparty.isOf(player)
+    }
 
     // A pile's birth is the mark, the one a rollback of whoever killed them leaves too: one death is never
     // given back twice, whichever rollback comes first.
@@ -265,7 +268,7 @@ private class Losses(
 
     // Up to as much of a form as the carrier owes that they dropped since, traced from each pile; each drop is spent once.
     private fun droppedBy(carrier: UUID, item: Owed, since: Long): List<Owed> {
-        val drops = ownRows(ledger, since, PlayerInv(carrier, 0), PlayerEquip(carrier, 0), PlayerCursor(carrier))
+        val drops = ownRows(ledger, since, listOf(PlayerInv(carrier, 0), PlayerEquip(carrier, 0), PlayerCursor(carrier)))
             .filter { it.itemFormId == item.formId && it.qty < 0 && it.counterparty is ItemEntityRef }
             .sortedBy { it.txId }
         return buildList {

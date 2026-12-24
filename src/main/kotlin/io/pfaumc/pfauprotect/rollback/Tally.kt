@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.block.Difference
+import io.pfaumc.pfauprotect.capture.item.Restock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
@@ -10,6 +11,7 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLog
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.LOGGER
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import org.bukkit.entity.Entity
@@ -132,9 +134,7 @@ private fun pageBack(standing: String, target: String?, back: Step?, byWriting: 
     return back?.payloadBefore?.takeIf { theirs && blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
 }
 
-internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
-    val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
-    val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
+private fun settled(standing: String, payload: ByteArray?, written: Settled?, plan: PositionPlan): Settled {
     val walked = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
@@ -142,7 +142,13 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     }
     // Air is nobody's: what the players broke goes back whoever emptied the place after them.
     val theirs = plan.retaken && walked.back != null && blockOf(standing) != "minecraft:air"
-    val settled = if (theirs) Settled(null, conflict = true) else walked
+    return if (theirs) Settled(null, conflict = true) else walked
+}
+
+internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
+    val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
+    val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
+    val settled = settled(standing, payload, written, plan)
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)

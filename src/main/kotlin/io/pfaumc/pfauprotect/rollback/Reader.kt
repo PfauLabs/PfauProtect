@@ -4,11 +4,11 @@ import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
+import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.RowFilter
-import io.pfaumc.pfauprotect.command.potted
 import io.pfaumc.pfauprotect.command.stateName
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -477,11 +477,15 @@ class RollbackReader(
     }
 
     private fun planOf(read: Collected): Reading =
-        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, formOf, read).plan(origins(read), retaken(read))
+        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, formOf, read).plan(Neighbourhood(ledger, read))
+}
+
+/** What stood at the positions of one read before the players' work there, and which of them somebody else took since. */
+private class Neighbourhood(private val ledger: RocksItemLog, private val read: Collected) {
+    private val asked = read.asked
 
     // Only where players are named: a rollback of everyone has nobody else. The rows past the window's end are read too.
-    private fun retaken(read: Collected): Set<WorldBlock> {
-        val asked = read.asked
+    fun retaken(): Set<WorldBlock> {
         if (!asked.keeps.namesUsers) return emptySet()
         val within = (read.rows + read.foreign + read.nature).groupBy { it.spot }
         val theirs = { row: BlockRow -> !asked.keeps.keeps(row) && row.actor?.let(asked.keeps::names) != true }
@@ -501,8 +505,7 @@ class RollbackReader(
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
     // holds, so it gets no origin. Nor does any position of a rollback that names nobody: every older row is
     // then "theirs", and the walk would reach back to before the chest a blast just took was ever built.
-    private fun origins(read: Collected): Map<WorldBlock, BlockRow> {
-        val asked = read.asked
+    fun origins(): Map<WorldBlock, BlockRow> {
         if (asked.fromTs <= 0 || !asked.keeps.namesUsers) return emptyMap()
         val touched = read.foreign.mapTo(HashSet()) { it.spot }
         return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
@@ -530,7 +533,8 @@ private class Planner(
     // States, forms and payloads this build has no name for.
     private var unnamed = 0
 
-    fun plan(origins: Map<WorldBlock, BlockRow>, retaken: Set<WorldBlock>): Reading {
+    fun plan(around: Neighbourhood): Reading {
+        val retaken = around.retaken()
         val rows = read.rows + passedBy(read.rows, read.nature) { stateName(ledger, it.stateBefore) in TURFS }
         val entries = owing(read.slots.filter(::ofEvent))
         val losses = read.losses.filter(::ofEvent)
@@ -539,7 +543,9 @@ private class Planner(
         val stories = Stories(ledger, read)
         val entities = stories.plans()
         val positions = steps.keys + refills.keys + entities.keys
-        val firsts = origins.mapNotNull { (at, row) -> originIn(row)?.let { at to it } }.toMap()
+        val firsts = around.origins().mapNotNull { (at, row) ->
+            state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) }
+        }.toMap()
         val missing = unnamed + stories.unnamed
         val refusal = stories.refused ?: when {
             missing > 0 -> unreadable(missing)
@@ -554,7 +560,7 @@ private class Planner(
             .map {
                 val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())
                 val here = steps[it].orEmpty()
-                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, firsts[it], retaken = it in retaken)
+                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, Around(firsts[it], it in retaken))
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
             .map { (chunk, plans) -> ChunkPlan(chunk.first, chunk.second, plans) }
@@ -608,16 +614,18 @@ private class Planner(
 
     // The plant of a flower pot goes back with the block, so whoever took it out owes it as they owe what they took out of
     // a slot; one they planted themselves is that much less.
-    private fun plantsOf(rows: List<BlockRow>): Map<WorldBlock, List<Trace>> {
-        val plants = HashMap<WorldBlock, MutableList<Trace>>()
-        for (row in rows.filter { it.actor != null && it.cause == Cause.BLK_PLAYER_USE }) {
-            val before = state(row.stateBefore) ?: continue
-            val (planted, taken) = state(row.stateAfter)?.let { potted(before, it) } ?: continue
-            val hand = PlayerInv(checkNotNull(row.actor), 0)
-            val moved = listOf(taken to 1, planted to -1).mapNotNull { (plant, qty) -> formOf(plant.asItem())?.let { Trace(hand, it, qty) } }
-            plants.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += moved
+    private fun plantsOf(rows: List<BlockRow>): Map<WorldBlock, List<Trace>> = rows
+        .filter { it.actor != null && it.cause == Cause.BLK_PLAYER_USE }
+        .flatMap { row -> plantsIn(row).map { WorldBlock(world, row.x, row.y, row.z) to it } }
+        .groupBy({ it.first }, { it.second })
+
+    private fun plantsIn(row: BlockRow): List<Trace> {
+        val change = state(row.stateBefore)?.let { before -> state(row.stateAfter)?.let { potted(before, it) } }
+        val (planted, taken) = change ?: return emptyList()
+        val hand = PlayerInv(checkNotNull(row.actor), 0)
+        return listOf(taken to 1, planted to -1).mapNotNull { (plant, qty) ->
+            formOf(plant.asItem())?.let { Trace(hand, it, qty) }
         }
-        return plants
     }
 
     private fun refillsOf(entries: List<LedgerEntry>): Map<WorldBlock, List<Refill>> {
@@ -635,9 +643,6 @@ private class Planner(
         }
         return refills
     }
-
-    private fun originIn(row: BlockRow): Beginning? =
-        state(row.stateBefore)?.let { before -> Beginning(before, payload(row.payloadBefore)) }
 
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }

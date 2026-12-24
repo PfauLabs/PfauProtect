@@ -435,7 +435,7 @@ class PfauProtectPlugin : JavaPlugin() {
             uncovered::submit,
             EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
         )
-        val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, blocks, chunkRollback, confiscations), codec)
+        val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, chunkRollback, confiscations), codec)
         val checks = Passes(
             ledger,
             PlaneSync(ledger, blocks),

@@ -115,6 +115,12 @@ class Bucketed(val player: UUID, val withMob: Long, val empty: Long)
 class Beginning(val state: String, val tag: ByteArray? = null)
 
 /**
+ * What the rows around the undone ones say of a position: how it was before the players' work, and `retaken`, whether
+ * somebody else put the block here after the last of the steps. It is theirs then, also where it is the same one.
+ */
+class Around(val first: Beginning? = null, val retaken: Boolean = false)
+
+/**
  * What a position gave up: the item plane's side of the breaks, whose transactions also say what fell out of it,
  * and the items it dropped when something other than a hand broke it. `plants` is who took a plant out of the flower pot
  * there, and who put one in, below zero.
@@ -131,12 +137,11 @@ class PositionPlan(
     val refills: List<Refill> = emptyList(),
     val entities: List<EntityPlan> = emptyList(),
     val gone: GivenUp = GivenUp(),
-    first: Beginning? = null,
-    // The block here was put by somebody else after the last of the steps: it is theirs, also where it is the same one.
-    val retaken: Boolean = false,
+    around: Around = Around(),
 ) {
-    val origin: String? = first?.state
-    val originTag: ByteArray? = first?.tag
+    val origin: String? = around.first?.state
+    val originTag: ByteArray? = around.first?.tag
+    val retaken: Boolean = around.retaken
 }
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)

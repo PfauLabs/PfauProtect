@@ -355,7 +355,7 @@ internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>):
     return debts.associateWith { trails.follow(player, it.formId, it.qty, it.since) }
 }
 
-internal fun ownRows(ledger: RocksItemLog, since: Long, vararg holders: Holder, reverse: Boolean = false): List<LedgerEntry> =
+internal fun ownRows(ledger: RocksItemLog, since: Long, holders: List<Holder>, reverse: Boolean = false): List<LedgerEntry> =
     holders.flatMap { ledger.holderPage(it, since, Long.MAX_VALUE, reverse = reverse, limit = STASH_ROWS).entries }
 
 /** Finds where an item a player took went from their hands. Off the region thread: it reads the ledger. */
@@ -378,7 +378,7 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // Every one of them, more than is owed: how much of it their hands and stashes still have is known when it is taken.
     private fun passedBy(player: UUID, load: Load, since: Long): List<Owed> {
         if (since <= 0) return emptyList()
-        val outs = ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
+        val outs = ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0)))
             .filter { it.itemFormId == load.formId && it.qty < 0 }
             .filter { it.counterparty is ItemEntityRef || keptIn(it.counterparty, player) }
             .sortedBy { it.txId }
@@ -394,7 +394,7 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     /** How many of the item a player set as blocks since then, at positions among `undone`. */
     fun placedInto(player: UUID, formId: Long, since: Long, undone: Set<WorldBlock>): Int {
         if (since <= 0 || undone.isEmpty()) return 0
-        return ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0))
+        return ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0)))
             .filter { it.itemFormId == formId && it.qty < 0 && it.counterparty in undone }
             .sumOf { -it.qty }
     }
@@ -404,7 +404,7 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // stands for nine of them.
     private fun conversionsOf(player: UUID, formId: Long, since: Long): List<Conversion> {
         if (since <= 0) return emptyList()
-        val gains = ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player)).filter { it.qty > 0 }
+        val gains = ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player))).filter { it.qty > 0 }
         val made = gains.flatMap { gain ->
             when {
                 gain.cause in MAKING -> listOf(gain)
@@ -427,8 +427,8 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // donkey's pack.
     private fun stashesOf(player: UUID, formId: Long, since: Long): List<Holder> {
         if (since <= 0) return emptyList()
-        val hands = arrayOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
-        return ownRows(ledger, since, *hands, reverse = true)
+        val hands = listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
+        return ownRows(ledger, since, hands, reverse = true)
             .filter { it.itemFormId == formId && it.qty < 0 && keptIn(it.counterparty, player) }
             .sortedByDescending { it.timestamp }
             .map { wholeOf(it.counterparty) }

@@ -65,8 +65,8 @@ internal class Pursuit(
     private val gone: (Long, Int) -> Unit = { _, _ -> },
     private val taken: (Long, Int) -> Unit = { _, _ -> },
 ) {
-    private val plugin = tools.plugin
     private val ledger = tools.ledger
+    private val stashes = Stashes(tools, order, taken)
 
     fun take(owed: List<Owed>) {
         for ((taker, all) in owed.groupBy { it.taker }) {
@@ -119,44 +119,18 @@ internal class Pursuit(
     // Out of the places a carrier put it into since, newest first, each on its own thread.
     private fun fromStashes(item: Owed, need: Int) {
         val form = ledger.form(item.formId) ?: return gone(item.formId, need)
-        val stashes = item.trail.stashes.toMutableList()
+        val places = item.trail.stashes.toMutableList()
         fun next(left: Int) {
             if (left <= 0) return
             val haul = Haul(tools.codec, form, left, order.actor)
-            when (val stash = stashes.removeFirstOrNull()) {
+            when (val stash = places.removeFirstOrNull()) {
                 null -> fromBoxes(item, left)
-                is Container -> fromContainer(stash, item.formId, haul) { next(haul.left) }
-                is EntitySlot -> fromEntity(stash.uuid, item.formId, haul) { next(haul.left) }
+                is Container -> stashes.fromContainer(stash, item.formId, haul) { next(haul.left) }
+                is EntitySlot -> stashes.fromEntity(stash.uuid, item.formId, haul) { next(haul.left) }
                 else -> next(left)
             }
         }
         next(need)
-    }
-
-    private fun fromContainer(stash: Container, formId: Long, haul: Haul, then: () -> Unit) {
-        val world = Bukkit.getWorld(stash.world) ?: return then()
-        val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
-        Bukkit.getRegionScheduler().execute(plugin, at) {
-            val level = (world as CraftWorld).handle
-            slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
-            settle(formId, haul, at) { got, place ->
-                tr(
-                    "  took back $got from the container at $place it was put into.",
-                    "  изъято $got из контейнера $place, куда их положили.",
-                )
-            }
-            then()
-        }
-    }
-
-    private fun fromEntity(entity: UUID, formId: Long, haul: Haul, then: () -> Unit) = onEntity<Entity>(entity, then) { holder ->
-        // A player's crafting grid is a slot of theirs, and empties into their hands by itself.
-        if (holder !is Player) haul.outOf(holder, tools.captures.pockets)
-        settle(formId, haul, holder.location) { got, place ->
-            val kind = holder.type.key.key
-            tr("  took back $got from the $kind at $place that had it.", "  изъято $got у $kind на $place.")
-        }
-        then()
     }
 
     // Out of the shulker boxes a carrier packed it into and left lying, each on the thread of the region it lies
@@ -167,27 +141,10 @@ internal class Pursuit(
         fun next(left: Int) {
             if (left <= 0) return
             val box = boxes.removeFirstOrNull() ?: return fromConversions(item, left)
-            onEntity<Item>(box.entity, { next(left) }) { pile ->
-                val haul = Haul(tools.codec, form, left, order.actor)
-                haul.outOfBox(pile.itemStack) { pile.itemStack = it }
-                settle(item.formId, haul, pile.location) { got, place ->
-                    tr(
-                        "  took back $got out of a shulker box lying at $place.",
-                        "  изъято $got из шалкерового ящика, лежащего на $place.",
-                    )
-                }
-                next(haul.left)
-            }
+            val haul = Haul(tools.codec, form, left, order.actor)
+            stashes.fromBox(box.entity, item.formId, haul) { next(haul.left) }
         }
         next(need)
-    }
-
-    private fun settle(formId: Long, haul: Haul, at: Location, message: (got: String, place: String) -> String) {
-        if (haul.got == 0) return
-        tools.sink(haul.rows)
-        taken(formId, haul.got)
-        val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(order.sender))
-        order.sender?.sayNamed(message("${haul.got} ${tools.name(formId)}", place))
     }
 
     // What a carrier made of the item, taken in its place: as many results as cover what is still owed,
@@ -238,7 +195,7 @@ internal class Pursuit(
             goneSince(all.sumOf { it.qty }, all.first().formId)
             missing()
         }
-        onEntity<Item>(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
+        tools.onEntity<Item>(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
     }
 
     // On the thread of the region the pile lies in.
@@ -276,20 +233,50 @@ internal class Pursuit(
             tr("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
         )
     }
+}
 
-    // `missing` when it goes before its own thread gets to it, `absent` when it was not there to begin with.
-    // Looking an entity up by its uuid is a tick thread's business, and it may be in any
-    // region; the global one may ask, and the entity's own scheduler does the rest.
-    private inline fun <reified T : Entity> onEntity(
-        entity: UUID,
-        noinline missing: () -> Unit,
-        noinline absent: () -> Unit = missing,
-        crossinline action: (T) -> Unit,
-    ) {
-        Bukkit.getGlobalRegionScheduler().execute(plugin) {
-            val found = Bukkit.getEntity(entity) as? T
-            if (found == null) absent() else found.scheduler.run(plugin, { action(found) }, missing) ?: missing()
+/** What one step of a [Pursuit] takes out of a place an item was put into, written and told of on that place's own thread. */
+private class Stashes(private val tools: Tools, private val order: Order, private val taken: (Long, Int) -> Unit) {
+    fun fromContainer(stash: Container, formId: Long, haul: Haul, then: () -> Unit) {
+        val world = Bukkit.getWorld(stash.world) ?: return then()
+        val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
+        Bukkit.getRegionScheduler().execute(tools.plugin, at) {
+            val level = (world as CraftWorld).handle
+            slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
+            settle(formId, haul, at) { got, place ->
+                tr(
+                    "  took back $got from the container at $place it was put into.",
+                    "  изъято $got из контейнера $place, куда их положили.",
+                )
+            }
+            then()
         }
+    }
+
+    fun fromEntity(entity: UUID, formId: Long, haul: Haul, then: () -> Unit) = tools.onEntity<Entity>(entity, then) { holder ->
+        // A player's crafting grid is a slot of theirs, and empties into their hands by itself.
+        if (holder !is Player) haul.outOf(holder, tools.captures.pockets)
+        settle(formId, haul, holder.location) { got, place ->
+            val kind = holder.type.key.key
+            tr("  took back $got from the $kind at $place that had it.", "  изъято $got у $kind на $place.")
+        }
+        then()
+    }
+
+    fun fromBox(box: UUID, formId: Long, haul: Haul, then: () -> Unit) = tools.onEntity<Item>(box, then) { pile ->
+        haul.outOfBox(pile.itemStack) { pile.itemStack = it }
+        settle(formId, haul, pile.location) { got, place ->
+            tr("  took back $got out of a shulker box lying at $place.", "  изъято $got из шалкерового ящика, лежащего на $place.")
+        }
+        then()
+    }
+
+    private fun settle(formId: Long, haul: Haul, at: Location, message: (got: String, place: String) -> String) {
+        if (haul.got == 0) return
+        tools.sink(haul.rows)
+        taken(formId, haul.got)
+        val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(order.sender))
+        order.sender?.sayNamed(message("${haul.got} ${tools.name(formId)}", place))
     }
 }
 

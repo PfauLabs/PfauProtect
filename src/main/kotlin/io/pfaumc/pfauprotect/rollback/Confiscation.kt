@@ -27,6 +27,7 @@ import io.pfaumc.pfauprotect.tr
 import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -161,7 +162,7 @@ class Confiscations(
             val failed = unnamed(ledger, owedItems).toHashSet()
             for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
             val madeFor = owedItems.filter { it.qty < 0 && it !in failed }
-                .associateWith { item -> giving.madeOwed(item) { failed += item } }
+                .associateWith { debt -> giving.madeOwed(debt) { failed += debt } }
             // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
             // booked against the slots as they stood before them.
             player.scheduler.runDelayed(plugin, {
@@ -233,6 +234,23 @@ internal class Tools(
      */
     fun onPlayer(player: Player, left: () -> Unit, action: () -> Unit) {
         player.scheduler.run(plugin, { capture.afterJoinRead(player, retired = left, action) }, left) ?: left()
+    }
+
+    /**
+     * Runs `action` on the entity's own thread, `missing` when it goes before that, and `absent` when it was not there to
+     * begin with. Looking an entity up by its uuid is a tick thread's business, and it may be in any region; the global
+     * one may ask, and the entity's own scheduler does the rest.
+     */
+    inline fun <reified T : Entity> onEntity(
+        entity: UUID,
+        noinline missing: () -> Unit,
+        noinline absent: () -> Unit = missing,
+        crossinline action: (T) -> Unit,
+    ) {
+        Bukkit.getGlobalRegionScheduler().execute(plugin) {
+            val found = Bukkit.getEntity(entity) as? T
+            if (found == null) absent() else found.scheduler.run(plugin, { action(found) }, missing) ?: missing()
+        }
     }
 
     fun tell(order: Order, message: Phrase) {
