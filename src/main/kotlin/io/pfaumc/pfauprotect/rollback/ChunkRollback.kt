@@ -483,8 +483,9 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
     if (tag != null && loads(entity, tag, replaced = next != null)) {
         entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
         // The tag still holds what the block held when the row was written, and the slot postings give
-        // that back; loading it as well would hand everything out twice.
-        (entity as? Clearable)?.clearContent()
+        // that back; loading it as well would hand everything out twice. With its loot not rolled yet it held nothing, and
+        // clearing a pot would roll it and throw it away.
+        if (!lootWaits(entity)) (entity as? Clearable)?.clearContent()
         // Rolled into what is kept already: the first of it put back would roll it anew beside.
         if (held != null) (entity as? RandomizableContainer)?.lootTable = null
         slotsOf(entity)?.let { slots -> held?.forEachIndexed { i, stack -> if (!stack.isEmpty) slots.set(i, stack) } }
