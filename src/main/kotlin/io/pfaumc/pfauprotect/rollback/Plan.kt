@@ -364,6 +364,8 @@ class EntityPlan(
     // Changed by a hand within the window, not only led: a horse tamed on the ride, an allay handed an item. Only
     // then does one led away get its NBT back too; one only walked off on a lead keeps what its owner did to it since.
     val changed: Boolean = oldest.kind == EntityKind.CHANGED,
+    // A frame as the newest change the filter keeps left it; null for any other entity.
+    val left: ByteArray? = null,
 ) {
     val uuid: UUID get() = oldest.uuid
     val type: String get() = oldest.type
@@ -815,6 +817,8 @@ class RollbackReader(
                     bucketOf(ledger, removals.maxByOrNull { it.eventId } ?: oldest),
                     health, healOnly, led = story.any { it.kind == EntityKind.MOVED },
                     changed = story.any { it.kind == EntityKind.CHANGED && it.cause != Cause.ENTITY_HURT },
+                    left = story.filter { it.isFrame && it.kind == EntityKind.CHANGED }.maxWithOrNull(ENTITY_ROW_ORDER)
+                        ?.payloadAfter?.let(ledger::payload),
                 )
         }
         if (unnamed > 0) return unreadable(unnamed)

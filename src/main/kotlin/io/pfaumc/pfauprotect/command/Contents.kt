@@ -161,7 +161,7 @@ internal fun Plugin.openContents(player: Player, ledger: RocksItemLog, payload: 
  */
 internal fun framed(ledger: RocksItemLog, row: EntityRow): Boolean? {
     val byHand = row.kind == EntityKind.CHANGED && row.cause != Cause.ROLLBACK
-    if (!byHand || !row.type.endsWith("item_frame")) return null
+    if (!byHand || !row.isFrame) return null
     // A payload another game version wrote may not read, and the row is then a change like any other.
     fun holds(payload: Long?) = payload?.let(ledger::payload)?.let { runCatching { nbtOf(it).contains("Item") }.getOrNull() }
     val (before, after) = holds(row.payloadBefore) to holds(row.payloadAfter)

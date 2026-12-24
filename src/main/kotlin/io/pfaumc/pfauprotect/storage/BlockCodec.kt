@@ -49,7 +49,9 @@ data class EntityRow(
     val drops: List<UUID> = emptyList(),
     val death: String? = null,
     val via: String? = null,
-)
+) {
+    val isFrame: Boolean get() = type.endsWith("item_frame")
+}
 
 private const val NEARBY_FLAG = 0x04
 private const val CONFIDENCE_FLAG = 0x08

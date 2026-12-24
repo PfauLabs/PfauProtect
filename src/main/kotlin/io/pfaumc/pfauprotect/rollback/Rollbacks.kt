@@ -173,6 +173,9 @@ internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
     if (liked == null) memories.remove(LIKED) else memories.put(LIKED, liked.copy())
 }
 
+/** Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. */
+internal fun refilled(left: ByteArray?, now: ByteArray): Boolean = left != null && nbtOf(left).get("Item") != nbtOf(now).get("Item")
+
 // How long the chunks a rollback holds get to load before it gives up on them.
 private const val LOAD_MILLIS = 60_000L
 
@@ -278,6 +281,9 @@ class Tally {
     var entitiesAlready = 0
     var entitiesGoneSince = 0
 
+    // Frames somebody put another item into since.
+    var entitiesStopped = 0
+
     // What a rollback gave back, for taking it back from whoever carried it off: positions whose block
     // came back, what moved in slots, the item entities that fell out of what came back, and the breaks
     // the plan read there.
@@ -319,6 +325,7 @@ class Tally {
         entitiesReverted += other.entitiesReverted
         entitiesAlready += other.entitiesAlready
         entitiesGoneSince += other.entitiesGoneSince
+        entitiesStopped += other.entitiesStopped
         restored += other.restored
         undone += other.undone
         traces += other.traces
@@ -721,7 +728,9 @@ class ChunkRollback(
         if (difference.rows.isNotEmpty()) logs.get(world)?.submit(difference.rows)
         givenBackRows(difference, givenBack, actor).takeIf { it.isNotEmpty() }?.let(sink)
         if (restock.isNotEmpty()) sink(restock.map { it.row(difference.timestamp, actor) })
-        difference.writeOff(plugin, placed, sink)
+        if (difference.replaced.isNotEmpty() && plugin.isEnabled) {
+            plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink) }
+        }
         // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
         for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
         for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
@@ -850,6 +859,11 @@ class ChunkRollback(
                         synchronized(reverted) {
                             reverted.entitiesReverted--
                             reverted.entitiesAlready++
+                        }
+                    } else if (snapshotOf(alive)?.let { refilled(plan.left, it) } == true) {
+                        synchronized(reverted) {
+                            reverted.entitiesReverted--
+                            reverted.entitiesStopped++
                         }
                     } else {
                         synchronized(reverted) { reverted.piles += plan.drops }
@@ -1763,6 +1777,7 @@ class Rollbacks(
                 total.entitiesTaken to (if (apply) tr("taken away", "убрано") else tr("to take away", "убрать")),
                 total.entitiesReverted to (if (apply) tr("changed back", "изменено обратно") else tr("to change back", "изменить обратно")),
                 total.entitiesAlready to tr("already as they were", "уже как были"),
+                total.entitiesStopped to tr("stopped by a later change", "остановлено поздней переменой"),
             )
             val title = if (apply) tr("Rolled back", "Откачено") else tr("Rollback preview", "Предпросмотр отката")
             sender.sendMessage(
