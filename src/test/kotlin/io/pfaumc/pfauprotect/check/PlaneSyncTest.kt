@@ -150,6 +150,20 @@ class PlaneSyncTest : BothPlanes() {
         assertEquals(Overdraft(at, -2, 0), assertPlanesAgree(now).overdrawn.single())
     }
 
+    // Bark stripped leaves the log's own item behind it: no other block came to stand.
+    @Test
+    fun `a block changed where it stands does not excuse writing its item off twice`() {
+        val at = WorldBlock(world, 9, 64, 9)
+        heldAt(9, 64, 9, stoneForm)
+        blockRow(9, 64, 9, AIR, "minecraft:oak_log[axis=y]")
+        changed(at, "minecraft:oak_log[axis=y]", "minecraft:stripped_oak_log[axis=y]", Cause.BLK_PLAYER_USE)
+        blockRow(9, 64, 9, "minecraft:stripped_oak_log[axis=y]", AIR)
+        repeat(2) { releasedAt(9, 64, 9, stoneForm) }
+        drainBoth()
+
+        assertEquals(Overdraft(at, -1, 0), assertPlanesAgree(now).overdrawn.single())
+    }
+
     @Test
     fun `a confirmed holding written off by a guess is a disagreement and not a settled position`() {
         heldAt(10, 64, 10, stoneForm)

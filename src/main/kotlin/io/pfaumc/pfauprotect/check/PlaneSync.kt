@@ -33,6 +33,10 @@ private val BACKS_NO_ITEM = AIRS + LIQUIDS + setOf(
 // mode, growth, a rollback) there may be none, and taking such a block writes off what was never given.
 private val BOOKS_ITEM = setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_PISTON_EXTEND, Cause.BLK_PISTON_RETRACT)
 
+// The ways that put a block in place of the one standing, whose item is written off if it had one. Any other change of a
+// standing block (bark stripped, copper gone green) leaves its item where it was.
+private val REPLACES = setOf(Cause.BLK_COMMAND, Cause.BLK_CREATIVE_PLACE, Cause.BLK_PLUGIN, Cause.ROLLBACK)
+
 /**
  * Whether a position holding this state emptied: what stands there is something no item was ever made
  * into. The capture and this check must agree on it, or every change one lets through reads as debt in
@@ -134,7 +138,7 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
             when {
                 before == null || after == null -> outcome = Outcome.UNREADABLE
                 first && !emptied(before) -> outcome = Outcome.UNRECORDED
-                row.cause !in BOOKS_ITEM && !emptied(after) && blockNameOf(after) != blockNameOf(before) -> unbooked++
+                unbooked(row.cause, before, after) -> unbooked++
             }
             first = false
             if (unbooked >= owed) outcome = Outcome.CHECKED
@@ -142,6 +146,9 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         }
         return outcome
     }
+
+    private fun unbooked(cause: Cause, before: String, after: String) = cause !in BOOKS_ITEM && !emptied(after) &&
+        (emptied(before) || cause in REPLACES && blockNameOf(after) != blockNameOf(before))
 
     private fun stateOf(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }
