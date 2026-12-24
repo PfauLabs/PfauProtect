@@ -784,12 +784,16 @@ class Lookups(
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
         val reach = HashMap<BlockRow, Long>()
 
-        // Whatever the window, the page or a filter leaves out, the newest edit that found it so is in the journal.
+        // Whatever the window, the page or a filter leaves out, the newest edit that found it so is in the journal:
+        // mostly among the last ones there.
+        // ponytail: past HOLDER_STEPS edits, of a command block's sign, it reads as standing; to say it is not known takes a third mark.
         fun foundSo(rollback: BlockRow): Long {
             val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
-            return blocks.get(world)?.at(rollback.x, rollback.y, rollback.z, 0, rollback.timestamp, PLACER_READ, reverse = true).orEmpty()
-                .firstOrNull { it.cause != Cause.ROLLBACK && it.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back }
-                ?.timestamp ?: Long.MAX_VALUE
+            val log = blocks.get(world) ?: return Long.MAX_VALUE
+            return sequenceOf(PLACER_READ, HOLDER_STEPS).firstNotNullOfOrNull { limit ->
+                log.at(rollback.x, rollback.y, rollback.z, 0, rollback.timestamp, limit, reverse = true)
+                    .firstOrNull { it.cause != Cause.ROLLBACK && it.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back }
+            }?.timestamp ?: Long.MAX_VALUE
         }
         return rows.map { row ->
             val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { back ->
@@ -904,7 +908,8 @@ class Lookups(
             val log = blocks.get(chest.world)
             val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
             val whole = log != null && rows.size < PLACER_READ
-            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, if (whole) 0 else rows.lastOrNull()?.timestamp ?: 0)
+            val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
+            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, since)
         }
         val placed = read.by(entry.timestamp)
         // A withdrawal names whoever took it as where it went rather than as its actor.

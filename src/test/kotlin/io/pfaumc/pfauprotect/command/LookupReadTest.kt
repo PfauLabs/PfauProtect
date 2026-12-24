@@ -955,6 +955,8 @@ class LookupReadTest : BothPlanes() {
         assertEquals(0, stolen(), "her own chest, though too much happened to it to be read")
         shared.submit(Transfer(Cause.LOOT_GENERATE, Void, at, stone, null, 1, T0 + 4000))
         assertEquals(1, stolen(), "rolled in the one that stands there")
+        logs.close(world)
+        assertEquals(0, said(parseLookupQuery("a:steal radius:3")).count { "\ncontainer_remove}" in it }, "nothing tells whose it was")
     }
 
     // The sign went from A to B before the window opened and to C inside it; A is what the rollback put back.
@@ -981,6 +983,14 @@ class LookupReadTest : BothPlanes() {
         log.drain()
         val window = LookupQuery(radius = 1, all = true, fromMillis = T0 + 9000, untilMillis = T0 + 11_500)
         assertEquals(0, said(window).count { "rolled back" in it && "→" in it })
+
+        // However many edits came after the one it reached.
+        edit("A", "D0", Cause.BLK_SIGN_EDIT, T0 + 20_000)
+        repeat(300) { edit("D$it", "D${it + 1}", Cause.BLK_SIGN_EDIT, T0 + 20_001 + it) }
+        edit("D300", "A", Cause.ROLLBACK, T0 + 30_000)
+        log.drain()
+        val first = LookupQuery(radius = 1, all = true, fromMillis = T0 + 19_000, untilMillis = T0 + 20_000)
+        assertEquals(1, said(first).count { "rolled back" in it && "→" in it })
     }
 
     // A plant in a flower pot is a block of its own, and the item's row has no place: the pot's row is the one a radius finds.
