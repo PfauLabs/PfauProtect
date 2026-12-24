@@ -25,7 +25,6 @@ import org.bukkit.NamespacedKey
 import org.bukkit.craftbukkit.block.CraftBlock
 import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.entity.CraftVillager
-import org.bukkit.entity.AbstractHorse
 import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Mob
@@ -77,10 +76,10 @@ private const val WHEAT_PER_BREAD = 3
 
 /**
  * A mob with a pocket of its own: a villager, a piglin, an allay, a pillager. What it picks up goes
- * there and not into a hand, and it spends from there with no event of its own. A horse is not one of
- * them: its inventory is a window, booked as such.
+ * there and not into a hand, and it spends from there with no event of its own. A horse or a nautilus
+ * is not one of them: its inventory is a window, booked as such.
  */
-internal fun carriesInventory(entity: Entity) = entity is Mob && entity is InventoryHolder && entity !is AbstractHorse
+internal fun carriesInventory(entity: Entity) = entity is Mob && entity is InventoryHolder && !hasMountWindow(entity)
 
 internal class Pocket(val slot: Int, val key: ItemKey, val count: Int)
 

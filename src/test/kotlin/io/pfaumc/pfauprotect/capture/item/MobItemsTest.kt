@@ -1,9 +1,12 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.stub
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Nautilus
+import org.bukkit.entity.Villager
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -38,6 +41,14 @@ class MobItemsTest {
         assertEquals(EquipmentSlot.SADDLE.ordinal, horseSlot(0))
         assertEquals(EquipmentSlot.BODY.ordinal, horseSlot(1))
         assertEquals(17, horseSlot(2))
+    }
+
+    // Its window is the saddle and the armour it wears: a pocket besides would book each of them twice.
+    @Test
+    fun `a nautilus has a window and no pocket`() {
+        val nautilus = stub(Nautilus::class.java)
+        assertEquals(true to false, hasMountWindow(nautilus) to carriesInventory(nautilus))
+        assertEquals(false to true, stub(Villager::class.java).let { hasMountWindow(it) to carriesInventory(it) })
     }
 
     // A boat is removed before it drops: its drop still finds the slot, once, and the rest is left to

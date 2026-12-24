@@ -21,6 +21,7 @@ import org.bukkit.craftbukkit.CraftEquipmentSlot
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.AbstractArrow
 import org.bukkit.entity.AbstractHorse
+import org.bukkit.entity.AbstractNautilus
 import org.bukkit.entity.Allay
 import org.bukkit.entity.Armadillo
 import org.bukkit.entity.Boat
@@ -92,6 +93,9 @@ internal fun horseSlot(window: Int): Int = when (window) {
     1 -> NmsEquipmentSlot.BODY.ordinal
     else -> ENTITY_ITEM_SLOT + window - 1
 }
+
+/** A horse or a nautilus: its window shows what it wears, and a horse's its chest too. */
+internal fun hasMountWindow(entity: Entity) = entity is AbstractHorse || entity is AbstractNautilus
 
 internal fun slotIndex(slot: BukkitEquipmentSlot): Int = CraftEquipmentSlot.getNMS(slot).ordinal
 
@@ -414,7 +418,7 @@ class MobItemListener(
         val killer = mob.killer?.uniqueId
         // A horse, a donkey or a llama spills its own inventory — saddle, armour, chest — slot by slot,
         // and those slots are the ones its window booked.
-        val inventory = (mob as? AbstractHorse)?.inventory?.contents
+        val inventory = (mob as? InventoryHolder)?.takeIf { hasMountWindow(mob) }?.inventory?.contents
         val left = IntArray(inventory?.size ?: 0) { inventory?.get(it)?.amount ?: 0 }
         // A piglin spills its pocket and a villager keeps it; either way the pocket booked is what
         // went, since a piglin's is already empty by the time this is raised.
