@@ -499,15 +499,18 @@ class Runner(
             if (apply) confiscations.carryOut(undoing, order)
         }
 
-        // What cannot be got to is not given back: it would be given out of nothing while it still lies there.
+        // What cannot be got to is not given back: it would be given out of nothing while it still lies there. Nor is it taken,
+        // and what it was stolen from is full again by now: only undoing this has the next rollback ask for it.
         private fun reached(owed: List<Owed>): Boolean {
             if (!apply) return true
             beyond = confiscations.reach.hold(owed, hold.work)
             if (beyond != null) return true
             sender.say(
                 tr(
-                    "  what players lost is not given back: the chunks it lies in did not load; run the rollback again.",
-                    "  потерянное игроками не возвращено: чанки, где оно лежит, не загрузились; повтори откат.",
+                    "  some chunks did not load: what players lost is not given back, and what was stolen and lies there is not " +
+                        "taken; undo this rollback (action:rollback) and run it again.",
+                    "  часть чанков не загрузилась: потерянное игроками не возвращено, а украденное, что лежит там, не изъято; " +
+                        "отмени этот откат (action:rollback) и повтори.",
                 ),
             )
             return false

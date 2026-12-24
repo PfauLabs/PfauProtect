@@ -245,14 +245,18 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
 
     /**
      * Marks what commands did to piles as undone, and puts down what they took off them: a second rollback asks nobody for
-     * it, and undoing this one finds it. What could not be put down is as if never undone, for the next rollback to find.
+     * it, and undoing this one finds it. What could not be put down is as if never undone, for the next rollback to find:
+     * by these marks alone, for this one may be undone and done anew before that is known.
      */
+    // ponytail: of a removal partly made good by a thief what could not be put down is only logged. Standing again it would
+    // be put down whole; to tell the parts apart takes a mark with an amount.
     fun unmake(births: List<LedgerEntry>, laid: List<Laid>, order: Order) {
         for (birth in births) {
             val note = HandNote(order.run, birth.holder, back = false, birth.spot, birth.ref)
             ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
         }
-        for (one in laid) giving.layDown(one, order) { tools.offThread { tools.unmark(listOfNotNull(one.out), order.actor) } }
+        val marks = laid.map { tools.marksOf(it.undoes) }
+        for ((one, mine) in laid.zip(marks)) giving.layDown(one, order) { tools.offThread { tools.strike(mine, order.actor) } }
     }
 
     // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.
@@ -385,9 +389,16 @@ internal class Tools(
     }
 
     /** Takes back that these postings were given back, whatever [mark] said so. Off the region threads. */
-    fun unmark(postings: List<PostingRef>, actor: UUID?) {
+    fun unmark(postings: List<PostingRef>, actor: UUID?) = strike(marksOf(postings), actor)
+
+    /** By what these postings count as given back now. Off the region threads. */
+    fun marksOf(postings: List<PostingRef>): List<PostingRef> {
         ledger.drain()
-        val marks = ledger.compensated(postings).values.distinct().map { PostingRef(it, 0) }
+        return ledger.compensated(postings).values.distinct().map { PostingRef(it, 0) }
+    }
+
+    /** Takes back the [marks] themselves. Off the region threads. */
+    fun strike(marks: List<PostingRef>, actor: UUID?) {
         if (marks.isNotEmpty()) ledger.anyForm()?.let { mark(it, actor, marks) }
     }
 

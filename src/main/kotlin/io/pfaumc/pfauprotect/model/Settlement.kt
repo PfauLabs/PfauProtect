@@ -37,7 +37,12 @@ class Settlement(
     val party: Party,
     val swap: Swap? = null,
     val key: ByteArray? = null,
-) : UndoNote
+) : UndoNote {
+    // Read twice, by its run and by where it came out of, it is the one on record.
+    override fun equals(other: Any?) = this === other || key != null && other is Settlement && key.contentEquals(other.key)
+
+    override fun hashCode() = key?.contentHashCode() ?: System.identityHashCode(this)
+}
 
 /**
  * That a rollback gave [player] back what they had lost, or took away what had come to them, which no row at a place

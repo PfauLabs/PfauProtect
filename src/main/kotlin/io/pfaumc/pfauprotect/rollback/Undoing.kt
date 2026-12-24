@@ -34,8 +34,11 @@ private const val JOIN_POLL_MILLIS = 50L
 // Enough of what one rollback took out of one container of one form.
 private const val TAKEN_ROWS = 1000
 
-/** So many of a form to be put down in the world, where they lay when they were taken by [out]. */
-internal class Laid(val at: WorldBlock, val gift: Gift, val out: PostingRef? = null) {
+/**
+ * So many of a form to be put down in the world, where they lay when they were taken by [out]. [undoes] are the postings that
+ * come to just that many: standing again, they have the next rollback put down as much.
+ */
+internal class Laid(val at: WorldBlock, val gift: Gift, val out: PostingRef? = null, val undoes: List<PostingRef> = emptyList()) {
     /** The one row of a [pile] put down there. It says where, for its chunk to be held once the pile is looked for. */
     fun row(pile: ItemEntityRef, form: ByteArray, n: Int, order: Order, notes: List<Settlement>) =
         Transfer(Cause.ROLLBACK, Void, pile, form, null, n, System.currentTimeMillis(), actor = order.actor, spot = at, notes = notes)
@@ -57,11 +60,13 @@ internal class Commanded(rows: List<LedgerEntry>) {
     /** What is not there any more, to be put down where it lay: but for what [spent] says goes back with a block it fell out of. */
     fun laid(spent: Spent, run: Long): List<Laid> = piles.flatMap { all ->
         var left = maxOf(0, -all.sumOf { it.qty })
-        all.filter { it.qty < 0 }.mapNotNull { out ->
-            val n = spent.take(out.ref, -out.qty, left)
-            left -= n
+        val put = all.filter { it.qty < 0 }.associateWith { out -> spent.take(out.ref, -out.qty, left).also { left -= it } }
+            .filterValues { it > 0 }
+        put.map { (out, n) ->
             val answer = Answer(run, out.itemFormId, listOf(Share(out.holder, -n))).takeIf { run != 0L }
-            if (n == 0) null else Laid(checkNotNull(out.spot), Gift(out.itemFormId, n, asOf = out.timestamp, answer = answer), out.ref)
+            val whole = if (n == -out.qty) listOf(out) else all.filter { it !in put } + out
+            val undoes = if (whole.sumOf { it.qty } == -n) whole.map { it.ref } else emptyList()
+            Laid(checkNotNull(out.spot), Gift(out.itemFormId, n, asOf = out.timestamp, answer = answer), out.ref, undoes)
         }
     }
 }

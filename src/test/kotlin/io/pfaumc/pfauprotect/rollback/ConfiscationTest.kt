@@ -416,8 +416,17 @@ class ConfiscationTest : TracedLoot() {
         @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
         private val atOnce = stub(
             AsyncScheduler::class.java,
-            mapOf("runNow" to { a: Array<out Any?> -> null.also { (a[1] as Consumer<Any?>).accept(null) } }),
+            mapOf(
+                "runNow" to { a: Array<out Any?> ->
+                    val task = { (a[1] as Consumer<Any?>).accept(null) }
+                    held?.add(task) ?: task()
+                    null
+                },
+            ),
         )
+
+        /** Where tasks wait to be run, rather than run at once. */
+        var held: ArrayDeque<() -> Unit>? = null
         val tools = toolsOf(
             codec,
             "getLogger" to Logger.getAnonymousLogger(),
@@ -449,6 +458,41 @@ class ConfiscationTest : TracedLoot() {
         HandWork(gems.tools, gems.giving).unmake(out, Commanded(out).laid(Spent(), 7), Order(alice, sender = null, run = 7))
         log.drain()
         assertTrue(log.compensated(out.map { it.ref }).isEmpty())
+
+        // It takes a while to tell: by then this rollback is undone, and the next has marked them anew.
+        val refs = out.map { it.ref }
+        val late = ArrayDeque<() -> Unit>().also { gems.held = it }
+        HandWork(gems.tools, gems.giving).unmake(out, Commanded(out).laid(Spent(), 7), Order(alice, sender = null, run = 7))
+        gems.tools.unmark(refs, alice)
+        gems.tools.mark(stone, alice, refs)
+        while (late.isNotEmpty()) late.removeFirst()()
+        log.drain()
+        assertEquals(refs.toSet(), log.compensated(refs).keys)
+    }
+
+    // Two came to the pile and five went: three are to be put down. Of six a thief made four good, and two are.
+    @Test
+    fun `what could not be put down leaves the next rollback just as much`() {
+        val gems = Gems()
+        val spot = WorldBlock(world, 1, 64, 1)
+        val work = HandWork(gems.tools, gems.giving)
+        val order = Order(alice, sender = null, run = 7)
+        val (both, shared) = pile() to pile()
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, Void, both, stone, null, 2, T0, actor = alice, spot = spot))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, both, Void, stone, null, 5, T0 + 1, actor = alice, spot = spot))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, shared, Void, stone, null, 6, T0, actor = alice, spot = spot))
+        log.drain()
+        val rows = log.holderEntries(both, T0, T0 + 1)
+        val put = Commanded(rows).laid(Spent(), 7)
+        assertEquals(listOf(3), put.map { it.gift.qty })
+        work.unmake(rows, put, order)
+        val out = log.holderEntries(shared, T0, T0)
+        val part = Commanded(out).laid(Spent(out.associate { it.ref to 4 }), 7)
+        assertEquals(listOf(2), part.map { it.gift.qty })
+        work.unmake(out, part, order)
+        log.drain()
+        assertTrue(log.compensated(rows.map { it.ref }).isEmpty())
+        assertEquals(out.map { it.ref }.toSet(), log.compensated(out.map { it.ref }).keys)
     }
 
     // Bob took 32 out of a chest and threw 10 to Alice: he has 22, gets those 10 back, and all 32 are taken. The two run
