@@ -222,6 +222,35 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(listOf(shared.forms.lookup(stone)), plan.gone.breaks.map { it.itemFormId })
     }
 
+    // Alice broke stone, Bob put dirt there, she broke that, and a rollback put it back: it is Bob's again, whether she broke
+    // it once more or not. What the stone gave up stays with her, as the stone is not coming back.
+    @Test
+    fun `a block an earlier rollback put back is whose it was`() {
+        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) = changes.forEachIndexed { n, (before, after, by) ->
+            log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
+            if (after == AIR) {
+                val form = byteArrayOf(if (before == STONE) 1 else 2)
+                shared.submit(Transfer(Cause.BLOCK_DROP, WorldBlock(world, x, 64, 1), Void, form, null, 1, T0 + 100L * n, actor = alice))
+            }
+        }
+        val broke = Cause.BLK_PLAYER_BREAK to alice
+        val story = arrayOf(
+            Triple(STONE, AIR, broke),
+            Triple(AIR, DIRT, Cause.BLK_PLAYER_PLACE to bob),
+            Triple(DIRT, AIR, broke),
+            Triple(AIR, DIRT, Cause.ROLLBACK to bob),
+        )
+        rows(1, *story)
+        rows(3, *story, Triple(DIRT, AIR, broke))
+        log.drain()
+        shared.drain()
+
+        val plans = positions(around(rollbackFilter(alice))).associateBy { it.at.x }
+        assertNull(decide(DIRT, null, { false }, plans.getValue(1)).target)
+        assertEquals(DIRT, decide(AIR, null, { false }, plans.getValue(3)).target)
+        assertEquals(listOf(T0 + 400), plans.getValue(3).gone.breaks.map { it.timestamp })
+    }
+
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.
     private var column = 0
 

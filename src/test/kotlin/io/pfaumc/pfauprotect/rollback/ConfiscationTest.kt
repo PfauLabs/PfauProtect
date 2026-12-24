@@ -14,14 +14,20 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.MenuSlot
 import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.owe
+import io.pfaumc.pfauprotect.storage.Answer
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.Exchange
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -325,7 +331,78 @@ class ConfiscationTest : TracedLoot() {
         val owed = owedFor(log, returned(PlayerInv(bob, 4) to 10, PlayerInv(alice, 4) to 10).apply { since = T0 })
         val passed = owed.map { it.trail.passed.single() }
         assertEquals(listOf(Carrier(charlie) to 10, Carrier(charlie) to 10), passed.map { it.taker to it.qty })
-        assertEquals(listOf(4, 6, 0), listOf(passed[1].claim(4), passed[0].claim(10), passed[1].claim(6)))
+        val claimed = listOf(passed[1].claim(4), passed[0].claim(10), passed[1].claim(6))
+        assertEquals(listOf(4, 6, 0), claimed.map { ways -> ways.sumOf { it.second } })
+    }
+
+    // Half of what the two threw was picked up, half still lies there: whichever of them comes to need it first, and in
+    // whatever order, the two find all of it between them.
+    @Test
+    fun `what still lies there does not hide from one thief what another picked up`() {
+        val thrown = pile()
+        for (thief in listOf(bob, alice)) {
+            log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(thief, 4), thrown, diamond, null, 10, T0 + 1))
+        }
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 10, T0 + 2))
+        log.drain()
+
+        fun found(vararg order: Int): List<Pair<Taker, Int>> {
+            val both = returned(PlayerInv(bob, 4) to 10, PlayerInv(alice, 4) to 10).apply { since = T0 }
+            val owed = owedFor(log, both)
+            return order.flatMap { thief ->
+                var left = 10
+                owed[thief].trail.passed.map { one -> one.taker to one.claim(left).sumOf { it.second }.also { left -= it } }
+            }.filter { it.second > 0 }
+        }
+        val all = setOf(Lying(thrown.uuid) to 10, Carrier(charlie) to 10)
+        assertEquals(all, found(0, 1).toSet())
+        assertEquals(all, found(1, 0).toSet())
+        assertEquals(10, found(0).sumOf { it.second })
+        assertEquals(10, found(1).sumOf { it.second })
+    }
+
+    // Bob was offline when Charlie paid for Alice with the ten he had picked up. Bob's join finds none of it at Charlie's,
+    // and neither does a rollback of somebody else's theft; once that rollback is undone, both do.
+    @Test
+    fun `what somebody paid already for one thief is not asked of them for another`() {
+        val thrown = pile()
+        for (thief in listOf(bob, alice)) {
+            log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(thief, 4), thrown, diamond, null, 10, T0 + 1))
+        }
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 10, T0 + 2))
+        log.submit(Transfer(Cause.ITEM_DESPAWN, thrown, Void, diamond, null, 10, T0 + 3))
+        log.drain()
+        val id = log.forms.lookup(diamond)!!
+        val run = T0 + 1_000
+        val tally = returned(PlayerInv(alice, 4), 10).apply { since = T0 }
+        val passed = owedFor(log, tally).single().trail.passed.single()
+        val paid = Owed(passed.taker, id, 10).answering(Shares(listOf(Share(chest, 10))).along(passed.claim(10)))
+        val settled = Order(null, sender = null, run).settle(paid, 10, Party(PlayerInv(charlie, 0), T0))
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run, notes = settled))
+        log.owe(bob, Debt(id, 10, alice, T0, answer = Answer(run, id, listOf(Share(chest, 10)))))
+        log.drain()
+        fun atJoin() = trailsOf(log, bob, log.owedBy(bob)).values.single().trail.passed
+        fun byAnother() = owedFor(log, tally, Spent(log.askedSince(T0))).single().trail.passed
+
+        assertEquals(emptyList<Owed>(), atJoin() + byAnother())
+        log.exchange(Exchange(undone = log.settled(run, chest).associateWith { 10 }))
+        assertEquals(listOf(10, 10), (atJoin() + byAnother()).map { it.qty })
+    }
+
+    // Bob took three and put them back, and took ten elsewhere: the first chest is square, and answers for nothing.
+    @Test
+    fun `a place that got as much as it gave up is not among those a debt answers for`() {
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 13, T0))
+        log.drain()
+        val id = log.forms.lookup(diamond)!!
+        val tally = Tally().apply {
+            since = T0
+            for ((place, qty) in listOf(chest to 3, chest to -3, older to 10)) traces += Trace(PlayerInv(bob, 4), id, qty, Leaving(place))
+        }
+        val owed = owedFor(log, tally).single()
+        val rows = Order(null, sender = null, T0 + 1_000)
+            .answered(owed, listOf(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 10, T0 + 1_000)), Party(PlayerInv(bob, 0)))
+        assertEquals(listOf(older to 10), rows.flatMap { it.notes }.map { (it as Settlement).share.place to it.share.qty })
     }
 
     // Before the theft Bob had thrown Charlie diamonds of his own, and Charlie had taken some from the pile the loot

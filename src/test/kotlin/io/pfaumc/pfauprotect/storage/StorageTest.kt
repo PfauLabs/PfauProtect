@@ -346,7 +346,8 @@ class StorageTest : OneLedger() {
     @Test
     fun `a debt keeps what it answers for`() {
         val swap = Swap(5, 1, 7, 2)
-        log.owe(alice, Debt(7, 5, bob, T0, answer = Answer(T0 + 9, 6, listOf(Share(chest, 3), Share(PlayerInv(bob, 2), -2)), swap)))
+        val shares = listOf(Share(chest, 3, PostingRef(12, 1)), Share(PlayerInv(bob, 2), -2))
+        log.owe(alice, Debt(7, 5, bob, T0, answer = Answer(T0 + 9, 6, shares, swap)))
         log.owe(alice, 8, 1, null, since = T0)
         reopen()
 
@@ -354,6 +355,7 @@ class StorageTest : OneLedger() {
         val answer = kept.answer!!
         assertEquals(listOf(T0 + 9, 6L), listOf(answer.run, answer.formId))
         assertEquals(listOf(chest to 3, PlayerInv(bob, 2) to -2), answer.shares.map { it.place to it.qty })
+        assertEquals(listOf(PostingRef(12, 1), null), answer.shares.map { it.got })
         assertEquals(listOf<Number>(5L, 1, 7L, 2), answer.swap!!.let { listOf(it.tookForm, it.tookQty, it.gaveForm, it.gaveQty) })
         assertNull(plain.answer)
     }

@@ -482,8 +482,9 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
             val put = (after(at) + since).firstOrNull(::puts)
             val under = rows.drop(since.size).firstOrNull { !kept(it) && puts(it) }
             when {
-                put != null -> put.takeIf(::theirs)?.let { Others(it, last = true) }
-                under != null && blockOf(under.stateAfter) != "minecraft:air" -> under.takeIf(::theirs)?.let { Others(it, last = false) }
+                put != null -> putBy(put, rows)?.takeIf(::theirs)?.let { Others(it, last = true) }
+                under != null && blockOf(under.stateAfter) != "minecraft:air" ->
+                    putBy(under, rows)?.takeIf(::theirs)?.let { Others(it, last = false) }
                 else -> null
             }?.let { WorldBlock(asked.world, at.first, at.second, at.third) to it }
         }.toMap()
@@ -493,6 +494,15 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
         if (asked.toTs == Long.MAX_VALUE) return emptyList()
         val (x, y, z) = at
         return walkBack({ asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, it, reverse = true) }, ::puts).orEmpty()
+    }
+
+    // Whose a block is that a rollback put back: whoever had put it there before.
+    private fun putBy(row: BlockRow, rows: List<BlockRow>): BlockRow? = if (row.cause != Cause.ROLLBACK) {
+        row
+    } else {
+        rows.firstOrNull {
+            it.cause != Cause.ROLLBACK && ROW_ORDER.compare(it, row) < 0 && puts(it) && blockOf(it.stateAfter) == blockOf(row.stateAfter)
+        }
     }
 
     private fun kept(row: BlockRow) = asked.keeps.keeps(row)

@@ -548,7 +548,7 @@ class RollbackTest : PlannedRollbacks() {
     // cancel out, so the slots have to as well. Skipping the first rollback's posting because the undo
     // gave it back would empty the chest the blocks leave standing.
     @Test
-    fun `a rollback rolled back together with its undo leaves both slot postings in`() {
+    fun `a rollback rolled back together with its undo moves nothing and marks both`() {
         val chest = Container(world, 6, 64, 5, 0)
         shared.submit(Transfer(Cause.ROLLBACK, chest, Void, diamond, null, 5, T0))
         shared.drain()
@@ -558,8 +558,13 @@ class RollbackTest : PlannedRollbacks() {
 
         val planned = around(rollbackFilter(causes = Action.ROLLBACK.causes))
         val refills = planned.chunks.single().positions.single().refills
-        assertEquals(listOf(-5, 5), refills.map { it.qty }.sorted())
-        assertEquals(listOf<Int?>(0, 0), refills.map { it.undoes }, "nobody gets or pays anything for the two")
+        // Moved out and in again, what somebody has taken since would be made anew.
+        assertEquals(listOf(0 to 0, 0 to 0), refills.map { it.qty to it.undoes })
+        val given = GivenBack()
+        val tally = Tally()
+        for (refill in refills) tally.giveBack(refill, null, null, given) { error("nothing moves") }
+        assertEquals(refills.map { it.posting }, given.postings)
+        assertTrue(tally.undid.isEmpty(), "nobody gets or pays anything for the two")
         val plain = around(rollbackFilter())
         assertTrue(plain.chunks.isEmpty(), "a rollback's rows are not touched unless named")
     }
@@ -578,7 +583,7 @@ class RollbackTest : PlannedRollbacks() {
             .flatMap { p -> p.refills.map { it.qty to it.undoes } }.toSet()
 
         assertEquals(setOf(-5 to 5), undone(T0 + 50))
-        assertEquals(setOf(-5 to 0, 5 to 0), undone(T0))
+        assertEquals(setOf(0 to 0), undone(T0))
     }
 
     // Without a radius a player's history is found where it stands: the blocks they changed through the

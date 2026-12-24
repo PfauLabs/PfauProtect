@@ -414,7 +414,7 @@ class Runner(
         }
 
         private fun finish() {
-            val spent = Spent()
+            val spent = Spent(ledger.askedSince(found.since))
             val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor))
             val undoing = Undoing(ledger, total.undid, emptyList(), order, spent)

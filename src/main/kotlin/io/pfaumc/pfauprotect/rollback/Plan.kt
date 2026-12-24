@@ -60,7 +60,9 @@ class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, va
     val at = entry.holder as Container
     val formId: Long = entry.itemFormId
     val damage: Int? = entry.damage
-    val qty: Int = -entry.qty
+
+    // What cancels out with another moves neither way: moved out and in again, what is no longer there would be made anew.
+    val qty: Int = if (undoes == null) -entry.qty else if (entry.qty > 0) -undoes else undoes
     val posting: PostingRef = entry.ref
     val lead: Holder = entry.counterparty
     val timestamp: Long = entry.timestamp

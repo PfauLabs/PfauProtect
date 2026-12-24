@@ -189,9 +189,10 @@ internal class Pursuit(
     private fun fromPassed(item: Owed, need: Int) {
         var left = need
         val next = item.trail.passed.mapNotNull { one ->
-            val n = one.claim(minOf(one.qty, left))
+            val claimed = one.claim(minOf(one.qty, left))
+            val n = claimed.sumOf { it.second }
             left -= n
-            if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since, Shares(item.shares.take(n))) else null
+            if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since, Shares(item.shares.take(n)).along(claimed)) else null
         }
         if (left > 0) {
             val name = tools.name(item.formId)

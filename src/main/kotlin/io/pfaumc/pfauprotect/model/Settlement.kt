@@ -11,9 +11,12 @@ sealed interface UndoNote {
 /**
  * Where a rollback put something back and how many of it: a chest as its slot 0, a block, an entity as its slot 0, or a
  * player's hands, the slot then being the number of the giving back within the rollback. Below zero, an undoing took
- * that many out again.
+ * that many out again. `got` is the posting by which whoever answers for it came by it, out of a pile or a chest: what one
+ * rollback asks for along it, no other asks for again.
  */
-class Share(val place: Holder, val qty: Int)
+class Share(val place: Holder, val qty: Int, val got: PostingRef? = null) {
+    fun of(n: Int) = Share(place, n, got)
+}
 
 /**
  * Who paid for a [Share], or, below zero, got it back. `source` is the chest or the entity it was in, `ref` its posting out of

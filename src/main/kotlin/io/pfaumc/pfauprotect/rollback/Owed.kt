@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -73,14 +74,19 @@ class Owed internal constructor(
         this(taker, formId, qty, trail, since, Shares())
 
     /** The same, as what [place] got back. */
-    internal fun at(place: Holder) = Owed(taker, formId, qty, trail, since, Shares(listOf(Share(place, qty))))
+    internal fun at(place: Holder) = came(listOf(Share(place, qty)))
+
+    /** The same for several places, each part of it by the way it came to the taker. */
+    internal fun came(places: List<Share>) = answering(Shares(places).along(trail.ways.map { it.got to it.qty }))
+
+    internal fun of(n: Int) = Owed(taker, formId, n, trail, since, shares)
 
     internal fun answering(shares: Shares) = Owed(taker, formId, qty, trail, since, shares)
 }
 
 /** Which places what is owed went back to. Whatever is taken answers for them in turn, a place at a time. */
 internal class Shares(all: List<Share> = emptyList()) {
-    private val left = ArrayDeque(all.groupBy { it.place }.map { (place, some) -> Share(place, some.sumOf { it.qty }) })
+    private val left = ArrayDeque(all.groupBy { it.place }.values.flatMap(::net))
 
     /** What was paid already with what the rollback took back out of places of the taker's own, and which place it was. */
     val paid: List<Pair<Share, Holder>>
@@ -93,6 +99,37 @@ internal class Shares(all: List<Share> = emptyList()) {
 
     val rest: List<Share> get() = left.toList()
 
+    // One place's shares, those of one posting as one, with what was taken out again there gone from them.
+    private fun net(place: List<Share>): List<Share> {
+        val sum = place.sumOf { it.qty }
+        if (sum <= 0) return if (sum == 0) emptyList() else listOf(Share(place.first().place, sum))
+        var rest = sum
+        return place.filter { it.qty > 0 }.groupBy { it.got }.values.mapNotNull { some ->
+            val n = minOf(rest, some.sumOf { it.qty })
+            rest -= n
+            some.first().of(n).takeIf { n > 0 }
+        }
+    }
+
+    /** The same, each part with the posting it was come by: [pieces] are so many by each, in turn. */
+    fun along(pieces: List<Pair<PostingRef?, Int>>): Shares {
+        val queue = ArrayDeque(pieces)
+        return Shares(
+            rest.flatMap { share ->
+                val parts = ArrayList<Share>()
+                var need = share.qty
+                while (need > 0) {
+                    val (got, n) = queue.removeFirstOrNull() ?: (null to need)
+                    val part = minOf(n, need)
+                    if (n > part) queue.addFirst(got to n - part)
+                    need -= part
+                    parts += Share(share.place, part, got)
+                }
+                parts
+            },
+        )
+    }
+
     /** The next [n] of them, or as many as there are; signed as they are. */
     @Synchronized
     fun take(n: Int): List<Share> = buildList {
@@ -101,8 +138,8 @@ internal class Shares(all: List<Share> = emptyList()) {
             val next = left.removeFirstOrNull() ?: break
             val part = minOf(need, abs(next.qty))
             need -= part
-            add(Share(next.place, if (next.qty > 0) part else -part))
-            if (abs(next.qty) > part) left.addFirst(Share(next.place, if (next.qty > 0) next.qty - part else next.qty + part))
+            add(next.of(if (next.qty > 0) part else -part))
+            if (abs(next.qty) > part) left.addFirst(next.of(if (next.qty > 0) next.qty - part else next.qty + part))
         }
     }
 }
@@ -131,7 +168,10 @@ internal class Gate(val key: Any, val whole: Int)
  * One way `qty` of a loss came to who has it. `spent` is the whole rollback's: what two losses may each be looked for in is
  * asked for once between them, by the one that comes to need it first.
  */
-class Way internal constructor(private val qty: Int, private val gates: List<Gate>, private val spent: Spent) {
+class Way internal constructor(internal val qty: Int, private val gates: List<Gate>, private val spent: Spent) {
+    /** The posting by which whoever has it got it, where it came out of a pile or a chest. */
+    internal val got: PostingRef? get() = gates.lastOrNull()?.key as? PostingRef
+
     /** As much of [need] as nobody has asked for along this way. */
     internal fun claim(need: Int): Int = synchronized(spent) {
         val n = gates.fold(minOf(need, qty)) { most, gate -> minOf(most, gate.whole - spent.of(gate.key)) }
@@ -140,10 +180,10 @@ class Way internal constructor(private val qty: Int, private val gates: List<Gat
     }
 }
 
-internal fun Owed.claim(need: Int): Int {
+/** As much of [need] as can still be asked for, way by way. */
+internal fun Owed.claim(need: Int): List<Pair<PostingRef?, Int>> {
     var left = need
-    for (way in trail.ways) left -= way.claim(left)
-    return need - left
+    return trail.ways.map { way -> way.got to way.claim(left).also { left -= it } }.filter { (_, n) -> n > 0 }
 }
 
 /** What a carrier made of the item: so many of it went into each one `made`. */
@@ -166,24 +206,30 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { it.taker to i
 
 /**
  * What the traces of one plan already put on a pile or on a posting out of it, by uuid or ref: two losses
- * that merged into one pile share what lies there and what left it, not each get all of it.
+ * that merged into one pile share what lies there and what left it, not each get all of it. `asked` is what earlier
+ * rollbacks have had already. A take claims on one thread what a trace may still be read by on another.
  */
-internal class Spent {
-    private val amounts = HashMap<Any, Int>()
+internal class Spent(asked: Map<out Any, Int> = emptyMap()) {
+    private val amounts = HashMap<Any, Int>(asked)
 
+    @Synchronized
     fun of(key: Any): Int = amounts.getOrDefault(key, 0)
 
+    @Synchronized
     fun add(key: Any, qty: Int) {
         amounts.merge(key, qty, Int::plus)
     }
 
     /** As it stands, to try something out on. */
-    fun copy() = Spent().also { it.amounts += amounts }
+    @Synchronized
+    fun copy() = Spent(amounts)
 
     /** Whether `key` was never heard of; it is from now on. */
+    @Synchronized
     fun first(key: Any): Boolean = amounts.putIfAbsent(key, 0) == null
 
     /** As much of `need` as is left of `whole`, spent from now on. */
+    @Synchronized
     fun take(key: Any, whole: Int, need: Int): Int {
         val n = minOf(need, whole - of(key))
         if (n <= 0) return 0
@@ -281,6 +327,12 @@ internal class Tracer(
     private val whole: Spent = spent,
 ) {
 
+    /**
+     * One for everything looked for beside: each finds what the others before it have not, so that together they can cover
+     * what they are all short of.
+     */
+    val beside by lazy { aside() }
+
     /** One that finds nothing this one has found already, and takes nothing from what this one is still to find. */
     fun aside() = Tracer(histories, spent.copy(), whole = whole)
 
@@ -298,6 +350,17 @@ internal class Tracer(
             lead is Container || lead is EntitySlot -> intoStore(to, left, leaving, hops)
             else -> emptyList()
         }
+    }
+
+    /** Where so much of what a player let go of since then went. */
+    fun letGo(player: UUID, load: Load, since: Long): List<Owed> {
+        val found = ArrayList<Owed>()
+        for (out in histories.handRows(player, load.formId, since)) {
+            if (out.qty > 0 || out.counterparty !is ItemEntityRef && !keptIn(out.counterparty, player)) continue
+            val n = spent.take(out.ref, -out.qty, load.qty - found.sumOf { it.qty })
+            if (n > 0) found += trace(out.counterparty, load.of(n).through(out.ref, -out.qty), Leaving(null, out.txId, out.timestamp))
+        }
+        return found
     }
 
     /** A pile as a whole: what it was born with. */
@@ -455,7 +518,7 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
 
     private fun drops(): List<Owed> = dropsOf(ledger, tally).flatMap { (drop, places) ->
         val shares = Shares(places)
-        tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty)).map { it.answering(Shares(shares.take(it.qty))) }
+        tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty)).map { it.came(shares.take(it.qty)) }
     }
 
     // What nobody has any more cannot be taken back from anybody, nor what went with a container this same rollback
@@ -509,7 +572,8 @@ private fun undoneHops(takenBack: List<Trace>): Map<Hop, Int> {
  */
 internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>): Map<OwedItem, Owed> {
     val debts = owed.filter { it.qty > 0 }
-    val trails = Trails(ledger, Tracer(Histories(ledger, debts.minOfOrNull { it.since } ?: 0)))
+    val since = debts.minOfOrNull { it.since } ?: 0
+    val trails = Trails(ledger, Tracer(Histories(ledger, since), Spent(ledger.askedSince(since))))
     return debts.associateWith { item ->
         val shares = item.debt.answer?.shares.orEmpty()
         val returned = shares.any { (it.place as? PlayerHolder)?.uuid != player }
@@ -546,19 +610,12 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // spent, or another's loss would find it taken where nobody took it: whoever comes to need it claims it then.
     private fun passedBy(player: UUID, load: Load, since: Long, places: List<Holder>): List<Owed> {
         if (since <= 0) return emptyList()
-        val aside = tracer.aside()
-        val passed = ArrayList<Owed>()
-        for (out in tracer.histories.handRows(player, load.formId, since)) {
-            val left = load.qty - passed.sumOf { it.qty }
-            if (out.qty > 0 || out.counterparty !is ItemEntityRef && !keptIn(out.counterparty, player)) continue
-            val n = aside.spent.take(out.ref, -out.qty, left)
-            if (n > 0) {
-                val leaving = Leaving(null, out.txId, out.timestamp)
-                passed += aside.trace(out.counterparty, load.of(n).through(out.ref, -out.qty), leaving)
-                    .filter { it.taker != Carrier(player) && it.taker !is Vanished && (it.taker as? Stored)?.at !in places }
-            }
-        }
-        return merged(passed).map {
+        // First what is left of it by those looked for before, as if none of them had any in hand; then whatever there is, for
+        // where one of them did. The ways of both are the same, and nothing is claimed along them twice.
+        val passed = listOf(tracer.beside, tracer.aside()).flatMap { merged(it.letGo(player, load, since)) }
+            .filter { it.taker != Carrier(player) && it.taker !is Vanished && (it.taker as? Stored)?.at !in places }
+        return passed.groupBy { it.taker }.values.map { both ->
+            val it = merged(both).single().of(both.maxOf { one -> one.qty })
             val next = it.taker as? Carrier ?: return@map it
             followed(next.player, load.of(it.qty), it.since, it.trail.ways) { emptyList() }
         }

@@ -53,7 +53,7 @@ private class Pending(val item: OwedItem) {
         shares = shares.mapNotNull { share ->
             val part = if (share.place == place) minOf(left, abs(share.qty)) else 0
             left -= part
-            Share(share.place, if (share.qty > 0) share.qty - part else share.qty + part).takeIf { it.qty != 0 }
+            share.of(if (share.qty > 0) share.qty - part else share.qty + part).takeIf { it.qty != 0 }
         }
         qty = if (answer.swap != null) 0 else qty - n
     }

@@ -79,7 +79,7 @@ internal class HandReader(
     private val outward: Boolean,
     private val keeps: (LedgerEntry) -> Boolean,
 ) {
-    private val spent = Spent()
+    private val spent = Spent(ledger.askedSince(window.first))
 
     /** Null when the window holds more than one rollback reads. Off the region thread. */
     fun movesOf(player: UUID): List<HandMove>? {

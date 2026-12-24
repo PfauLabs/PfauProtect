@@ -528,6 +528,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private val knownIds = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: UNASSIGNED }
     private val checks = LedgerChecks(db, entriesCf, metaCf, gate, registries) { transactionEntries(it) }
     private val undo = UndoBook(db, metaCf, gate, registries)
+    private val settlements = Settlements(db, metaCf, gate, registries)
     private val debts = Debts(db, confiscationsCf, gate, registries, undo, ::writeSynced)
 
     init {
@@ -842,7 +843,18 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     internal fun runsAt(time: Long): List<RunNote> = undo.runsAt(time)
 
-    internal fun settled(run: Long, place: Holder): List<Settlement> = undo.settled(run, place)
+    internal fun settled(run: Long, place: Holder): List<Settlement> = settlements.of(run, place)
+
+    /**
+     * How much of what each posting carried is asked for already by the rollbacks begun at [since] or later, and not given
+     * back again: paid by whoever got it, or owed.
+     */
+    internal fun askedSince(since: Long): Map<PostingRef, Int> {
+        val asked = HashMap<PostingRef, Int>()
+        val shares = settlements.since(since).map { it.share } + debts.all().flatMap { it.debt.answer?.shares.orEmpty() }
+        for (share in shares) if (share.got != null && share.qty > 0) asked.merge(share.got, share.qty, Int::plus)
+        return asked
+    }
 
     internal fun handsOf(run: Long): List<HandNote> = undo.hands(run)
 

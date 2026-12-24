@@ -256,6 +256,7 @@ internal class Held(contents: List<Pair<ItemKey, Int>?>?) {
 
 /** Gives one slot posting back into `container`, through `move`, or writes it off with the container gone. */
 internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Held?, given: GivenBack, move: (Slots) -> Int) {
+    if (refill.qty == 0) return given.add(refill)
     // What arrived in a container this rollback took away went with it, and the reading
     // below writes it off: that is this posting given back, not one that found nothing.
     // What left it is followed like any other: a hopper the griefer set under a chest is a stop on the

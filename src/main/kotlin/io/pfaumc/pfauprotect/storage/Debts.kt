@@ -104,7 +104,7 @@ internal class Debts(
         }
         debt.answer?.let { answer ->
             value.varLong(answer.run).varLong(answer.formId).varInt(answer.shares.size)
-            for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty)
+            for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty).ref(share.got)
             value.swap(answer.swap)
         }
         batch.put(cf, key, value.toByteArray())
@@ -134,7 +134,7 @@ internal class Debts(
     private fun answerIn(value: ByteReader): Answer {
         val run = value.varLong()
         val formId = value.varLong()
-        val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt()) }
+        val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt(), value.ref()) }
         return Answer(run, formId, shares, value.swap())
     }
 
@@ -169,6 +169,50 @@ private val HANDS = "${UNDO}h".toByteArray()
 // How many rollbacks back one that still ran at some moment is looked for: a run taken for lost overlaps the next one or two.
 private const val OVERLAPS = 4
 
+private fun runKey(kind: ByteArray, run: Long) = ByteWriter(kind.size + Long.SIZE_BYTES).bytes(kind).longBE(run)
+
+/** Reads the settlements [UndoBook] files. */
+internal class Settlements(
+    private val db: RocksDB,
+    private val cf: ColumnFamilyHandle,
+    private val gate: BaseGate,
+    private val registries: Registries,
+) {
+    // A place no row names has nothing settled, and asking must not number it.
+    private val known = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: -1 }
+
+    /** What the rollback begun at [run] settled for what it put back at [place]. */
+    fun of(run: Long, place: Holder): List<Settlement> = read(runKey(SETTLED, run).holder(place, known).toByteArray(), from = null)
+
+    /** What the rollbacks begun at [since] or later settled. */
+    fun since(since: Long): List<Settlement> = read(SETTLED, runKey(SETTLED, since).toByteArray())
+
+    private fun read(prefix: ByteArray, from: ByteArray?): List<Settlement> = gate.reading({ emptyList() }) {
+        val found = ArrayList<Settlement>()
+        db.forEachUnder(cf, prefix, reverse = false, from = from) { key, bytes ->
+            found += settlement(key, ByteReader(bytes))
+            true
+        }
+        found
+    }
+
+    private fun settlement(key: ByteArray, value: ByteReader): Settlement {
+        val at = ByteReader(key.copyOfRange(SETTLED.size, key.size))
+        val run = at.longBE()
+        val place = at.holder(registries)
+        val formId = value.varLong()
+        val qty = value.zigZagInt()
+        val who = value.holder(registries)
+        val since = value.varLong()
+        val asItWas = value.varLong()
+        val swap = value.swap()
+        val got = value.ref()
+        val source = if (value.remaining > 0) value.holder(registries) else null
+        val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
+        return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref), swap, key)
+    }
+}
+
 /**
  * What each rollback took for what it put back, and gave to whom, so that undoing the rollback gives it back. Kept in the
  * `meta` family beside the counters, which an older build reads by key and never walks.
@@ -179,11 +223,6 @@ internal class UndoBook(
     private val gate: BaseGate,
     private val registries: Registries,
 ) {
-    // A place no row names has nothing settled, and asking must not number it.
-    private val known = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: -1 }
-
-    private fun runKey(kind: ByteArray, run: Long) = ByteWriter(kind.size + Long.SIZE_BYTES).bytes(kind).longBE(run)
-
     fun fileRun(batch: WriteBatch, run: RunNote) {
         val value = ByteWriter(Long.SIZE_BYTES + UUID_SIZE).longBE(run.end)
         run.actor?.let { value.uuid(it) }
@@ -216,30 +255,10 @@ internal class UndoBook(
     private fun valueOf(note: Settlement, qty: Int, ref: PostingRef?): ByteArray {
         val value = ByteWriter(NOTE_SIZE).varLong(note.formId).zigZagInt(qty).holder(note.party.who, registries)
         value.varLong(note.party.since).varLong(note.party.at)
-        value.swap(note.swap)
+        value.swap(note.swap).ref(note.share.got)
         note.party.source?.let { value.holder(it, registries) }
         if (note.party.source != null && ref != null) value.longBE(ref.txId).byte(ref.ordinal)
         return value.toByteArray()
-    }
-
-    /** What the rollback begun at [run] settled for what it put back at [place]. */
-    fun settled(run: Long, place: Holder): List<Settlement> = gate.reading({ emptyList() }) {
-        val prefix = runKey(SETTLED, run).holder(place, known).toByteArray()
-        val found = ArrayList<Settlement>()
-        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
-            val value = ByteReader(bytes)
-            val formId = value.varLong()
-            val share = Share(place, value.zigZagInt())
-            val who = value.holder(registries)
-            val since = value.varLong()
-            val at = value.varLong()
-            val swap = value.swap()
-            val source = if (value.remaining > 0) value.holder(registries) else null
-            val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
-            found += Settlement(run, formId, share, Party(who, since, at, source, ref), swap, key)
-            true
-        }
-        found
     }
 
     /** Whose hands the rollback begun at [run] gave back to or took from. */
@@ -310,5 +329,9 @@ private fun ByteWriter.swap(swap: Swap?): ByteWriter {
     if (swap == null) return byte(0)
     return byte(1).varLong(swap.tookForm).varInt(swap.tookQty).varLong(swap.gaveForm).varInt(swap.gaveQty)
 }
+
+private fun ByteWriter.ref(ref: PostingRef?): ByteWriter = if (ref == null) byte(0) else byte(1).longBE(ref.txId).byte(ref.ordinal)
+
+private fun ByteReader.ref(): PostingRef? = if (byte() == 0) null else PostingRef(longBE(), byte())
 
 private fun ByteReader.swap(): Swap? = if (byte() == 0) null else Swap(varLong(), varInt(), varLong(), varInt())
