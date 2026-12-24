@@ -12,6 +12,7 @@ import io.papermc.paper.command.brigadier.argument.resolvers.selector.PlayerSele
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.PfauProtectApi
+import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.api.PfauProtectPreLogEvent
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
@@ -511,7 +512,7 @@ class PfauProtectPlugin : JavaPlugin() {
         server.onlinePlayers.forEach { player ->
             player.scheduler.run(this, { capture.afterJoinRead(player) { creativeModes.sync(player) } }, null)
         }
-        val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
+        val api = Api(this, lookups, chat, PluginChanges(blocks, ledger, uncovered::submit), rollbacks::preview, rollbacks::pendingSince)
         running.api = api
         server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)
         server.globalRegionScheduler.runAtFixedRate(this, {

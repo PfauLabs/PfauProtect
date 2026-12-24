@@ -21,10 +21,7 @@ import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.command.readChat
 import io.pfaumc.pfauprotect.command.refuse
 import io.pfaumc.pfauprotect.command.targetOr
-import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.rollback.PENDING_MILLIS
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityRow
@@ -52,7 +49,7 @@ internal class Api(
     private val plugin: Plugin,
     private val lookups: Lookups,
     private val chatLog: ChatLog,
-    private val blocks: BlockLogs,
+    private val changes: PluginChanges,
     // Rollbacks.preview and pendingSince.
     private val startPreview: (CommandSender, LookupTarget, LookupQuery, (PreviewResult) -> Unit) -> Unit,
     private val pendingSince: (UUID) -> Long?,
@@ -100,10 +97,7 @@ internal class Api(
     override fun previewRollback(sender: CommandSender, at: Location, words: String) =
         startPreview(sender, lookupTargetAt(at), parseLookupQuery(words)) {}
 
-    override fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData) {
-        val log = blocks.get(block.world.uid) ?: return
-        log.submit(listOf(BlockChange(block.x, block.y, block.z, before.asString, after.asString, Cause.BLK_PLUGIN, actor = actor)))
-    }
+    override fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData) = changes.file(actor, block, before, after)
 
     override fun lookup(request: LookupRequest, asPlayer: UUID?) = lookupAs(request, asPlayer?.let(::Access))
 

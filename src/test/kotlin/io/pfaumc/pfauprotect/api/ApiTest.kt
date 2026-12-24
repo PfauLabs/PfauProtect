@@ -60,7 +60,7 @@ class ApiTest : BothPlanes() {
         val names = players.entries.associate { (name, id) -> id to name }
         val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
         val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
-        return Api(stub(Plugin::class.java), lookups, log, logs, preview, pendingSince, playerOf, ask)
+        return Api(stub(Plugin::class.java), lookups, log, PluginChanges(logs, shared, shared::submit), preview, pendingSince, playerOf, ask)
     }
 
     // The chat log writes on a thread of its own and has nothing to wait on but its close.
@@ -108,6 +108,25 @@ class ApiTest : BothPlanes() {
         assertTrue(placed.event!!.startsWith("event:"))
         assertFalse(page.more)
         assertTrue(page.complete)
+    }
+
+    // Alice's stone, and another plugin that took it away or put dirt there instead.
+    @Test
+    fun `a block a plugin replaced and logged holds no item any more`() {
+        val stone = Blocks.STONE.defaultBlockState().asBlockData()
+        for ((x, put) in listOf(10 to Blocks.AIR, 11 to Blocks.DIRT, 12 to Blocks.STONE)) {
+            val at = WorldBlock(world, x, 64, -3)
+            log.submit(listOf(BlockChange(x, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice)))
+            heldAt(x, 64, -3, form)
+            shared.setFormAt(at, form)
+            api().logChange(bob, blockAt(world, x, 64, -3), stone, put.defaultBlockState().asBlockData())
+            drainBoth()
+
+            val left = shared.holderEntries(at, now - 1, Long.MAX_VALUE).singleOrNull()
+            val gone = put != Blocks.STONE
+            assertEquals(gone, shared.formAt(at) == null, "$put")
+            assertEquals(if (gone) Triple(Cause.BLK_PLUGIN, -1, bob) else null, left?.let { Triple(it.cause, it.qty, it.actor) }, "$put")
+        }
     }
 
     @Test

@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.api.Api
+import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.api.allowed
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.command.MAX_PAGE
@@ -54,7 +55,7 @@ class McpServerTest : BothPlanes() {
         val lookups = lookupsOf(shared, logs)
         // Nobody is online: what the gateway vouches for counts, and for a token's owner the server says they
         // hold everything but pfauprotect.mcp unless the test grants that too.
-        val api = Api(stub(Plugin::class.java), lookups, chat, logs, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
+        val api = Api(stub(Plugin::class.java), lookups, chat, PluginChanges(logs, shared, shared::submit), { _, _, _, _ -> }, { null }, { null }) { access, permission ->
             if (access.granted != null) allowed(access, permission) { null } else permission != "pfauprotect.mcp" || tokenHoldsMcp
         }
         val worlds = {
