@@ -127,6 +127,23 @@ class RollbackWindowTest : PlannedRollbacks() {
     // Bob broke Alice's stone and put his own there: it stands just as hers did, and is his. So it is where he did it
     // after the window closed, and where grass took his dirt since. Her own later block, one nature or an earlier
     // rollback left, and air he left behind are no such thing.
+    // A door she opened and shut all evening, then broke in the window: it goes back as she first found it.
+    @Test
+    fun `a place touched many times before the window goes back to how it was first found`() {
+        fun door(open: Boolean) = "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]"
+        fun played(x: Int, times: Int) = log.submit(
+            List(times) { n ->
+                BlockChange(x, 64, 1, door(n % 2 == 1), door(n % 2 == 0), Cause.BLK_PLAYER_USE, T0 + n, actor = alice)
+            } + BlockChange(x, 64, 1, door(times % 2 == 1), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100_000, actor = alice),
+        )
+        played(1, 71)
+        played(3, 5_001)
+        log.drain()
+
+        val origins = positions(around(rollbackFilter(alice), from = T0 + 50_000)).associate { it.at.x to it.origin }
+        assertEquals(mapOf(1 to door(false), 3 to null), origins)
+    }
+
     @Test
     fun `the same block somebody else put there since is theirs`() {
         fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) =

@@ -59,8 +59,14 @@ private val NATURE = setOf(
 // A storm's fire is nature too, for all that it names the bolt.
 private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor == null || row.actor == LIGHTNING) && row.cause in NATURE
 
-// How far back a position is read for what it held before the players a rollback names first touched it.
-private const val ORIGIN_WALK = 64
+// How far a position is read past the window's ends for what it held before the players a rollback names first touched
+// it, and who changed it last: a few rows tell nearly always, a farm's plot or a door somebody plays with take more.
+private val WALKS = listOf(64, 4096)
+
+/** What [read] gives, newest first, as far as [tells] is content with it or there is no more; null where neither comes. */
+internal fun <R> walkBack(read: (Int) -> List<R>, tells: (R) -> Boolean): List<R>? = WALKS.firstNotNullOfOrNull { limit ->
+    read(limit).takeIf { it.size < limit || it.any(tells) }
+}
 
 /**
  * Whether the block a position holds was put there by somebody a rollback does not name, by its rows from the last kept
@@ -68,11 +74,12 @@ private const val ORIGIN_WALK = 64
  * to the states to say. The states alone cannot: the same block put anew stands just as the first one did.
  */
 internal fun retaken(newer: List<BlockRow>, nameOf: (Int) -> String?, theirs: (BlockRow) -> Boolean): Boolean {
-    val put = newer.firstOrNull { row ->
-        (row.cause == Cause.ROLLBACK || !passable(row)) && nameOf(row.stateBefore) != nameOf(row.stateAfter)
-    }
+    val put = newer.firstOrNull { puts(it, nameOf) }
     return put != null && put.cause != Cause.ROLLBACK && theirs(put)
 }
+
+private fun puts(row: BlockRow, nameOf: (Int) -> String?) =
+    (row.cause == Cause.ROLLBACK || !passable(row)) && nameOf(row.stateBefore) != nameOf(row.stateAfter)
 
 /**
  * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
@@ -89,6 +96,10 @@ internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): 
     }
     return origin
 }
+
+// Where [originOf] stops.
+private fun endsOrigin(row: BlockRow?, keepsRow: (BlockRow) -> Boolean) =
+    row == null || if (keepsRow(row)) row.cause == Cause.ROLLBACK else !passable(row)
 
 private val ROW_ORDER = compareBy<BlockRow> { it.eventId }.thenBy { it.ordinal }
 private val ENTITY_ROW_ORDER = compareBy<EntityRow> { it.eventId }.thenBy { it.ordinal }
@@ -480,7 +491,7 @@ class RollbackReader(
             val later = if (asked.toTs == Long.MAX_VALUE) {
                 emptyList()
             } else {
-                asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, ORIGIN_WALK, reverse = true)
+                walkBack({ asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, it, reverse = true) }) { puts(it, blockOf) }.orEmpty()
             }
             retaken(later + within.getValue(at).sortedWith(ROW_ORDER.reversed()), blockOf, theirs)
         }.mapTo(HashSet()) { (x, y, z) -> WorldBlock(asked.world, x, y, z) }
@@ -495,8 +506,9 @@ class RollbackReader(
         if (asked.fromTs <= 0 || !asked.keeps.namesUsers) return emptyMap()
         val touched = read.foreign.mapTo(HashSet()) { it.spot }
         return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
-            val older = asked.log.rowsBefore(x, y, z, asked.fromTs, ORIGIN_WALK)
-            originOf(older) { asked.keeps.keeps(it) }?.let { WorldBlock(asked.world, x, y, z) to it }
+            // Theirs all the way back, further than is read: no beginning is known.
+            val older = walkBack({ asked.log.rowsBefore(x, y, z, asked.fromTs, it) }) { endsOrigin(it, asked.keeps::keeps) }
+            older?.let { originOf(it, asked.keeps::keeps) }?.let { WorldBlock(asked.world, x, y, z) to it }
         }.toMap()
     }
 }
