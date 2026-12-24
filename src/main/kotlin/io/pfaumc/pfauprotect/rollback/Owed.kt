@@ -66,16 +66,15 @@ class Trail(
 class Conversion(val made: Long, val inputsEach: Int)
 
 /** The same taker and form owed more than once, as one amount. */
-internal fun merged(owed: List<Owed>): List<Owed> =
-    owed.groupBy { it.taker to it.formId }.map { (key, all) ->
-        val trails = all.map { it.trail }
-        val trail = Trail(
-            trails.flatMap { it.stashes }.distinct(),
-            trails.flatMap { it.conversions }.distinctBy { it.made },
-            trails.flatMap { it.boxes }.distinct(),
-        )
-        Owed(key.first, key.second, all.sumOf { it.qty }, trail)
-    }
+internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { it.taker to it.formId }.map { (key, all) ->
+    val trails = all.map { it.trail }
+    val trail = Trail(
+        trails.flatMap { it.stashes }.distinct(),
+        trails.flatMap { it.conversions }.distinctBy { it.made },
+        trails.flatMap { it.boxes }.distinct(),
+    )
+    Owed(key.first, key.second, all.sumOf { it.qty }, trail)
+}
 
 /**
  * What the traces of one plan already put on a pile or on a posting out of it, by uuid or ref: two losses
@@ -116,8 +115,7 @@ internal class Spent {
 
 internal typealias PileRows = (ItemEntityRef) -> List<LedgerEntry>
 
-internal fun pileRows(ledger: RocksItemLog): PileRows =
-    { pile -> ledger.holderEntries(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS) }
+internal fun pileRows(ledger: RocksItemLog): PileRows = { pile -> ledger.holderEntries(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS) }
 
 /**
  * Where `qty` of what left through `lead` is now. A player holding it is the end; a dropped pile is

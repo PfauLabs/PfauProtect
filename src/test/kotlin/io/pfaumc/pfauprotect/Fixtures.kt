@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.Box
 import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockCodec
 import io.pfaumc.pfauprotect.storage.BlockLogs
@@ -216,3 +217,6 @@ abstract class BothPlanes {
         shared.close()
     }
 }
+
+internal fun boxAround(x: Int, y: Int, z: Int, radius: Int) =
+    Box(x - radius, x + radius, y - radius, y + radius, z - radius, z + radius)

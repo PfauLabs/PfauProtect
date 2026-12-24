@@ -14,8 +14,6 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.EntityChange
-import java.util.UUID
-import kotlin.math.abs
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos.blockToSectionCoord
 import net.minecraft.nbt.CompoundTag
@@ -39,6 +37,8 @@ import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.CreatureSpawnEvent
 import org.bukkit.plugin.Plugin
+import java.util.UUID
+import kotlin.math.abs
 import net.minecraft.world.entity.Leashable as NmsLeashable
 import net.minecraft.world.entity.LivingEntity as NmsLivingEntity
 
@@ -259,11 +259,10 @@ class EntityRollback(
             logs.get(level.world.uid)?.submit(rows)
         }
 
-        private fun rowOf(plan: EntityPlan, kind: EntityKind, before: ByteArray? = null, after: ByteArray? = null) =
-            EntityChange(
-                plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid,
-                actor = actor, before = before, after = after,
-            )
+        private fun rowOf(plan: EntityPlan, kind: EntityKind, before: ByteArray? = null, after: ByteArray? = null) = EntityChange(
+            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid,
+            actor = actor, before = before, after = after,
+        )
     }
 }
 

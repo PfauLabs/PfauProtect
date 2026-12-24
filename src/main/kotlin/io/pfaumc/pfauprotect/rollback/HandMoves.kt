@@ -101,8 +101,7 @@ internal class HandReader(
         return moves.takeUnless { histories.cut }
     }
 
-    private fun undoneFor(giver: UUID?, source: LedgerEntry) =
-        giver in named && source.timestamp in window && keeps(source)
+    private fun undoneFor(giver: UUID?, source: LedgerEntry) = giver in named && source.timestamp in window && keeps(source)
 
     private fun handRows(player: UUID): List<LedgerEntry>? {
         val rows = ArrayList<LedgerEntry>()
@@ -351,7 +350,9 @@ internal class Fallen(private val ledger: RocksItemLog, private val death: Entit
     // hand. The first one written from the row on is this pop's: a second pop needs a second lethal blow,
     // which the hurt cooldown keeps half a second away, so each pop pairs with its own posting the same way
     // on every read, and a second rollback finds the posting the first one already gave back.
-    private val totem: LedgerEntry? = if (death.kind != EntityKind.TOTEM_POPPED) null else
+    private val totem: LedgerEntry? = if (death.kind != EntityKind.TOTEM_POPPED) {
+        null
+    } else {
         listOf(PlayerInv(death.uuid, 0), PlayerEquip(death.uuid, 0))
             // Read from just before the row, not seconds before it: a fight fills the inventory with postings,
             // and the read is cut off at its limit.
@@ -361,6 +362,7 @@ internal class Fallen(private val ledger: RocksItemLog, private val death: Entit
             }
             .filter { it.cause == Cause.TOTEM_CONSUME && it.qty < 0 }
             .minWithOrNull(compareBy<LedgerEntry> { it.timestamp }.thenBy { it.txId }.thenBy { it.ordinal })
+    }
 
     /**
      * Where everything that fell out of the victim is now: who picked it up, what still lies there, what is
@@ -379,16 +381,14 @@ internal class Fallen(private val ledger: RocksItemLog, private val death: Entit
     }
 
     /** The whole of `back` returned to the victim, every birth of a pile marked by it. */
-    fun move(back: List<Owed>) =
-        HandMove(death.uuid, back = true, back, births().values.flatten(), Origin(slots(), death.timestamp))
+    fun move(back: List<Owed>) = HandMove(death.uuid, back = true, back, births().values.flatten(), Origin(slots(), death.timestamp))
 
     /**
      * The births of the piles, by pile: what a rollback that gave the victim back their loss marks as given
      * back, so a second rollback gives nothing twice.
      */
-    fun births(): Map<UUID, List<PostingRef>> =
-        totem?.let { mapOf(death.uuid to listOf(it.ref)) }
-            ?: death.drops.associateWith { pile -> birthsOf(read.getValue(pile)).map { it.ref } }
+    fun births(): Map<UUID, List<PostingRef>> = totem?.let { mapOf(death.uuid to listOf(it.ref)) }
+        ?: death.drops.associateWith { pile -> birthsOf(read.getValue(pile)).map { it.ref } }
 
     /**
      * Where on the victim each item fell out of, by form: the slots its piles were born from. Armour goes

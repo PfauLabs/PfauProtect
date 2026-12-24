@@ -15,11 +15,11 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.LOGGER
 import io.pfaumc.pfauprotect.storage.PlacedForms
+import org.bukkit.entity.Entity
+import org.rocksdb.RocksDBException
 import java.util.UUID
 import java.util.logging.Level
 import kotlin.math.abs
-import org.bukkit.entity.Entity
-import org.rocksdb.RocksDBException
 
 /**
  * Something a rollback gave back, and where it had gone: `qty` above zero was put back and is followed
@@ -41,6 +41,7 @@ class Tally {
     var slots = 0
     var missed = 0
     var failed = 0
+
     // Positions of chunks a /pp cancel stopped before they began.
     var skipped = 0
     var entitiesBack = 0
@@ -56,6 +57,7 @@ class Tally {
     // came back, what moved in slots, the item entities that fell out of what came back, and the breaks
     // the plan read there.
     val restored = LinkedHashSet<WorldBlock>()
+
     // Every position whose block the rollback changes: a block a thief set there from what they owe goes
     // with it, and is not owed again.
     val undone = ArrayList<WorldBlock>()
@@ -212,7 +214,11 @@ internal fun rollbackDifference(world: UUID, actor: UUID?, timestamp: Long) =
  * a later one, a block put down in between would have its own item written off.
  */
 internal fun file(
-    difference: Difference, moves: List<List<Transfer>>, log: BlockLog?, placed: PlacedForms, sink: (List<Transfer>) -> Unit,
+    difference: Difference,
+    moves: List<List<Transfer>>,
+    log: BlockLog?,
+    placed: PlacedForms,
+    sink: (List<Transfer>) -> Unit,
 ) {
     if (difference.rows.isNotEmpty()) log?.submit(difference.rows)
     moves.filter { it.isNotEmpty() }.forEach(sink)

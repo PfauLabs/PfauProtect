@@ -4,7 +4,6 @@
   <CurrentIssues>
     <ID>ComplexCondition:BlockCapture.kt:block is GameMasterBlock &amp;&amp; !player.canUseGameMasterBlocks() &amp;&amp; !(block is CommandBlock &amp;&amp; player.isCreative &amp;&amp; player.bukkitEntity.hasPermission("minecraft.commandblock"))</ID>
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
-    <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
@@ -24,10 +23,6 @@
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
     <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
-    <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$fun touchedBy: Map&lt;UUID, Set&lt;WorldBlock&gt;&gt;?</ID>
-    <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$internal fun around: Reading</ID>
-    <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$private fun plan: Reading</ID>
-    <ID>CyclomaticComplexMethod:Plan.kt:internal fun passedBy: List&lt;BlockRow&gt;</ID>
     <ID>CyclomaticComplexMethod:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>CyclomaticComplexMethod:Redstone.kt:internal fun behind: Attributed?</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
@@ -37,7 +32,6 @@
     <ID>LargeClass:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>LargeClass:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
     <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
-    <ID>LongMethod:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongMethod:Verbs.kt:internal fun verb: Component</ID>
     <ID>LongParameterList:Api.kt:Api</ID>
     <ID>LongParameterList:BlockCodec.kt:BlockCodec$fun key: ByteArray</ID>
@@ -80,12 +74,6 @@
     <ID>LongParameterList:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>LongParameterList:PfauProtectApi.kt:PfauProtectPreLogEvent</ID>
     <ID>LongParameterList:PfauProtectPlugin.kt:Running</ID>
-    <ID>LongParameterList:Plan.kt:EntityPlan</ID>
-    <ID>LongParameterList:Plan.kt:PositionPlan</ID>
-    <ID>LongParameterList:Plan.kt:Refill</ID>
-    <ID>LongParameterList:Plan.kt:RollbackReader$internal fun around: Reading</ID>
-    <ID>LongParameterList:Plan.kt:RollbackReader$private fun plan: Reading</ID>
-    <ID>LongParameterList:Plan.kt:RollbackReader$private fun planOf: Reading</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun actorPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun holderPage: EntryPage</ID>
@@ -96,8 +84,6 @@
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
     <ID>LoopWithTooManyJumpStatements:BlockCapture.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:Plan.kt:RollbackReader$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Plan.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Redstone.kt:for</ID>
     <ID>MagicNumber:Api.kt:Api$4</ID>
     <ID>MagicNumber:BlockDestruction.kt:BlockDestructionListener$4</ID>
@@ -396,8 +382,6 @@
     <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
-    <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
-    <ID>NoNameShadowing:Plan.kt:RollbackReader${ it.spot }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
     <ID>ReturnCount:Api.kt:Api$override fun previewStatus: PreviewResult</ID>
     <ID>ReturnCount:Attribution.kt:Attribution$fun carriedTo: Attributed?</ID>
@@ -445,12 +429,6 @@
     <ID>ReturnCount:NestedItems.kt:NestedItems$fun contents: List&lt;Pair&lt;Int, ItemStack&gt;&gt;</ID>
     <ID>ReturnCount:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>ReturnCount:PfauProtectPlugin.kt:PfauProtectPlugin$private fun teleportToPlayer: Int</ID>
-    <ID>ReturnCount:Plan.kt:Collected$fun keeps: Boolean</ID>
-    <ID>ReturnCount:Plan.kt:RollbackReader$fun touchedBy: Map&lt;UUID, Set&lt;WorldBlock&gt;&gt;?</ID>
-    <ID>ReturnCount:Plan.kt:RollbackReader$internal fun around: Reading</ID>
-    <ID>ReturnCount:Plan.kt:RollbackReader$internal fun at: Reading</ID>
-    <ID>ReturnCount:Plan.kt:RollbackReader$private fun plan: Reading</ID>
-    <ID>ReturnCount:Plan.kt:internal fun quiet: String</ID>
     <ID>ReturnCount:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onShoot</ID>
@@ -490,8 +468,6 @@
     <ID>TooManyFunctions:MobItems.kt:io.pfaumc.pfauprotect.capture.item.MobItems.kt</ID>
     <ID>TooManyFunctions:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>TooManyFunctions:Places.kt:Places</ID>
-    <ID>TooManyFunctions:Plan.kt:RollbackReader</ID>
-    <ID>TooManyFunctions:Plan.kt:io.pfaumc.pfauprotect.rollback.Plan.kt</ID>
     <ID>TooManyFunctions:Redstone.kt:RedstoneListener : Listener</ID>
     <ID>TooManyFunctions:Redstone.kt:io.pfaumc.pfauprotect.attribution.Redstone.kt</ID>
     <ID>TooManyFunctions:Registry.kt:Registries : IdResolverIdLookup</ID>

@@ -2,7 +2,6 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.pagePayload
-import kotlin.math.abs
 import net.minecraft.core.BlockPos
 import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
@@ -16,6 +15,7 @@ import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.ChestType
 import net.minecraft.world.level.storage.TagValueInput
+import kotlin.math.abs
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
@@ -79,7 +79,9 @@ internal fun slotsOf(entity: BlockEntity?): Slots? = when (entity) {
  * partner and stay as they are.
  */
 internal fun pairChests(
-    put: Collection<BlockPos>, stateAt: (BlockPos) -> BlockState, reachable: (BlockPos) -> Boolean,
+    put: Collection<BlockPos>,
+    stateAt: (BlockPos) -> BlockState,
+    reachable: (BlockPos) -> Boolean,
 ): Map<BlockPos, BlockState> {
     val fixes = LinkedHashMap<BlockPos, BlockState>()
     for (pos in put) {
@@ -141,9 +143,8 @@ private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boo
 }
 
 /** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */
-internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState =
-    ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
-        .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
+internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
+    .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
 internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this

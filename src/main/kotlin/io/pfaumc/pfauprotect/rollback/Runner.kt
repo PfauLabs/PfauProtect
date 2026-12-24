@@ -21,13 +21,6 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.Parked
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
-import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-import java.util.logging.Level
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.TextColor
 import net.minecraft.core.SectionPos
@@ -38,6 +31,13 @@ import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.logging.Level
 
 // How long the chunks a rollback holds get to load before it gives up on them.
 private const val LOAD_MILLIS = 60_000L
@@ -78,6 +78,7 @@ private class ChunkHold(
 ) {
     private val held = work + loose
     private val id = HOLDS.incrementAndGet()
+
     // One step under full at the worked chunk is full one chunk around it.
     private val level = ChunkHolderManager.FULL_LOADED_TICKET_LEVEL - 1
 
@@ -311,7 +312,11 @@ class Runner(
                 val (level, chunk) = task ?: return
                 // Loaded by the hold, so this runs on the chunk's region rather than waiting for a load.
                 level.`canvas$loadOrRunAtChunksAsync`(
-                    chunk.chunkX - 1, chunk.chunkX + 1, chunk.chunkZ - 1, chunk.chunkZ + 1, Priority.NORMAL,
+                    chunk.chunkX - 1,
+                    chunk.chunkX + 1,
+                    chunk.chunkZ - 1,
+                    chunk.chunkZ + 1,
+                    Priority.NORMAL,
                 ) {
                     val failed = { total.add(Tally().apply { failed = chunk.positions.size }) }
                     guarded(Level.SEVERE, "a rollback chunk at ${chunk.chunkX} ${chunk.chunkZ} failed", failed) {
@@ -496,9 +501,12 @@ internal class Report(private val ask: Ask, private val found: Found, private va
     private fun tellPreview() {
         ask.done(
             PreviewResult(
-                "ready", null, PreviewBlocks(total.changed, total.unchanged, total.conflicts), total.slots,
+                "ready",
+                null,
+                PreviewBlocks(total.changed, total.unchanged, total.conflicts),
+                total.slots,
                 PreviewEntities(total.entitiesBack, total.entitiesTaken, total.entitiesReverted, total.entitiesAlready),
-            )
+            ),
         )
         val blockRows = found.plans.sumOf { it.rows }
         val slotRows = found.plans.sumOf { it.postings }

@@ -23,8 +23,10 @@ internal sealed interface Taking {
 /** The previews waiting for apply, and the one rollback that may run at a time. */
 internal class RollbackSlot(private val clock: () -> Long = System::currentTimeMillis) {
     private val pending = ConcurrentHashMap<String, Asked>()
+
     // When the rollback running now started, or zero.
     private val running = AtomicLong()
+
     // Asked by /pp cancel while one runs: the chunks not yet begun are left as they are.
     private val stopping = AtomicBoolean()
 

@@ -16,6 +16,9 @@ internal fun timeAt(key: ByteArray, offset: Int): Long = ByteReader(key).also { 
 data class Box(val minX: Int, val maxX: Int, val minY: Int, val maxY: Int, val minZ: Int, val maxZ: Int) {
     fun holds(x: Int, y: Int, z: Int) = x in minX..maxX && y in minY..maxY && z in minZ..maxZ
 
+    /** The same square over the whole height. */
+    fun column() = copy(minY = Int.MIN_VALUE, maxY = Int.MAX_VALUE)
+
     val positions: Long get() = (maxX.toLong() - minX + 1) * (maxY.toLong() - minY + 1) * (maxZ.toLong() - minZ + 1)
 }
 

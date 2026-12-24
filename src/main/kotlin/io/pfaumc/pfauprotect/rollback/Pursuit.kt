@@ -22,8 +22,6 @@ import io.pfaumc.pfauprotect.stashContents
 import io.pfaumc.pfauprotect.storage.EncodedItem
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
-import java.util.UUID
-import kotlin.jvm.optionals.getOrNull
 import net.minecraft.core.BlockPos
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
@@ -37,6 +35,8 @@ import org.bukkit.entity.Player
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
+import java.util.UUID
+import kotlin.jvm.optionals.getOrNull
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
 /**

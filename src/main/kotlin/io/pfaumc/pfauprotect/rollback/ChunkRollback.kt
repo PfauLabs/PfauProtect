@@ -15,9 +15,6 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.PlacedForms
-import java.util.UUID
-import java.util.logging.Level
-import kotlin.math.floor
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos.blockToSectionCoord
@@ -46,6 +43,9 @@ import org.bukkit.Bukkit
 import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.plugin.Plugin
+import java.util.UUID
+import java.util.logging.Level
+import kotlin.math.floor
 
 // How far before a restored row a creative mark still counts as the restored block's.
 // ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
@@ -120,7 +120,10 @@ class ChunkRollback(
 
     /** The chunk's plan against what stands there now. */
     private abstract inner class Pass(
-        protected val level: ServerLevel, private val chunk: ChunkPlan, protected val actor: UUID?, private val planned: Set<WorldBlock>,
+        protected val level: ServerLevel,
+        private val chunk: ChunkPlan,
+        protected val actor: UUID?,
+        private val planned: Set<WorldBlock>,
     ) {
         val tally = Tally()
         protected val world = level.world.uid
@@ -136,7 +139,7 @@ class ChunkRollback(
 
         protected fun restored(plan: PositionPlan) {
             tally.restored += plan.at
-            tally.breaks += plan.breaks
+            tally.breaks += plan.gone.breaks
         }
 
         // The halves of a chest go back as a pair, in the preview as in the world.
@@ -148,7 +151,7 @@ class ChunkRollback(
 
         protected fun undoEntities(apply: Boolean) {
             entities.run(level, positions.flatMap { it.entities }, actor, apply, tally)
-            for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.dropped
+            for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.gone.dropped
         }
 
         protected fun move(refill: Refill, slots: Slots): Int {
@@ -320,9 +323,7 @@ class ChunkRollback(
             }
         }
 
-        private fun differenceOf(
-            stamp: Long, paired: List<Pair<BlockPos, Standing>>, doused: List<Pair<BlockPos, Standing>>,
-        ): Difference {
+        private fun differenceOf(stamp: Long, paired: List<Pair<BlockPos, Standing>>, doused: List<Pair<BlockPos, Standing>>): Difference {
             val difference = rollbackDifference(world, actor, stamp)
             // A position of the plan that was only doused or paired is one row, written here with the rest of the plan.
             val beside = (paired + doused).mapTo(HashSet()) { it.first }
@@ -330,7 +331,9 @@ class ChunkRollback(
                 val turned = decisions[i].page != null && !decisions[i].reshaped
                 val now = standingAt(level, spots[i], codec)
                 difference.add(
-                    plan.at.x, plan.at.y, plan.at.z,
+                    plan.at.x,
+                    plan.at.y,
+                    plan.at.z,
                     if (turned) before[i].byPage() else before[i],
                     if (turned) now.byPage() else now,
                     blockRow = touched[i] || spots[i] in beside,

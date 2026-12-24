@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
 import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.likedOf
@@ -70,7 +71,7 @@ class RollbackRulesTest {
     private fun step(before: String, after: String) = Step(before, after, null)
 
     private fun planOf(vararg steps: Step, origin: String? = null) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), origin)
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), first = origin?.let(::Beginning))
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
@@ -442,11 +443,11 @@ class RollbackRulesTest {
     @Test
     fun `a page turned before the book was taken goes back with the book`() {
         val state = lectern(book = true)
-        val book = Refill(Container(world, 1, 64, 1, 0), diamond, 5, null, 1, PostingRef(9, 0), PlayerInv(alice, 0))
+        val book = Refill(ledgerEntry(Container(world, 1, 64, 1, 0), PlayerInv(alice, 0)).copy(qty = -1), diamond)
         val steps = listOf(Step(state, state, page(1), payloadAfter = page(2)))
         fun decided(vararg refills: Refill): Decision {
             val at = WorldBlock(world, 1, 64, 1)
-            val plan = PositionPlan(at, steps, refills.toList(), emptyList(), emptyList(), emptyList(), state)
+            val plan = PositionPlan(at, steps, refills.toList(), first = Beginning(state))
             return decide(lectern(book = false), bytesOf(CompoundTag()), { true }, plan)
         }
 
@@ -566,7 +567,8 @@ class RollbackRulesTest {
     fun `the postings of a container the rollback took away are given back with it`() {
         val chest = Container(world, 1, 64, 1, 0)
         val player = PlayerInv(alice, 0)
-        fun refill(ordinal: Int, qty: Int, lead: Holder) = Refill(chest, diamond, 5, null, qty, PostingRef(9, ordinal), lead)
+        fun refill(ordinal: Int, qty: Int, lead: Holder) =
+            Refill(ledgerEntry(chest, lead).copy(txId = 9, ordinal = ordinal, itemFormId = 5, qty = -qty, damage = null), diamond)
         val hopper = refill(0, 3, Container(world, 1, 63, 1, 0))
         val carried = refill(1, 2, player)
         val arrived = refill(2, -4, Container(world, 1, 65, 1, 0))

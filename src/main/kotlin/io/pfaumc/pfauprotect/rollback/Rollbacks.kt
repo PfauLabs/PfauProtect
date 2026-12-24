@@ -24,6 +24,9 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
+import org.bukkit.command.CommandSender
+import org.bukkit.entity.Player
+import org.bukkit.plugin.Plugin
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -31,9 +34,6 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.sqrt
-import org.bukkit.command.CommandSender
-import org.bukkit.entity.Player
-import org.bukkit.plugin.Plugin
 
 // How long a preview waits for `apply`. The world goes on changing under it, so apply reads it all
 // again; this only bounds how stale the question can be.
@@ -326,7 +326,7 @@ class Rollbacks(
         val limit = Settings.maxRollbackPositions
         val refused = if (null in hands) tooManyHands() else readings.firstNotNullOfOrNull { it as? Refused }
         Debug.log { "  ${readings.size} worlds, $positions positions, ${refused?.reason?.let { "refused: $it" } ?: "limit $limit"}" }
-        val over = refused ?: reader.tooMany(positions).takeIf { positions > limit } ?: return null
+        val over = refused ?: tooMany(positions).takeIf { positions > limit } ?: return null
         val around = query.event == null && !query.global
         return Refusal(
             Phrase("Rollback refused: ${over.phrase.en}.", "Откат отклонён: ${over.phrase.ru}."),
@@ -346,7 +346,12 @@ class Rollbacks(
         if (!query.crosses) return emptyList()
         val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it)?.crossing }
         val reader = HandReader(
-            ledger, span.from..span.to, users, crossings.any { it.inward }, crossings.any { it.outward }, keeps::keeps,
+            ledger,
+            span.from..span.to,
+            users,
+            crossings.any { it.inward },
+            crossings.any { it.outward },
+            keeps::keeps,
         )
         return users.map(reader::movesOf)
     }
@@ -356,7 +361,11 @@ class Rollbacks(
         if (query.global) return everywhere(users, span, keeps)
         val at = span.at
         val radius = checkNotNull(span.radius) { "a rollback around a place was asked without a radius" }
-        return listOf(reader.around(at.world, at.x, at.y, at.z, radius, span.from, span.to, keeps, column = users.isNotEmpty()))
+        // The whole height of the square: a rollback of named players touches only their rows, and lava
+        // they poured thirty blocks over the house is part of what burnt it. Without names it stays a
+        // cube, so somebody else's build high above is not undone with it.
+        val box = at.box(radius).let { if (users.isEmpty()) it else it.column() }
+        return listOf(reader.around(at.world, box, span.from, span.to, keeps))
     }
 
     // Every loaded world, read at the positions the players' rows stand at.

@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
@@ -92,7 +93,7 @@ class CoreProtectImportTest : BothPlanes() {
         val kill = log.entitiesAt(6, 64, 1, 0, Long.MAX_VALUE, 10).rows.single()
         assertEquals(Cause.CP_ENTITY_KILLED to "minecraft:sheep", kill.cause to kill.type)
 
-        val reading = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filterOf(), false)
+        val reading = RollbackReader(shared, logs).around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, filterOf())
         val planned = reading as? Planned ?: throw AssertionError((reading as Refused).reason)
         val replaced = planned.chunks.flatMap { it.positions }.single { it.at.x == 1 }
         assertEquals(STONE, settle(AIR, replaced.steps).back?.before)

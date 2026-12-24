@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.LookupQuery
@@ -25,7 +26,8 @@ import java.util.UUID
 /** Rollbacks read from both planes into a plan. */
 open class PlannedRollbacks : BothPlanes() {
     internal fun around(filter: RowFilter, from: Long = 0, column: Boolean = false, to: Long = Long.MAX_VALUE): Planned {
-        val reading = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, from, to, filter, column)
+        val box = boxAround(0, 64, 0, 15).let { if (column) it.column() else it }
+        val reading = RollbackReader(shared, logs).around(world, box, from, to, filter)
         return reading as? Planned ?: throw AssertionError((reading as Refused).reason)
     }
 

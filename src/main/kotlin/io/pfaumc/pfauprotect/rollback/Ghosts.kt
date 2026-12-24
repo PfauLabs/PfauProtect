@@ -5,31 +5,31 @@ import io.papermc.paper.math.Position
 import io.pfaumc.pfauprotect.capture.item.positionOf
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
-import org.bukkit.Bukkit
-import org.bukkit.Chunk
-import org.bukkit.block.data.BlockData
-import org.bukkit.entity.Player
-import org.bukkit.event.EventHandler
-import org.bukkit.event.EventPriority
-import org.bukkit.event.Listener
-import org.bukkit.event.player.PlayerInteractEvent
-import org.bukkit.event.Event
-import org.bukkit.event.block.Action
-import org.bukkit.event.inventory.InventoryClickEvent
-import org.bukkit.event.inventory.InventoryDragEvent
-import org.bukkit.inventory.EquipmentSlot
-import org.bukkit.inventory.Inventory
-import org.bukkit.inventory.InventoryHolder
-import org.bukkit.inventory.ItemStack
-import org.bukkit.block.Block
-import org.bukkit.block.Chest
-import org.bukkit.craftbukkit.block.data.CraftBlockData
+import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.text.Component
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos.blockToSectionCoord
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.state.properties.ChestType
-import io.pfaumc.pfauprotect.tr
+import org.bukkit.Bukkit
+import org.bukkit.Chunk
+import org.bukkit.block.Block
+import org.bukkit.block.Chest
+import org.bukkit.block.data.BlockData
+import org.bukkit.craftbukkit.block.data.CraftBlockData
+import org.bukkit.entity.Player
+import org.bukkit.event.Event
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.event.block.Action
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryDragEvent
+import org.bukkit.event.player.PlayerInteractEvent
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryHolder
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
 import org.bukkit.util.Vector
@@ -106,7 +106,7 @@ class Ghosts(private val plugin: Plugin) : Listener {
                         "  you see the blocks as they would stand; nothing changes before /pp apply.",
                         "  вы видите блоки такими, какими они станут; до /pp apply в мире ничего не меняется.",
                     )
-                }
+                },
             )
         }
         if (contents.isNotEmpty()) {

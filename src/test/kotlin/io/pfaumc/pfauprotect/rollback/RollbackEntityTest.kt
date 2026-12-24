@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
@@ -42,7 +43,7 @@ class RollbackEntityTest : BothPlanes() {
 
         fun plans(query: LookupQuery): Map<UUID, EntityPlan> {
             val filter = RowFilter(shared, query, listOf(setOf(alice)), rollback = true)
-            val planned = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filter, false) as Planned
+            val planned = RollbackReader(shared, logs).around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, filter) as Planned
             return planned.chunks.flatMap { it.positions }.flatMap { it.entities }.associateBy { it.uuid }
         }
         val plans = plans(LookupQuery())
@@ -68,7 +69,7 @@ class RollbackEntityTest : BothPlanes() {
         log.drain()
 
         val filter = RowFilter(shared, LookupQuery(), listOf(setOf(alice)), rollback = true)
-        val planned = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filter, false) as Planned
+        val planned = RollbackReader(shared, logs).around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, filter) as Planned
         val left = planned.chunks.flatMap { it.positions }.flatMap { it.entities }.single().left
         assertFalse(refilled(left, holding("minecraft:emerald")))
         assertTrue(refilled(left, holding("minecraft:diamond")), "another's item")
