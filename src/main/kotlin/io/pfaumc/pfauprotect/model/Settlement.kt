@@ -20,7 +20,8 @@ class Share(val place: Holder, val qty: Int, val got: PostingRef? = null) {
 
 /**
  * Who paid for a [Share], or, below zero, got it back. `source` is the chest or the entity it was in, `ref` its posting out of
- * there, known once it is written: undoing the rollback there gives it back by itself. For a pile it is where that lay.
+ * there, known once it is written: undoing the rollback there gives it back by itself. For a pile it is where that lay,
+ * and for one put down again `ref` is the posting that had taken it off the ground.
  * `since` is when they are followed from, `at` when it last was as it was taken, a box with all it held.
  */
 class Party(val who: Holder, val since: Long = 0, val at: Long = 0, val source: Holder? = null, val ref: PostingRef? = null)

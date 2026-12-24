@@ -44,11 +44,14 @@ import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import org.bukkit.Location
 import org.bukkit.Server
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
@@ -379,7 +382,7 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(listOf(3) to listOf(3), log.owedBy(bob).map { it.qty } to heard)
     }
 
-    private fun toolsOf(codec: ItemFormCodec, vararg plugin: Pair<String, Any?>): Tools {
+    private fun toolsOf(codec: ItemFormCodec, vararg plugin: Pair<String, Any?>, entities: Map<UUID, Entity> = emptyMap()): Tools {
         val spawns = Spawns()
         val capture = captureListener(codec, spawns.origins)
         val attribution = Attribution(log.registries, BlockLogs(dir.resolve("blocks"), log))
@@ -388,7 +391,50 @@ class ConfiscationTest : TracedLoot() {
             WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, attribution),
             MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> },
         )
-        return Tools(stub(Plugin::class.java, plugin.toMap()), log, codec, captures) {}
+        return Tools(stub(Plugin::class.java, plugin.toMap()), log, codec, captures, { uuid, then -> then(entities[uuid]) }) {
+            log.submit(it)
+        }
+    }
+
+    // Between the read that found Bob's pile and the taking of it, it went into Alice's beside it: what is taken is taken out of
+    // that one, and hers stays.
+    @Test
+    fun `a pile that merged into another before it was taken is taken out of that one`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val form = codec.encode(ItemStack(Items.DIAMOND)).form
+        val gone = pile()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), gone, form, null, 3, T0))
+        log.drain()
+        var lies = 10
+        val into = UUID.randomUUID()
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val scheduler = stub(
+            EntityScheduler::class.java,
+            mapOf("run" to { a: Array<out Any?> -> (a[1] as Consumer<Any?>).accept(null).let { stub(ScheduledTask::class.java) } }),
+        )
+        val pile = stub(
+            org.bukkit.entity.Item::class.java,
+            mapOf(
+                "getUniqueId" to into,
+                "getScheduler" to scheduler,
+                "isValid" to true,
+                "getItemStack" to { _: Array<out Any?> -> stackOf(Items.DIAMOND, lies) },
+                "setItemStack" to { a: Array<out Any?> -> null.also { lies = (a[0] as BukkitItemStack).amount } },
+                "getLocation" to Location(worldStub(world), 1.5, 64.0, 1.5),
+                "getWorld" to worldStub(world),
+            ),
+        )
+        val tools = toolsOf(codec, entities = mapOf(into to pile))
+        tools.items.mergedInto.put(gone.uuid, into)
+        val missing = ArrayList<Int>()
+        val taken = ArrayList<Int>()
+        Pursuit(tools, Giving(tools), Order(alice, sender = null), { _, n -> missing += n }) { _, n -> taken += n }
+            .take(listOf(Owed(Lying(gone.uuid), log.forms.lookup(form)!!, 3)))
+        log.drain()
+
+        assertEquals(Triple(7, listOf(3), emptyList<Int>()), Triple(lies, taken, missing))
+        assertEquals(listOf(-3), log.holderEntries(ItemEntityRef(into), 0, Long.MAX_VALUE).map { it.qty })
     }
 
     // A diamond the ledger knows, and hands to put it into; what is left for another thread is done at once.

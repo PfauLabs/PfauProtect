@@ -276,6 +276,19 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
      */
     val cut = HashSet<Long>()
 
+    private val laid by lazy { ledger.laidSince(since) }
+
+    /**
+     * As much as [need] of what an earlier rollback had taken off the ground by [out], as the piles the undoing of that put
+     * down for it.
+     */
+    fun laidAgain(out: LedgerEntry, need: Int): List<Pair<Holder, Int>> {
+        if (out.cause != Cause.ROLLBACK || out.holder !is ItemEntityRef) return emptyList()
+        var left = need
+        return laid[out.ref].orEmpty().map { again -> again.party.who to minOf(left, -again.share.qty).also { left -= it } }
+            .filter { (_, n) -> n > 0 }
+    }
+
     fun rowsOf(pile: ItemEntityRef): List<LedgerEntry> = piles.getOrPut(pile) {
         val page = ledger.holderPage(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS)
         if (!page.complete || page.unreadable > 0) page.entries.mapTo(cut) { it.itemFormId }.ifEmpty { cut += UNNAMED }
@@ -418,7 +431,11 @@ internal class Tracer(
         spent.share(rows.filter { it.qty < 0 }.sortedBy { it.txId }, load.qty) { out, n ->
             gone(n)
             if (out.counterparty == Void) {
-                add(Owed(Vanished((from as? ItemEntityRef)?.uuid ?: (from as? EntitySlot)?.uuid ?: NOBODY), load.formId, n))
+                val again = histories.laidAgain(out, n)
+                for ((pile, some) in again) addAll(trace(pile, load.of(some), Leaving(at = out.timestamp), hops + 1))
+                val rest = n - again.sumOf { it.second }
+                val last = (from as? ItemEntityRef)?.uuid ?: (from as? EntitySlot)?.uuid ?: NOBODY
+                if (rest > 0) add(Owed(Vanished(last), load.formId, rest))
             } else {
                 val leaving = Leaving(from, out.txId, out.timestamp)
                 addAll(trace(out.counterparty, load.of(n).through(out.ref, -out.qty), leaving, hops + 1))

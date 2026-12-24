@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.HolderType
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PostingRef
@@ -853,6 +854,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     /** What was settled with what came out of these places, whichever rollback took it. */
     internal fun settledOutOf(places: Set<Holder>): List<Settlement> = settlements.since(0).filter { it.party.source in places }
+
+    /** The piles undoings since then put down again, by the posting that had taken each off the ground. */
+    internal fun laidSince(since: Long): Map<PostingRef, List<Settlement>> = settlements.since(since)
+        .filter { it.share.qty < 0 && it.party.who is ItemEntityRef }
+        .mapNotNull { laid -> laid.party.ref?.let { it to laid } }.groupBy({ it.first }, { it.second })
 
     /**
      * How much of what each posting carried is asked for already by the rollbacks begun at [since] or later, and not given

@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
@@ -78,7 +79,7 @@ class Confiscations(
 ) : Listener {
     private val ledger = journal.ledger
     private val capture = captures.slots
-    private val tools = Tools(plugin, ledger, codec, captures, sink)
+    private val tools = Tools(plugin, ledger, codec, captures, sink = sink)
     private val giving = Giving(tools)
     internal val hands = HandWork(tools, giving)
     internal val reach = Reach(plugin, journal.blocks)
@@ -219,7 +220,10 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     fun takeAway(move: HandMove, hands: PlayerInv, order: Order) {
         val lay = move.origin.lay
         val taken = { formId: Long, n: Int ->
-            if (lay != null) giving.layDown(Laid(lay, Gift(formId, n, asOf = move.origin.at, answer = got(order, formId, hands, n))), order)
+            if (lay != null) {
+                val gift = Gift(formId, n, asOf = move.origin.at, answer = got(order, formId, hands, n))
+                giving.layDown(Laid(lay, gift, move.origin.out), order)
+            }
         }
         Pursuit(tools, giving, order, taken = taken).take(move.owed.map { it.at(hands) })
         // What they were to get and never got is as good as taken.
@@ -340,6 +344,10 @@ internal class Tools(
     val ledger: RocksItemLog,
     val codec: ItemFormCodec,
     val captures: Captures,
+    // Hands on the entity of that uuid, or null, on a thread that may ask for it.
+    val find: (UUID, (Entity?) -> Unit) -> Unit = { uuid, then ->
+        Bukkit.getGlobalRegionScheduler().execute(plugin) { then(Bukkit.getEntity(uuid)) }
+    },
     val sink: (List<Transfer>) -> Unit,
 ) {
     val capture get() = captures.slots
@@ -380,8 +388,8 @@ internal class Tools(
         noinline absent: () -> Unit = missing,
         crossinline action: (T) -> Unit,
     ) {
-        Bukkit.getGlobalRegionScheduler().execute(plugin) {
-            val found = Bukkit.getEntity(entity) as? T
+        find(entity) {
+            val found = it as? T
             if (found == null) absent() else found.scheduler.run(plugin, { action(found) }, missing) ?: missing()
         }
     }
@@ -491,7 +499,7 @@ internal class Giving(private val tools: Tools) {
             left -= n
             val stack = CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n))
             val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
-            val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at)
+            val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out)
             val notes = shares.take(n).map { Settlement(order.run, laid.gift.formId, it, party) }
             tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), form, n, order, notes)))
         }

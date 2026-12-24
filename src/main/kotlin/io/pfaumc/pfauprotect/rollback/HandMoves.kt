@@ -47,6 +47,8 @@ internal class Origin(
     val spot: WorldBlock? = null,
     val undoes: Boolean = false,
     val lay: WorldBlock? = null,
+    // The posting that had taken it off the ground.
+    val out: PostingRef? = null,
 )
 
 // A bench's inputs and what it made of them. The result is still in the hands, and its inputs given back as

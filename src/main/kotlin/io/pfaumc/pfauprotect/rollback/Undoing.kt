@@ -33,8 +33,8 @@ private const val JOIN_POLL_MILLIS = 50L
 // Enough of what one rollback took out of one container of one form.
 private const val TAKEN_ROWS = 1000
 
-/** So many of a form to be put down in the world, where they lay when they were taken. */
-internal class Laid(val at: WorldBlock, val gift: Gift) {
+/** So many of a form to be put down in the world, where they lay when they were taken by [out]. */
+internal class Laid(val at: WorldBlock, val gift: Gift, val out: PostingRef? = null) {
     /** The one row of a [pile] put down there. It says where, for its chunk to be held once the pile is looked for. */
     fun row(pile: ItemEntityRef, form: ByteArray, n: Int, order: Order, notes: List<Settlement>) =
         Transfer(Cause.ROLLBACK, Void, pile, form, null, n, System.currentTimeMillis(), actor = order.actor, spot = at, notes = notes)
@@ -329,7 +329,7 @@ internal class Undoing(
                 Debt(swap.tookForm, -swap.tookQty, order.actor, answer = Answer(order.run, one.formId, answer.shares, swap))
             }
         } else if (who != Void && lay != null) {
-            laid += Laid(lay, Gift(one.formId, rest, asOf = one.party.at, answer = answer))
+            laid += Laid(lay, Gift(one.formId, rest, asOf = one.party.at, answer = answer), one.party.ref)
         }
     }
 
@@ -439,7 +439,7 @@ internal class Undoing(
             if (owed.isEmpty()) return
             val nowhere = back || party.who is PlayerHolder || party.who == Void
             val lay = if (nowhere) null else party.source as? WorldBlock ?: party.who.block ?: note.spot
-            moves += HandMove(to, back, owed, marks, Origin(at = party.at, spot = note.spot, undoes = true, lay = lay))
+            moves += HandMove(to, back, owed, marks, Origin(at = party.at, spot = note.spot, undoes = true, lay = lay, out = party.ref))
         }
     }
 }

@@ -225,6 +225,33 @@ class UndoingTest : TracedLoot() {
         assertEquals(listOf(Triple(lay, id, 5)), undoing.laid.map { Triple(it.at, it.gift.formId, it.gift.qty) })
     }
 
+    // What Bob's break dropped was taken off the ground, the undoing put it down as another pile, and he is rolled back anew:
+    // the block goes back again, so that pile goes as well, and not a second time once it did.
+    @Test
+    fun `a pile put down by an undoing is taken by a rollback made anew`() {
+        val fell = pile()
+        log.submit(Transfer(Cause.BLOCK_DROP, spot, fell, diamond, null, 5, T0, actor = bob))
+        val off = { from: Holder, run: Long, n: Int ->
+            val party = Party(from, at = run, source = spot)
+            log.submit(Transfer(Cause.ROLLBACK, from, Void, diamond, null, n, run + 10, notes = listOf(paid(run, n, party, spot))))
+            log.drain()
+        }
+        val anew = { summed(owedFor(log, Tally().apply { piles += Fell(fell.uuid, spot) })) }
+        log.fileRun(RunNote(first, first + 100, alice))
+        off(fell, first, 5)
+        assertEquals(emptyMap<Taker, Int>(), anew())
+
+        val laid = undo(second, Undid(spot, spot, first + 10)).done().laid.single()
+        val again = pile()
+        val party = Party(again, second, second, spot, laid.out)
+        log.submit(laid.row(again, diamond, 5, Order(alice, null, second), listOf(paid(second, -5, party, spot))))
+        log.drain()
+        assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), anew())
+
+        off(again, third, 5)
+        assertEquals(emptyMap<Taker, Int>(), anew())
+    }
+
     // Far from the chest nobody holds its chunk, and unloaded it would read as gone.
     @Test
     fun `a pile put down again is found where it lies`() {
