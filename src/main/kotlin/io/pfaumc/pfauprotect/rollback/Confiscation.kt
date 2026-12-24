@@ -123,8 +123,17 @@ class Confiscations(
         if (undoing.empty) return
         ledger.exchange(undoing.exchange())
         if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks) }
+        if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
         for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1) }
+    }
+
+    // Given back once more and that undone at once: the postings stand as if nothing had given them back.
+    private fun takenAgain(postings: List<PostingRef>, order: Order) {
+        val form = ledger.anyForm() ?: return
+        tools.mark(form, order.actor, postings)
+        ledger.drain()
+        tools.mark(form, order.actor, ledger.compensated(postings).values.distinct().map { PostingRef(it, 0) })
     }
 
     /** Files that a taker's debt was paid out of a place of their own, which this rollback took it back from. */

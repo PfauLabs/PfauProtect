@@ -52,15 +52,29 @@ class UndoingTest : TracedLoot() {
         Settlement(run, id, Share(place, qty), party, swap)
 
     // What a rollback of the chest did to the diamonds: so many put in by the row of that moment, or taken out.
-    private fun undid(run: Long, qty: Int, place: Holder = chest) = Undid(place, spot, run + 10, id, qty)
+    private fun undid(run: Long, qty: Int, place: Holder = chest, posting: PostingRef? = null) =
+        Undid(place, spot, run + 10, id, qty, posting)
 
     private fun undo(at: Long, vararg undid: Undid, notes: List<HandNote> = emptyList()) =
-        Undoing(log, undid.toList(), notes, Order(alice, sender = null, at), Spent())
+        Undoing(log, undid.toList(), notes, Order(alice, sender = null, at), Spent(), hands = notes.isNotEmpty())
 
-    private fun Undoing.done() = apply {
-        log.fileRun(RunNote(second, second + 100, alice))
+    private fun Undoing.done(run: Long = second) = apply {
+        log.fileRun(RunNote(run, run + 100, alice))
         log.exchange(exchange())
     }
+
+    // Bob put the loot into a chest of his, where the first rollback found it.
+    private fun stashed(at: Long = first + 10): PostingRef {
+        steal(5)
+        log.submit(Transfer(Cause.CONTAINER_ADD, inBob, his, diamond, null, 5, T0 + 1))
+        log.fileRun(RunNote(first, first + 100, alice))
+        val party = Party(PlayerInv(bob, 0), T0, first + 9, stash)
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, at, notes = listOf(paid(first, 5, party))))
+        log.drain()
+        return posting(his, at)
+    }
+
+    private val stash get() = his.copy(slot = 0)
 
     private fun debts(player: UUID = bob) = log.owedBy(player).map { it.formId to it.qty }
 
@@ -162,10 +176,10 @@ class UndoingTest : TracedLoot() {
         log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, first + 10, notes = listOf(paid(first, 5, party))))
         log.drain()
 
-        val both = undo(0, undid(first, -5), undid(first, 5, stash))
+        val taken = posting(his, first + 10)
+        val both = undo(0, undid(first, -5), undid(first, 5, stash, taken))
         assertTrue(both.owing.isEmpty() && both.laid.isEmpty(), "it is in his chest again")
 
-        val taken = posting(his, first + 10)
         val outside = undo(second, undid(first, -5))
         assertEquals(listOf(bob to -5), outside.owing.map { (player, debt) -> player to debt.qty })
         assertEquals(listOf(taken), outside.marks, "or a rollback of the stash later would give it a second time")
@@ -279,5 +293,119 @@ class UndoingTest : TracedLoot() {
         assertEquals(mapOf(Carrier(charlie) to 5), passed(chest))
         assertEquals(mapOf(Carrier(charlie) to 5), passed(PlayerInv(alice, 1)))
         assertEquals(emptyMap<Taker, Int>(), passed(PlayerInv(bob, 1)))
+    }
+
+    // Undone, the loot is in Bob's chest again, and he takes it out before the undoing is undone.
+    @Test
+    fun `loot put back into a stash and taken out of it since is asked of who took it`() {
+        val taken = stashed()
+        undo(second, undid(first, -5), undid(first, 5, stash, taken)).done()
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 5, second + 10))
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, his, inBob, diamond, null, 5, second + 500))
+        log.drain()
+
+        assertEquals(mapOf(Carrier(bob) to 5), summed(undo(third, undid(second, 5)).owed))
+    }
+
+    // The owner has emptied the chest already: it gives nothing up, and Bob's own is not to be filled for that.
+    @Test
+    fun `a stash keeps nothing the chest did not give up for it`() {
+        val taken = stashed()
+        val back = undid(first, 5, stash, taken)
+
+        val nothing = undo(0, back)
+        assertEquals(mapOf(Stored(stash) to 5), summed(nothing.owed))
+        assertEquals(listOf(taken), nothing.again, "it stands as taken, for a later undoing")
+
+        val part = undo(0, undid(first, -3), back)
+        assertEquals(mapOf(Stored(stash) to 2), summed(part.owed))
+        assertTrue(part.owing.isEmpty() && part.again.isEmpty())
+    }
+
+    // Bob's chest had room for three of them only.
+    @Test
+    fun `what did not fit into the stash goes to the thief`() {
+        val taken = stashed()
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 3, second + 10, reverts = listOf(taken)))
+        log.drain()
+        val undoing = undo(0, undid(first, -5), undid(first, 3, stash, taken))
+        assertEquals(listOf(bob to -2), undoing.owing.map { (player, debt) -> player to debt.qty })
+        assertTrue(undoing.owed.isEmpty())
+    }
+
+    // Bob was offline: his chest was emptied for it when he joined, long after the rollback's end.
+    @Test
+    fun `a stash emptied on a late join is known by its posting`() {
+        val late = first + 50_000
+        val taken = stashed(late)
+        val undoing = undo(0, undid(first, -5), Undid(stash, spot, late, id, 5, taken))
+        assertTrue(undoing.owing.isEmpty() && undoing.owed.isEmpty(), "it is in his chest again")
+        assertFalse(undoing.unrecorded)
+    }
+
+    @Test
+    fun `what is left of something made of the loot goes back as the loot`() {
+        steal(7)
+        log.submit(Transfer(Cause.CRAFT_RESULT, Void, inBob, stone, null, 1, T0 + 1))
+        log.drain()
+        filed(first, paid(first, 7, Party(PlayerInv(bob, 0), T0), swap = Swap(log.forms.lookup(stone)!!, 1, id, 2)))
+
+        undo(second, undid(first, -4)).done()
+        val rest = undo(0, undid(first, -3)).owing.single().second
+        assertEquals(id to -3, rest.formId to rest.qty)
+    }
+
+    // Never there to get it back or to pay again: in the end it goes back as it was when it was taken, a box with all it held.
+    @Test
+    fun `a giving back struck off and undone keeps the moment it was taken at`() {
+        steal(1)
+        filed(first, paid(first, 1, Party(PlayerInv(bob, 0), T0, first + 9)))
+        undo(second, undid(first, -1)).done()
+        undo(third, undid(second, 1)).done(third)
+        assertTrue(debts().isEmpty())
+
+        assertEquals(first + 9, undo(0, undid(third, -1)).owing.single().second.since)
+    }
+
+    // A join and an undoing both read the debt; the join settles it first.
+    @Test
+    fun `a debt settled is not settled again by who read it before`() {
+        steal(5)
+        log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(chest, 5)))))
+        val stale = log.owedBy(bob).single()
+        assertTrue(log.claim(stale))
+        log.forgive(listOf(stale))
+        log.release(listOf(stale))
+        assertFalse(log.claim(stale))
+
+        // One that was not settled is for the next join.
+        log.owe(bob, Debt(id, 5, alice, T0))
+        val open = log.owedBy(bob).single()
+        assertTrue(log.claim(open))
+        log.release(listOf(open))
+        assertTrue(log.claim(open))
+    }
+
+    // Given back to Alice, undone, and that undone again, Bob offline all along: her five are one giving back, not two.
+    @Test
+    fun `a giving back undone and redone is undone once`() {
+        val pile = pile()
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 3), pile, diamond, null, 5, T0 + 1))
+        log.drain()
+        var mark = posting(PlayerInv(alice, 3), T0 + 1)
+        val notes = listOf(first to alice, second to bob, third to alice).map { (run, player) ->
+            val note = HandNote(run, PlayerInv(player, 0), back = true, spot, mark)
+            log.fileRun(RunNote(run, run + 100, alice))
+            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = listOf(note)))
+            log.drain()
+            mark = PostingRef(log.compensated(listOf(mark)).getValue(mark), 0)
+            note
+        }
+        log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(alice, 3), diamond, null, 5, third + 10))
+        log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(PlayerInv(alice, 0), 5)))))
+        filed(third, paid(third, 5, Party(PlayerInv(bob, 0), third), PlayerInv(alice, 0)))
+
+        val moves = undo(third + 10_000, notes = notes).moves
+        assertEquals(5, moves.sumOf { move -> move.owed.sumOf { it.qty } })
     }
 }

@@ -434,10 +434,12 @@ class Runner(
         }
 
         private fun finish() {
-            val spent = Spent(ledger.askedSince(found.since))
+            // What the chunks did is read below: which postings it gave back, and what it put where.
+            if (apply) ledger.drain()
+            val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
             val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor))
-            val undoing = Undoing(ledger, total.undid, emptyList(), order, spent)
+            val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
                 plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent) }
@@ -463,7 +465,7 @@ class Runner(
         // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
         private fun undoGiven(spent: Spent) {
             if (found.hands.undone.isEmpty()) return
-            val undoing = Undoing(ledger, emptyList(), found.hands.undone, order, spent)
+            val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
             say.undoing(undoing)
             if (apply) confiscations.carryOut(undoing, order)
             total.hands += undoing.moves

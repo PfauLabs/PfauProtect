@@ -32,9 +32,17 @@ class Trace(val lead: Holder, val formId: Long, val qty: Int, val left: Leaving 
 
 /**
  * What a rollback of an earlier one undid of it: at `place`, by the row of `at`, so many of the form put in, or below zero
- * taken out again; the whole of a block or an entity where no form is said. `spot` is where that is in the world.
+ * taken out again; the whole of a block or an entity where no form is said. `spot` is where that is in the world, `posting`
+ * the one given back with it.
  */
-class Undid(val place: Holder, val spot: WorldBlock, val at: Long, val formId: Long? = null, val qty: Int = 0)
+class Undid(
+    val place: Holder,
+    val spot: WorldBlock,
+    val at: Long,
+    val formId: Long? = null,
+    val qty: Int = 0,
+    val posting: PostingRef? = null,
+)
 
 /** An item entity that fell out of what came back, and what that was. */
 class Fell(val pile: UUID, val place: Holder)
@@ -206,7 +214,9 @@ internal fun Tally.follow(refill: Refill, moved: Int) {
         return
     }
     val n = minOf(abs(undoes), abs(moved))
-    if (n > 0) undid += Undid(wholeOf(refill.at), checkNotNull(refill.at.block), refill.timestamp, refill.formId, if (moved > 0) n else -n)
+    if (n == 0) return
+    val spot = checkNotNull(refill.at.block)
+    undid += Undid(wholeOf(refill.at), spot, refill.timestamp, refill.formId, if (moved > 0) n else -n, refill.posting)
 }
 
 /** The postings a chunk gives back, and the form a bare mark of them is written under when no slot moves to carry it. */

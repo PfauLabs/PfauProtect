@@ -141,8 +141,11 @@ internal class Debts(
     /** Whether the caller is the one to settle this debt: a join, or an undoing that takes it off the record. */
     fun claim(item: OwedItem): Boolean = claimed.add(item.number)
 
-    /** Settled by the join that claimed them, or left for the next one. What an undoing claimed is never let go. */
-    fun release(items: List<OwedItem>) = items.forEach { claimed.remove(it.number) }
+    /** Those left for the next join. One settled is never let go: who read it before that has it on their list still. */
+    fun release(items: List<OwedItem>) = items.filter(::stands).forEach { claimed.remove(it.number) }
+
+    /** Whether it is on record still. */
+    fun stands(item: OwedItem): Boolean = gate.reading({ false }) { db.get(cf, item.key) != null }
 
     fun forgive(owed: List<OwedItem>) {
         if (owed.isEmpty()) return
@@ -249,7 +252,9 @@ internal class UndoBook(
         val key = checkNotNull(settlement.key) { "a settlement that is not on record was undone" }
         val whole = settlement.share.qty
         if (qty >= abs(whole)) return batch.delete(cf, key)
-        batch.put(cf, key, valueOf(settlement, if (whole > 0) whole - qty else whole + qty, settlement.party.ref))
+        // What was made of it went back in part, as the item itself: so does the rest.
+        val rest = Settlement(settlement.run, settlement.formId, settlement.share, settlement.party)
+        batch.put(cf, key, valueOf(rest, if (whole > 0) whole - qty else whole + qty, settlement.party.ref))
     }
 
     private fun valueOf(note: Settlement, qty: Int, ref: PostingRef?): ByteArray {

@@ -71,20 +71,28 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     private val records = HashMap<Pair<Long, Holder>, List<Settlement>>()
     private val pool = Spent()
 
+    // What was taken out of the places this undoing puts something back into.
+    private val outOf: List<Settlement> by lazy {
+        val places = undid.filter { it.qty > 0 }.mapTo(HashSet()) { it.place }
+        if (places.isEmpty()) emptyList() else ledger.settledOutOf(places)
+    }
+
+    /** Every rollback among them. */
+    val ran: List<Long> get() = runs.values.flatten().map { it.start }
+
     /** Which of them ran at that time. */
     fun at(time: Long): List<Long> = runs.getValue(time).map { it.start }
 
     // An apply takes the debts it may strike off away from any join, which would settle them meanwhile; one being settled
     // this moment is waited for, and is then on record as settled.
-    fun debts(others: List<Long>): List<Pending> {
-        val ran = runs.values.flatten().map { it.start } + others
+    fun debts(ran: List<Long>): List<Pending> {
         fun read() = ledger.allOwed().filter { item -> item.debt.answer?.let { it.run in ran } == true }
         val found = read()
         if (order.run == 0L || found.isEmpty()) return found.map(::Pending)
         val until = System.currentTimeMillis() + JOIN_MILLIS
         val claimed = found.filter { item ->
             while (!ledger.claim(item)) {
-                if (System.currentTimeMillis() > until) return@filter false
+                if (System.currentTimeMillis() > until || !ledger.stands(item)) return@filter false
                 Thread.sleep(JOIN_POLL_MILLIS)
             }
             true
@@ -106,10 +114,19 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     }
 
     /** How much of [want] of an earlier settlement this undoing itself puts into, or takes out of, a chest on its way. */
-    fun undidAt(place: Holder, one: Settlement, want: Int, put: Boolean): Int {
-        val whole = undid.filter { it.place == place && it.formId == one.formId && it.qty > 0 == put && one.run in at(it.at) }
-        return pool.take(listOf(place, one.formId, one.run, put), whole.sumOf { abs(it.qty) }, want)
-    }
+    fun undidAt(place: Holder, one: Settlement, want: Int, put: Boolean): Int = want - undid
+        .filter { it.place == place && it.qty > 0 == put && settles(it, one) }
+        .fold(want) { left, here -> left - pool.take(here, abs(here.qty), left) }
+
+    // By the posting that took it out where that is known: what a late join gave up is of no moment of that rollback.
+    private fun settles(it: Undid, one: Settlement) = it.formId == one.formId &&
+        if (one.party.ref == null) one.run in at(it.at) else one.party.ref == it.posting
+
+    /** What was settled with what this undoing puts back into a place. */
+    fun takenBy(back: Undid): List<Settlement> = outOf.filter { it.party.source == back.place && it.share.qty > 0 && settles(back, it) }
+
+    /** How much of it nobody has called for, up to what is [standing] of the settlements it was taken for. */
+    fun unclaimed(back: Undid, standing: (Settlement) -> Int): Int = minOf(back.qty - pool.of(back), takenBy(back).sumOf(standing))
 
     /** The postings the earlier rollback took it out by. */
     fun refsOf(one: Settlement, from: Holder): List<PostingRef> = one.party.ref?.let(::listOf) ?: run {
@@ -123,8 +140,9 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
 /**
  * What undoing earlier rollbacks comes to beyond the blocks and the slots: whoever one of them took from for what it put
  * back gets that again, as far as the undoing took it out there, whoever it gave something to pays again, and a debt nobody
- * has paid yet is struck off. Read whole before anything of it is done, so a preview tells what an apply does. Off the region
- * threads: it reads the ledger.
+ * has paid yet is struck off. Read whole before anything of it is done, so a preview tells what an apply does. What went
+ * through [hands] is undone after the places, on its own, each of the two knowing of the other. Off the region threads: it
+ * reads the ledger.
  */
 internal class Undoing(
     private val ledger: RocksItemLog,
@@ -132,11 +150,12 @@ internal class Undoing(
     private val notes: List<HandNote>,
     private val order: Order,
     private val spent: Spent,
+    private val hands: Boolean = false,
 ) {
     private val earlier = Earlier(ledger, undid, order)
     private val undone = LinkedHashMap<Settlement, Int>()
     private val filed = ArrayList<Settlement>()
-    private val pending: List<Pending> = earlier.debts(notes.map { it.run })
+    private val pending: List<Pending> = earlier.debts(if (hands) notes.map { it.run } else earlier.ran)
 
     /** What is owed to players from now on, for them to get at once or on their next join. */
     val owing = ArrayList<Pair<UUID, Debt>>()
@@ -156,25 +175,42 @@ internal class Undoing(
     /** The postings that count as given back with this, though no row of this rollback says so. */
     val marks = ArrayList<PostingRef>()
 
+    /** What was put back into a place and is taken out of it [again] at once: those postings still stand as they were. */
+    val again = ArrayList<PostingRef>()
+
     /** Whether a rollback from before these records were kept is among those undone: what it took does not go back. */
     var unrecorded = false
         private set
 
     init {
-        for ((key, all) in undid.groupBy { Triple(it.place, it.formId, earlier.at(it.at)) }) {
+        val places = if (hands) emptyList() else undid
+        for ((key, all) in places.groupBy { Triple(it.place, it.formId, earlier.at(it.at)) }) {
             val (place, formId, ran) = key
             val site = Site(place, all.first().spot, ran)
             when {
-                ran.isEmpty() -> unrecorded = true
+                ran.isEmpty() -> if (all.any { it.qty <= 0 || earlier.takenBy(it).isEmpty() }) unrecorded = true
                 // Put in by the earlier rollback and taken out now, it was paid for; taken out by it, somebody got it.
                 formId != null -> undo(site, formId, -all.sumOf { it.qty })
                 else -> undoAll(site)
             }
         }
-        notes.forEach(::undoHands)
+        places.filter { it.qty > 0 }.forEach(::takeAgain)
+        if (hands) notes.forEach(::undoHands)
     }
 
-    val empty: Boolean get() = undid.isEmpty() && notes.isEmpty()
+    val empty: Boolean get() = if (hands) notes.isEmpty() else undid.isEmpty()
+
+    // What went back into a place though what it was taken for stays where it is, its owner having it already: out again.
+    // ponytail: a posting stands or not as a whole, so of one that went back in part, what is taken again goes to nobody later.
+    private fun takeAgain(back: Undid) {
+        val n = earlier.unclaimed(back) { one ->
+            // What was for a player's hands is undone with them, and goes by what is in the place then.
+            if (notes.any { it.run == one.run && it.hands == one.share.place }) 0 else one.share.qty - (undone[one] ?: 0)
+        }
+        if (n <= 0) return
+        owed += Owed(Stored(back.place), checkNotNull(back.formId), n)
+        if (n == back.qty) again += listOfNotNull(back.posting)
+    }
 
     /** What this does to the records, to be written before anything is handed out. */
     fun exchange(): Exchange {
@@ -216,7 +252,8 @@ internal class Undoing(
         if (n <= 0 || debt.answer.swap != null && n < debt.shares.sumOf { abs(it.qty) }) return 0
         debt.drop(site.place, n)
         released += Owed(Carrier(debt.item.player), debt.answer.formId, n)
-        val party = Party(PlayerInv(debt.item.player, 0), debt.item.since)
+        // What was to be given back was kept with the moment it was taken at, what was to be paid with when to look from.
+        val party = Party(PlayerInv(debt.item.player, 0), debt.item.since, if (here < 0) debt.item.since else 0)
         file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party)
         return n
     }
@@ -227,9 +264,10 @@ internal class Undoing(
 
     private fun giveBack(one: Settlement, n: Int, site: Site) {
         val from = storeOf(one.party.source ?: one.party.who)
-        val there = if (from == null) 0 else returnedTo(from, one, n)
+        val there = if (from == null) 0 else earlier.undidAt(from, one, n, put = true)
         val rest = n - there
-        val refs = if (from == null || rest == 0) emptyList() else earlier.refsOf(one, from)
+        // Where some of it goes back there now, its postings are given back with that.
+        val refs = if (from == null || there > 0) emptyList() else earlier.refsOf(one, from)
         val before = refs.isNotEmpty() && ledger.compensated(refs).size == refs.size
         val back = if (before) n else there
         if (from != null && back > 0) file(one.formId, Share(site.place, -back), Party(from, order.run, source = from))
@@ -255,14 +293,6 @@ internal class Undoing(
         }
     }
 
-    // How much of it this same undoing puts back into the chest it was taken out of: that is not handed out as well. What
-    // it puts back there past what the place gave up is taken out again.
-    private fun returnedTo(from: Holder, one: Settlement, n: Int): Int {
-        val there = earlier.undidAt(from, one, abs(one.share.qty), put = true)
-        if (there > n) owed += Owed(Stored(from), one.formId, there - n)
-        return minOf(there, n)
-    }
-
     private fun takeBack(one: Settlement, n: Int, site: Site) {
         val from = storeOf(one.party.who)
         val there = if (from == null) 0 else earlier.undidAt(from, one, n, put = false)
@@ -272,7 +302,8 @@ internal class Undoing(
 
     private fun whoHas(who: Holder, formId: Long, n: Int, since: Long): List<Owed> {
         val tracer = Tracer(Histories(ledger, since), spent)
-        return tracer.trace(who, Load(formId, n), Leaving(at = since)).filter { it.taker !is Vanished }.map { found ->
+        // Out of nothing, as a rollback gives: its own putting it into a chest is not somebody's later deposit there.
+        return tracer.trace(who, Load(formId, n), Leaving(Void, at = since)).filter { it.taker !is Vanished }.map { found ->
             val carrier = found.taker as? Carrier ?: return@map found
             Trails(ledger, tracer).pursue(carrier.player, formId, found.qty, found.since)
         }
@@ -284,6 +315,8 @@ internal class Undoing(
      */
     private fun undoHands(note: HandNote) {
         val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return
+        // Undone and redone since, it stands by the redoing, which is undone in its place.
+        if (notes.any { it.mark == mark }) return
         val hands = Hands(note, listOf(mark))
         val site = Site(note.hands, note.spot, listOf(note.run))
         val before = moves.size
@@ -292,12 +325,18 @@ internal class Undoing(
         settled.associateWithTo(undone) { abs(it.share.qty) }
         for (one in settled) {
             val from = one.party.source?.let(::storeOf)
-            val refs = if (from == null) emptyList() else earlier.refsOf(one, from)
-            val back = refs.isNotEmpty() && ledger.compensated(refs).size == refs.size
-            if (!back) marks += refs
+            val n = abs(one.share.qty)
+            val there = if (from == null) 0 else earlier.undidAt(from, one, n, put = true)
+            val refs = if (from == null || there > 0) emptyList() else earlier.refsOf(one, from)
+            val before = refs.isNotEmpty() && ledger.compensated(refs).size == refs.size
+            if (!before) marks += refs
+            val back = if (before) n else there
             when {
-                note.back -> hands.handOver(one.formId, abs(one.share.qty), if (back) Party(Void) else one.party)
-                !back -> hands.giveUp(one)
+                note.back -> {
+                    hands.handOver(one.formId, back, Party(Void))
+                    hands.handOver(one.formId, n - back, one.party)
+                }
+                back == 0 -> hands.giveUp(one)
             }
         }
         if (moves.size == before) marks += mark
@@ -350,6 +389,7 @@ internal class Undoing(
 
         /** [n] of what the player got, to whoever paid for it. */
         fun handOver(formId: Long, n: Int, party: Party) {
+            if (n == 0) return
             val direct = minOf(n, waiting[formId] ?: 0)
             waiting[formId] = (waiting[formId] ?: 0) - direct
             val held = if (n > direct) whoHas(note.hands, formId, n - direct, note.run) else emptyList()
@@ -366,5 +406,11 @@ internal class Undoing(
         }
     }
 }
+
+/**
+ * What earlier rollbacks have asked for already, for a rollback whose window opened at [since]. One that [undoes] another follows
+ * what that one asked for from as far back as it did, so for it nothing is too old.
+ */
+internal fun askedBefore(ledger: RocksItemLog, since: Long, undoes: Boolean) = Spent(ledger.askedSince(if (undoes) 0 else since))
 
 private fun storeOf(holder: Holder): Holder? = if (holder is Container || holder is EntitySlot) wholeOf(holder) else null

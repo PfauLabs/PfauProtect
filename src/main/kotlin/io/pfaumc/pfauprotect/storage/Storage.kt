@@ -834,6 +834,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     internal fun release(items: List<OwedItem>) = debts.release(items)
 
+    internal fun stands(item: OwedItem): Boolean = debts.stands(item)
+
     fun forgive(owed: List<OwedItem>) = debts.forgive(owed)
 
     internal fun exchange(all: Exchange) = debts.exchange(all)
@@ -846,6 +848,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     internal fun runsAt(time: Long): List<RunNote> = undo.runsAt(time)
 
     internal fun settled(run: Long, place: Holder): List<Settlement> = settlements.of(run, place)
+
+    /** What was settled with what came out of these places, whichever rollback took it. */
+    internal fun settledOutOf(places: Set<Holder>): List<Settlement> = settlements.since(0).filter { it.party.source in places }
 
     /**
      * How much of what each posting carried is asked for already by the rollbacks begun at [since] or later, and not given
