@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.lookupsOf
@@ -21,6 +22,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ChatKind
@@ -179,6 +181,37 @@ class ApiTest : BothPlanes() {
         logs.close(world)
 
         assertEquals(emptyList<Int>(), stolen())
+    }
+
+    // The world's own chest was robbed and then broken: the oldest row there found a container, and who put it down is on no
+    // record, but its loot was made in it.
+    @Test
+    fun `a theft from a generated chest is one after the chest was broken too`() {
+        val single = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        val chest = Container(world, 1, 64, 1, 4)
+        shared.submit(Transfer(Cause.LOOT_GENERATE, Void, chest, form, null, 3, T0))
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), form, null, 1, T0 + 2_000, actor = bob))
+        shared.drain()
+        log.submit(listOf(BlockChange(1, 64, 1, single, AIR, Cause.BLK_PLAYER_BREAK, T0 + 3_000, actor = bob)))
+        log.drain()
+
+        assertEquals(listOf(1), api().lookup(LookupRequest(world, 1, 64, 1, "a:steal r:1"), null).answer().rows.map { it.amount })
+    }
+
+    // Alice turned the page and Bob turned it on; his turning was undone, hers was not.
+    @Test
+    fun `undoing one player's page leaves the other's unmarked`() {
+        val lectern = "minecraft:lectern[facing=north,has_book=true,powered=false]"
+        fun turned(from: Int, to: Int, cause: Cause, at: Long, by: UUID?) = BlockChange(
+            1, 64, 1, lectern, lectern, cause, at, actor = by, payloadBefore = pagePayload(from), payloadAfter = pagePayload(to),
+        )
+        log.submit(listOf(turned(0, 1, Cause.BLK_LECTERN_PAGE, T0, alice)))
+        log.submit(listOf(turned(1, 2, Cause.BLK_LECTERN_PAGE, T0 + 1_000, bob)))
+        log.submit(listOf(turned(2, 1, Cause.ROLLBACK, T0 + 3_000, null)))
+        log.drain()
+
+        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "a:interact r:1"), null).answer().rows
+        assertEquals(mapOf(T0 to false, T0 + 1_000 to true), rows.associate { it.time to it.rolledBack })
     }
 
     // A purge takes a placement as soon as the position has a later row: here the chest's own break, long after.
@@ -347,6 +380,22 @@ class ApiTest : BothPlanes() {
             assertEquals(Places.encode(world, 2, 64, 2), death.place)
             assertEquals(Places.encode(world, 1, 64, 1), hit.place)
             assertTrue(listOf(death, hit).all { it.world == null && it.x == null && it.y == null && it.z == null })
+        } finally {
+            Settings.hideCoordinates = before
+        }
+    }
+
+    @Test
+    fun `a teleport typed in a command keeps its numbers from a caller who may not read coordinates`() {
+        said(ChatLine(T0 + 1, ChatKind.COMMAND, alice, "/pp tp 11 64 12 world", "world", 1, 64, 1))
+        val before = Settings.hideCoordinates
+        Settings.hideCoordinates = true
+        try {
+            val blind = api(ask = { _, permission -> permission != "pfauprotect.coordinates" }).apply { worldIdOf = { world } }
+            val told = blind.chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer().lines.single().text
+            assertFalse("11" in told, told)
+            val seen = api(ask = { _, _ -> true }).chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer()
+            assertEquals("/pp tp 11 64 12 world", seen.lines.single().text)
         } finally {
             Settings.hideCoordinates = before
         }

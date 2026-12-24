@@ -30,6 +30,7 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.model.ownHolders
 import io.pfaumc.pfauprotect.rollback.spot
+import io.pfaumc.pfauprotect.rollback.writtenIn
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.storage.ActorRows
 import io.pfaumc.pfauprotect.storage.BlockLog
@@ -783,13 +784,25 @@ class Lookups(
     // Read among the rows at hand and the later ones, and before the filter, which under action: would drop the rollback rows.
     private fun marked(rows: List<BlockRow>, later: List<BlockRow> = emptyList()): List<Pair<BlockRow, Boolean>> {
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
+        val edits = rows.filter { it.cause != Cause.ROLLBACK && it.spot in rollbacks }.groupBy { it.spot }
         return rows.map { row ->
-            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { putsBack(it, row) }
+            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { putsBack(it, row, edits.getValue(row.spot)) }
             row to undone
         }
     }
 
-    private fun putsBack(rollback: BlockRow, row: BlockRow): Boolean {
+    private fun rewritten(row: BlockRow) = row.stateBefore == row.stateAfter && row.payloadBefore != null && row.payloadAfter != null
+
+    // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written, and
+    // reaches from the newest edit that found it so. The edits before that one, somebody else's perhaps, stand.
+    private fun putsBack(rollback: BlockRow, row: BlockRow, edits: List<BlockRow>): Boolean {
+        val back = rollback.payloadAfter?.let(ledger::payload)
+        if (back != null && rewritten(row)) {
+            val from = edits.filter { edit ->
+                edit.timestamp <= rollback.timestamp && edit.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == writtenIn(back)
+            }.maxOfOrNull { it.timestamp }
+            return from != null && row.timestamp in from..rollback.timestamp
+        }
         val restored = rollback.stateAfter == row.stateBefore ||
             stateOf(ledger, rollback.stateAfter) == quiet(stateOf(ledger, row.stateBefore))
         return rollback.timestamp >= row.timestamp && restored
@@ -872,7 +885,8 @@ class Lookups(
     // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
     // A position whose placement may have been missed says nothing either way, and its withdrawals are not counted as
     // theft, the owner's own would be: one too busy for the read, one of a world whose log is closed, and one whose
-    // oldest row found a container there already, which is how a purge leaves a chest whose placement it took.
+    // oldest row found a container there already, which is how a purge leaves a chest whose placement it took. Unless its
+    // loot was made in it by then: that is a chest of the world's own, broken since.
     private fun stolen(entry: LedgerEntry, placers: MutableMap<Container, Placements>): Boolean {
         if (!Action.REMOVE.takes(entry)) return false
         val chest = ((entry.holder as? Container) ?: (entry.counterparty as? Container))?.copy(slot = 0) ?: return false
@@ -884,8 +898,12 @@ class Lookups(
         val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
         // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
-        return !(placed == null && !read.complete) && taker != null && taker != placed?.actor
+        val known = placed != null || read.complete || generated(chest, entry.timestamp)
+        return known && taker != null && taker != placed?.actor
     }
+
+    private fun generated(chest: Container, by: Long): Boolean =
+        ledger.holderPage(chest, 0, by, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS).entries.isNotEmpty()
 
     private fun foundContainer(row: BlockRow): Boolean =
         BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock

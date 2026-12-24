@@ -245,8 +245,11 @@ internal class Api(
         val hit = line.hit?.let {
             HitInfo(player(line.player), player(it.victim), run.damage, line.text.ifEmpty { null }, it.confidence.name.lowercase())
         }
+        // A teleport typed in a command names a place like any other.
+        val typed = line.kind == ChatKind.COMMAND || line.kind == ChatKind.CP_COMMAND
+        val text = if (hide && typed) Places.redactTeleport(line.text) else line.text
         val entry = ChatEntry(
-            line.timestamp, line.kind.name.lowercase(), player(line.player), line.text,
+            line.timestamp, line.kind.name.lowercase(), player(line.player), text,
             line.world.takeIf { placed }, line.x.takeIf { placed }, line.y.takeIf { placed }, line.z.takeIf { placed }, hit, run.rows,
         )
         // A world that is no longer loaded has no token: its line then carries no place at all.

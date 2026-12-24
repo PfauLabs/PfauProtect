@@ -67,8 +67,8 @@ fun interface PfauProtectPermissions {
 }
 
 /**
- * A refusal said in words for whoever asked; [code] is one of the constants below. The [message] is English, which the
- * API and MCP hand out; [ru] is what chat says when config.yml asks for Russian.
+ * A refusal said in words for whoever asked; [code] is one of the constants below. The [message] is English, except where
+ * the words of a query could not be read: that one is in the language of config.yml. [ru] is what chat says in Russian.
  */
 class PfauProtectException @JvmOverloads constructor(
     val code: String,
