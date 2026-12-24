@@ -23,6 +23,7 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.tr
@@ -422,6 +423,7 @@ class Runner(
                     if (apply && stopped()) say.stopped(hands = left !== found && !found.handless, places = total.skipped)
                 } finally {
                     try {
+                        debts.letGo()
                         if (!finished) ask.done(PreviewResult("refused", Texts.ROLLBACK_FAILED_EN))
                     } finally {
                         letGo()
@@ -452,6 +454,7 @@ class Runner(
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
             val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
+            debts.hold(undoing)
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
@@ -465,13 +468,14 @@ class Runner(
             if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
             // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
             val given = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
+            debts.hold(given)
             total.hands += given.moves
             if (reached(owed + fallen.flatMap { it.second } + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
                 carryOut(given)
                 undoHands()
             } else {
-                ledger.release(given.claimed)
+                debts.letGo()
             }
             total.buckets.forEach(::swapBack)
             if (owed.isEmpty()) return
@@ -481,8 +485,11 @@ class Runner(
 
         private fun carryOut(undoing: Undoing) {
             say.undoing(undoing)
+            debts.settled()
             if (apply) confiscations.carryOut(undoing, order)
         }
+
+        private val debts = HeldDebts(ledger, apply)
 
         // What cannot be got to is not given back: it would be given out of nothing while it still lies there.
         private fun reached(owed: List<Owed>): Boolean {
@@ -538,6 +545,27 @@ class Runner(
             sender.sayNamed(tr("  swapping back $full from $who for $empty:", "  обмениваю обратно у $who: $full на $empty:"))
             confiscations.hands.exchange(bucket, order)
         }
+    }
+}
+
+/**
+ * The debts an undoing has taken away from the joins that would settle them. Once it settles them itself they are not its to
+ * let go of: a join may have taken one again since.
+ */
+private class HeldDebts(private val ledger: RocksItemLog, private val apply: Boolean) {
+    private var held: List<OwedItem> = emptyList()
+
+    fun hold(undoing: Undoing) {
+        if (apply) held = undoing.claimed
+    }
+
+    fun settled() {
+        held = emptyList()
+    }
+
+    fun letGo() {
+        ledger.release(held)
+        settled()
     }
 }
 
