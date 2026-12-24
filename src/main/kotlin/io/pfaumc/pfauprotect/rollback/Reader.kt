@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.RowFilter
+import io.pfaumc.pfauprotect.command.potted
 import io.pfaumc.pfauprotect.command.stateName
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -28,6 +29,7 @@ import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
+import net.minecraft.world.item.Item
 import java.util.UUID
 import kotlin.math.abs
 
@@ -61,8 +63,6 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 private const val ORIGIN_WALK = 64
 
 /**
- * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
-/**
  * Whether the block a position holds was put there by somebody a rollback does not name, by its rows from the last kept
  * one on, newest first: nature's are walked past, and one of the players themselves or of an earlier rollback leaves it
  * to the states to say. The states alone cannot: the same block put anew stands just as the first one did.
@@ -74,6 +74,8 @@ internal fun retaken(newer: List<BlockRow>, nameOf: (Int) -> String?, theirs: (B
     return put != null && put.cause != Cause.ROLLBACK && theirs(put)
 }
 
+/**
+ * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
  * than the window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
  * else's row. Null where the rollback undoes rollbacks, which have no such beginning.
  */
@@ -336,6 +338,8 @@ class RollbackReader(
     private val blocks: BlockLogs,
     // One of a slot posting's item as it was at the posting's moment: form, damage, timestamp.
     private val itemOf: (ByteArray, Int?, Long) -> Made? = { _, _, _ -> null },
+    // The form a plain item goes by in the ledger, for a plant taken out of a flower pot.
+    private val formOf: (Item) -> Long? = { null },
 ) {
     internal fun around(world: UUID, box: Box, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
         val log = blocks.get(world) ?: return closed()
@@ -501,6 +505,7 @@ class RollbackReader(
 private class Planner(
     private val ledger: RocksItemLog,
     private val itemOf: (ByteArray, Int?, Long) -> Made?,
+    private val formOf: (Item) -> Long?,
     private val read: Collected,
 ) {
     private val world = read.asked.world
@@ -531,9 +536,10 @@ private class Planner(
         if (refusal != null) return refusal
         val dropped = read.entityRows.filter { it.kind == EntityKind.DROPPED }.groupBy { WorldBlock(world, it.x, it.y, it.z) }
         val breaks = losses.groupBy { it.holder as WorldBlock }
+        val plants = plantsOf(read.rows)
         val chunks = positions
             .map {
-                val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops })
+                val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())
                 val here = steps[it].orEmpty()
                 val first = origins[it]?.let { row -> originIn(row, here) }
                 PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, first, retaken = it in retaken)
@@ -584,6 +590,20 @@ private class Planner(
         }
         val written = row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) }?.let(ledger::payload)
         return Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written).takeUnless { primed(row, before) }
+    }
+
+    // The plant of a flower pot goes back with the block, so whoever took it out owes it as they owe what they took out of
+    // a slot; one they planted themselves is that much less.
+    private fun plantsOf(rows: List<BlockRow>): Map<WorldBlock, List<Trace>> {
+        val plants = HashMap<WorldBlock, MutableList<Trace>>()
+        for (row in rows.filter { it.actor != null && it.cause == Cause.BLK_PLAYER_USE }) {
+            val before = state(row.stateBefore) ?: continue
+            val (planted, taken) = state(row.stateAfter)?.let { potted(before, it) } ?: continue
+            val hand = PlayerInv(checkNotNull(row.actor), 0)
+            val moved = listOf(taken to 1, planted to -1).mapNotNull { (plant, qty) -> formOf(plant.asItem())?.let { Trace(hand, it, qty) } }
+            plants.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += moved
+        }
+        return plants
     }
 
     private fun refillsOf(entries: List<LedgerEntry>): Map<WorldBlock, List<Refill>> {

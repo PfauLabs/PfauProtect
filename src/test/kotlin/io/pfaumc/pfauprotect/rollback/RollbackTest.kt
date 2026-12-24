@@ -41,6 +41,8 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.MAX_REGION_RADIUS
 import io.pfaumc.pfauprotect.storage.rawPut
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -93,6 +95,33 @@ class RollbackTest : PlannedRollbacks() {
         val steps = positions(planned).associate { it.at.x to it.steps.map { s -> s.before to s.after } }
         assertEquals(listOf(planks to fire, AIR to planks), steps.getValue(7))
         assertEquals(listOf(AIR to planks), steps.getValue(9))
+    }
+
+    // Alice took the poppy out of a pot and planted a cactus of her own in it: the poppy goes back into the pot, so she
+    // owes one, and the cactus that goes with the undoing is that much less of what she owes of them.
+    @Test
+    fun `a plant taken out of a flower pot is owed by whoever took it`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        val pot = "minecraft:flower_pot"
+        for ((n, change) in listOf("minecraft:potted_poppy" to pot, pot to "minecraft:potted_cactus").withIndex()) {
+            log.submit(listOf(BlockChange(1, 64, 1, change.first, change.second, Cause.BLK_PLAYER_USE, T0 + n, actor = alice)))
+        }
+        log.drain()
+        val forms = listOf(Items.POPPY, Items.CACTUS).map { codec.encode(ItemStack(it)).form }
+        forms.forEach { shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, PlayerInv(alice, 0), it, null, 1, T0)) }
+        shared.drain()
+        val ids = forms.map { shared.forms.lookup(it) }
+
+        val reader = RollbackReader(shared, logs, formOf = { item -> shared.forms.lookup(codec.encode(ItemStack(item)).form) })
+        val planned = reader.around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
+        val plan = positions(planned).single()
+        val tally = Tally()
+        assertTrue(tally.count(plan, decide("minecraft:potted_cactus", null, { false }, plan)))
+        assertEquals(mapOf(ids[0] to 1, ids[1] to -1), tally.traces.associate { it.formId to it.qty })
+        // Standing as before her already, nothing is given back and nothing is owed.
+        val again = Tally()
+        assertFalse(again.count(plan, decide("minecraft:potted_poppy", null, { false }, plan)))
+        assertTrue(again.traces.isEmpty())
     }
 
     // The grass under the griefer's block went to dirt a while after he put it down: taking his block away

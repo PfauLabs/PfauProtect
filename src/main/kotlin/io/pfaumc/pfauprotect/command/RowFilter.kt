@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.command
 
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.capture.block.blockBehind
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -19,6 +20,9 @@ import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.FlowerPotBlock
 import java.util.UUID
 import kotlin.math.abs
 
@@ -68,6 +72,23 @@ internal fun boxedInto(entry: LedgerEntry): Boolean? {
 // Put by hand into a block that keeps it: a shelf, a jukebox, a lectern. Its line says so in words of its own, while the
 // taking out is a withdrawal like any other.
 internal val KEPT = setOf(Cause.ITEM_INTO_SINGLE_BLOCK, Cause.RECORD_INTO_JUKEBOX, Cause.BOOK_ONTO_LECTERN)
+
+/** What stands in the flower pot a state is: air in an empty one, null for any other block. */
+internal fun plantIn(state: String): Block? {
+    val name = blockNameOf(state)
+    val pot = name == "minecraft:flower_pot" || name.startsWith("minecraft:potted_")
+    return if (pot) (blockBehind(state) as? FlowerPotBlock)?.potted else null
+}
+
+/**
+ * What was put into a flower pot and what was taken out of it, one of them air; null for any other change. Told by the
+ * block's own row: a plant in a pot is a block, and its item's row names no place.
+ */
+internal fun potted(before: String, after: String): Pair<Block, Block>? {
+    val was = plantIn(before) ?: return null
+    val now = plantIn(after) ?: return null
+    return (now to was).takeIf { now != was }
+}
 
 /** [boxedInto] for the filters, with what was put into a block that keeps it. */
 internal fun deposited(entry: LedgerEntry): Boolean? {
@@ -158,12 +179,20 @@ internal class RowFilter(
 
     // A row names a block rather than an item, so the filter is about either state; naming an item no block is made of hides the plane.
     fun keeps(row: BlockRow): Boolean {
-        if (!keepsActed(row.cause, row.eventId, row.confidence)) return false
+        val (planted, taken) = pottedIn(row) ?: (null to null)
+        val boxes = { action: Action -> boxes(action, planted?.let { it != Blocks.AIR }) }
+        if (!keepsActed(row.cause, row.eventId, row.confidence, asked(boxes))) return false
         if (plain) return true
-        val named = setOf(stateName(ledger, row.stateBefore), stateName(ledger, row.stateAfter))
-        val seen = Seen(named, { it.crossing == null && row.cause in it.causes }) { player, _ -> player == row.actor }
+        val plants = listOfNotNull(planted, taken).filter { it != Blocks.AIR }.map { keyOf(it.asItem()) }
+        val named = setOf(stateName(ledger, row.stateBefore), stateName(ledger, row.stateAfter)) + plants
+        val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || boxes(action)) }
+        val seen = Seen(named, acts) { player, _ -> player == row.actor }
         return about(seen, shape = row.cause == Cause.BLK_SHAPE)
     }
+
+    // A rollback's own rows are nobody's planting.
+    private fun pottedIn(row: BlockRow): Pair<Block, Block>? =
+        if (plain || row.cause == Cause.ROLLBACK) null else potted(stateOf(ledger, row.stateBefore), stateOf(ledger, row.stateAfter))
 
     // Theft is told by who put the container down, which a frame's row does not say.
     private fun boxes(action: Action, framed: Boolean?) = framed != null && action != Action.STEAL && framed in action.boxed

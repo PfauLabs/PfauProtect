@@ -163,7 +163,10 @@ internal fun Tally.count(plan: PositionPlan, decision: Decision): Boolean {
         return false
     }
     changed++
-    if (decision.reshaped) undone += plan.at
+    if (decision.reshaped) {
+        undone += plan.at
+        traces += plan.gone.plants
+    }
     return true
 }
 

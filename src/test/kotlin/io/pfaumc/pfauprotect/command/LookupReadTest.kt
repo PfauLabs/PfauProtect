@@ -896,6 +896,29 @@ class LookupReadTest : BothPlanes() {
         }
     }
 
+    // A plant in a flower pot is a block of its own, and the item's row has no place: the pot's row is the one a radius finds.
+    @Test
+    fun `a flower pot filled and emptied is a deposit and a withdrawal, by the plant's name too`() {
+        val states = listOf("minecraft:flower_pot", "minecraft:potted_poppy", "minecraft:flower_pot")
+        states.zipWithNext().forEachIndexed { i, (before, after) ->
+            log.submit(listOf(BlockChange(10, 64, -3, before, after, Cause.BLK_PLAYER_USE, T0 + i, actor = alice)))
+        }
+        log.submit(listOf(BlockChange(10, 64, -3, states[2], states[1], Cause.ROLLBACK, T0 + 9, actor = bob)))
+        log.drain()
+        val (put, taken) = log.at(10, 64, -3, 0, T0 + 5, limit = 10, reverse = false)
+        val undone = log.at(10, 64, -3, T0 + 9, T0 + 9, limit = 10, reverse = false).single()
+        fun kept(words: String, rollback: Boolean = false) =
+            RowFilter(shared, parseLookupQuery(words), rollback = rollback).let { filter -> listOf(put, taken, undone).map(filter::keeps) }
+
+        for (rollback in listOf(false, true)) {
+            assertEquals(listOf(true, true, false), kept("a:container", rollback))
+            assertEquals(listOf(true, false, false), kept("a:+container", rollback))
+            assertEquals(listOf(false, true, false), kept("a:-container", rollback))
+            assertEquals(listOf(true, true, false), kept("a:container i:poppy", rollback))
+            assertEquals(listOf(false, false, false), kept("a:container i:tulip", rollback))
+        }
+    }
+
     // A player's lookup in a radius read everyone's history there newest first: on a busy base the walk ran out of
     // steps on the others' newer rows and answered nothing about a grief three weeks old. It reads the player's own.
     @Test

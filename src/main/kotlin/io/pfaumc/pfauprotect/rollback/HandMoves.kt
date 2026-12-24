@@ -114,8 +114,9 @@ internal class HandReader(
         return rows
     }
 
+    // A plant in a flower pot, a candle on a cake and glowstone in an anchor sit in the block, which the void stands for.
     private fun undoable(entry: LedgerEntry, player: UUID) = entry.cause !in NOT_DONE && entry.cause !in STATIONS &&
-        entry.counterparty !is MenuSlot && entry.counterparty !is WorldBlock && !entry.counterparty.isOf(player)
+        !(entry.cause == Cause.ITEM_INTO_SINGLE_BLOCK && entry.counterparty == Void) && entry.counterparty !is MenuSlot && entry.counterparty !is WorldBlock && !entry.counterparty.isOf(player)
 
     // A pile's birth is the mark, the one a rollback of whoever killed them leaves too: one death is never
     // given back twice, whichever rollback comes first.

@@ -25,6 +25,7 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
+import net.minecraft.world.item.ItemStack
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
@@ -91,11 +92,11 @@ private fun lookupOnlyRefusal(query: LookupQuery): Phrase? = when {
         "rolledback: narrows what a lookup shows; a rollback does not take it.",
         "rolledback: сужает только то, что показывает поиск; откат его не принимает.",
     )
-    query.steal -> Phrase(
     query.part != Part.ALL -> Phrase(
         "part: narrows what a lookup shows; a rollback does not take it.",
         "part: сужает только то, что показывает поиск; откат его не принимает.",
     )
+    query.steal -> Phrase(
         "action:steal is worked out for a lookup only; roll back action:withdraw instead.",
         "action:steal вычисляется только для поиска; для отката укажи action:withdraw.",
     )
@@ -203,7 +204,12 @@ class Rollbacks(
 ) {
     private val ledger = journal.ledger
     private val slot = RollbackSlot()
-    private val reader = RollbackReader(ledger, journal.blocks) { form, damage, at -> withContents(ledger, codec, form, 1, damage, at) }
+    private val reader = RollbackReader(
+        ledger,
+        journal.blocks,
+        itemOf = { form, damage, at -> withContents(ledger, codec, form, 1, damage, at) },
+        formOf = { item -> ledger.forms.lookup(codec.encode(ItemStack(item)).form) },
+    )
     val ghosts: Ghosts get() = runner.ghosts
 
     /**
