@@ -16,7 +16,7 @@ internal fun timeAt(key: ByteArray, offset: Int): Long = ByteReader(key).also { 
 data class Box(val minX: Int, val maxX: Int, val minY: Int, val maxY: Int, val minZ: Int, val maxZ: Int) {
     fun holds(x: Int, y: Int, z: Int) = x in minX..maxX && y in minY..maxY && z in minZ..maxZ
 
-    val positions: Long get() = (maxX - minX + 1L) * (maxY - minY + 1L) * (maxZ - minZ + 1L)
+    val positions: Long get() = (maxX.toLong() - minX + 1) * (maxY.toLong() - minY + 1) * (maxZ.toLong() - minZ + 1)
 }
 
 /** The newest rows a walk of a box found, newest first; not `complete` when it may have left some out. */
