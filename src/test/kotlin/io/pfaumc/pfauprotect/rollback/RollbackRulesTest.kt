@@ -312,6 +312,19 @@ class RollbackRulesTest {
     @Test
     fun `the airs are one`() {
         val dug = step(STONE, AIR)
+    // Bob rewrote her sign, and she poured water into it after that: his text is undone, her water is not.
+    @Test
+    fun `a text put back leaves the water another player poured in since`() {
+        val dry = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        val wet = dry.replace("=false", "=true")
+        fun line(text: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$text','','',''],color:'black'}}"))
+        val (old, new) = line("old") to line("new")
+        val undone = decide(wet, new, { false }, planOf(Step(dry, dry, old, payloadAfter = new), origin = dry))
+        assertFalse(undone.reshaped || undone.settled.conflict)
+        assertTrue(undone.retagged)
+        assertSame(old, undone.settled.back?.payloadBefore)
+    }
+
         assertSame(dug, settle("minecraft:cave_air", listOf(dug)).back)
     }
 
