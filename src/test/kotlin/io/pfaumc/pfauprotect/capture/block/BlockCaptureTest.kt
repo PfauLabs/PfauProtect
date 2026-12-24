@@ -1,4 +1,6 @@
 package io.pfaumc.pfauprotect.capture.block
+import io.papermc.paper.event.player.PlayerLecternPageChangeEvent
+import io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection
 import io.pfaumc.pfauprotect.AIR
 import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
@@ -7,13 +9,18 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.rollback.pageOf
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import net.minecraft.core.BlockPos
+import net.minecraft.core.component.DataComponents
+import net.minecraft.server.network.Filterable
+import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.Item
@@ -22,10 +29,12 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import org.bukkit.block.Block
 import org.bukkit.block.BlockState
+import org.bukkit.block.Lectern
 import org.bukkit.block.data.BlockData
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.LecternInventory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -117,6 +126,40 @@ class BlockCaptureTest : BothPlanes() {
         log.drain()
 
         assertTrue(rowsAt(at).isEmpty())
+    }
+
+    // The server asks for the page past the last one too, and the lectern stays where it is. The book itself is kept out
+    // of the row: put back from it, a book taken since would be there twice.
+    @ParameterizedTest
+    @CsvSource("0, 1, 1", "2, 1, 1", "2, 3, ", "0, -1, ")
+    fun `a page turned on a lectern is filed on whoever turned it`(from: Int, asked: Int, to: Int?) {
+        val at = BlockPos(9, 70, 9)
+        val state = Blocks.LECTERN.defaultBlockState().setValue(BlockStateProperties.HAS_BOOK, true).asBlockData()
+        val lectern = stub(Lectern::class.java, mapOf("getBlock" to blockStub(at, state)))
+        val book = NmsItemStack(Items.WRITABLE_BOOK)
+        book.set(DataComponents.WRITABLE_BOOK_CONTENT, WritableBookContent(List(3) { Filterable.passThrough("page $it") }))
+        val way = if (asked > from) PageChangeDirection.RIGHT else PageChangeDirection.LEFT
+
+        BlockCaptureListener(logs, attribution).onPageTurn(
+            PlayerLecternPageChangeEvent(
+                playerStub(bob),
+                stub(LecternInventory::class.java),
+                lectern,
+                CraftItemStack.asBukkitCopy(book),
+                way,
+                from,
+                asked,
+            ),
+        )
+        shared.drain()
+        log.drain()
+
+        val rows = rowsAt(at)
+        assertEquals(listOfNotNull(to), rows.map { pageOf(shared.payload(it.payloadAfter!!)) })
+        val row = rows.singleOrNull() ?: return
+        assertEquals(listOf(Cause.BLK_LECTERN_PAGE, bob, from), listOf(row.cause, row.actor, pageOf(shared.payload(row.payloadBefore!!))))
+        assertEquals(row.stateBefore, row.stateAfter)
+        assertEquals(setOf("Page"), nbtOf(shared.payload(row.payloadAfter!!)!!).keySet())
     }
 
     @Test

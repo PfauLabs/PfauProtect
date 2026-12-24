@@ -167,6 +167,7 @@ internal fun verb(cause: Cause): Component = when (cause) {
     BLK_SPONGE -> b("sponge")
     BLK_COMMAND -> w("command", "команда")
     BLK_SIGN_EDIT -> w("sign edited", "правка таблички")
+    BLK_LECTERN_PAGE -> w("page turned", "перелистывание")
     // CoreProtect's rows say so, since they were never seen here and know less: no actor behind a blast.
     BLK_CP_PLACE -> w("placed (CP)", "установка (CP)")
     BLK_CP_BREAK -> w("broke (CP)", "поломка (CP)")

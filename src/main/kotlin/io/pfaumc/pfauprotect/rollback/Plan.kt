@@ -263,14 +263,23 @@ internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>)
     fun by(some: List<Step>) = walk(writtenIn(payload), some, before::getValue, after::getValue) { a, b -> a == b }
     val walked = if (by(steps).conflict) steps.filterNot { it.rollback }.ifEmpty { steps } else steps
     val settled = by(walked)
-    // The writing is back already, and the block stands as the steps left it: the water they poured in goes. Poured in
-    // between them by somebody else, it is no step's `before` on the way back, and stays.
     val states = walk(quiet(standing), walked, { quiet(it.before) }, { quiet(it.after) }) { a, b -> a == b }
-    val poured = !states.conflict && states.back === walked.last() && quiet(walked.last().before) != quiet(standing)
     return when {
-        settled.back == null && !settled.conflict && poured -> states
-        else -> settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
+        settled.back == null && !settled.conflict && poured(states, walked.last(), standing) -> states
+        settled.conflict || steps.any { before[it] != after[it] } -> settled.standingAs(states.back?.before ?: standing)
+        else -> null
     }
+}
+
+// The writing is back already, and the block stands as the steps left it: the water they poured in goes. Poured in
+// between them by somebody else, it is no step's `before` on the way back, and stays.
+private fun poured(states: Settled, first: Step, standing: String): Boolean =
+    !states.conflict && states.back === first && quiet(first.before) != quiet(standing)
+
+// The writing goes back alone where the block itself is not the steps' to take back: water somebody else poured in stays.
+private fun Settled.standingAs(state: String): Settled = when {
+    back == null || quiet(back.before) == quiet(state) -> this
+    else -> Settled(Step(state, back.after, back.payloadBefore, back.timestamp, back.rollback, back.payloadAfter), conflict)
 }
 
 // One that changed the tag alone has to have both on record: with one it does not say what was written.
@@ -283,8 +292,11 @@ private fun tellsWriting(step: Step): Boolean {
 // a spawner's countdown or a command block's last output, and other plugins keep their data there.
 private val WRITTEN = listOf(
     "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
-    "Command", "auto", "profile", "patterns",
+    "Command", "auto", "profile", "patterns", "Page",
 )
+
+/** The page a lectern's tag, or a turned page's, stands open at; null with no book on it. */
+internal fun pageOf(payload: ByteArray?): Int? = payload?.let(::nbtOf)?.getInt("Page")?.getOrNull()
 
 private fun writtenIn(payload: ByteArray?): Map<String, Any> {
     val tag = payload?.let(::nbtOf) ?: return emptyMap()

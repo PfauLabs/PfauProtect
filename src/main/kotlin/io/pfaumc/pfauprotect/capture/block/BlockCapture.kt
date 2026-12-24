@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.capture.block
+import io.papermc.paper.event.player.PlayerLecternPageChangeEvent
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
@@ -10,6 +11,8 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.HolderLookup
+import net.minecraft.core.component.DataComponents
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.EnchantmentTags
@@ -38,6 +41,7 @@ import org.bukkit.block.data.type.TrapDoor
 import org.bukkit.craftbukkit.block.CraftBlock
 import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.entity.CraftPlayer
+import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -46,6 +50,7 @@ import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockMultiPlaceEvent
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.block.SignChangeEvent
+import org.bukkit.inventory.ItemStack
 import java.util.UUID
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
@@ -127,6 +132,14 @@ internal fun payloadAt(block: Block): ByteArray? {
     // Every block on a running server is the server's own; a test's stub block has no block entity to read.
     if (block !is CraftBlock) return null
     return payloadOf(block.level.getBlockEntity(block.position), block.level.registryAccess())
+}
+
+internal fun pagePayload(page: Int): ByteArray = bytesOf(CompoundTag().apply { putInt("Page", page) })
+
+private fun pagesOf(book: ItemStack): Int {
+    val item = CraftItemStack.asNMSCopy(book)
+    val pages = item.get(DataComponents.WRITTEN_BOOK_CONTENT)?.pages() ?: item.get(DataComponents.WRITABLE_BOOK_CONTENT)?.pages()
+    return pages?.size ?: 0
 }
 
 // A block that no longer stands there leaves whatever it was standing in, which for anything dry
@@ -329,6 +342,19 @@ class BlockCaptureListener(
             val state = block.blockData.asString
             log.submit(rowAt(block.pos(), state, state, Cause.BLK_SIGN_EDIT, actor).copy(payloadBefore = before, payloadAfter = after))
         }
+    }
+
+    // Raised before the page is set, with the page asked for: past the last one the lectern stays where it is.
+    // ponytail: a link inside a book jumps to its page with no event; only a command makes such a book.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPageTurn(event: PlayerLecternPageChangeEvent) {
+        val block = event.lectern?.block ?: return
+        val log = logs.get(block.world.uid) ?: return
+        val page = event.newPage.coerceIn(0, maxOf(pagesOf(event.book) - 1, 0))
+        if (page == event.oldPage) return
+        val state = block.blockData.asString
+        val turned = rowAt(block.pos(), state, state, Cause.BLK_LECTERN_PAGE, event.player.uniqueId)
+        log.submit(turned.copy(payloadBefore = pagePayload(event.oldPage), payloadAfter = pagePayload(page)))
     }
 
     // On MONITOR the block of a placement is already the new one, so the block answers for the after

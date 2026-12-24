@@ -131,6 +131,35 @@ class ApiTest : BothPlanes() {
         assertEquals("inventory", taken.to?.type)
     }
 
+    // Who put the chest down is not known, and its owner is as likely the taker as anybody.
+    @Test
+    fun `a withdrawal is no theft while the world's log is closed`() {
+        val chest = Container(world, 1, 64, 1, 4)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), form, null, 1, T0 + 2_000, actor = alice))
+        shared.drain()
+        fun stolen() = api().lookup(LookupRequest(world, 1, 64, 1, "a:steal r:1"), null).answer().rows.map { it.amount }
+        assertEquals(listOf(1), stolen(), "a chest nobody put down is the world's own")
+
+        logs.close(world)
+
+        assertEquals(emptyList<Int>(), stolen())
+    }
+
+    // A purge takes a placement as soon as the position has a later row: here the chest's own break, long after.
+    @Test
+    fun `an owner's withdrawal is no theft once a purge took the placement`() {
+        val single = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        log.submit(listOf(BlockChange(1, 64, 1, AIR, single, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
+        log.submit(listOf(BlockChange(1, 64, 1, single, AIR, Cause.BLK_PLAYER_BREAK, T0 + 3_000, actor = alice)))
+        log.drain()
+        assertEquals(1, log.purgeBefore(T0 + 500, dryRun = false).first)
+        val chest = Container(world, 1, 64, 1, 4)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), form, null, 1, T0 + 2_000, actor = alice))
+        shared.drain()
+
+        assertEquals(emptyList<Int>(), api().actorActions(LookupRequest(words = "u:Alice a:steal"), null).answer().rows.map { it.amount })
+    }
+
     // A player's actions read a withdrawal from their own slots; beside other actions `steal` is one more of a list.
     @Test
     fun `a player's actions find a theft, and steal in a list leaves the others' rows`() {
