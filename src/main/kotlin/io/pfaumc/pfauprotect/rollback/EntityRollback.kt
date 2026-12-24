@@ -212,8 +212,7 @@ class EntityRollback(
             val health = healthBack(entity, plan)
             val heal = { if (health != null) (entity as LivingEntity).health = health }
             if (plan.led && !plan.healOnly) {
-                file(ledBack(entity, plan, now, total, heal))
-                return
+                return leadBack(entity, plan, now, total, heal)
             }
             if (!plan.healOnly) putBack(entity, now, plan.snapshot())
             heal()
@@ -221,7 +220,7 @@ class EntityRollback(
             file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))))
         }
 
-        private fun ledBack(entity: Entity, plan: EntityPlan, now: ByteArray, total: Tally, heal: () -> Unit): List<EntityChange> {
+        private fun leadBack(entity: Entity, plan: EntityPlan, now: ByteArray, total: Tally, heal: () -> Unit) {
             entity.leaveVehicle()
             // The one who rode it off gets off here; a teleport would carry them back along with it.
             entity.eject()
@@ -235,14 +234,14 @@ class EntityRollback(
                 slotsBack(plan, total)
             }
             heal()
-            val there = Home(before, level.world).bring(entity)
+            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))
             // Two rows of one event when it was changed back as well: the move and the change, so undoing this
             // rollback, by its event too, finds both and does both again, as a led and changed story does. No move
-            // where no home could be reached, or undoing it would plan one; what was done there is a change.
-            val moved = there?.let { rowOf(plan, EntityKind.MOVED, before = now) }
-            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))
-                .takeIf { loose != null || there == null }
-            return listOfNotNull(moved, changedBack)
+            // where it did not get home, or undoing it would plan one; what was done there is a change.
+            Home(before, level.world).bring(entity) { arrived ->
+                val moved = rowOf(plan, EntityKind.MOVED, before = now).takeIf { arrived }
+                file(listOfNotNull(moved, changedBack.takeIf { loose != null || !arrived }))
+            }
         }
 
         // What the entity's own slots did after the moment it went back to: the NBT already holds them as
@@ -343,15 +342,17 @@ private class Home(private val before: CompoundTag, private val world: World) {
 
     // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the two gets home
     // second seats them, the other is not there yet. One that did not get home stays out. One let go from a fence is
-    // tied to it again. Null where no home can be reached.
-    fun bring(entity: Entity): Location? {
-        val at = place ?: return null
-        entity.teleportAsync(at).thenAccept { arrived ->
-            if (!arrived) return@thenAccept
-            seat(seatsOf(entity.uniqueId, before))
-            knot?.let { tieBack(entity, it) }
+    // tied to it again. [then] is told whether it got home, once that is known: a teleport may be refused.
+    fun bring(entity: Entity, then: (Boolean) -> Unit) {
+        val at = place ?: return then(false)
+        entity.teleportAsync(at).whenComplete { answer, _ ->
+            val arrived = answer == true
+            then(arrived)
+            if (arrived) {
+                seat(seatsOf(entity.uniqueId, before))
+                knot?.let { tieBack(entity, it) }
+            }
         }
-        return at
     }
 
     // Where it stood, let go and seated as it sat.
