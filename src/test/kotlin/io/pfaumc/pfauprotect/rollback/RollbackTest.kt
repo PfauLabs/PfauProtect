@@ -44,6 +44,7 @@ import io.pfaumc.pfauprotect.storage.BlockCodec
 import io.pfaumc.pfauprotect.storage.rawPut
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import net.minecraft.nbt.CompoundTag
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -738,5 +739,27 @@ class RollbackTest : PlannedRollbacks() {
         }
         assertTrue((refused as Refused).reason.startsWith("that window holds more item history"), refused.reason)
         assertTrue(lines.any { "refused: item history over the item rows cap" in it }, lines.joinToString("\n"))
+    }
+
+    // The rollback took Alice's dirt away, and Bob put his stone there the moment it was done: the dirt is written off
+    // and his stone keeps its item.
+    @Test
+    fun `a block put down right after a rollback keeps its own item`() {
+        val at = WorldBlock(world, 3, 64, 3)
+        val dirt = byteArrayOf(3)
+        val stone = byteArrayOf(1)
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 0), at, dirt, null, 1, T0))
+        shared.setFormAt(at, dirt)
+        shared.drain()
+
+        val difference = rollbackDifference(world, alice, T0 + 100).apply { replaced += at }
+        file(difference, emptyList(), log, shared, shared::submit)
+        shared.setFormAt(at, stone)
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(bob, 0), at, stone, null, 1, T0 + 101))
+        shared.drain()
+
+        assertArrayEquals(stone, shared.formAt(at))
+        val held = shared.holderEntries(at, 0, Long.MAX_VALUE).groupBy { it.itemFormId }.mapValues { (_, rows) -> rows.sumOf { it.qty } }
+        assertEquals(mapOf(shared.forms.lookup(dirt) to 0, shared.forms.lookup(stone) to 1), held)
     }
 }

@@ -33,6 +33,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.Parked
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -546,6 +547,19 @@ internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, 
 internal fun rollbackDifference(world: UUID, actor: UUID?, timestamp: Long) =
     Difference(world, Cause.ROLLBACK, Cause.ROLLBACK, Cause.ROLLBACK, Kind.TRANSFER, actor, timestamp)
 
+/**
+ * Files what the rollback of one chunk did, each of [moves] as a transaction of its own, and writes off what the
+ * blocks it replaced were built from. That too in the region's own task, on the one batched read it takes: left to
+ * a later one, a block put down in between would have its own item written off.
+ */
+internal fun file(
+    difference: Difference, moves: List<List<Transfer>>, log: BlockLog?, placed: PlacedForms, sink: (List<Transfer>) -> Unit,
+) {
+    if (difference.rows.isNotEmpty()) log?.submit(difference.rows)
+    moves.filter { it.isNotEmpty() }.forEach(sink)
+    difference.writeOff(placed, sink)
+}
+
 internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID?): List<Transfer> = when {
     difference.moved -> difference.transfers(given.postings)
     given.postings.isEmpty() -> emptyList()
@@ -725,12 +739,8 @@ class ChunkRollback(
         val besides = LinkedHashMap<BlockPos, Standing>()
         for ((pos, was) in paired + doused) if (pos !in ours) besides.putIfAbsent(pos, was)
         for ((pos, was) in besides) difference.add(pos.x, pos.y, pos.z, was, standingAt(level, pos, codec), blockRow = true)
-        if (difference.rows.isNotEmpty()) logs.get(world)?.submit(difference.rows)
-        givenBackRows(difference, givenBack, actor).takeIf { it.isNotEmpty() }?.let(sink)
-        if (restock.isNotEmpty()) sink(restock.map { it.row(difference.timestamp, actor) })
-        if (difference.replaced.isNotEmpty() && plugin.isEnabled) {
-            plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink) }
-        }
+        val moves = listOf(givenBackRows(difference, givenBack, actor), restock.map { it.row(difference.timestamp, actor) })
+        file(difference, moves, logs.get(world), placed, sink)
         // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
         for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
         for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
