@@ -311,4 +311,22 @@ class RollbackEntityTest : PlannedRollbacks() {
         val undo = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
         assertEquals(listOf(1), undo.slots.map { it.qty })
     }
+
+    @Test
+    fun `an entity's slot posting and its undo rolled back together leave both in`() {
+        val horse = UUID.randomUUID()
+        val tag = byteArrayOf(10, 0, 0, 1)
+        val saddle = EntitySlot(horse, 400)
+        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:horse", horse, T0, after = tag)))
+        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:horse", horse, T0 + 20, before = tag)))
+        log.drain()
+        shared.submit(Transfer(Cause.ROLLBACK, Void, saddle, diamond, null, 1, T0))
+        shared.drain()
+        val first = shared.holderEntries(saddle, 0, Long.MAX_VALUE).single()
+        shared.submit(Transfer(Cause.ROLLBACK, saddle, Void, diamond, null, 1, T0 + 20, reverts = listOf(first.ref)))
+        shared.drain()
+
+        val plan = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
+        assertEquals(listOf(-1, 1), plan.slots.map { it.qty }.sorted())
+    }
 }

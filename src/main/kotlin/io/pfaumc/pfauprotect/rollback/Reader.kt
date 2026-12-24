@@ -701,12 +701,13 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
             else -> null
         }
         if (refused != null) return null
-        val owed = ledger.compensated(page.entries.map { it.ref })
         // An earlier rollback's postings put the slots back as the NBT already holds them; only a run that
-        // undoes that rollback, and so keeps its entity row, undoes them too.
+        // undoes that rollback, and so keeps its entity row, undoes them too, and with them what they gave back.
         val undoingRollback = story.any { it.cause == Cause.ROLLBACK }
+        val undone = if (undoingRollback) page.entries.mapTo(HashSet()) { it.txId } else emptySet()
+        val givenBack = ledger.compensated(page.entries.map { it.ref }).filterValues { it !in undone }
         return page.entries.filter {
-            it.ref !in owed && it.cause != Cause.PURGE_OPENING && (undoingRollback || it.cause != Cause.ROLLBACK)
+            it.ref !in givenBack && it.cause != Cause.PURGE_OPENING && (undoingRollback || it.cause != Cause.ROLLBACK)
         }
     }
 }
