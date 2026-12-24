@@ -686,9 +686,8 @@ class BlockLog(
         if (closed) return emptyList()
         val found = ArrayList<BlockRow?>()
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
-            val row = blockRow(key, value)
-            // Its time is in the key, which decodes when the rest does not.
-            if (row == null) found += null else if (row.timestamp < ts) found += row
+            // By the time in the key, which decodes when the rest does not: a later row is none of these, readable or not.
+            if (timeAt(key, Zcode.SIZE) < ts) found += blockRow(key, value)
             found.size < limit
         }
         found

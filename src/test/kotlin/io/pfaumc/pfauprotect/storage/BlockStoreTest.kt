@@ -475,6 +475,23 @@ class BlockStoreTest : BothPlanes() {
         }
     }
 
+    @Test
+    fun `an unreadable row counts among those before a time only when it is one of them`() {
+        for (at in listOf(0L, 1L, 2L, 200L, 201L)) log.submit(listOf(placed(1, 64, 1, ts = T0 + at)))
+        log.drain()
+        whileClosed { base ->
+            val rows = rawRowsOf(base, "rows").keys.map { HexFormat.of().parseHex(it) }
+            rawEdit(base) { raw, family ->
+                for (torn in listOf(1L, 200L, 201L)) {
+                    raw.put(family("rows"), rows.single { timeAt(it, Zcode.SIZE) == T0 + torn }, byteArrayOf(0x07))
+                }
+            }
+        }
+
+        assertEquals(listOf(T0 + 2, null, T0), log.rowsBefore(1, 64, 1, T0 + 100, 3).map { it?.timestamp })
+        assertEquals(listOf(T0 + 2), log.rowsBefore(1, 64, 1, T0 + 100, 1).map { it?.timestamp })
+    }
+
     // The report on mining counts the entries and reads no row, so a break whose row cannot be read, or went in a purge
     // stopped before it reached the index, would be held against the player for good.
     @Test
