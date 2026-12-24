@@ -377,6 +377,9 @@ data class LookupQuery(
         untilMillis?.let { until -> asOf?.let { minOf(until, it - 1) } ?: until }
             ?: secondsUntil?.let { now - it * MILLIS_PER_SECOND } ?: asOf?.minus(1) ?: Long.MAX_VALUE
 
+    /** The same with its span counted back from [now] for good, however much later it is read. An end left open stays open. */
+    internal fun spanFrom(now: Long) = copy(fromMillis = fromTs(now).takeIf { hasFrom }, untilMillis = toTs(now).takeIf { hasUntil })
+
     // Every page before it is read too, and folded runs eat rows, so a folded page reads further.
     val wanted: Int get() = limit * page * (reach ?: if (all || count) 1 else GROUPED_READ)
 

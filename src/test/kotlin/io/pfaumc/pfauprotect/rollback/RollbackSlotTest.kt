@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
+import io.pfaumc.pfauprotect.command.parseLookupQuery
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -33,6 +34,22 @@ class RollbackSlotTest {
     }
 
     // A wide window reads for minutes; the wait for apply starts once it is shown.
+    // Four minutes between the two, and the griefer began at the very edge of the hour.
+    @Test
+    fun `apply takes the span the preview showed`() {
+        val shown = now
+        val hour = 3_600_000
+        val spans = mapOf("time:1h" to (shown - hour to Long.MAX_VALUE), "time:2h-1h" to (shown - 2 * hour to shown - hour))
+        for ((words, span) in spans) {
+            now = shown
+            slot.ready("alice", slot.preview("alice", here, parseLookupQuery(words)))
+            now += 240_000
+            val taken = slot.take("alice") as Taking.Started
+            slot.release(taken.at)
+            assertEquals(span, taken.asked.query.fromTs(now) to taken.asked.query.toTs(now), words)
+        }
+    }
+
     @Test
     fun `a preview read longer than the wait gets the whole wait once ready`() {
         val asked = slot.preview("alice", here, LookupQuery())

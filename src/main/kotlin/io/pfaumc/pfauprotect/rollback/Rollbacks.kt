@@ -237,7 +237,7 @@ class Rollbacks(
         val answer = { result: PreviewResult ->
             if (told.compareAndSet(false, true)) done(settled(key, asked, result))
         }
-        run(Ask(sender, target, query, apply = false, Ends(done = answer) { slot.waits(key, asked) }))
+        run(Ask(sender, target, asked.query, apply = false, Ends(done = answer) { slot.waits(key, asked) }))
     }
 
     private fun settled(key: String, asked: Asked, result: PreviewResult): PreviewResult {

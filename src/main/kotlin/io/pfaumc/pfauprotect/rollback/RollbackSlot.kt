@@ -35,7 +35,9 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
     fun runningSince(): Long? = running.get().takeIf { it != 0L }
 
     fun preview(key: String, target: LookupTarget, query: LookupQuery): Asked {
-        val asked = Asked(target, query, clock())
+        val now = clock()
+        // Apply runs what was shown: counted anew from its own moment, `time:` would leave out the first of it.
+        val asked = Asked(target, query.spanFrom(now), now)
         pending[key] = asked
         return asked
     }

@@ -150,7 +150,7 @@ default) is the JDK's `HttpServer` with Gson, one JSON answer per POST and no se
 `mcp-tools.json` and `mcp-howto.md`.
 
 **Rollback (`rollback/`).** `/pp rollback` takes the lookup's words and previews; `/pp apply` reads everything
-again and runs it, a chunk per region task, eight at a time; `/pp cancel` stops the chunks not begun yet.
+again, over the span the preview was asked for (`time:` counts back from the preview, not from the apply), and runs it, a chunk per region task, eight at a time; `/pp cancel` stops the chunks not begun yet.
 The previewing player is shown the blocks as they would stand (client-side only, `Ghosts.kt`: the nearest first, sent again when the client gets their chunk or clicks one) until apply, cancel or expiry.
 `event:<token>` from a lookup line rolls back that one event: it reads a window around the event (default radius 8
 blocks, ±1 second) and keeps the event's own rows. It writes compensating rows (`Cause.ROLLBACK`) in both planes and never
