@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.senderInto
 import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -428,6 +429,28 @@ class RollbackTest : PlannedRollbacks() {
 
         val planned = positions(around(rollbackFilter(bob, causes = Action.BLOCK_BREAK.causes)))
         assertEquals(listOf(16), planned.single().refills.map { it.qty })
+    }
+
+    // Bob turned the page and broke the lectern within the same second. `action:interact` keeps the turn alone, and
+    // the book the break threw out is the break's to give back.
+    @Test
+    fun `a page turned beside a break does not bring back what the break threw out`() {
+        val lectern = "minecraft:lectern[facing=south,has_book=true,powered=false]"
+        val turned = BlockChange(
+            5, 64, 5, lectern, lectern, Cause.BLK_LECTERN_PAGE, T0 - 500, actor = bob,
+            payloadBefore = pagePayload(0), payloadAfter = pagePayload(1),
+        )
+        log.submit(listOf(turned))
+        log.submit(listOf(BlockChange(5, 64, 5, lectern, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = bob)))
+        log.drain()
+        val fell = ItemEntityRef(UUID.randomUUID())
+        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 5, 64, 5, 0), fell, diamond, null, 1, T0, actor = bob))
+        shared.drain()
+
+        val page = positions(around(rollbackFilter(bob, causes = Action.INTERACT.causes)))
+        assertEquals(emptyList<Int>(), page.flatMap { p -> p.refills.map { it.qty } })
+        val whole = positions(around(rollbackFilter(bob, causes = Action.BLOCK_BREAK.causes)))
+        assertEquals(listOf(1), whole.single().refills.map { it.qty })
     }
 
     // The second rollback of the same theft would mint the diamonds a second time.

@@ -268,7 +268,8 @@ private class Collected(val asked: WorldRead) {
             keeps.keeps(row) -> if (row.cause != Cause.BLK_LIQUID_FLOW) {
                 rows += row
                 val placing = row.cause == Cause.BLK_PLAYER_PLACE || row.cause == Cause.BLK_CREATIVE_PLACE
-                movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to placing
+                // A page turned or a text rewritten moved nothing: what a break in the same second did is the break's.
+                if (row.stateBefore != row.stateAfter) movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to placing
             }
             passable(row) -> nature += row
             else -> foreign += row
