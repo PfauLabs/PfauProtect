@@ -31,7 +31,6 @@ import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.chunk.status.ChunkStatus
-import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
@@ -146,7 +145,7 @@ internal fun standingAt(level: ServerLevel, pos: BlockPos, codec: ItemFormCodec)
  * a block row where the state or the tag changed, and per slot the items that went or came. A slot that
  * kept its item and changed its count moves only the difference. A position whose block was replaced is
  * collected in `replaced`, because the item a player built it from is still booked to it and has to be
- * written off, off the region thread.
+ * written off.
  */
 internal class Difference(
     private val world: UUID,
@@ -203,14 +202,10 @@ internal class Difference(
     }
 
     // A block a player put down still holds the item it was made from; whatever replaced it took it away.
-    fun writeOff(plugin: Plugin, placed: PlacedForms, sink: (List<Transfer>) -> Unit) {
-        if (replaced.isEmpty() || !plugin.isEnabled) return
-        val positions = ArrayList(replaced)
-        plugin.server.asyncScheduler.runNow(plugin) {
-            val forms = placed.takeFormsAt(positions)
-            val gone = forms.map { (at, form) -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
-            if (gone.isNotEmpty()) sink(gone)
-        }
+    fun writeOff(placed: PlacedForms, sink: (List<Transfer>) -> Unit) {
+        if (replaced.isEmpty()) return
+        val gone = placed.takeFormsAt(replaced).map { (at, form) -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
+        if (gone.isNotEmpty()) sink(gone)
     }
 }
 
@@ -221,7 +216,6 @@ internal class Difference(
  * compiles it, executors and all, before any plugin sees the tree.
  */
 class CommandBrackets(
-    private val plugin: Plugin,
     private val logs: BlockLogs,
     private val codec: ItemFormCodec,
     private val placed: PlacedForms,
@@ -247,7 +241,8 @@ class CommandBrackets(
             // Run here when nothing has to hop: the count of a fill is what `execute store` and a
             // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
             // before the command has run. A fill or a clone called without its margin would put the write
-            // off to a later task, and whatever others did until then would be filed under its author.
+            // off to a later task, and whatever others did until then would be filed under its author. A fill
+            // waits for the margin to load, a clone only to own it, and each hop below asks for the same.
             val margin = name == "fill" || name == "clone"
             return if (areas.all { if (margin) it.writable() else it.owned() }) {
                 bracket(written, kind, actor, source, rethrow = true) { original.run(context) }
@@ -365,7 +360,8 @@ class CommandBrackets(
         if (difference.rows.isEmpty()) return
         logs.get(world)?.submit(difference.rows)
         if (difference.moved) sink(difference.transfers())
-        difference.writeOff(plugin, placed, sink)
+        // Here and not off the region thread: a block put down next would have its own item written off instead.
+        difference.writeOff(placed, sink)
     }
 
     /**

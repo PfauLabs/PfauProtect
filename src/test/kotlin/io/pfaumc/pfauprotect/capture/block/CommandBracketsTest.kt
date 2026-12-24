@@ -5,7 +5,6 @@ import com.mojang.brigadier.tree.CommandNode
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.ServerRegistries
-import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.Commands
@@ -24,7 +23,7 @@ class CommandBracketsTest : BothPlanes() {
             CommandBuildContext.simple(FeatureFlags.VANILLA_SET),
             true,
         )
-        val brackets = CommandBrackets(disabledPlugin(), logs, codec, NoPlacedForms) {}
+        val brackets = CommandBrackets(logs, codec, NoPlacedForms) {}
         fun executors() = listOf("setblock", "fill", "clone", "place").flatMap { listOf(it, "minecraft:$it") }
             .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
 

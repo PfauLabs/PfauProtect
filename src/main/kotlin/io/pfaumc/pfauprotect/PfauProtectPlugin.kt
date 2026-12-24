@@ -532,7 +532,7 @@ class PfauProtectPlugin : JavaPlugin() {
         // A minute in rather than a day, so a server restarted daily still forgets what it was told to.
         server.asyncScheduler.runAtFixedRate(this, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
         warnAboutSilencedHoppers()
-        registerCommand(CommandBrackets(this, blocks, codec, ledger, uncovered::submit))
+        registerCommand(CommandBrackets(blocks, codec, ledger, uncovered::submit))
         if (Settings.metricsPort > 0) {
             // A port already taken costs the scrape, not the history: everything else is up by now.
             running.metrics = runCatching { metricsEndpoint(running) }
