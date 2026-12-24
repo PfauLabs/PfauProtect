@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.command
 
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.storage.Box
 import io.pfaumc.pfauprotect.storage.Registries
@@ -15,7 +16,10 @@ private const val BROKEN_DEPTH = 16_384
 // What a break leaves standing: a word for one of these is about every break there is, which `by_broken` does not file.
 private val LEFT_BY_BREAK = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:water")
 
-internal const val WORLD_WIDE = "A world-wide lookup needs user:<name>, or action:-block with include:<blocks>."
+internal val WORLD_WIDE = Phrase(
+    "A world-wide lookup needs user:<name>, or action:-block with include:<blocks>.",
+    "Поиску по всему миру нужен игрок user:<имя> или action:-block с include:<блоки>.",
+)
 
 /**
  * Where a world-wide read goes: inside [box] only, or through the breaks of the [broken] states by `by_broken`, which

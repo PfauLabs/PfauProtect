@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.stub
@@ -187,10 +188,9 @@ class EntityCaptureTest : BothPlanes() {
     fun `a player killed by another is written with their drops and one killed by themselves has no actor`() {
         val spawns = Spawns()
         val capture = capture(spawns)
-        fun player(id: UUID, killer: Player? = null) = stub(
-            Player::class.java,
+        fun player(id: UUID, killer: Player? = null) = playerStub(
+            id,
             mapOf(
-                "getUniqueId" to id,
                 "getKiller" to killer,
                 "getWorld" to ground,
                 "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) },
@@ -230,10 +230,9 @@ class EntityCaptureTest : BothPlanes() {
     @Test
     fun `a totem knocked out by another player is written on them`() {
         val capture = capture()
-        fun player(id: UUID, killer: Player? = null) = stub(
-            Player::class.java,
+        fun player(id: UUID, killer: Player? = null) = playerStub(
+            id,
             mapOf(
-                "getUniqueId" to id,
                 "getKiller" to killer,
                 "getLastDamageCause" to null,
                 "getWorld" to ground,
@@ -367,7 +366,7 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals("minecraft:filled_map", nbtOf(shared.payload(row.payloadBefore!!)!!).getCompoundOrEmpty("Item").getStringOr("id", ""))
 
         // A player's own shot raises the frame change event, which writes the row on them.
-        val player = stub(Player::class.java, mapOf("getUniqueId" to alice))
+        val player = playerStub(alice)
         val arrow = stub(
             Arrow::class.java,
             mapOf("getShooter" to player, "getType" to EntityType.ARROW, "getUniqueId" to UUID.randomUUID()),
@@ -437,7 +436,7 @@ class EntityCaptureTest : BothPlanes() {
         assertNull(killedBy(spit).actor)
 
         // A player who has walked off to another region is still named: their id is safe to read anywhere.
-        val player = stub(Player::class.java, mapOf("getUniqueId" to alice))
+        val player = playerStub(alice)
         elsewhere += alice
         assertEquals(alice, killedBy(player).actor)
     }

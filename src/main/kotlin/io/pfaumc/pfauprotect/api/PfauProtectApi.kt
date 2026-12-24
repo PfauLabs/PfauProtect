@@ -66,8 +66,15 @@ fun interface PfauProtectPermissions {
     fun has(player: UUID, permission: String): Boolean?
 }
 
-/** A refusal said in words for whoever asked; [code] is one of the constants below. */
-class PfauProtectException(val code: String, message: String) : RuntimeException(message) {
+/**
+ * A refusal said in words for whoever asked; [code] is one of the constants below. The [message] is English, which the
+ * API and MCP hand out; [ru] is what chat says when config.yml asks for Russian.
+ */
+class PfauProtectException @JvmOverloads constructor(
+    val code: String,
+    message: String,
+    val ru: String = message,
+) : RuntimeException(message) {
     companion object {
         /** The player lacks the permission. */
         const val FORBIDDEN = "forbidden"

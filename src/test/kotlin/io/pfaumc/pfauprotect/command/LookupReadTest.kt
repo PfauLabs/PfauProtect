@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.api.LookupRow
@@ -29,12 +30,13 @@ import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.ServerRegistries
-import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.capture.block.payloadOf
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.block.moved
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
@@ -42,10 +44,10 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.SignBlockEntity
 import net.minecraft.world.level.block.entity.SignTextSlot
+import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.senderInto
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
-import org.bukkit.plugin.Plugin
 import net.kyori.adventure.text.Component as AdventureComponent
 import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.TranslatableComponent
@@ -76,7 +78,7 @@ class LookupReadTest : BothPlanes() {
     ): List<String> {
         val lines = ArrayList<String>()
         val names = players.entries.associate { (name, id) -> id to name }
-        Lookups(stub(Plugin::class.java), shared, logs, codec, players::get, names::get)
+        lookupsOf(shared, logs, codec, players::get, names::get)
             .report(senderInto(lines, render, asker), target, query)
         return lines
     }
@@ -255,9 +257,9 @@ class LookupReadTest : BothPlanes() {
         assertTrue(lines.any { it.contains("\ncontainer_break_drop}") && !it.contains("blk_player_break") }, "$lines")
         // A count and the API read rows, not hovers: the drop is still one of them.
         assertTrue(said(LookupQuery(count = true)).any { it.contains("{block_drop}") })
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, { null }) { null }
+        val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "stone at 10 64 -3")
-        val rows = lookups.pageOf(lookups.find(target, LookupQuery()), LookupQuery())
+        val rows = lookups.rows.pageOf(lookups.find(target, LookupQuery()), LookupQuery())
         assertTrue(rows.rows.any { it.cause == "block_drop" && it.amount == 1 }, "${rows.rows}")
     }
 
@@ -387,8 +389,8 @@ class LookupReadTest : BothPlanes() {
         }
         log.drain()
         shared.drain()
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, mapOf("Alice" to alice)::get) { null }
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.findAllWorlds(query), query)
+        val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice)::get)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.findAllWorlds(query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.x, it.y, it.z, it.thing, it.repeats) }
 
         for (all in listOf(false, true)) {
@@ -420,9 +422,9 @@ class LookupReadTest : BothPlanes() {
         }
         shared.drain()
         log.drain()
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, { null }) { null }
+        val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "chest at 10 64 -3")
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.find(target, query), query)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.find(target, query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.repeats) }
 
         fun paged(asked: LookupQuery, size: Int): List<LookupRow> {
@@ -596,6 +598,20 @@ class LookupReadTest : BothPlanes() {
         assertNotNull(refusalOf(parseLookupQuery("t:1h r:5 a:-inventory")))
     }
 
+    @Test
+    fun `a name carries the mark of how sure the row is of it`() {
+        fun broken(x: Int, confidence: Confidence) =
+            BlockChange(x, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + x, confidence, actor = alice)
+        log.submit(listOf(broken(10, Confidence.INFERRED), broken(11, Confidence.AGGRO), broken(12, Confidence.NEARBY)))
+        log.drain()
+
+        val lines = said(parseLookupQuery("r:3"), players = mapOf("Alice" to alice))
+
+        assertTrue(lines.any { "Alice?{worked out, not seen}" in it })
+        assertTrue(lines.any { "Alice*{a creeper went off at them" in it })
+        assertTrue(lines.any { "(Alice){only nearby}" in it })
+    }
+
     // `&` asks one row for all of a group: a block by both its states, a kill by who did it and to whom, an
     // entity by two actions at once.
     @Test
@@ -708,6 +724,71 @@ class LookupReadTest : BothPlanes() {
         }
     }
 
+    // A shelf, a jukebox and a lectern are filled under causes of their own and emptied under a chest's: asked for one, a
+    // complaint read as things only ever taken. What is used up in a block was never put into it.
+    @Test
+    fun `what is put into a block that keeps it is a deposit`() {
+        val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
+        val shelf = Container(world, 12, 64, -3, 1)
+        val spot = WorldBlock(world, 12, 64, -3)
+        fun put(cause: Cause, to: Holder, qty: Int) =
+            shared.submit(Transfer(cause, PlayerInv(alice, 0), to, diamond, null, qty, T0 + qty, spot = spot.takeIf { to == Void }))
+        put(Cause.ITEM_INTO_SINGLE_BLOCK, shelf, 2)
+        put(Cause.RECORD_INTO_JUKEBOX, shelf, 3)
+        put(Cause.BOOK_ONTO_LECTERN, shelf, 4)
+        put(Cause.ITEM_INTO_SINGLE_BLOCK, Void, 5)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, shelf, PlayerInv(alice, 0), diamond, null, 6, T0 + 6))
+        shared.drain()
+
+        val amounts = mapOf(
+            "action:container" to setOf(2, 3, 4, 6),
+            "action:+container" to setOf(2, 3, 4),
+            "action:-container" to setOf(6),
+            "action:use" to setOf(2, 5),
+            "exclude:container" to setOf(5),
+        )
+        for ((asked, expected) in amounts) {
+            val lines = said(parseLookupQuery("$asked radius:3 #all"))
+            assertEquals(expected, (2..6).filter { n -> lines.any { "\u00d7$n" in it } }.toSet(), "$asked: $lines")
+        }
+        assertTrue(said(parseLookupQuery("action:+container radius:3")).any { "put into a block" in it }, "the line keeps its words")
+    }
+
+    @Test
+    fun `a frame filled and emptied is a deposit and a withdrawal, one turned is neither`() {
+        fun frame(item: String?, turn: Int = 0) = bytesOf(
+            CompoundTag().apply {
+                putInt("ItemRotation", turn)
+                item?.let { put("Item", CompoundTag().apply { putString("id", it) }) }
+            },
+        )
+        val uuid = UUID.randomUUID()
+        val states = listOf(frame(null), frame("minecraft:diamond"), frame("minecraft:diamond", 1), frame(null))
+        states.zipWithNext().forEachIndexed { i, (before, after) ->
+            val at = T0 + i * 1000L
+            val turned = EntityChange(10, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:item_frame", uuid, at, actor = alice)
+            log.submit(listOf(turned.copy(before = before, after = after)))
+        }
+        val undone = EntityChange(10, 64, -3, EntityKind.CHANGED, Cause.ROLLBACK, "minecraft:item_frame", uuid, T0 + 9000, actor = bob)
+        log.submit(listOf(undone.copy(before = states[0], after = states[1])))
+        log.drain()
+
+        // Not folded either: put in and taken out within a minute are two things.
+        val asked = mapOf(
+            "action:container" to listOf("-", "+"),
+            "action:+container" to listOf("+"),
+            "action:-container" to listOf("-"),
+            "action:steal" to emptyList(),
+            "exclude:container" to listOf("~", "~"),
+            "" to listOf("~", "-", "~", "+"),
+        )
+        for ((action, signs) in asked) {
+            val lines = said(parseLookupQuery("$action radius:3")).filter { "item_frame" in it }
+            val told = lines.map { if ("+ put in" in it) "+" else if ("- took out" in it) "-" else "~" }
+            assertEquals(signs, told, "$action: $lines")
+        }
+    }
+
     // A player's lookup in a radius read everyone's history there newest first: on a busy base the walk ran out of
     // steps on the others' newer rows and answered nothing about a grief three weeks old. It reads the player's own.
     @Test
@@ -744,9 +825,9 @@ class LookupReadTest : BothPlanes() {
         assertTrue(lines.any { "10 64 -3" in it && "blk_player_break" in it }, "$lines")
         assertTrue(lines.any { "item.minecraft.diamond" in it }, "$lines")
         assertTrue(lines.single { "11 64 -3" in it && "blk_player_break" in it }.contains("items:"), "$lines")
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get) { null }
+        val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get)
         val query = LookupQuery(users = listOf("Alice"), radius = 40, all = true)
-        val rows = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
+        val rows = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
         assertEquals(1, rows.count { it.cause == "block_place" }, "$rows")
         assertTrue(lines.none { "500 64 500" in it }, "$lines")
     }
@@ -767,9 +848,9 @@ class LookupReadTest : BothPlanes() {
         }
         log.drain()
 
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get) { null }
+        val lookups = lookupsOf(shared, logs, codec, mapOf("Alice" to alice, "Bob" to bob)::get)
         val query = LookupQuery(users = listOf("Alice"), radius = 40, all = true)
-        val rows = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
+        val rows = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "here"), query), query).rows
         assertEquals(1, rows.count { it.cause == "block_place" }, "$rows")
         assertEquals(1, rows.count { it.cause == "blk_player_place" }, "$rows")
     }
@@ -1023,9 +1104,9 @@ class LookupReadTest : BothPlanes() {
         repeat(3) { shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, stone, null, 1, T0 + 100_000L * (it + 1))) }
         log.drain()
         shared.drain()
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, { null }) { null }
+        val lookups = lookupsOf(shared, logs, codec)
         val target = LookupTarget(world, 10, 64, -3, "stone at 10 64 -3")
-        fun page(query: LookupQuery) = lookups.pageOf(lookups.find(target, query), query)
+        fun page(query: LookupQuery) = lookups.rows.pageOf(lookups.find(target, query), query)
         fun keys(rows: List<LookupRow>) = rows.map { listOf(it.time, it.cause, it.repeats) }
 
         val whole = page(LookupQuery(rows = 200))
@@ -1052,9 +1133,9 @@ class LookupReadTest : BothPlanes() {
         val hopper = Container(world, 100, 63, -3, 0)
         repeat(60) { shared.submit(Transfer(Cause.HOPPER_PULL_CONTAINER, chest, hopper, stone, null, 1, T0 + 2_000_000 + it * 100_000L)) }
         shared.drain()
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, { null }) { null }
+        val lookups = lookupsOf(shared, logs, codec)
         val query = LookupQuery(part = Part.CONTENTS, rows = 10, rolledBack = true)
-        val page = lookups.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "chest at 10 64 -3"), query), query)
+        val page = lookups.rows.pageOf(lookups.find(LookupTarget(world, 10, 64, -3, "chest at 10 64 -3"), query), query)
         assertEquals(5, page.rows.sumOf { it.repeats }, "${page.rows}")
     }
 
@@ -1176,5 +1257,42 @@ class LookupReadTest : BothPlanes() {
 
         assertTrue(lines.any { it.contains("shulker_box \"Bank\"") }, "$lines")
         assertTrue(lines.any { it.contains("shulker_box") && !it.contains("Bank") }, "the bare one stays bare: $lines")
+    }
+
+    // A block or entity row has no quantity and belongs to one event: `amount:` and another event's id leave it out.
+    @Test
+    fun `an amount or another event leaves a block or entity row out`() {
+        log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
+        log.drain()
+        val broken = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 10, reverse = false).single()
+        val blown = EntityRow(
+            1, 64, 1, T0, 3, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.FACT,
+        )
+        fun filter(query: LookupQuery) = RowFilter(shared, query)
+
+        assertTrue(filter(LookupQuery()).keeps(broken) && filter(LookupQuery()).keeps(blown))
+        assertFalse(filter(LookupQuery(amount = 1..5)).keeps(broken))
+        assertFalse(filter(LookupQuery(amount = 1..5)).keeps(blown))
+        assertTrue(filter(LookupQuery(event = EventRef(broken.eventId, 10, 64, -3, T0))).keeps(broken))
+        assertFalse(filter(LookupQuery(event = EventRef(broken.eventId + 1, 10, 64, -3, T0))).keeps(broken))
+        assertTrue(filter(LookupQuery(event = EventRef(blown.eventId, 1, 64, 1, T0))).keeps(blown))
+        assertFalse(filter(LookupQuery(event = EventRef(blown.eventId + 1, 1, 64, 1, T0))).keeps(blown))
+    }
+
+    // Who did it is asked before what was done: a row of nobody asked for never reaches the crafting-grid check.
+    @Test
+    fun `a row is checked against the users before the actions`() {
+        val entry = ledgerEntry(EntitySlot(alice, 1), Void, actor = alice)
+        var asked = 0
+        fun isPlayer(id: UUID): Boolean {
+            asked++
+            return id == alice
+        }
+        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), isPlayer = ::isPlayer)
+
+        assertFalse(filter(setOf(bob)).keeps(entry))
+        assertEquals(0, asked)
+        assertTrue(filter(setOf(alice)).keeps(entry))
+        assertTrue(asked > 0)
     }
 }

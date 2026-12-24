@@ -53,4 +53,26 @@ class RollbackEntityTest : BothPlanes() {
         val undoing = plans(LookupQuery(causes = setOf(Cause.ROLLBACK))).getValue(undone)
         assertTrue(undoing.led && undoing.changed)
     }
+
+    // Alice fills a frame and changes the item; what she left is compared with what hangs there now.
+    @Test
+    fun `a frame somebody else filled since is left alone`() {
+        fun holding(item: String?) = bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
+        val frame = UUID.randomUUID()
+        fun change(before: String?, after: String?, at: Long) = EntityChange(
+            6, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:item_frame", frame, at,
+            actor = alice, before = holding(before), after = holding(after),
+        )
+        log.submit(listOf(change(null, "minecraft:dirt", T0)))
+        log.submit(listOf(change("minecraft:dirt", "minecraft:emerald", T0 + 5)))
+        log.drain()
+
+        val filter = RowFilter(shared, LookupQuery(), listOf(setOf(alice)), rollback = true)
+        val planned = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, filter, false) as Planned
+        val left = planned.chunks.flatMap { it.positions }.flatMap { it.entities }.single().left
+        assertFalse(refilled(left, holding("minecraft:emerald")))
+        assertTrue(refilled(left, holding("minecraft:diamond")), "another's item")
+        assertTrue(refilled(left, holding(null)), "hers taken out by another")
+        assertFalse(refilled(null, holding("minecraft:diamond")), "no such payload, or no frame")
+    }
 }

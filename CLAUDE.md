@@ -32,7 +32,7 @@ PPT_LANG=ru scripts/test-server.sh start                           # Russian liv
 - `onDisable` closes per-world databases before the ledger.
 - Register `NestedCaptureListener` before `BlockMechanismListener`.
 - Rows are never rewritten; rollback only adds compensating rows (`Cause.ROLLBACK`).
-- A new user message needs a line in `Texts.kt` (`TextsCoverageTest` fails otherwise). Messages are written in English.
+- A new user message is written as `tr(en, ru)` at the call site (`TextsCoverageTest` fails otherwise): English plus Russian. A phrase said from 3+ places becomes a getter in `Texts`. Never keep a `tr(...)` result in a `val` set once at init: the language is read at call time.
 - Tests live in the package of the code they test.
 
 ## Lint policy

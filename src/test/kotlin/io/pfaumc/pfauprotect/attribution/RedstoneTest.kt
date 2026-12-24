@@ -28,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import net.minecraft.core.registries.Registries as VanillaRegistries
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -255,10 +256,8 @@ class RedstoneTest : BothPlanes() {
                 log.drain()
             }
             lateinit var ground: World
-            fun player(id: UUID, dx: Double) = stub(Player::class.java, mapOf(
-                "getUniqueId" to id,
-                "getLocation" to { _: Array<out Any?> -> Location(ground, x + 0.5 + dx, 64.5, 0.5) },
-            ))
+            fun player(id: UUID, dx: Double) =
+                playerStub(id, mapOf("getLocation" to { _: Array<out Any?> -> Location(ground, x + 0.5 + dx, 64.5, 0.5) }))
             val players = mapOf(alice to player(alice, 10.0), bob to player(bob, 3.0))
             ground = stub(World::class.java, mapOf(
                 "getUID" to world,

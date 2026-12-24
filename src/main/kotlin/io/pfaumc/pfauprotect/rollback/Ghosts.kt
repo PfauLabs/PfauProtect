@@ -85,11 +85,29 @@ class Ghosts(private val plugin: Plugin) : Listener {
         if (kept.isNotEmpty()) {
             send(player, kept.filter { it.at.world == at.world.uid })
             player.say(
-                if (kept.size < ghosts.size) "  you see the nearest blocks (${kept.size} of ${ghosts.size}) as they would stand; nothing changes before /pp apply."
-                else "  you see the blocks as they would stand; nothing changes before /pp apply."
+                if (kept.size < ghosts.size) {
+                    tr(
+                        "  you see the nearest blocks (${kept.size} of ${ghosts.size}) as they would stand; " +
+                            "nothing changes before /pp apply.",
+                        "  вы видите ближайшие блоки (${kept.size} из ${ghosts.size}) такими, какими они станут; " +
+                            "до /pp apply в мире ничего не меняется.",
+                    )
+                } else {
+                    tr(
+                        "  you see the blocks as they would stand; nothing changes before /pp apply.",
+                        "  вы видите блоки такими, какими они станут; до /pp apply в мире ничего не меняется.",
+                    )
+                }
             )
         }
-        if (contents.isNotEmpty()) player.say("  right-click a container it gives back to, to see what it would hold.")
+        if (contents.isNotEmpty()) {
+            player.say(
+                tr(
+                    "  right-click a container it gives back to, to see what it would hold.",
+                    "  ПКМ по контейнеру, в который откат возвращает предметы, покажет, что в нём будет.",
+                ),
+            )
+        }
         Bukkit.getAsyncScheduler().runDelayed(plugin, {
             if (shown.remove(player.uniqueId, mine)) restore(player, mine)
         }, PENDING_MILLIS, TimeUnit.MILLISECONDS)

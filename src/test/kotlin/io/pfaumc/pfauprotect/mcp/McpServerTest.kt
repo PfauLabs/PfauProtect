@@ -6,19 +6,21 @@ import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.STONE
-import io.pfaumc.pfauprotect.T0
-import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Settings
+import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.allowed
-import io.pfaumc.pfauprotect.command.Lookups
+import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.command.MAX_PAGE
+import io.pfaumc.pfauprotect.lookupsOf
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ChatLog
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import org.bukkit.World
 import org.bukkit.configuration.file.YamlConfiguration
@@ -49,13 +51,19 @@ class McpServerTest : BothPlanes() {
     fun start() {
         chat = ChatLog(dir.resolve("chat"))
         tokens = Tokens(dir.resolve("mcp-tokens.yml"))
-        val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), { null }, { null })
+        val lookups = lookupsOf(shared, logs)
         // Nobody is online: what the gateway vouches for counts, and for a token's owner the server says they
         // hold everything but pfauprotect.mcp unless the test grants that too.
         val api = Api(stub(Plugin::class.java), lookups, chat, logs, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
             if (access.granted != null) allowed(access, permission) { null } else permission != "pfauprotect.mcp" || tokenHoldsMcp
         }
-        server = McpServer("127.0.0.1", 0, McpTools(api, "test", worlds = { listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL))) }), tokens, SECRET, "test", dir.resolve("audit.log"), Logger.getAnonymousLogger())
+        val worlds = {
+            listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL)))
+        }
+        server = McpServer(
+            "127.0.0.1", 0, McpTools(api, "test", worlds = worlds), tokens, SECRET, "test",
+            dir.resolve("audit.log"), Logger.getAnonymousLogger(), nameOf = { null },
+        )
     }
 
     @AfterEach
@@ -198,6 +206,26 @@ class McpServerTest : BothPlanes() {
             *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
         )
         assertEquals(-32602, JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error").get("code").asInt)
+    }
+
+    // The owner's own moves are no theft, whether one chest is asked about or all of them around.
+    @Test
+    fun `a container's thefts are what others took`() {
+        log.submit(listOf(BlockChange(10, 64, -3, AIR, "minecraft:chest", Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
+        log.drain()
+        val diamond = byteArrayOf(9)
+        val chest = Container(world, 10, 64, -3, 1)
+        shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, diamond, null, 5, T0 + 1_000))
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), diamond, null, 1, T0 + 2_000))
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), diamond, null, 2, T0 + 3_000))
+        shared.drain()
+        fun amounts(more: String) = call("container_history", """{"world":"$world","x":10,"y":64,"z":-3$more}""", *gateway())
+            .getAsJsonObject("structuredContent").getAsJsonArray("rows").map { it.asJsonObject.get("amount").asInt }
+
+        for (around in listOf("", ""","radius":3""")) {
+            assertEquals(listOf(2, 1, 5), amounts(around), "all of it, asked with '$around'")
+            assertEquals(listOf(2), amounts("""$around,"steal":true"""), "thefts, asked with '$around'")
+        }
     }
 
     // What a caller without pfauprotect.coordinates reads is a token, and the token reads the same place back.

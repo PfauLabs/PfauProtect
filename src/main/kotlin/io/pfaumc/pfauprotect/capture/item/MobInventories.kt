@@ -20,7 +20,10 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.state.BlockState
 import org.bukkit.NamespacedKey
+import org.bukkit.craftbukkit.block.CraftBlock
+import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.entity.CraftVillager
 import org.bukkit.entity.AbstractHorse
 import org.bukkit.entity.Entity
@@ -63,8 +66,14 @@ private val foodLevelField by lazy { NmsVillager::class.java.getDeclaredField("f
  */
 internal fun ateToBreed(eaten: Int, before: Int, after: Int): Boolean {
     val digested = eaten - (after - before)
-    return eaten > 0 && digested > 0 && digested % 12 == 0
+    return eaten > 0 && digested > 0 && digested % FOOD_POINTS_PER_BREEDING_TRY == 0
 }
+
+// The food points a villager's try at breeding takes off, whether it finds a bed or not.
+private const val FOOD_POINTS_PER_BREEDING_TRY = 12
+
+// Wheat that bakes into one bread at a composter.
+private const val WHEAT_PER_BREAD = 3
 
 /**
  * A mob with a pocket of its own: a villager, a piglin, an allay, a pillager. What it picks up goes
@@ -96,7 +105,7 @@ internal fun villagerGuess(
     val causes = MutableList(changes.size) { Cause.INVENTORY_LOAD }
     val baked = changes.filter { it.gain && bread(it.key.form) }.sumOf { it.qty }
     val spent = changes.filter { !it.gain && wheat(it.key.form) }.sumOf { it.qty }
-    if (baked > 0 && spent == 3 * baked) {
+    if (baked > 0 && spent == WHEAT_PER_BREAD * baked) {
         changes.forEachIndexed { i, change ->
             if (!change.gain && wheat(change.key.form)) causes[i] = Cause.CRAFT_CONSUME
             if (change.gain && bread(change.key.form)) causes[i] = Cause.CRAFT_RESULT
@@ -170,25 +179,28 @@ internal fun explainPocket(
     fun explain(change: SlotChange) {
         var left = change.qty
         for (label in waiting) {
-            if (left <= 0) break
-            if (!label.fits(change)) continue
-            val qty = minOf(left, label.qty)
-            label.qty -= qty
-            left -= qty
-            out += SlotChange(change.slot, change.key, qty, change.gain) to label
+            if (left > 0 && label.fits(change)) {
+                val qty = minOf(left, label.qty)
+                label.qty -= qty
+                left -= qty
+                out += SlotChange(change.slot, change.key, qty, change.gain) to label
+            }
         }
         if (left > 0) out += SlotChange(change.slot, change.key, left, change.gain) to null
     }
     pocketChanges(before, after).forEach(::explain)
+    // Asked in this order: `held` books the hand it finds the pickup in.
+    fun wentThroughPocket(label: PocketLabel) = label.hand != null && label.qty > 0 && !held(label)
     for (label in waiting) {
-        val form = label.form ?: continue
-        if (label.hand == null || label.qty <= 0 || held(label)) continue
-        val slot = (after + before).firstOrNull { it.key.form.contentEquals(form) }?.slot
-            ?: generateSequence(0) { it + 1 }.first { free -> after.none { it.slot == free } }
-        val through = SlotChange(slot, ItemKey(form, null), label.qty, gain = true)
-        out += through to label
-        label.qty = 0
-        explain(SlotChange(slot, through.key, through.qty, gain = false))
+        val form = label.form
+        if (form != null && wentThroughPocket(label)) {
+            val slot = (after + before).firstOrNull { it.key.form.contentEquals(form) }?.slot
+                ?: generateSequence(0) { it + 1 }.first { free -> after.none { it.slot == free } }
+            val through = SlotChange(slot, ItemKey(form, null), label.qty, gain = true)
+            out += through to label
+            label.qty = 0
+            explain(SlotChange(slot, through.key, through.qty, gain = false))
+        }
     }
     return out
 }
@@ -210,8 +222,9 @@ internal fun decodePockets(bytes: ByteArray?): List<Pocket> {
         val slot = r.varInt()
         val form = r.bytes(r.varInt())
         val count = r.varInt()
-        val damage = r.varInt().takeIf { it > 0 }?.minus(1)
-        Pocket(slot, ItemKey(form, damage), count)
+        val stored = r.varInt()
+        // The damage is kept one up, so that no damage is a zero.
+        Pocket(slot, ItemKey(form, if (stored > 0) stored - 1 else null), count)
     }
 }
 
@@ -383,9 +396,8 @@ class MobInventories(
     fun onPickup(event: EntityPickupItemEvent) {
         val mob = event.entity
         if (!carriesInventory(mob)) return
-        val encoded = codec.encodeOrNull(event.item.itemStack) ?: return
+        val encoded = codec.encodeOrNull(event.item.itemStack)?.takeIf { it.count > event.remaining } ?: return
         val taken = encoded.count - event.remaining
-        if (taken <= 0) return
         val hand = equipmentSlotOf(mob, event.item.itemStack)
         label(mob, PocketLabel(encoded.form, true, ItemEntityRef(event.item.uniqueId), Cause.ITEM_PICKUP_BY_MOB_INV, taken, hand = hand))
     }
@@ -394,9 +406,10 @@ class MobInventories(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onFarm(event: EntityChangeBlockEvent) {
         val mob = event.entity
-        val before = (event.block as org.bukkit.craftbukkit.block.CraftBlock).blockState
-        val after = (event.blockData as org.bukkit.craftbukkit.block.data.CraftBlockData).state
-        if (!carriesInventory(mob) || !planting(before, after)) return
+        if (!carriesInventory(mob)) return
+        val before = (event.block as CraftBlock).blockState
+        val after = (event.blockData as CraftBlockData).state
+        if (!planting(before, after)) return
         label(mob, PocketLabel(null, false, positionOf(event.block), Cause.BLOCK_PLACE, 1, placing = positionOf(event.block)))
     }
 
@@ -423,5 +436,5 @@ class MobInventories(
  * the same event, and booked as a planting every seed it took landed on the composter's position as well
  * as in its slot, never to leave it.
  */
-internal fun planting(before: net.minecraft.world.level.block.state.BlockState, after: net.minecraft.world.level.block.state.BlockState): Boolean =
+internal fun planting(before: BlockState, after: BlockState): Boolean =
     before.isAir && !after.isAir

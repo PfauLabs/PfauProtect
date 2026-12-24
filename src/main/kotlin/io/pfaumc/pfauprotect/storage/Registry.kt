@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.storage
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.model.idIndex
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -80,11 +81,21 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
 
     fun size(ns: RegistryNamespace): Int = ids.getValue(ns).size
 
-    fun fillWarnings(): List<String> = RegistryNamespace.entries.mapNotNull { ns ->
+    fun fillWarnings(): List<String> = fillPhrases().map { it.en }
+
+    fun fillPhrases(): List<Phrase> = RegistryNamespace.entries.mapNotNull { ns ->
         val used = size(ns)
-        if (used < ns.maxId * REGISTRY_HIGH_WATER) null
-        else "registry ${ns.name.lowercase()} has handed out $used of its ${ns.maxId} numbers and " +
-            "reuses none of them: a wider field has to be in place before the last one is gone"
+        val name = ns.name.lowercase()
+        if (used < ns.maxId * REGISTRY_HIGH_WATER) {
+            null
+        } else {
+            Phrase(
+                "registry $name has handed out $used of its ${ns.maxId} numbers and " +
+                    "reuses none of them: a wider field has to be in place before the last one is gone",
+                "реестр $name выдал $used из ${ns.maxId} номеров и не переиспользует их: " +
+                    "поле надо расширить до того, как кончится последний",
+            )
+        }
     }
 
     override fun id(ns: RegistryNamespace, uuid: UUID) = idsByUuid[ns]?.get(uuid) ?: idForKey(ns, uuid.toString())

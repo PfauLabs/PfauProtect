@@ -43,9 +43,7 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.storage.RocksItemLog
-import io.pfaumc.pfauprotect.storage.WorldChange
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
-import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.BucketItem
@@ -53,16 +51,12 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.AbstractCauldronBlock
 import net.minecraft.world.level.block.BaseFireBlock
-import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.GrowingPlantBodyBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.LiquidBlockContainer
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
-import net.minecraft.world.level.block.state.properties.BlockStateProperties
-import net.minecraft.world.level.block.state.properties.PistonType
 import net.minecraft.world.level.material.FlowingFluid
-import net.minecraft.world.level.material.PushReaction
 import org.bukkit.Bukkit
 import org.bukkit.ExplosionResult
 import org.bukkit.GameMode
@@ -70,7 +64,6 @@ import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.block.Block
-import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
 import org.bukkit.block.CreatureSpawner
 import org.bukkit.block.ShulkerBox
@@ -132,9 +125,6 @@ import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.level.block.Block as NmsBlock
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
@@ -143,19 +133,11 @@ import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 // nothing, and a plugin can turn any explosion into `KEEP`.
 private val DESTROYING = setOf(ExplosionResult.DESTROY, ExplosionResult.DESTROY_WITH_DECAY)
 
-private const val AIR = "minecraft:air"
+internal const val AIR = "minecraft:air"
 
-// What a piston leaves in every position it clears and what stands in every position it fills before
-// the move: plain air, and never the fluid the block was standing in. Lazy because touching the block
-// registry before the server has bootstrapped it throws.
-private val AIR_DATA: BlockData by lazy { Blocks.AIR.defaultBlockState().asBlockData() }
-
-// One position of one change: where it is, what stood there, and what stands there now. The block
-// entity goes with the block, so it is read as the site is built rather than when the row is: a
-// read-back builds its site after the block is already gone and hands in what it took earlier.
-//
-// `went` is where the block that stood here has gone, for the positions a movement emptied rather
-// than a disappearance. It decides nothing about the row and everything about the item side.
+// One position of one change. The block entity is read as the site is built, not when the row is: a
+// read-back builds its site after the block is gone. `went` is where the block moved to, for positions
+// a movement emptied; it decides nothing about the row, only the item side.
 internal class Site(
     val block: Block,
     val before: BlockData,
@@ -243,17 +225,18 @@ private val ENTITY_CAUSES = mapOf(
 
 internal fun explosionCause(source: EntityType): Cause = ENTITY_CAUSES[source] ?: Cause.BLK_EXPLOSION
 
-internal fun explosionCause(exploded: String): Cause = when {
-    blockNameOf(exploded).endsWith("_bed") -> Cause.BLK_BED_EXPLOSION
-    blockNameOf(exploded) == "minecraft:respawn_anchor" -> Cause.BLK_RESPAWN_ANCHOR
-    else -> Cause.BLK_EXPLOSION
+internal fun explosionCause(exploded: String): Cause {
+    val name = blockNameOf(exploded)
+    return when {
+        name.endsWith("_bed") -> Cause.BLK_BED_EXPLOSION
+        name == "minecraft:respawn_anchor" -> Cause.BLK_RESPAWN_ANCHOR
+        else -> Cause.BLK_EXPLOSION
+    }
 }
 
 /**
- * The player behind an entity that goes off, read from the platform's own record rather than kept a
- * second time here. Dynamite remembers who primed it, and a creeper remembers whoever lit it: the
- * server writes that down for anything in its creeper-igniters tag — flint and steel and a fire
- * charge alike — and for a plugin igniting one through the API.
+ * The player behind an entity that goes off, read from the platform's own record: dynamite remembers who
+ * primed it, a creeper whoever lit it (flint, fire charge, or a plugin through the API).
  */
 internal fun litBy(source: Entity): Player? = when (source) {
     is TNTPrimed -> source.source as? Player
@@ -327,13 +310,8 @@ internal fun liquidOf(state: NmsBlockState): String = if (state.block is LiquidB
 }
 
 /**
- * Whether the liquid about to arrive destroys what stands in the position or merely runs past it.
- * This is the server's own rule, and without it every block water ever ran over would be booked as a
- * loss: `FlowingFluid.spreadTo` hands the position to `beforeDestroyingBlock` only where it holds a
- * block that is neither air nor able to take the liquid inside itself, and `canHoldAnyFluid` is the
- * test deciding whether the liquid may enter the position at all.
- *
- * A position already holding a fluid is a level changing rather than anything being destroyed.
+ * The server's own rule (`FlowingFluid.spreadTo`, `canHoldAnyFluid`): without it every block water ran over
+ * would be booked as a loss. A position already holding a fluid is a level changing, not a destruction.
  */
 internal fun liquidDestroys(state: NmsBlockState): Boolean = !state.isAir &&
     state.fluidState.isEmpty &&
@@ -341,107 +319,14 @@ internal fun liquidDestroys(state: NmsBlockState): Boolean = !state.isAir &&
     FlowingFluid.canHoldAnyFluid(state)
 
 /**
- * What a bucket puts into the world at the position the event names, and null where nothing goes into
- * the world at all. Filling a cauldron raises the same event with the cauldron's own position as the
- * block that changed, and what the bucket held goes inside the cauldron rather than into the world;
- * the fluid is the bucket's own, so a bucket of fish puts down water and a bucket of milk puts down
- * nothing.
+ * What a bucket puts into the world at the event's position, null where nothing goes in. Filling a cauldron
+ * raises the same event with the cauldron as the changed block and the fluid goes inside it; a bucket of
+ * fish puts down water, a bucket of milk nothing.
  */
 internal fun bucketPlaced(bucket: Material, target: NmsBlockState): String? {
     if (target.block is AbstractCauldronBlock) return null
     val fluid = (CraftItemType.bukkitToMinecraft(bucket) as? BucketItem)?.content as? FlowingFluid ?: return null
     return fluid.defaultFluidState().createLegacyBlock().asBlockData().asString
-}
-
-/**
- * Whether a piston breaks this block where it stands instead of moving it. A piston event hands over
- * the blocks it moves and the blocks it destroys in one list and never says which is which; the push
- * reaction of what stands there is what the server itself decides by, and a block filed as moved when
- * it was broken would credit a position it never reached.
- */
-internal fun pistonDestroys(data: BlockData) = (data as CraftBlockData).state.pistonPushReaction == PushReaction.POPPED
-
-/**
- * A block the piston breaks takes its other half with it ([withOtherHalves]).
- *
- * A piston writes plain air over every position it empties, whatever the block was standing in, so a
- * waterlogged block takes its water with it rather than leaving a source behind.
- */
-internal fun pistonSites(moving: List<Block>, step: BlockFace): Pair<ArrayList<Site>, ArrayList<Site>> {
-    val emptied = ArrayList<Site>(moving.size + 1)
-    val filled = ArrayList<Site>(moving.size + 2)
-    for (block in moving) {
-        val was = block.blockData
-        if (pistonDestroys(was)) {
-            for (half in withOtherHalves(block)) {
-                emptied += Site(half, half.blockData, AIR, payloadAt(half))
-            }
-            continue
-        }
-        val to = block.getRelative(step)
-        emptied += Site(block, was, AIR, payloadAt(block), went = positionOf(to))
-        filled += Site(to, AIR_DATA, was.asString, payload = null)
-    }
-    return emptied to filled
-}
-
-/**
- * One move of a piston: what it files and whom it names, where two moves alike in this are one clock
- * repeating, and what each position it touches held before it and holds after.
- */
-class PistonMove(val signature: String, val net: Map<WorldBlock, Pair<String, String>>)
-
-internal fun pistonMove(cause: Cause, sites: List<Site>, by: Attributed?): PistonMove {
-    val net = LinkedHashMap<WorldBlock, Pair<String, String>>()
-    for (site in sites) net[site.at] = (net[site.at]?.first ?: site.beforeState) to site.after
-    val signature = sites.joinToString(";", prefix = "${cause.name} ${by?.actor} ${by?.confidence} ") {
-        "${it.at.x},${it.at.y},${it.at.z} ${it.beforeState}>${it.after}"
-    }
-    return PistonMove(signature, net)
-}
-
-// The head and the base's own state are derived rather than read, and a sticky piston that spits its block
-// goes back in with no event: whether it stands out is the piston's own business, and a round is judged
-// by the blocks it moves.
-private fun outOfPiston(state: String): String = when (blockNameOf(state)) {
-    "minecraft:piston_head", "minecraft:moving_piston" -> AIR
-    "minecraft:piston", "minecraft:sticky_piston" -> state.replace("extended=true", "extended=false")
-    else -> state
-}
-
-/** Whether the moves, one after another, leave every position they touch as they found it: one round. */
-internal fun returns(moves: List<PistonMove>): Boolean = moves.flatMap { it.net.keys }.toSet().all { at ->
-    val start = moves.first { at in it.net }.net.getValue(at).first
-    val end = moves.last { at in it.net }.net.getValue(at).second
-    outOfPiston(start) == outOfPiston(end)
-}
-
-/**
- * The head a piston puts down and takes back. It stands in a position of its own that no event names,
- * and it is derived rather than read: an extending piston has not put it down while the event runs,
- * and a retracting one that pulls a block has already taken it away.
- */
-internal fun pistonHead(facing: Direction, sticky: Boolean): BlockData = Blocks.PISTON_HEAD
-    .defaultBlockState()
-    .setValue(BlockStateProperties.FACING, facing)
-    .setValue(BlockStateProperties.PISTON_TYPE, if (sticky) PistonType.STICKY else PistonType.DEFAULT)
-    .asBlockData()
-
-/**
- * The base of a piston taking its head back, asked of the head. A sticky piston that cannot pull what
- * stands in front of it raises no retract event at all: the server removes the head quietly, and the
- * block plane went on saying a head stood there. What it does not hide is the physics update the base
- * sends its neighbours once it has turned into the moving block, while the head is still standing to
- * be read. An extending piston never looks like this: its base stays a piston, and the moving block
- * stands where the head is going.
- */
-internal fun retractingBase(head: Block): Block? {
-    // Asked on every physics update in the world, so the cheap question goes first.
-    if (head.type != Material.PISTON_HEAD) return null
-    val data = head.blockData as? PistonHead ?: return null
-    val base = head.getRelative(data.facing.oppositeFace)
-    if (base.type != Material.MOVING_PISTON) return null
-    return base.takeIf { (it.blockData as? Directional)?.facing == data.facing }
 }
 
 /**
@@ -454,19 +339,6 @@ internal fun cargoOf(block: Block): BlockData? =
 
 internal fun cargoOf(entity: BlockEntity?): BlockData? = (entity as? PistonMovingBlockEntity)?.movedState?.asBlockData()
 
-/**
- * The piston itself, which is the same block before and after and differs only in being extended. Both
- * sides are derived, because the base of a retracting sticky piston is already the moving block by the
- * time the event is raised: the row would otherwise start from an animation frame nobody asked about
- * and no longer meet the row the extension left.
- */
-internal fun pistonBase(facing: Direction, sticky: Boolean, extended: Boolean): BlockData =
-    (if (sticky) Blocks.STICKY_PISTON else Blocks.PISTON)
-        .defaultBlockState()
-        .setValue(BlockStateProperties.FACING, facing)
-        .setValue(BlockStateProperties.EXTENDED, extended)
-        .asBlockData()
-
 internal fun wentAway(before: String, now: String) = blockNameOf(before) != blockNameOf(now)
 
 // The state a position ends up in travels as its string, and only the block behind the string says
@@ -474,10 +346,9 @@ internal fun wentAway(before: String, now: String) = blockNameOf(before) != bloc
 internal fun blockBehind(state: String): NmsBlock = BuiltInRegistries.BLOCK.getValue(Identifier.parse(blockNameOf(state)))
 
 /**
- * The item a block is made of. A stem — twisting and weeping vines, kelp, cave vines — is a block of its
- * own with no item: a tip turns into one the moment something is put or grows on top of it, and what was
- * put down there was the tip. Without this the stem gives back nothing when it breaks, and the position
- * holds the tip's item for ever. The game names each stem after its tip, and gives no public way to ask.
+ * The item a block is made of. A stem (kelp, twisting/weeping/cave vines) has no item: a tip turns into one
+ * when something grows on it, and what was put down was the tip. Without this the stem gives back nothing and
+ * the position holds the tip's item for ever. The game offers no public way to ask.
  */
 internal fun itemOf(block: NmsBlock): Item {
     val own = block.asItem()
@@ -498,12 +369,8 @@ internal fun ItemFormCodec.shellOf(block: NmsBlock): ByteArray? {
 internal fun ItemFormCodec.shellOf(data: BlockData): ByteArray? = shellOf((data as CraftBlockData).state.block)
 
 /**
- * The form the position is holding, which falls back to the block's own shell where nothing was
- * remembered: a position the item plane never credited still answers with something.
- *
- * A block standing in two positions was paid for once and its form was remembered in one of them, so
- * only that position may speak for it: a half with nothing remembered says nothing rather than giving
- * the block up a second time.
+ * The form the position holds, falling back to the block's own shell where nothing was remembered. A block
+ * in two positions was paid for once and remembered in one, so only that one may speak for it.
  */
 internal fun heldForm(remembered: ByteArray?, shell: ByteArray?, twoPositions: Boolean): ByteArray? {
     if (twoPositions && remembered == null) return null
@@ -511,10 +378,8 @@ internal fun heldForm(remembered: ByteArray?, shell: ByteArray?, twoPositions: B
 }
 
 /**
- * The item side of a block that changed position rather than disappearing: one transfer naming both
- * ends, which is what lets a walk of the graph follow the block across the move. Written off at the
- * one end and born again at the other, one block would be two, and the position it left would hand its
- * form back a second time when whatever stands there now is broken.
+ * One transfer naming both ends of a block that changed position: written off at one end and born at the
+ * other, one block would be two and the old position would hand its form back a second time.
  */
 internal fun moved(from: WorldBlock, to: Holder, form: ByteArray, cause: Cause, by: Attributed?, timestamp: Long) = Transfer(
     cause = cause,
@@ -528,18 +393,16 @@ internal fun moved(from: WorldBlock, to: Holder, form: ByteArray, cause: Cause, 
 )
 
 /**
- * The item side of a position whose block turned into another block that has an item form of its own.
- * Nothing was destroyed and nothing dropped, so a write-off would invent a loss; left alone, the credit
- * the position was given stands for ever where no self-check can reach it, since what is standing there
- * backs an item and reads as a holding. The position holds something still and it is no longer what it
- * held, which is the shape the ledger already gives an item changed in place: the old form leaving and
- * the new form arriving, both facing the void, submitted together so they share a transaction.
+ * A position whose block turned into another with an item form of its own: nothing was destroyed or dropped,
+ * so a write-off would invent a loss, and left alone the credit stands for ever where no self-check reaches
+ * it. The old form leaves and the new arrives, both facing the void, in one transaction.
  */
-internal fun tookOver(at: WorldBlock, held: ByteArray, taken: ByteArray, cause: Cause, by: Attributed?, timestamp: Long): List<Transfer> =
-    listOf(
-        Transfer(cause, at, Void, held, null, 1, timestamp, Kind.MUTATE, actor = by.culprit()),
-        Transfer(cause, Void, at, taken, null, 1, timestamp, Kind.MUTATE, actor = by.culprit()),
-    )
+internal fun tookOver(at: WorldBlock, held: ByteArray, taken: ByteArray, cause: Cause, by: Attributed?, timestamp: Long): List<Transfer> {
+    val actor = by.culprit()
+    fun mutation(from: Holder, to: Holder, form: ByteArray) =
+        Transfer(cause, from, to, form, null, 1, timestamp, Kind.MUTATE, actor = actor)
+    return listOf(mutation(at, Void, held), mutation(Void, at, taken))
+}
 
 /** The blocks plus the other half of each two-position block, which the server clears with no event. */
 internal fun withOtherHalves(blocks: List<Block>): Set<Block> = LinkedHashSet(blocks + blocks.mapNotNull(::otherHalfOf))
@@ -558,150 +421,6 @@ internal fun otherBedHalf(data: BlockData): BlockData? {
     return other
 }
 
-/**
- * Growing a tree raises two events and only one may file it, since a second row would leave the
- * position's newest row out of step with what stands there. The fertilize event files the tree
- * wherever it fires, because the server gates the placement on it alone; the structure event, which
- * runs first and also fires for a tree nobody fertilized, only leaves a claim, and the two are handed
- * the same list, so identity matches them. The next tick's settle files what no fertilize event took:
- * the sweep runs on the global region, so settling in the same tick could land between the two events.
- */
-internal class GrowClaims {
-    private class Claim(val blocks: List<BlockState>, val tick: Long, val file: () -> Unit)
-
-    private val claimed = ConcurrentLinkedQueue<Claim>()
-    private val tick = AtomicLong()
-
-    fun claim(blocks: List<BlockState>, file: () -> Unit) {
-        claimed += Claim(blocks, tick.get(), file)
-    }
-
-    fun claims(blocks: List<BlockState>): Boolean = claimed.removeIf { it.blocks === blocks }
-
-    fun settle() {
-        val ripe = tick.getAndIncrement()
-        for (claim in claimed) {
-            if (claim.tick >= ripe) continue
-            if (claimed.remove(claim)) claim.file()
-        }
-    }
-}
-
-// A read-back is queued in one tick and runs at the start of the next, so a claim on one has to stand
-// for a tick and no longer.
-internal const val READ_BACK_MILLIS = 50L
-
-// How recent the row a read-back takes for its own change has to be: the tick before, under a lagging region.
-private const val FILED_MILLIS = 5_000L
-
-/**
- * The positions a read-back is already queued for. Two physics events reach one position in one tick:
- * `Level.setBlock` fires one through `updateNeighborsAt`, and the neighbour shape update behind it
- * fires a second from `VegetationBlock.updateShape` before that returns air. Both read back air and
- * both file it, which is one disappearance booked twice and a position driven below zero on the item
- * plane.
- *
- * A claim expires with the tick it was made in. Two steps between taking it and the task that releases
- * it can fail — the block-entity read and the queueing itself — and a task that was queued can still
- * never run, because the world unloaded or the plugin went down. Held for ever, such a claim would
- * refuse every later read-back of that position for as long as the server runs.
- */
-class ReadBacks(private val now: () -> Long = System::currentTimeMillis) {
-    private val queued = ConcurrentHashMap<WorldBlock, Long>()
-
-    // The newest row any capture got accepted at each position, for as long as a read-back may still be
-    // that same change. Kept off the journal: a read-back runs on the region thread, which must not seek
-    // the base, and the base only has a row once its writer gets to it.
-    private val journalled = ConcurrentHashMap<WorldBlock, Filed>()
-
-    // Only the per-tick settle task sweeps.
-    private var journalSwept = 0L
-
-    // What a capture has just filed for itself, kept here because the journal cannot answer in time:
-    // a submit only queues the row for a writer thread of its own, so a read-back a tick later asking
-    // the journal whether this change is already there can be told no and file it a second time. A
-    // ravager and a wither both raise their own event and then destroy the block, which is exactly
-    // that pair, and the position goes negative on the item plane for it.
-    private val recent = ConcurrentHashMap<WorldBlock, Filed>()
-
-    private class Filed(val before: String, val after: String, val at: Long)
-
-    val isEmpty: Boolean get() = queued.isEmpty() && recent.isEmpty() && journalled.isEmpty()
-
-    fun claim(at: WorldBlock): Boolean {
-        val taking = now()
-        val held = queued.putIfAbsent(at, taking) ?: return true
-        if (taking - held <= READ_BACK_MILLIS) return false
-        return queued.replace(at, held, taking)
-    }
-
-    fun done(at: WorldBlock) {
-        queued.remove(at)
-    }
-
-    /** Whether a read-back is on its way here: what changes at the position meanwhile is what it will find. */
-    fun pending(at: WorldBlock): Boolean = queued[at]?.let { now() - it <= READ_BACK_MILLIS } == true
-
-    fun filed(at: WorldBlock, before: String, after: String) {
-        recent[at] = Filed(before, after, now())
-    }
-
-    fun wasFiled(at: WorldBlock, before: String, after: String): Boolean =
-        fresh(at)?.let { it.before == before && it.after == after } == true
-
-    /**
-     * Whether any capture has filed a change at this position within the tick, whatever the change was.
-     * A read-back carries the state the position held when it was queued, and a change filed behind its
-     * back makes that state stale: whatever the read finds now, the row it would write names as old a
-     * block that had already been replaced.
-     */
-    fun settled(at: WorldBlock): Boolean = fresh(at) != null
-
-    private fun fresh(at: WorldBlock): Filed? {
-        val filed = recent[at] ?: return null
-        if (now() - filed.at > READ_BACK_MILLIS) {
-            recent.remove(at)
-            return null
-        }
-        return filed
-    }
-
-    /** Every change a world's log accepted, from any capture: what [rowFiled] answers from. */
-    fun journalled(world: UUID, changes: List<BlockChange>) {
-        // A change missing a side is refused by the writer and never becomes a row.
-        for (change in changes) {
-            if (change.before == null || change.after == null) continue
-            val filed = Filed(change.before, change.after, change.timestamp)
-            val at = WorldBlock(world, change.x, change.y, change.z)
-            // The writer stores a row submitted later at no earlier a time than the position's newest, so
-            // the later one is the newest whatever time it carries. Rows of one position are all submitted on
-            // the region that owns it, so they come here in the order the writer's queue took them.
-            journalled.merge(at, filed) { held, next -> if (next.at >= held.at) next else Filed(next.before, next.after, held.at) }
-        }
-    }
-
-    /**
-     * Whether the newest row at the position is this very change, filed a moment ago: one filed long before
-     * is another change, after which something that writes no row put the block back.
-     */
-    fun rowFiled(at: WorldBlock, before: String, after: String): Boolean {
-        val row = journalled[at] ?: return false
-        return now() - row.at <= FILED_MILLIS && row.before == before && row.after == after
-    }
-
-    fun sweep() {
-        val cutoff = now() - READ_BACK_MILLIS
-        recent.values.removeIf { it.at < cutoff }
-        queued.values.removeIf { it < cutoff }
-        // A rollback or a big fill puts hundreds of thousands of rows in here at once, too many to walk every
-        // tick; a row outlives its window by one more at most, and rowFiled ages it on its own.
-        val stale = now() - FILED_MILLIS
-        if (journalSwept >= stale) return
-        journalSwept = now()
-        journalled.values.removeIf { it.at < stale }
-    }
-}
-
 // Properties that carry the signal rather than a hand's change; the switch rows already file those, and
 // a clock sets the rest over and over with no hand anywhere near.
 private val SIGNAL_PROPERTIES = setOf("powered", "power", "triggered", "crafting", "enabled", "locked")
@@ -712,12 +431,10 @@ private fun litBySignal(name: String) = name == "minecraft:redstone_lamp" || nam
 
 private val PISTON_PARTS = setOf(Material.PISTON, Material.STICKY_PISTON, Material.PISTON_HEAD, Material.MOVING_PISTON)
 
+// Kept as constants: shapeKeysOf is asked for every neighbour of a change.
 private val SIDES = setOf("north", "south", "east", "west", "up", "attached")
-
 private val STAIR_SHAPE = setOf("shape")
-
 private val GATE_IN_WALL = setOf("in_wall")
-
 private val SNOWY = setOf("snowy")
 
 /**
@@ -777,10 +494,9 @@ internal fun handMade(before: String, after: String): Boolean {
 }
 
 /**
- * Who wore brittle ice through. Each crack under a player names them and is noted; the step on the last crack
- * fades the ice away and, in the same tick, shakes a crack into the ice around it, and none of that names anybody.
- * The ice that gave way is on its own crack's note, which an event wrote; the ice it shook takes the note [shook]
- * left on it. With no note, whoever stands on it is only present, not seen to break it, and is handed over as such.
+ * Who wore brittle ice through. A crack under a player is noted; the last step fades the ice and shakes a
+ * crack into its neighbours with no name on it. The ice that gave way takes its own crack's note, the shaken
+ * one the note [shook] left; with none, whoever stands on it is only present, and is handed over as such.
  */
 internal fun crackedBy(attribution: Attribution, at: WorldBlock, gone: Boolean, standingOn: () -> Attributed?): Attributed? {
     val by = attribution.crackerAt(at, gone) ?: standingOn() ?: return null
@@ -801,10 +517,6 @@ internal fun shook(attribution: Attribution, by: Attributed?, around: List<World
     for (at in around) attribution.cracked(at, actor)
 }
 
-// Long enough that a read-back that never ran — its chunk gone before the region got to it — does not
-// shut the position to every later touch.
-private const val TOUCH_STALE_MILLIS = 5_000L
-
 // Dynamite primed by these is filed by the capture of what primed it.
 private val PRIMED_ELSEWHERE = setOf(
     TNTPrimeEvent.PrimeCause.EXPLOSION,
@@ -824,241 +536,6 @@ private const val TRAVEL_MILLIS = 30_000L
 private const val PORTAL_MAX_BLOCKS = 21 * 21
 
 /**
- * Positions a player or a mechanism has just touched, waiting for the read a tick later that files
- * what the touch changed. Every row any capture submits passes through [filed], so a touch whose change
- * was already written by the capture that made it — a placement, a break, a switch, a sign — is left
- * to that row.
- */
-class HandTouches(private val now: () -> Long = System::currentTimeMillis) {
-    private class Touch(val at: Long, @Volatile var cause: Cause, val by: Attributed?) {
-        @Volatile var filed = false
-    }
-
-    private val pending = ConcurrentHashMap<WorldBlock, Touch>()
-
-    /** True when this touch is the one to read the position back; a second one in the tick is not. */
-    fun touch(at: WorldBlock, cause: Cause = Cause.BLK_PLAYER_USE, by: Attributed? = null): Boolean {
-        val taking = now()
-        val held = pending[at]
-        if (held != null && taking - held.at < TOUCH_STALE_MILLIS) {
-            // The click comes first and the bucket after it, and the bucket names the change better.
-            if (cause != Cause.BLK_PLAYER_USE) held.cause = cause
-            return false
-        }
-        pending[at] = Touch(taking, cause, by)
-        return true
-    }
-
-    /** Whoever touched the position and is still waiting for its read: a click the block answers with a
-     *  change of its own, like a dragon egg leaving. */
-    fun toucher(at: WorldBlock): Attributed? = pending[at]?.by
-
-    fun filed(world: UUID, changes: List<BlockChange>) {
-        if (pending.isEmpty()) return
-        for (change in changes) pending[WorldBlock(world, change.x, change.y, change.z)]?.filed = true
-    }
-
-    /** Whether some capture filed the position since it was touched, while its read still waits. */
-    fun filedSinceTouch(at: WorldBlock): Boolean = pending[at]?.filed == true
-
-    /** Ends the wait: the cause to file under, or null where some capture filed the position already. */
-    fun take(at: WorldBlock): Cause? = pending.remove(at)?.takeIf { !it.filed }?.cause
-}
-
-// How far apart two moves of one piston may be and still be one clock running. A clock slower than
-// this is filed move by move, and a move held back waits this long after the clock stops.
-internal const val PISTON_CYCLE_MILLIS = 3_000L
-
-// The longest round a clock is recognised in, in moves of one piston: out and back, and the idle push
-// between a spat block and the pull that fetches it.
-private const val PISTON_ROUND = 4
-
-/**
- * A clock drives its piston out and back over the same positions several times a second, all day. The
- * first round is filed; a move that repeats one of the last few is not, as long as the moves from that
- * one on put everything back as they found it, and the moves left out since the journal last stood
- * where the world does are kept, to be filed once the clock stops. A piston that only ever pushes one
- * way, with another one bringing the blocks back — a flying machine stuck at a wall — repeats itself
- * without a round of its own, and every move of it is filed.
- *
- * A push that moves nothing is not filed while the journal has the piston in, and neither is the head
- * going back after one. A sticky piston on a short pulse spits its block and goes back in with no event
- * at all, and the journal has it out after that: its next push, idle or not, is filed, or a rollback puts
- * it back standing out.
- *
- * Every call for one piston comes from the region that owns it, so the writes handed back are run there,
- * in order, outside the lock. A move held back is filed ahead of any other row of a position it touched,
- * through [heldOver]: filed after one, it would sort behind it and stand as the newest state of a block
- * somebody has broken since. A rollback reading the journal [pause]s this first and has everything held
- * filed: it compares the world with the journal, and a clock it is about to stop would stand a move ahead.
- */
-class PistonCycles(private val now: () -> Long = System::currentTimeMillis) {
-    // A move left out, with when it was made: two pistons' moves over one position go in in that order.
-    private class Held(val at: Long, val write: () -> Unit)
-
-    private class Run(val base: WorldBlock, var written: String?, var at: Long) {
-        val seen = ArrayDeque<PistonMove>(PISTON_ROUND)
-
-        // Moves left out since the journal last stood where the world does, and the positions they touch.
-        val held = ArrayList<Held>()
-        val heldAt = HashSet<WorldBlock>()
-        var flushing = false
-
-        fun repeats(move: PistonMove): Boolean = (2..seen.size).any { back ->
-            val since = seen.subList(seen.size - back, seen.size)
-            since.first().signature == move.signature && returns(since)
-        }
-
-        fun saw(move: PistonMove, time: Long) {
-            if (seen.size == PISTON_ROUND) seen.removeFirst()
-            seen.addLast(move)
-            at = time
-        }
-    }
-
-    private val runs = HashMap<WorldBlock, Run>()
-
-    // Which pistons hold a move back over each position — two pushing one stone back and forth both do.
-    // Its emptiness is read without the lock by every row filed anywhere; the sets change only under it.
-    private val heldBy = ConcurrentHashMap<WorldBlock, MutableSet<WorldBlock>>()
-
-    // Readers that need every move filed as it is made, while they read.
-    private val pauses = AtomicInteger()
-
-    // Pistons the journal has standing out, and those whose head went out without a row: the row of it
-    // going back in is left out as well.
-    private val outOnFile = HashSet<WorldBlock>()
-    private val headsOut = HashSet<WorldBlock>()
-
-    /**
-     * The writes to run for this move of the piston at [base], in order. [move] is null for one never left
-     * out (it breaks something); an idle move pushes and pulls nothing.
-     */
-    @Synchronized
-    fun move(base: WorldBlock, extending: Boolean, idle: Boolean, move: PistonMove?, write: () -> Unit): List<() -> Unit> {
-        if (idle && (if (extending) base !in outOnFile else base in headsOut)) {
-            if (extending) headsOut += base else headsOut -= base
-            return emptyList()
-        }
-        headsOut -= base
-        if (extending) outOnFile += base else outOnFile -= base
-        val time = now()
-        val run = runs[base]?.takeIf { time - it.at <= PISTON_CYCLE_MILLIS }
-        if (move != null && run != null && pauses.get() == 0 && run.repeats(move)) {
-            run.saw(move, time)
-            if (move.signature == run.written) {
-                release(run)
-            } else {
-                run.held += Held(time, write)
-                for (at in move.net.keys) {
-                    run.heldAt += at
-                    heldBy.getOrPut(at) { HashSet() } += base
-                }
-            }
-            run.flushing = false
-            return emptyList()
-        }
-        val writes = ArrayList<() -> Unit>()
-        runs.remove(base)?.let { writes += inOrder(release(it)) }
-        writes += write
-        if (move != null) {
-            runs[base] = (run ?: Run(base, null, time)).also {
-                it.written = move.signature
-                it.saw(move, time)
-            }
-        }
-        return writes
-    }
-
-    /**
-     * The moves held back over this position, handed out to be filed before whatever is filed there now.
-     * The journal then stands where the piston's latest move left the world.
-     */
-    fun heldOver(at: WorldBlock): List<() -> Unit> {
-        if (heldBy.isEmpty()) return emptyList()
-        synchronized(this) {
-            val bases = heldBy[at]?.toList() ?: return emptyList()
-            return inOrder(
-                bases.mapNotNull { runs[it] }.flatMap { run ->
-                    run.written = run.seen.last().signature
-                    release(run)
-                },
-            )
-        }
-    }
-
-    /**
-     * The moves to file ahead of this row: only a block row is a state its position is read back to. An
-     * entity row is not, and it is written off the region threads too, where filing a move reads the
-     * world and throws, losing both the row and the moves.
-     */
-    fun heldBefore(world: UUID, change: WorldChange): List<() -> Unit> =
-        if (change is BlockChange) heldOver(WorldBlock(world, change.x, change.y, change.z)) else emptyList()
-
-    /** Every move is filed as it is made until [resume]; the pistons holding moves back, to have them filed. */
-    @Synchronized
-    fun pause(): List<WorldBlock> {
-        pauses.incrementAndGet()
-        return runs.filterValues { it.held.isNotEmpty() }.keys.toList()
-    }
-
-    fun resume() {
-        pauses.decrementAndGet()
-    }
-
-    /** The moves a piston holds back, whatever its clock does now, asked on its own region. */
-    @Synchronized
-    fun takeHeld(base: WorldBlock): List<() -> Unit> {
-        val run = runs[base] ?: return emptyList()
-        run.written = run.seen.last().signature
-        return inOrder(release(run))
-    }
-
-    private fun release(run: Run): List<Held> {
-        for (at in run.heldAt) {
-            val holders = heldBy[at] ?: continue
-            holders -= run.base
-            if (holders.isEmpty()) heldBy.remove(at)
-        }
-        run.heldAt.clear()
-        return ArrayList(run.held).also { run.held.clear() }
-    }
-
-    private fun inOrder(held: List<Held>): List<() -> Unit> = held.sortedBy { it.at }.map { it.write }
-
-    /** Pistons gone quiet with moves held back, each marked so it is handed out once. */
-    @Synchronized
-    fun quiet(): List<WorldBlock> {
-        val cutoff = now() - PISTON_CYCLE_MILLIS
-        val found = ArrayList<WorldBlock>()
-        val each = runs.entries.iterator()
-        while (each.hasNext()) {
-            val (base, run) = each.next()
-            if (run.at >= cutoff || run.flushing) continue
-            if (run.held.isEmpty()) {
-                each.remove()
-            } else {
-                run.flushing = true
-                found += base
-            }
-        }
-        return found
-    }
-
-    /** The held moves of a piston still quiet, asked on its own region, where its moves are raised. */
-    @Synchronized
-    fun takeQuiet(base: WorldBlock): List<() -> Unit> {
-        val run = runs[base] ?: return emptyList()
-        if (now() - run.at <= PISTON_CYCLE_MILLIS) {
-            run.flushing = false
-            return emptyList()
-        }
-        runs.remove(base)
-        return inOrder(release(run))
-    }
-}
-
-/**
  * Who built a golem or a wither: whoever put down a block of the pattern, or else whoever set going the
  * dispenser beside it, whose pumpkin or skull the pattern took in the same call it was put down.
  */
@@ -1067,10 +544,8 @@ internal fun builderOf(placers: List<Attributed?>, positions: List<WorldBlock>, 
 
 /**
  * Files every change to a block that no player signed, in both planes, reading back on the owning region
- * anything whose outcome is unknown while the event is handled and filing it, at the event's time, only
- * if the block really went. A piston or gravity moves a block rather than taking it, so it writes two
- * rows and one transfer between them: one row saying a position became air would duplicate the block
- * when the journal is played backwards.
+ * what the event cannot settle. A piston or gravity moves a block: two rows and one transfer, since one row
+ * saying a position became air would duplicate the block when the journal is played backwards.
  */
 class BlockDestructionListener(
     private val plugin: Plugin,
@@ -1212,10 +687,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Whatever a dispenser does to the block in front of it: a liquid put down or taken up, a shulker
-     * box, a carved pumpkin, powder snow, a fire, a beehive drained. The behaviour runs after the
-     * event, so the position is read back, and whoever set the dispenser off is who the energy around
-     * it names. What it throws and the entities it places are the item plane's.
+     * Whatever a dispenser does to the block in front of it. The behaviour runs after the event, so the
+     * position is read back; who set the dispenser off is who the energy around it names. What it throws and
+     * the entities it places are the item plane's.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onDispensed(event: BlockDispenseEvent) {
@@ -1268,13 +742,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Who set the fire burning at this position. A fire burns a minute and more, longer than its note,
-     * and the journal has the row that set it there. A find is noted again, so what this fire sets
-     * alight next carries on from it. A seek, only where the note has run out.
-     *
-     * The fire on the event may be out already: one that lost its footing goes out at the top of its tick
-     * and still leaps and burns in the rest of it. It was plain fire either way, since soul fire does
-     * neither, so that is what is asked about rather than what stands there now.
+     * Who set the fire burning here: it outlives its note, so the journal row is asked and a find noted again.
+     * The event's fire may be out already (one that lost its footing goes out at the top of its tick but still
+     * burns); it was plain fire either way, so that is asked about, not what stands there now.
      */
     private fun fireStartedBy(fire: Block): Attributed? = attribution.placerOrJournal(positionOf(fire), FIRE, FIRING_CAUSES, renote = true)
 
@@ -1353,13 +823,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * The destination of a flowing liquid. What arrives there is a level the server works out after
-     * the event, so the row waits for the read-back; the culprit does not, because the note on the
-     * position the liquid came from is freshest now.
-     *
-     * The carry runs on every step, destroying or not. Nearly every step of a liquid is into air, and
-     * a step that wrote no note where the liquid arrived would leave the next step with nothing to
-     * find — which is the whole chain, since the window only ever covers one step of it.
+     * The destination of a flowing liquid. The level arrives after the event, so the row waits for the
+     * read-back, but the culprit comes from the source's note, freshest now. The carry runs on every step,
+     * destroying or not: a step into air that wrote no note leaves the next step nothing to find.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onFromTo(event: BlockFromToEvent) {
@@ -1406,10 +872,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Who poured the liquid acting now. Lava sets fire minutes after its bucket and runs on into what
-     * the fire left, long after the note of the pour ran out; the source it runs from still has the
-     * bucket's row. A find is noted here again, so the chain off it carries on as from a fresh pour.
-     * A seek per source asked, and only where a row is about to be written anyway.
+     * Who poured the liquid acting now. Lava runs on long after its bucket's note ran out, but the source
+     * still has the bucket's row; a find is noted again so the chain carries on as from a fresh pour. One
+     * seek per source, only where a row is about to be written anyway.
      */
     private fun pouredBy(liquid: Block): Attributed? {
         val at = positionOf(liquid)
@@ -1443,7 +908,7 @@ class BlockDestructionListener(
             if (block.type == Material.BRITTLE_ICE) attribution.cracked(positionOf(block), entity.uniqueId)
             // A hoe on rooted dirt knocks the hanging roots out of it.
             if (block.type == Material.ROOTED_DIRT) {
-                codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.let { roots ->
+                codec.encodeOrNull(org.bukkit.inventory.ItemStack(Material.HANGING_ROOTS))?.also { roots ->
                     origins.expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId)
                 }
             }
@@ -1462,15 +927,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * The net under everything a hand changes that raises no event of its own: a door, a trapdoor, a
-     * gate, a repeater, a comparator, a note block, a daylight sensor, a cake, a candle, a composter.
-     * Every touch is read back at the start of the next tick, and whatever changed there and no other
-     * capture filed is written on the player. Not behind the cancellation, which refuses the block and
-     * may leave the item in hand to change it; a touch refused both is not read at all, since whatever
-     * the read finds there a clock or somebody else did — an inspector's click on a running piston.
-     *
-     * A piston's every part is filed by the piston, and between the click and the read a clock may move
-     * it under the hand.
+     * The net under every hand change that raises no event of its own (door, repeater, candle, composter):
+     * read back next tick, what no capture filed goes on the player. Not behind the cancellation (the item in
+     * hand may still change it); a touch refused both ways is not read, nor are piston parts (a clock may
+     * move them under the hand).
      */
     @EventHandler(priority = EventPriority.MONITOR)
     fun onTouch(event: PlayerInteractEvent) {
@@ -1489,7 +949,10 @@ class BlockDestructionListener(
         if (!plugin.isEnabled) return
         val touched = blocks
             .filter { !commanded(it) && touches.touch(positionOf(it), cause, by) }
-            .map { Site(it, it.blockData, it.blockData.asString) }
+            .map {
+                val data = it.blockData
+                Site(it, data, data.asString)
+            }
         val first = touched.firstOrNull()?.block ?: return
         val marks = touched.associate { it.at to markOf(it.block) }
         val timestamp = System.currentTimeMillis()
@@ -1546,15 +1009,9 @@ class BlockDestructionListener(
     fun onPistonRetract(event: BlockPistonRetractEvent) = piston(event.block, event.blocks, Cause.BLK_PISTON_RETRACT, extending = false)
 
     /**
-     * A flight that ended in anything but a landing: the block was destroyed in the air, fell out of
-     * the world, or turned into an item. The position it left really did lose its block then, so what
-     * it was holding leaves it here rather than being handed on. A landing takes the flight itself, so
-     * what reaches here is only what nothing else claimed.
-     *
-     * A block that breaks on a torch is removed first and drops itself right after, inside the same
-     * call, and that item is what the position gave up: the drop is expected out of the position. Only
-     * what no drop took by the next tick — a block gone out of the world, drops switched off — is
-     * written off there.
+     * A flight that ended in anything but a landing: what the position held leaves it here instead of being
+     * handed on. A block that breaks on a torch drops itself inside the same call, so the drop is expected out
+     * of the position, and only what no drop took by the next tick is written off.
      */
     @EventHandler(priority = EventPriority.MONITOR)
     fun onEntityRemove(event: EntityRemoveEvent) {
@@ -1575,10 +1032,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A tree, whichever path grew it; only one nobody fertilized is filed from here ([GrowClaims]).
-     *
-     * The snapshots are read into sites now and not when the filing runs: the block behind each of
-     * them still holds the old state only while the placement is waiting on the event that gates it.
+     * A tree, whichever path grew it; only one nobody fertilized is filed from here ([GrowClaims]). The
+     * snapshots are read into sites now: the block behind them holds the old state only while the placement
+     * waits on its event.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onStructureGrow(event: StructureGrowEvent) {
@@ -1629,11 +1085,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block whose support went. The event is raised for every neighbour update there is — and the
-     * server only raises it at all while somebody is listening — so the server's own question, can
-     * this block still stand here, is what bounds it, and whether the block really goes is settled by
-     * the read-back rather than guessed at: a torch that survived its physics tick must not be
-     * journalled as broken, and the item plane must not lose a torch nobody dropped.
+     * A block whose support went. Raised for every neighbour update, so the server's own can-it-stand question
+     * bounds it and the read-back settles whether the block really goes: a torch that survived its physics
+     * tick must not be journalled as broken, nor the item plane lose a torch nobody dropped.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPhysics(event: BlockPhysicsEvent) {
@@ -1723,14 +1177,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * Dynamite set off in place: by a flint, a fire charge or a burning arrow, by redstone, by a
-     * dispenser's flint. The block goes into the primed entity in the same call, so the row is written
-     * here and not read back. An explosion, a fire and a hand breaking unstable dynamite have filed the
-     * block through their own capture already.
-     *
-     * The row takes the block away, and with it the journal's answer to who put the dynamite there,
-     * which is what the explosion asks four seconds later. So a note is left over the position naming
-     * whoever lit it, or failing that whoever put it down.
+     * Dynamite set off in place. The block goes into the primed entity in the same call, so the row is written
+     * here, not read back (an explosion, a fire or a hand filed it through their own capture already). The row
+     * takes away the journal's answer to who put it there, so a note is left naming whoever lit it, else who
+     * put it down.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPrime(event: TNTPrimeEvent) {
@@ -1820,15 +1270,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * A portal lit or built on the far side of a journey. The event hands over the new states while
-     * the world still stands as it was, so both sides are read here; the frame a lit portal hands back
-     * unchanged is no change. The pair built for a traveller clears and overwrites whatever stood where
-     * it goes, and that is filed as taken away by the portal, on the traveller when that is a player.
-     *
-     * Overwriting drops nothing, but the frame goes down with its neighbours told, and a plant standing
-     * where the portal will be — crimson roots on nylium the frame replaces — breaks off and drops before
-     * the portal fills its place. The break finds its position already filed and leaves the drop to the
-     * capture that filed it, so this one has to expect it.
+     * A portal lit or built on the far side of a journey. The event hands over new states while the world still
+     * stands as it was, so both sides are read here; the frame a lit portal hands back unchanged is no change.
+     * What the traveller's portal overwrites is filed as taken away by it. A plant where the portal goes breaks
+     * off and drops, finds its position already filed and leaves the drop to this capture, so expect it here.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPortalCreate(event: PortalCreateEvent) {
@@ -1848,15 +1293,10 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block the server means to destroy rather than merely set to air. A cactus and a sugar cane
-     * do not go from the shape update when their support does: they schedule a block tick and remove
-     * themselves from it, which raises none of the events above and happens after the read-back of
-     * the tick that took the support has already run and found them standing.
-     *
-     * Everything reaching here through a capture of its own — a mob griefing, a block giving way
-     * under physics — is filed by that one, drops and all, and the read-back is what refuses the second
-     * row: a position already waiting for one takes no other, and a position whose newest row already
-     * runs between these two states has had this change filed by a capture that knew more about it.
+     * A block the server means to destroy rather than set to air: a cactus or sugar cane removes itself from a
+     * scheduled tick, after the tick's read-back found it standing, raising none of the events above. What a
+     * capture of its own already filed is refused by the read-back: a position already waiting takes no second
+     * row, nor one whose newest row already runs between these two states.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockDestroy(event: BlockDestroyEvent) {
@@ -1896,13 +1336,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Everything is read while the event runs because that is the only moment it can be read: the
-     * piston raises it before it touches anything, and a tick later every position it emptied is air.
-     *
-     * Whoever fired it is who the energy around it names: the redstone that reached the base carries
-     * the player who set the chain off, and the rows it writes carry that player on to what an observer
-     * sees move. The player who last touched the piston is not behind every block the redstone
-     * around it shifts afterwards, so nothing else is asked.
+     * Everything is read while the event runs: the piston raises it before touching anything, and a tick later
+     * every emptied position is air. Whoever fired it is who the energy around it names; nobody else is asked,
+     * since the player who last touched the piston is not behind every block the redstone shifts afterwards.
      */
     private fun piston(base: Block, moving: List<Block>, cause: Cause, extending: Boolean) {
         val world = base.world.uid
@@ -2006,10 +1442,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * Every position of one change: one submit, so they share an event id, and one round trip to the
-     * placed-form table for the whole set. A wither or a large cannon clears a few thousand positions
-     * in one event, and a point read and a delete apiece would be a few thousand trips through JNI on
-     * the thread ticking the region, which is the one place they have no business happening.
+     * Every position of one change: one submit (shared event id) and one round trip to the placed-form table.
+     * A wither clears thousands of positions in one event, and a read and a delete apiece would be thousands
+     * of JNI trips on the thread ticking the region.
      */
     private fun file(
         log: BlockLog,
@@ -2065,10 +1500,9 @@ class BlockDestructionListener(
     }
 
     /**
-     * A shulker box a piston or an explosion breaks keeps what it held: the contents fall out inside
-     * the item. They are filed into the box's own name the way a hand's break files them, or they stay
-     * booked to a position that holds nothing and come back as births nobody explains once the box is
-     * opened. The name is handed back for the drop to carry.
+     * A shulker box a piston or an explosion breaks keeps its contents inside the item. They are filed into
+     * the box's own name as a hand's break files them, or they stay booked to an empty position and come back
+     * as births nobody explains.
      */
     private fun packBox(site: Site, by: Attributed?, timestamp: Long): UUID? {
         val box = site.block.getState(false) as? ShulkerBox ?: return null
@@ -2202,10 +1636,8 @@ class BlockDestructionListener(
     }
 
     /**
-     * A block an explosion takes away also receives a physics update for that very removal, and its
-     * own break already wrote the row a moment earlier, so the read-back asks the position what its
-     * newest row says: one that already runs from this state to that one is this same change, filed
-     * by a capture that knew more about it.
+     * A block an explosion takes also gets a physics update for that removal, and its own break wrote the row
+     * a moment earlier: a newest row already running from this state to that one is this same change.
      */
     private fun alreadyFiled(at: WorldBlock, before: String, after: String): Boolean =
         readBacks.settled(at) || readBacks.rowFiled(at, before, after)

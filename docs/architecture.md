@@ -86,7 +86,7 @@ never rewritten after the fact.
 subcommands `lookup|l`, `near|n`, `xray`, `inspect|i`, `reconcile|r`, `verify|v [recent]`, `rollback|rb`, `apply`,
 `cancel`, `chat`, `status`, `import` (console only, see below), `debug [on|off]` (`Debug.kt`: what the reads walked and kept, into the server log), `purge <age> [confirm]`, `tp <x y z> [world]` (what a line's ⌖ runs), `view
 [chat|dialog]` and `help` (also the bare `/pp`). Permissions are declared in `build.gradle.kts` `bukkit {}`.
-A page of `lookup`, `near` or `chat` goes through `showPage` (`Lookup.kt`): a Paper dialog with the arrows as
+A page of `lookup`, `near` or `chat` goes through `showPage` (`LookupView.kt`): a Paper dialog with the arrows as
 buttons for a player who reads in one (`lookup.dialog` in `config.yml`, overridden per player by `/pp view` and
 kept in their PDC), chat lines otherwise. The client centres every line of a dialog's text, so `TextWidth` pads each
 line with spaces and bold spaces to one width in pixels, names measured in the reader's language (English or Russian;
@@ -115,18 +115,18 @@ plugin prints: coordinates players typed into chat or commands that `/pp chat` s
 commands, e.g. `tp`, in `chat.hidden-commands` if needed).
 
 **Settings, texts, chat, API.** `Settings.kt` reads `config.yml` (language, disabled worlds and causes, limits,
-the mob death thresholds). Messages are written in English and go out through `CommandSender.say()`
-(`Texts.kt`), which translates whole lines by regex when the language is `ru`; a new message needs a line
-there, and `TextsCoverageTest` fails until it has one. A line made of parts (a lookup row, a rollback's counts,
-help, chat) is drawn as Adventure components through `Ui.kt` and put together in the language already with `tr(en,
-ru)`; the game's own names go out as translatable components, in the client's language. `Verbs.kt` holds the
+the mob death thresholds). Every message is written in both languages where it is said, as `tr(en, ru)`, and
+goes out through `CommandSender.say()` as it is; `TextsCoverageTest` fails on a bare literal. A phrase said from
+several places is a getter in `Texts.kt`. A line made of parts (a lookup row, a rollback's counts, help, chat) is
+drawn as Adventure components through `Ui.kt` and put together in the language the same way; the game's own names
+go out as translatable components, in the client's language. `Verbs.kt` holds the
 words of every `Cause`, and the cause's code waits on the hover. `PPT_LANG=ru scripts/test-server.sh start` starts the
 test server in Russian for a live check. `ChatLog` is a base of its own (`chat/`): chat (global or local by `chat.global-prefix`, which a chat plugin takes off the message before anyone after it reads it, so `ChatCapture.onChatPrefix` notes it at LOWEST, the one capture handler not at MONITOR; `action:global`, `action:local`), commands, joins and quits, every hit of a player on another (`action:pvp` shows only those; no rollback reads them), and every edit and signing of a book (`action:book`: the pages that changed, as they were and became, under the book's mark `#xxxxxxxx`, which `ChatCapture` puts on the book at its first edit and `filter:` finds), no IP addresses.
 `api/PfauProtectApi` is registered in the ServicesManager; `PfauProtectPreLogEvent` can veto a block-plane or
 entity-plane row before it is written (item-plane transfers are not vetoed) and is raised only while someone listens.
-The API reads what the commands read: `Lookups.find` returns a lookup's lines (`Found`) before `answer` draws them, and
-`pageOf` folds and cuts them into the API's rows from each `Line.source`; `findAllWorlds` is `user: r:global` over
-every open world; `readChat` is `/pp chat`'s read; `deaths` adds the players' deaths to it. A preview through the API
+The API reads what the commands read: `Lookups.find` returns a lookup's lines (`Found`) before `LookupView.answer` draws them (`RowView` draws a line, `Names` its names and places), and
+`LookupRows.pageOf` (`Lookups.rows`) folds and cuts them into the API's rows from each `Line.anchor.source`; `findAllWorlds` is `user: r:global` over
+every open world; `readChat` (`Chat.kt`) is `/pp chat`'s read; `deaths` adds the players' deaths to it. A preview through the API
 gets its counts or refusal from the callback `Rollbacks.preview` takes. A call made for a player checks their
 permission through `Access`: Bukkit when they are online, else what a gateway vouched for, a registered
 `PfauProtectPermissions`, LuckPerms; nobody to ask refuses as `offline`. The MCP add-on (`mcp.enabled`, off by
@@ -253,6 +253,11 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   player's hands and a container is a deposit or a withdrawal by which end is the container (`boxedInto`), for the
   filters (`container`, `+container`, `-container`, `steal`) as for how its line is drawn: a shift-click into a chest is
   filed as `QUICK_MOVE`, a hotbar key over a chest's slot as `HOTBAR_SWAP`.
+- What is put into a block that keeps it (a shelf, a jukebox, a lectern: the `KEPT` causes) is a deposit for the same
+  filters (`deposited`), while its line keeps the cause's own words. The holder tells it from what is used up in a block:
+  glowstone in an anchor goes to `Void`. A potted plant is a block of its own, not an item kept, so `+container` does not
+  show it. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
+  has no place; `steal` leaves frames out, and `include:` still matches the frame's own name, not the item in it.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double
   chest: each slot is filed under the half it belongs to. The other half (`LookupTarget.twin`) is what stands there
   when asked; the API asks the chest's region for any radius-less read but `part:block`, and a chunk not in memory

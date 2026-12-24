@@ -1,9 +1,11 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.hasStash
 import io.pfaumc.pfauprotect.rewriteStash
 import io.pfaumc.pfauprotect.stashContents
+import io.pfaumc.pfauprotect.tr
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
@@ -683,17 +685,27 @@ class Confiscations(
     // Players one by one; piles together, since there can be dozens of them and none has a name.
     fun describe(owed: List<Owed>, hide: Boolean = false): String {
         val players = owed.filter { it.taker is Carrier }.groupBy { it.taker as Carrier }.map { (taker, all) ->
-            val who = nameOrId(taker.player) +
-                if (Bukkit.getPlayer(taker.player) == null) " (offline, at their next join)" else ""
+            val offline = tr(" (offline, at their next join)", " (не в сети, при следующем входе)")
+            val who = nameOrId(taker.player) + if (Bukkit.getPlayer(taker.player) == null) offline else ""
             "$who: ${amounts(all)}"
         }
         val stored = owed.filter { it.taker is Stored }.groupBy { (it.taker as Stored).at }.map { (at, all) ->
-            "container at ${placeText(at.world, at.x, at.y, at.z, hide)}: ${amounts(all)}"
+            val place = placeText(at.world, at.x, at.y, at.z, hide)
+            tr("container at $place: ${amounts(all)}", "контейнер в $place: ${amounts(all)}")
         }
         val piles = owed.filter { it.taker is Lying }
         val gone = owed.filter { it.taker is Vanished }
-        val lying = if (piles.isEmpty()) emptyList() else listOf("${piles.map { it.taker }.distinct().size} items lying in the world: ${amounts(piles)}")
-        val vanished = if (gone.isEmpty()) emptyList() else listOf("gone for good: ${amounts(gone)}")
+        val lying = if (piles.isEmpty()) {
+            emptyList()
+        } else {
+            val n = piles.map { it.taker }.distinct().size
+            listOf(tr("$n items lying in the world: ${amounts(piles)}", "предметов в мире ($n): ${amounts(piles)}"))
+        }
+        val vanished = if (gone.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(tr("gone for good: ${amounts(gone)}", "пропало насовсем: ${amounts(gone)}"))
+        }
         return (players + stored + lying + vanished).joinToString("; ")
     }
 
@@ -796,11 +808,17 @@ class Confiscations(
         }
     }
 
-    private fun goneSince(sender: CommandSender, qty: Int, formId: Long) =
-        sender.sayNamed("  $qty ${name(formId)} were lying in the world and are gone since.")
+    private fun goneSince(sender: CommandSender, qty: Int, formId: Long) {
+        sender.sayNamed(
+            tr(
+                "  $qty ${name(formId)} were lying in the world and are gone since.",
+                "  $qty ${name(formId)} лежали в мире и с тех пор пропали.",
+            ),
+        )
+    }
 
-    private fun tell(sender: CommandSender?, message: String) {
-        if (sender != null) sender.sayNamed(message) else plugin.logger.info("rollback at join:$message")
+    private fun tell(sender: CommandSender?, message: Phrase) {
+        if (sender != null) sender.sayNamed(message.text) else plugin.logger.info("rollback at join:$message")
     }
 
     // Out of nothing into a player's hands: what fits goes in now, through the pass as a reason for the
@@ -857,7 +875,14 @@ class Confiscations(
         if (added > 0 && !stashed) capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = actor))
         if (added > 0 && made.restock.isNotEmpty()) sink(made.restock.map { it.row(System.currentTimeMillis(), actor) })
         if (left > 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }
-        val message = "  gave back $added ${name(formId)} to ${player.name}" + if (left > 0) "; $left more at their next join." else "."
+        val message = if (left > 0) {
+            Phrase(
+                "  gave back $added ${name(formId)} to ${player.name}; $left more at their next join.",
+                "  возвращено $added ${name(formId)} игроку ${player.name}; ещё $left при следующем входе.",
+            )
+        } else {
+            Phrase("  gave back $added ${name(formId)} to ${player.name}.", "  возвращено $added ${name(formId)} игроку ${player.name}.")
+        }
         tell(sender, message)
     }
 
@@ -951,7 +976,13 @@ class Confiscations(
                 }
                 if (got > 0) {
                     taken(item.formId, got)
-                    sender?.sayNamed("  took back $got ${name(item.formId)} from the container at ${placeText(stash.world, stash.x, stash.y, stash.z, Places.hidden(sender))} it was put into.")
+                    val place = placeText(stash.world, stash.x, stash.y, stash.z, Places.hidden(sender))
+                    sender?.sayNamed(
+                        tr(
+                            "  took back $got ${name(item.formId)} from the container at $place it was put into.",
+                            "  изъято $got ${name(item.formId)} из контейнера $place, куда их положили.",
+                        ),
+                    )
                 }
                 next(left - got)
             }
@@ -981,7 +1012,13 @@ class Confiscations(
                     if (got > 0) {
                         taken(item.formId, got)
                         val at = pile.location
-                        sender?.sayNamed("  took back $got ${name(item.formId)} out of a shulker box lying at ${placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(sender))}.")
+                        val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(sender))
+                        sender?.sayNamed(
+                            tr(
+                                "  took back $got ${name(item.formId)} out of a shulker box lying at $place.",
+                                "  изъято $got ${name(item.formId)} из шалкерового ящика, лежащего на $place.",
+                            ),
+                        )
                     }
                     next(left - got)
                 }) { next(left) } ?: next(left)
@@ -1028,7 +1065,7 @@ class Confiscations(
         val player = carrier?.let(Bukkit::getPlayer)
         val conversion = item.conversions.firstOrNull()
         if (player == null || conversion == null) {
-            sender?.sayNamed("  $need ${name(item.formId)} are beyond reach.")
+            sender?.sayNamed(tr("  $need ${name(item.formId)} are beyond reach.", "  $need ${name(item.formId)} недосягаемы."))
             gone(item.formId, need)
             return
         }
@@ -1051,6 +1088,23 @@ class Confiscations(
                 }
             }
         }, beyond) ?: beyond()
+    }
+
+    // What a take from one player reports: all of it, or how much they held and where the rest is looked for.
+    private fun tookBack(player: String, item: Owed, got: Int, followed: Boolean): Phrase {
+        val form = name(item.formId)
+        return when {
+            got == item.qty -> Phrase("  took back $got $form from $player.", "  изъято $got $form у $player.")
+            followed -> Phrase(
+                "  $player held only $got of ${item.qty} $form; the rest is looked for where they put it and what they made of it.",
+                "  у $player было только $got из ${item.qty} $form; " +
+                    "остальное ищется там, куда он это положил, и в том, что он из этого сделал.",
+            )
+            else -> Phrase(
+                "  $player held only $got of ${item.qty} $form; the rest is beyond reach.",
+                "  у $player было только $got из ${item.qty} $form; остальное недосягаемо.",
+            )
+        }
     }
 
     // On the player's own thread. `short` hears of what they no longer held.
@@ -1121,10 +1175,7 @@ class Confiscations(
             val got = item.qty - left
             if (got > 0) taken(item.formId, got)
             val followed = item.stashes.isNotEmpty() || item.boxes.isNotEmpty() || item.conversions.isNotEmpty()
-            val rest = if (followed) "the rest is looked for where they put it and what they made of it" else "the rest is beyond reach"
-            val message = if (left == 0) "  took back $got ${name(item.formId)} from ${player.name}."
-            else "  ${player.name} held only $got of ${item.qty} ${name(item.formId)}; $rest."
-            tell(sender, message)
+            tell(sender, tookBack(player.name, item, got, followed))
             // Nowhere else to look: gone, which a restitution gives out of nothing.
             if (left > 0) if (followed) short(item, left) else gone(item.formId, left)
         }
@@ -1163,7 +1214,7 @@ class Confiscations(
         }
         sink(rows)
         taken(owed.formId, n)
-        sender.sayNamed("  took back $n ${name(owed.formId)} lying in the world.")
+        sender.sayNamed(tr("  took back $n ${name(owed.formId)} lying in the world.", "  изъято $n ${name(owed.formId)}, лежавших в мире."))
     }
 
     /** What was owed by a player while they were offline, taken on their join. */

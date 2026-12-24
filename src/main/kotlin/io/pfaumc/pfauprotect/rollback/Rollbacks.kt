@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.api.PfauProtectException
 import io.pfaumc.pfauprotect.api.PreviewBlocks
 import io.pfaumc.pfauprotect.api.PreviewEntities
 import io.pfaumc.pfauprotect.api.PreviewResult
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.sayNamed
@@ -24,6 +25,7 @@ import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.command.offThread
+import io.pfaumc.pfauprotect.command.chatText
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.command.targetOr
 import io.pfaumc.pfauprotect.command.offlineName
@@ -171,6 +173,9 @@ internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
     if (liked == null) memories.remove(LIKED) else memories.put(LIKED, liked.copy())
 }
 
+/** Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. */
+internal fun refilled(left: ByteArray?, now: ByteArray): Boolean = left != null && nbtOf(left).get("Item") != nbtOf(now).get("Item")
+
 // How long the chunks a rollback holds get to load before it gives up on them.
 private const val LOAD_MILLIS = 60_000L
 
@@ -276,6 +281,9 @@ class Tally {
     var entitiesAlready = 0
     var entitiesGoneSince = 0
 
+    // Frames somebody put another item into since.
+    var entitiesStopped = 0
+
     // What a rollback gave back, for taking it back from whoever carried it off: positions whose block
     // came back, what moved in slots, the item entities that fell out of what came back, and the breaks
     // the plan read there.
@@ -317,6 +325,7 @@ class Tally {
         entitiesReverted += other.entitiesReverted
         entitiesAlready += other.entitiesAlready
         entitiesGoneSince += other.entitiesGoneSince
+        entitiesStopped += other.entitiesStopped
         restored += other.restored
         undone += other.undone
         traces += other.traces
@@ -334,7 +343,12 @@ class Tally {
 internal class Decision(val settled: Settled, val target: String?, val reshaped: Boolean, val retagged: Boolean)
 
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
-    val settled = settle(standing, plan.steps, plan.origin)
+    val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
+    val settled = when {
+        readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
+        remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
+        else -> payload.takeIf { sameBlock }?.let { settleText(standing, it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
+    }
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
@@ -714,7 +728,9 @@ class ChunkRollback(
         if (difference.rows.isNotEmpty()) logs.get(world)?.submit(difference.rows)
         givenBackRows(difference, givenBack, actor).takeIf { it.isNotEmpty() }?.let(sink)
         if (restock.isNotEmpty()) sink(restock.map { it.row(difference.timestamp, actor) })
-        difference.writeOff(plugin, placed, sink)
+        if (difference.replaced.isNotEmpty() && plugin.isEnabled) {
+            plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink) }
+        }
         // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
         for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
         for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
@@ -843,6 +859,11 @@ class ChunkRollback(
                         synchronized(reverted) {
                             reverted.entitiesReverted--
                             reverted.entitiesAlready++
+                        }
+                    } else if (snapshotOf(alive)?.let { refilled(plan.left, it) } == true) {
+                        synchronized(reverted) {
+                            reverted.entitiesReverted--
+                            reverted.entitiesStopped++
                         }
                     } else {
                         synchronized(reverted) { reverted.piles += plan.drops }
@@ -1157,22 +1178,60 @@ internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState =
     ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
         .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
 
-internal fun refusalOf(query: LookupQuery): String? = when {
+internal fun refusalOf(query: LookupQuery): Phrase? = when {
     // A player's hands have no position, and a block or a chest undone beside them is a rollback of its own.
     query.crosses && (query.event != null || query.users.isEmpty() || query.radius != null && !query.global || !query.handsOnly) ->
-        "action:inventory and action:item roll back what crossed the hands of the players user: names, wherever they were: give user:, and no radius:, event: or other action:."
+        Phrase(
+            "action:inventory and action:item roll back what crossed the hands of the players user: names, " +
+                "wherever they were: give user:, and no radius:, event: or other action:.",
+            "action:inventory и action:item откатывают то, что прошло через руки игроков из user:, " +
+                "где бы они ни были: укажи user:, без radius:, event: и других action:.",
+        )
     query.event != null -> null
-    !query.hasFrom -> "A rollback needs time: how far back to undo, for example time:1h."
-    query.players.isNotEmpty() -> "player: reads what a player carries and has no place to roll back; use user:."
-    query.radius == null && !query.crosses -> "A rollback needs radius: the blocks around you it covers, or user: for all they did."
-    query.global && query.users.isEmpty() -> "radius:global undoes what named players did; give user: as well."
+    !query.hasFrom -> Phrase(
+        "A rollback needs time: how far back to undo, for example time:1h.",
+        "Откату нужно time: насколько назад отменять, например time:1h.",
+    )
+    query.players.isNotEmpty() -> Phrase(
+        "player: reads what a player carries and has no place to roll back; use user:.",
+        "player: читает то, что игрок несёт, и откатывать там нечего; используй user:.",
+    )
+    query.radius == null && !query.crosses -> Phrase(
+        "A rollback needs radius: the blocks around you it covers, or user: for all they did.",
+        "Откату нужен radius: сколько блоков вокруг тебя он охватывает, или user: – тогда всё, что сделал игрок.",
+    )
+    else -> lookupOnlyRefusal(query)
+}
+
+private fun lookupOnlyRefusal(query: LookupQuery): Phrase? = when {
+    query.global && query.users.isEmpty() -> Phrase(
+        "radius:global undoes what named players did; give user: as well.",
+        "radius:global отменяет сделанное названными игроками; укажи и user:.",
+    )
     // These narrow only what a lookup shows: a rollback would read past them and undo more, or less, than
     // the lookup it was checked against.
-    query.amount != null -> "amount: narrows a lookup to item rows; a rollback does not take it."
-    query.rolledBack != null -> "rolledback: narrows what a lookup shows; a rollback does not take it."
-    query.steal -> "action:steal is worked out for a lookup only; roll back action:withdraw instead."
+    query.amount != null -> Phrase(
+        "amount: narrows a lookup to item rows; a rollback does not take it.",
+        "amount: сужает поиск до строк предметов; откат его не принимает.",
+    )
+    query.rolledBack != null -> Phrase(
+        "rolledback: narrows what a lookup shows; a rollback does not take it.",
+        "rolledback: сужает только то, что показывает поиск; откат его не принимает.",
+    )
+    query.steal -> Phrase(
+        "action:steal is worked out for a lookup only; roll back action:withdraw instead.",
+        "action:steal вычисляется только для поиска; для отката укажи action:withdraw.",
+    )
     else -> null
 }
+
+// A rollback of what players handled reads their rows in every world; this is the read that went past the limit.
+private fun tooManyHands() = Refused(
+    Phrase(
+        "those players did more in that window than one rollback reads; narrow the time",
+        "эти игроки сделали за окно больше, чем читает один откат; сузь время",
+    ),
+)
 
 private fun refused(reason: String) = PreviewResult("refused", reason)
 
@@ -1212,8 +1271,8 @@ class Rollbacks(
         // apply included (the slot keeps what was asked here), come off this query and target.
         val (query, target) = previewAsk(sender, where, wanted)
         refusalOf(query)?.let {
-            sender.say(it)
-            done(refused(it))
+            sender.say(it.text)
+            done(refused(it.en))
             return
         }
         val key = keyOf(sender)
@@ -1235,9 +1294,24 @@ class Rollbacks(
 
     fun applyPreview(sender: CommandSender) {
         when (val taken = slot.take(keyOf(sender))) {
-            Taking.NothingPending -> sender.say("Nothing to apply: preview a rollback with /pp rollback first.")
-            Taking.Reading -> sender.say("The preview is still being read; apply once it has reported.")
-            Taking.Busy -> sender.say("Another rollback is still running; apply again once it has reported.")
+            Taking.NothingPending -> sender.say(
+                tr(
+                    "Nothing to apply: preview a rollback with /pp rollback first.",
+                    "Нечего применять: сначала предпросмотр через /pp rollback.",
+                ),
+            )
+            Taking.Reading -> sender.say(
+                tr(
+                    "The preview is still being read; apply once it has reported.",
+                    "Предпросмотр ещё читается; примени, когда он отчитается.",
+                ),
+            )
+            Taking.Busy -> sender.say(
+                tr(
+                    "Another rollback is still running; apply again once it has reported.",
+                    "Другой откат ещё идёт; примени снова, когда он отчитается.",
+                ),
+            )
             is Taking.Started -> {
                 hide(sender)
                 // The permission may have been taken away since the preview: the place and filters stay, the heading is drawn again.
@@ -1252,12 +1326,17 @@ class Rollbacks(
     fun cancelPreview(sender: CommandSender) {
         if (slot.drop(keyOf(sender))) {
             hide(sender)
-            return sender.say("Rollback preview dropped.")
+            return sender.say(tr("Rollback preview dropped.", "Предпросмотр отката сброшен."))
         }
         if (slot.stop()) {
-            return sender.say("Stopping the rollback that runs now: the chunks it has not reached yet stay as they are.")
+            return sender.say(
+                tr(
+                    "Stopping the rollback that runs now: the chunks it has not reached yet stay as they are.",
+                    "Останавливаю идущий откат: чанки, до которых он не дошёл, останутся как есть.",
+                ),
+            )
         }
-        sender.say("No rollback preview to drop.")
+        sender.say(tr("No rollback preview to drop.", "Нет предпросмотра отката."))
     }
 
     private fun keyOf(sender: CommandSender) = (sender as? Player)?.uniqueId?.toString() ?: sender.name
@@ -1271,7 +1350,7 @@ class Rollbacks(
         done: (PreviewResult) -> Unit = {},
     ) {
         val release = { if (apply) slot.release(startedAt) }
-        plugin.offThread(sender, "the rollback at ${target.label} failed", "The rollback failed; the server log has the details.") {
+        plugin.offThread(sender, "the rollback at ${target.label} failed", Texts.rollbackFailed) {
             // From before the read, which on a long window is most of the time a rollback takes.
             val began = System.nanoTime()
             Debug.log { "rollback ${if (apply) "apply" else "preview"} by ${sender.name} at ${target.label}: $query" }
@@ -1279,7 +1358,7 @@ class Rollbacks(
                 val users = try {
                     lookups.idsOf(query.users)
                 } catch (unknown: PfauProtectException) {
-                    sender.say(unknown.message!!)
+                    sender.say(unknown.chatText())
                     done(refused(unknown.message!!))
                     release()
                     return@offThread
@@ -1292,13 +1371,15 @@ class Rollbacks(
                 val from = event?.let { it.at - EVENT_MILLIS } ?: query.fromTs(now)
                 val to = event?.let { it.at + EVENT_MILLIS } ?: minOf(query.toTs(now), now)
                 val radius = if (event != null) query.radius ?: EVENT_RADIUS else query.radius
+                val eventPlace = event?.let { placeText(it.world ?: target.world, it.x, it.y, it.z, query.hide) }
                 val at = if (event != null) {
                     val world = event.world ?: target.world
-                    LookupTarget(world, event.x, event.y, event.z, "event ${event.id} at ${placeText(world, event.x, event.y, event.z, query.hide)}")
+                    LookupTarget(world, event.x, event.y, event.z, "event ${event.id} at $eventPlace")
                 } else target
                 Debug.log { "  users $users, window $from..$to, radius $radius around ${at.label}" }
-                val since = TIME_FORMAT.format(Instant.ofEpochMilli(from)) +
-                    if (query.hasUntil) " until ${TIME_FORMAT.format(Instant.ofEpochMilli(to))}" else ""
+                val sinceFrom = TIME_FORMAT.format(Instant.ofEpochMilli(from))
+                val sinceTo = if (query.hasUntil) TIME_FORMAT.format(Instant.ofEpochMilli(to)) else null
+                val since = Phrase(sinceFrom + sinceTo?.let { " until $it" }.orEmpty(), sinceFrom + sinceTo?.let { " до $it" }.orEmpty())
                 var hands: List<HandMove> = emptyList()
                 val readings = try {
                     // The writers run on threads of their own, and what they still hold is history the
@@ -1306,9 +1387,14 @@ class Rollbacks(
                     if (!holdStill()) {
                         // A plan read a move behind a running clock takes the clock's own move for somebody's
                         // later change, and leaves its blocks where they stand.
-                        "Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again.".let {
-                            sender.say(it)
-                            done(refused(it))
+                        Phrase(
+                            "Rollback refused: a running clock could not file the moves it held back in time, " +
+                                "and the journal would be read a move behind; try again.",
+                            "Откат отклонён: работающие часы не успели дописать отложенные ходы, " +
+                                "и журнал прочитался бы с отставанием на ход; попробуй ещё раз.",
+                        ).let {
+                            sender.say(it.text)
+                            done(refused(it.en))
                         }
                         release()
                         return@offThread
@@ -1317,12 +1403,12 @@ class Rollbacks(
                     blocks.drain()
                     if (query.crosses) {
                         val spent = HashMap<Any, Int>()
-                        val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it.lowercase())?.crossing }
+                        val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it)?.crossing }
                         val inward = crossings.any { it.inward }
                         val outward = crossings.any { it.outward }
                         val read = users.map { handMoves(ledger, it, from, to, users, spent, inward, outward, keeps::keeps) }
                         hands = read.filterNotNull().flatten()
-                        if (null in read) listOf(Refused("those players did more in that window than one rollback reads; narrow the time")) else emptyList()
+                        if (null in read) listOf(tooManyHands()) else emptyList()
                     } else if (query.global) {
                         everywhere(users, from, to, keeps)
                     } else {
@@ -1331,11 +1417,18 @@ class Rollbacks(
                 } finally {
                     letGo()
                 }
+                val names = query.users.joinToString(", ")
                 val where = when {
-                    event != null -> at.label
-                    query.crosses -> "what crossed the hands of ${query.users.joinToString(", ")} since $since"
-                    query.global -> "everything ${query.users.joinToString(", ")} did since $since"
-                    else -> "${query.radius} blocks around ${target.label} since $since"
+                    event != null -> Phrase(at.label, "событие ${event.id} в $eventPlace")
+                    query.crosses -> Phrase(
+                        "what crossed the hands of $names since ${since.en}",
+                        "что прошло через руки $names, с ${since.ru}",
+                    )
+                    query.global -> Phrase("everything $names did since ${since.en}", "всё, что сделал $names, с ${since.ru}")
+                    else -> Phrase(
+                        "${query.radius} blocks around ${target.label} since ${since.en}",
+                        "${query.radius} блоков вокруг ${target.label} с ${since.ru}",
+                    )
                 }
                 val refused = readings.filterIsInstance<Refused>().firstOrNull()
                 val plans = readings.filterIsInstance<Planned>()
@@ -1347,15 +1440,21 @@ class Rollbacks(
                 }
                 when {
                     refused != null || positions > limit -> {
-                        "Rollback refused: ${(refused ?: reader.tooMany(positions)).reason}.".let {
-                            sender.say(it)
-                            done(refused(it))
+                        val why = (refused ?: reader.tooMany(positions)).phrase
+                        Phrase("Rollback refused: ${why.en}.", "Откат отклонён: ${why.ru}.").let {
+                            sender.say(it.text)
+                            done(refused(it.en))
                         }
                         val over = refused?.positions ?: positions.takeIf { it > limit }
                         if (over != null && event == null && !query.global && radius != null) {
                             val pieces = ceil(sqrt(over.toDouble() / limit)).toInt()
                             val side = (2 * radius + 1 + pieces - 1) / pieces
-                            sender.say("  cut it into $pieces×$pieces squares: radius:${side / 2} around points $side apart.")
+                            sender.say(
+                                tr(
+                                    "  cut it into $pieces×$pieces squares: radius:${side / 2} around points $side apart.",
+                                    "  раздели на квадраты $pieces×$pieces: radius:${side / 2}, центры шагом $side.",
+                                ),
+                            )
                         }
                         release()
                     }
@@ -1365,7 +1464,7 @@ class Rollbacks(
                     }
                 }
             } catch (failure: Throwable) {
-                done(refused("The rollback failed; the server log has the details."))
+                done(refused(Texts.ROLLBACK_FAILED_EN))
                 release()
                 throw failure
             }
@@ -1393,14 +1492,14 @@ class Rollbacks(
     private fun everywhere(users: Set<UUID>, from: Long, now: Long, keeps: RowFilter): List<Reading> {
         val touched = reader.touchedBy(users, from, now)
         Debug.log { "  positions the players touched: ${touched?.mapValues { it.value.size } ?: "more than $MAX_ROLLBACK_ROWS rows, refused"}" }
-        if (touched == null) return listOf(Refused("those players did more in that window than one rollback reads; narrow the time"))
+        if (touched == null) return listOf(tooManyHands())
         return touched.map { (world, positions) -> reader.at(world, positions, from, now, keeps) }
     }
 
     private fun dispatch(
         sender: CommandSender,
         plans: List<Planned>,
-        where: String,
+        where: Phrase,
         apply: Boolean,
         release: () -> Unit,
         rows: String?,
@@ -1417,8 +1516,9 @@ class Rollbacks(
         // The number after its word: "1 rows" and «1 строк» both read wrong.
         val read = tr("rows read: blocks $blockRows, slots $slotRows", "прочитано строк: блоков $blockRows, слотов $slotRows")
         if (work.isEmpty() && plans.all { it.deaths.isEmpty() } && hands.isEmpty()) {
-            sender.say("Nothing to roll back: $where.")
-            done(PreviewResult("ready", "Nothing to roll back: $where.", PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
+            val nothing = Phrase("Nothing to roll back: ${where.en}.", "Откатывать нечего: ${where.ru}.")
+            sender.say(nothing.text)
+            done(PreviewResult("ready", nothing.en, PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
             release()
             return
         }
@@ -1438,9 +1538,12 @@ class Rollbacks(
         }
         val hold = ChunkHold(work + beyond(work, if (apply) fell else emptyList()), beyond(work, strays))
         if (!hold.take()) {
-            "Rollback refused: the chunks it works in did not load within ${LOAD_MILLIS / 1000} s.".let {
-                sender.say(it)
-                done(refused(it))
+            Phrase(
+                "Rollback refused: the chunks it works in did not load within ${LOAD_MILLIS / 1000} s.",
+                "Откат отклонён: чанки отката не загрузились за ${LOAD_MILLIS / 1000} с.",
+            ).let {
+                sender.say(it.text)
+                done(refused(it.en))
             }
             release()
             return
@@ -1518,7 +1621,7 @@ class Rollbacks(
         val sender: CommandSender,
         val total: Tally,
         val read: String,
-        val where: String,
+        val where: Phrase,
         val apply: Boolean,
         val rows: String?,
         // Positions that stood as the rolled-back players left them when the window opened.
@@ -1583,12 +1686,15 @@ class Rollbacks(
             plugin.offThread(
                 sender,
                 "taking back what the rollback at $where gave back failed",
-                "Taking back what the rollback gave back failed; the server log has the details.",
+                tr(
+                    "Taking back what the rollback gave back failed; the server log has the details.",
+                    "Изъятие возвращённого откатом не удалось; подробности в логе сервера.",
+                ),
             ) {
                 try {
                     finish()
                 } catch (failure: Throwable) {
-                    done(refused("The rollback failed; the server log has the details."))
+                    done(refused(Texts.ROLLBACK_FAILED_EN))
                     throw failure
                 } finally {
                     Metrics.rollbacks.labelValues(if (apply) "apply" else "preview").observe((System.nanoTime() - began) / 1e9)
@@ -1607,7 +1713,7 @@ class Rollbacks(
                 val back = fallen.restitution()
                 if (back.isEmpty()) continue
                 val victim = nameOrId(death.uuid)
-                sender.sayNamed("  ${if (apply) "giving back" else "would give back"} to $victim what they lost: ${confiscations.describe(back, Places.hidden(sender))}")
+                sender.sayNamed(givingBack(victim, confiscations.describe(back, Places.hidden(sender))))
                 if (apply) confiscations.restore(death.uuid, back, actor, sender, fallen.births().values.flatten(), fallen.slots(), death.timestamp)
             }
             // What crossed a player's hands: one line each way per player, then each crossing on its own.
@@ -1615,11 +1721,11 @@ class Rollbacks(
                 val who = nameOrId(player)
                 val (back, away) = moves.partition { it.back }
                 if (back.isNotEmpty()) {
-                    sender.sayNamed("  ${if (apply) "giving back" else "would give back"} to $who what they lost: ${confiscations.describe(merged(back.flatMap { it.owed }), Places.hidden(sender))}")
+                    sender.sayNamed(givingBack(who, confiscations.describe(merged(back.flatMap { it.owed }), Places.hidden(sender))))
                 }
                 if (away.isNotEmpty()) {
                     val whom = confiscations.describe(merged(away.flatMap { it.owed }), Places.hidden(sender))
-                    sender.sayNamed(if (apply) "  taking back from $whom:" else "  would take back from $whom.")
+                    sender.sayNamed(takingBack(whom))
                 }
                 if (!apply) continue
                 for (move in back) confiscations.restore(player, move.owed, actor, sender, move.marks, move.slots, move.at)
@@ -1628,22 +1734,34 @@ class Rollbacks(
             // A mob let out of a bucket is no longer in it: the bucket with the mob for the one it was before.
             for (bucket in total.buckets) {
                 val who = nameOrId(bucket.player)
-                val swap = "${confiscations.name(bucket.withMob)} from $who for ${confiscations.name(bucket.empty)}"
+                val full = confiscations.name(bucket.withMob)
+                val empty = confiscations.name(bucket.empty)
                 if (!apply) {
-                    sender.sayNamed("  would swap back $swap.")
+                    sender.sayNamed(
+                        tr("  would swap back $full from $who for $empty.", "  будет обменено обратно у $who: $full на $empty."),
+                    )
                     continue
                 }
-                sender.sayNamed("  swapping back $swap:")
+                sender.sayNamed(tr("  swapping back $full from $who for $empty:", "  обмениваю обратно у $who: $full на $empty:"))
                 confiscations.exchange(bucket.player, bucket.withMob, bucket.empty, actor, sender)
             }
             if (owed.isEmpty()) return
             val whom = confiscations.describe(owed, Places.hidden(sender))
-            if (!apply) {
-                sender.sayNamed("  would take back from $whom.")
-                return
-            }
-            sender.sayNamed("  taking back from $whom:")
+            sender.sayNamed(takingBack(whom))
+            if (!apply) return
             confiscations.take(owed, actor, sender)
+        }
+
+        private fun givingBack(who: String, what: String) = if (apply) {
+            tr("  giving back to $who what they lost: $what", "  возвращаю игроку $who потерянное: $what")
+        } else {
+            tr("  would give back to $who what they lost: $what", "  будет возвращено игроку $who потерянное: $what")
+        }
+
+        private fun takingBack(whom: String) = if (apply) {
+            tr("  taking back from $whom:", "  изымаю: $whom:")
+        } else {
+            tr("  would take back from $whom.", "  будет изъято: $whom.")
         }
 
         private fun report() {
@@ -1659,9 +1777,13 @@ class Rollbacks(
                 total.entitiesTaken to (if (apply) tr("taken away", "убрано") else tr("to take away", "убрать")),
                 total.entitiesReverted to (if (apply) tr("changed back", "изменено обратно") else tr("to change back", "изменить обратно")),
                 total.entitiesAlready to tr("already as they were", "уже как были"),
+                total.entitiesStopped to tr("stopped by a later change", "остановлено поздней переменой"),
             )
             val title = if (apply) tr("Rolled back", "Откачено") else tr("Rollback preview", "Предпросмотр отката")
-            sender.sendMessage(Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(Ui.text("$title: ")).append(Ui.text(Texts.translate(where), Ui.MUTED)).build())
+            sender.sendMessage(
+                Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(Ui.text("$title: "))
+                    .append(Ui.text(where.text, Ui.MUTED)).build(),
+            )
             for ((label, counts) in listOf(tr("blocks", "блоки") to blocks, tr("slots", "слоты") to slots, tr("entities", "сущности") to entities)) {
                 if (counts.isNotEmpty()) sender.sendMessage(Component.text().append(Ui.text("  $label: ", Ui.MUTED)).append(Ui.text(counts)).build())
             }
@@ -1673,13 +1795,16 @@ class Rollbacks(
                     )
                 )
                 sender.sendMessage(Ui.text("  " + read, Ui.FAINT))
-                if (leftBefore > 0) sender.say(
-                    "  the window may be shorter than a full rollback needs: $leftBefore of these positions stood " +
-                        "as the same player had left them when it opened, and go back to that; a longer time: reaches further.",
-                )
+                if (leftBefore > 0) tellShortWindow()
                 val minutes = PENDING_MILLIS / 60_000
                 if (sender !is Player) {
-                    sender.say("  /pp apply within $minutes minutes runs it, /pp cancel drops it${if (rows == null) "" else "; /pp lookup with the same words shows the rows"}.")
+                    val shows = if (rows == null) "" else tr(SHOWS_ROWS_EN, SHOWS_ROWS_RU)
+                    sender.say(
+                        tr(
+                            "  /pp apply within $minutes minutes runs it, /pp cancel drops it$shows.",
+                            "  /pp apply в течение $minutes мин применит, /pp cancel сбросит$shows.",
+                        ),
+                    )
                     return
                 }
                 val buttons = Component.text().append(Ui.text("  "))
@@ -1692,10 +1817,54 @@ class Rollbacks(
                 sender.sendMessage(buttons.build())
                 return
             }
-            if (total.entitiesGoneSince > 0) sender.say("  ${total.entitiesGoneSince} entities to change back are gone since.")
-            if (total.missed > 0) sender.say("  ${total.missed} slot postings found no room or nothing left to take out.")
-            if (total.failed > 0) sender.say("  ${total.failed} positions failed; the server log has the details.")
-            if (total.skipped > 0) sender.say("  stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.")
+            tellApplied()
+        }
+
+        private fun tellShortWindow() {
+            sender.say(
+                tr(
+                    "  the window may be shorter than a full rollback needs: $leftBefore of these positions stood " +
+                        "as the same player had left them when it opened, and go back to that; a longer time: reaches further.",
+                    "  окно может быть короче, чем нужно: позиций, которые на начало окна стояли так, как их оставил " +
+                        "тот же игрок, и вернутся к этому: $leftBefore; больший time: возьмёт дальше.",
+                ),
+            )
+        }
+
+        // What an apply could not do, one line each.
+        private fun tellApplied() {
+            if (total.entitiesGoneSince > 0) {
+                sender.say(
+                    tr(
+                        "  ${total.entitiesGoneSince} entities to change back are gone since.",
+                        "  сущностей, которые надо было изменить обратно, больше нет: ${total.entitiesGoneSince}.",
+                    ),
+                )
+            }
+            if (total.missed > 0) {
+                sender.say(
+                    tr(
+                        "  ${total.missed} slot postings found no room or nothing left to take out.",
+                        "  слотов без места или без того, что можно забрать: ${total.missed}.",
+                    ),
+                )
+            }
+            if (total.failed > 0) {
+                sender.say(
+                    tr(
+                        "  ${total.failed} positions failed; the server log has the details.",
+                        "  позиций с ошибкой: ${total.failed}; подробности в логе сервера.",
+                    ),
+                )
+            }
+            if (total.skipped > 0) {
+                sender.say(
+                    tr(
+                        "  stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.",
+                        "  остановлено через /pp cancel: позиций в нетронутых чанках осталось как было: ${total.skipped}.",
+                    ),
+                )
+            }
         }
     }
 
@@ -1721,3 +1890,5 @@ private class Progress(private val player: Player?, private val chunks: Int) {
 }
 
 private const val PROGRESS_MILLIS = 250L
+private const val SHOWS_ROWS_EN = "; /pp lookup with the same words shows the rows"
+private const val SHOWS_ROWS_RU = "; /pp lookup с теми же словами покажет строки"

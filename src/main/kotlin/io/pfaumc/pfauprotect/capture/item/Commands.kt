@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.capture.item
+import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
@@ -31,8 +32,7 @@ internal fun commandWords(line: String): List<String> {
     val words = line.trim().removePrefix("/").split(' ').filter { it.isNotEmpty() }
     if (words.isEmpty()) return words
     val named = listOf(commandName(words[0])) + words.drop(1)
-    if (named[0] != "execute") return named
-    val run = named.lastIndexOf("run")
+    val run = if (named[0] == "execute") named.lastIndexOf("run") else -1
     return if (run < 0) named else commandWords(named.drop(run + 1).joinToString(" "))
 }
 
@@ -112,7 +112,10 @@ class CommandListener(
         }
     }
 
-    private fun parse(item: String) = runCatching { codec.encodeOrNull(Bukkit.getItemFactory().createItemStack(item)) }.getOrNull()
+    // An item string that does not parse or encode only costs the note its form; the players still get the reason.
+    private fun parse(item: String) = runCatching { codec.encodeOrNull(Bukkit.getItemFactory().createItemStack(item)) }
+        .onFailure { Debug.log { "the item $item of a command does not read: ${it.message}" } }
+        .getOrNull()
 
     // A selector is not resolved here, that reads entities off their own thread, so anything but a plain
     // @s (under `execute as` even that) names every player online. Over-naming is harmless: a reason left

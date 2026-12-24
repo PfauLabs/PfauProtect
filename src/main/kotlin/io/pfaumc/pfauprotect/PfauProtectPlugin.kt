@@ -4,7 +4,6 @@ import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.context.CommandContext
-import io.papermc.paper.command.brigadier.ApiMirrorRootNode
 import io.papermc.paper.command.brigadier.CommandSourceStack
 import io.papermc.paper.command.brigadier.Commands
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes
@@ -45,11 +44,9 @@ import io.pfaumc.pfauprotect.capture.item.ProjectileListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
-import io.pfaumc.pfauprotect.check.Overdraft
+import io.pfaumc.pfauprotect.check.Passes
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.Reconciliation
-import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
-import io.pfaumc.pfauprotect.command.ChatRun
 import io.pfaumc.pfauprotect.command.DIALOG_KEY
 import io.pfaumc.pfauprotect.command.Inspector
 import io.pfaumc.pfauprotect.command.LookupArgument
@@ -60,17 +57,18 @@ import io.pfaumc.pfauprotect.command.MAX_LIMIT
 import io.pfaumc.pfauprotect.command.MAX_PAGE
 import io.pfaumc.pfauprotect.command.ROWS_KEY
 import io.pfaumc.pfauprotect.command.askedBy
-import io.pfaumc.pfauprotect.command.chatPlayers
-import io.pfaumc.pfauprotect.command.durationOrNull
+import io.pfaumc.pfauprotect.command.chatLookup
+import io.pfaumc.pfauprotect.command.importRefusal
 import io.pfaumc.pfauprotect.command.lookupTargetAt
 import io.pfaumc.pfauprotect.command.mayTeleport
 import io.pfaumc.pfauprotect.command.offThread
 import io.pfaumc.pfauprotect.command.openContents
 import io.pfaumc.pfauprotect.command.pageRows
 import io.pfaumc.pfauprotect.command.placeText
-import io.pfaumc.pfauprotect.command.readChat
+import io.pfaumc.pfauprotect.command.purgeHistory
 import io.pfaumc.pfauprotect.command.readsInDialog
-import io.pfaumc.pfauprotect.command.showPage
+import io.pfaumc.pfauprotect.command.runSelfChecks
+import io.pfaumc.pfauprotect.command.showStatus
 import io.pfaumc.pfauprotect.command.showXray
 import io.pfaumc.pfauprotect.command.targetOr
 import io.pfaumc.pfauprotect.importer.CoreProtectImport
@@ -88,8 +86,6 @@ import io.pfaumc.pfauprotect.rollback.Rollbacks
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.storage.BookEdit
-import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.LEDGER_BACKLOG_LIMIT
@@ -100,7 +96,6 @@ import io.pfaumc.pfauprotect.storage.cleaningUpOnFailure
 import io.pfaumc.pfauprotect.storage.fillTypeRegistries
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
-import net.kyori.adventure.text.format.TextColor
 import net.minecraft.server.MinecraftServer
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -121,7 +116,6 @@ import org.bukkit.plugin.java.JavaPlugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -134,14 +128,11 @@ internal const val TARGET_RANGE = 6
 // What `near` covers when nobody says: enough to take in the room you are standing in, and small
 // enough that a busy area still answers with the change you came to look at.
 private const val NEAR_RADIUS = 5
-private const val SWEEP_ENTRIES = 2000
 private const val SWEEP_MINUTES = 5L
-private const val SWEEP_GAPS_LOGGED = 5
 private const val NOTE_MINUTES = 5L
 
 // How long a rollback waits for the clocks to file what they held back: a tick or two, unless a region lags.
 private const val HELD_WAIT_SECONDS = 2L
-private const val PLANE_POSTINGS = 2000
 private const val PLANE_MINUTES = 10L
 private const val RECONCILE_MINUTES = 30L
 
@@ -175,7 +166,7 @@ private val HELP = listOf(
         "/pp l [user: time: radius: action: …]",
         "/pp l ",
         "what happened here, or around; with user: everywhere",
-        "что было здесь или вокруг; с user: — везде",
+        "что было здесь или вокруг; с user: – везде",
     ),
     Help(LOOKUP_PERMISSION, "/pp near [radius]", "/pp near ", "what happened around you", "что было вокруг тебя"),
     Help(
@@ -241,9 +232,6 @@ private val HELP = listOf(
     ),
 )
 
-// The youngest history a purge may delete: a day, so a rollback of today always has its rows.
-private const val PURGE_MIN_SECONDS = 86_400L
-
 // How long a shutdown waits for an import to put down the page it is writing.
 private const val IMPORT_STOP_MILLIS = 60_000L
 
@@ -255,7 +243,7 @@ private const val VERIFY_ROUNDS = 50
 // A row written with INFERRED is a movement nobody explained: a loss the pass found no gain for, or a
 // birth no mechanism claimed. Counted by cause, that is the cheapest measure there is of how much of
 // the game the capture still cannot see, and the only one that keeps working on a live server.
-private class Uncovered(private val ledger: RocksItemLog) {
+internal class Uncovered(private val ledger: RocksItemLog) {
     private val counts = ConcurrentHashMap<Cause, LongAdder>()
 
     fun submit(transfer: Transfer) = submit(listOf(transfer))
@@ -308,7 +296,7 @@ private class WorldBaseListener(private val blocks: BlockLogs) : Listener {
 
 // Everything the plugin owns while it is enabled. One field rather than one per part, so there is no
 // state where half of them are up: either the ledger is open and all of this stands, or none of it does.
-private class Running(
+internal class Running(
     val ledger: RocksItemLog,
     val blocks: BlockLogs,
     val uncovered: Uncovered,
@@ -319,7 +307,7 @@ private class Running(
     val lookups: Lookups,
     val inspector: Inspector,
     val reconciliation: Reconciliation,
-    val planes: PlaneSync,
+    val checks: Passes,
     val rollbacks: Rollbacks,
     val chat: ChatLog,
     // Set once the rest stands, closed before the bases.
@@ -338,10 +326,6 @@ private class Running(
 
 class PfauProtectPlugin : JavaPlugin() {
     private var running: Running? = null
-
-    // An overdrawn position shows up on every pass until new rows change its sums, so the periodic pass
-    // names each overdraft once a start: what it names after the first cycle is news.
-    private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
 
     override fun onEnable() {
         Debug.sink = logger::info
@@ -445,9 +429,16 @@ class PfauProtectPlugin : JavaPlugin() {
             this, ledger, blocks, lookups, chunkRollback, confiscations, codec,
             holdStill = { fileHeld(pistons) }, letGo = pistons::resume,
         )
+        val checks = Passes(
+            ledger,
+            PlaneSync(ledger, blocks),
+            logger,
+            worldName = { server.getWorld(it)?.name ?: it.toString() },
+            placeOf = { at, hide -> placeText(at.world, at.x, at.y, at.z, hide) },
+        )
         val running = Running(
             ledger, blocks, uncovered, codec, capture, mechanisms, origins,
-            lookups, inspector, Reconciliation(ledger), PlaneSync(ledger, blocks), rollbacks, chat,
+            lookups, inspector, Reconciliation(ledger), checks, rollbacks, chat,
         )
         this.running = running
         ledger.registries.batched { fillTypeRegistries(ledger.registries) }
@@ -532,18 +523,16 @@ class PfauProtectPlugin : JavaPlugin() {
             energy.sweep()
             nudges.sweep()
         }
-        every(SWEEP_MINUTES) { Metrics.checks.labelValues("sweep").startTimer().use { logPass { checkLedger(ledger, 1, it) } } }
+        every(SWEEP_MINUTES) { Metrics.checks.labelValues("sweep").startTimer().use { checks.logLedgerPass() } }
         every(PLANE_MINUTES) {
-            if (isEnabled) {
-                Metrics.checks.labelValues("planes").startTimer().use { logPass { say -> checkPlanes(running.planes, 1, false, say) } }
-            }
+            if (isEnabled) Metrics.checks.labelValues("planes").startTimer().use { running.checks.logPlanePass() }
         }
         every(RECONCILE_MINUTES) { reconcileEveryone() }
         every(1, TimeUnit.DAYS) { reportUncovered(uncovered) }
         // A minute in rather than a day, so a server restarted daily still forgets what it was told to.
         server.asyncScheduler.runAtFixedRate(this, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
         warnAboutSilencedHoppers()
-        registerCommand(CommandBrackets(this, blocks, codec, ledger, uncovered::submit))
+        registerCommand(CommandBrackets(blocks, codec, ledger, uncovered::submit))
         if (Settings.metricsPort > 0) {
             // A port already taken costs the scrape, not the history: everything else is up by now.
             running.metrics = runCatching { metricsEndpoint(running) }
@@ -615,10 +604,20 @@ class PfauProtectPlugin : JavaPlugin() {
     // A player's own token, shown once with a click that copies it; making one revokes the one before.
     private fun mcpToken(source: CommandSourceStack, revoke: Boolean): Int = withRunning(source) { running, sender ->
         // The sender's own: `execute as` another player must not hand out a token that acts for them.
-        val player = sender as? Player ?: return@withRunning sender.say("Only a player can have an MCP token.")
-        val tokens = running.tokens ?: return@withRunning sender.say("The MCP add-on is off; config.yml turns it on.")
+        val player = sender as? Player ?: return@withRunning sender.say(
+            tr("Only a player can have an MCP token.", "MCP-токен может быть только у игрока."),
+        )
+        val tokens = running.tokens ?: return@withRunning sender.say(
+            tr("The MCP add-on is off; config.yml turns it on.", "MCP-аддон выключен; его включают в config.yml."),
+        )
         if (revoke) {
-            sender.say(if (tokens.revoke(player.uniqueId)) "Your MCP token is revoked." else "You have no MCP token to revoke.")
+            sender.say(
+                if (tokens.revoke(player.uniqueId)) {
+                    tr("Your MCP token is revoked.", "Твой MCP-токен отозван.")
+                } else {
+                    tr("You have no MCP token to revoke.", "У тебя нет MCP-токена для отзыва.")
+                },
+            )
             return@withRunning
         }
         val token = tokens.create(player.uniqueId)
@@ -680,95 +679,6 @@ class PfauProtectPlugin : JavaPlugin() {
         logger.info("movements the capture could not explain: $tally")
     }
 
-    // A periodic pass that found something is a warning; a clean one is only the news that it came round.
-    private fun logPass(pass: ((String) -> Unit) -> Boolean) {
-        val lines = ArrayList<String>()
-        val level = if (pass { lines += it }) Level.WARNING else Level.INFO
-        for (line in lines) logger.log(level, line)
-    }
-
-    // A gap means one end of a movement was written and the other was not, which is a hole in the
-    // capture rather than anything a player did. The periodic pass is one round, reported as it is found
-    // rather than once the ledger is already being read in anger; /pp verify runs rounds to the end.
-    // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
-    private fun checkLedger(ledger: RocksItemLog, rounds: Int, say: (String) -> Unit, hide: Boolean = false): Boolean {
-        val reports = inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES) }
-        val checked = reports.sumOf { it.checked }
-        val unreadable = reports.sumOf { it.unreadable }
-        val gaps = reports.flatMap { it.gaps }
-        val reachedEnd = reports.last().reachedEnd
-        // Rows this build cannot decode are not rows without gaps. Left unsaid, a ledger that has
-        // become unreadable would keep reporting clean passes.
-        val found = gaps.isNotEmpty() || unreadable > 0
-        val whole = rounds > 1
-        if (!whole && !found && !(reachedEnd && checked > 0)) return false
-        say("Transaction invariant: $checked entries, ${gaps.size} gaps, $unreadable unreadable.")
-        // One line for a hidden reader, not a line per gap that says nothing; the gaps themselves go to the log.
-        if (hide && gaps.isNotEmpty()) say("  ${gaps.size} gaps, see the server log")
-        sayGaps(gaps, if (hide) { line: String -> logger.warning(line) } else say) { "  gap: $it" }
-        if (whole && !reachedEnd) say("  stopped on the round limit; run it again to cover the rest.")
-        return found
-    }
-
-    // A position where the two planes disagree is a change that reached one of them and not the other,
-    // which from inside either plane on its own reads as perfectly consistent.
-    private fun checkPlanes(planes: PlaneSync, rounds: Int, judgeRecent: Boolean, say: (String) -> Unit, hide: Boolean = false): Boolean {
-        // Reading as though a settle window's worth of time had already passed is what lets a position
-        // touched a moment ago be judged at all.
-        val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
-        val reports = inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now) }
-        val checked = reports.sumOf { it.checked }
-        val unrecorded = reports.sumOf { it.unrecorded }
-        val settling = reports.sumOf { it.settling }
-        val unreadable = reports.sumOf { it.unreadable }
-        val overdrawn = reports.flatMap { it.overdrawn }
-        val gaps = reports.flatMap { it.gaps }
-        val reachedEnd = reports.last().reachedEnd
-        // Positions this build cannot read are not positions that agree, and overdrawn ones — the item
-        // plane took items out of a position it was never told held any — are as much a hole as a gap.
-        val found = gaps.isNotEmpty() || unreadable > 0 || overdrawn.isNotEmpty()
-        val whole = rounds > 1
-        // A last page of nothing but positions too fresh to judge is still the end of the cycle; a
-        // busy piston clock keeps its own positions fresh for ever, and staying quiet then read as a
-        // cursor that never came round.
-        if (!whole && !found && !(reachedEnd && (checked > 0 || unrecorded > 0 || settling > 0))) return false
-        say(
-            "Two planes: $checked positions compared, ${gaps.size} gaps, ${overdrawn.size} overdrawn, " +
-                "$unrecorded the block plane never recorded, $settling too recent to judge, " +
-                "$unreadable unreadable.",
-        )
-        fun place(at: WorldBlock) = "${server.getWorld(at.world)?.name ?: at.world} at ${placeText(at.world, at.x, at.y, at.z, hide)}"
-        sayGaps(gaps, say) { gap ->
-            "  gap in ${place(gap.at)}: ${gap.standing} stands there, " +
-                "the item plane holds ${gap.fact} confirmed and ${gap.inferred} inferred"
-        }
-        fun overdraft(it: Overdraft) =
-            "  overdrawn in ${place(it.at)}: the item plane holds ${it.fact} confirmed and ${it.inferred} inferred"
-        // A single round is the periodic pass, which names each position once rather than every pass.
-        if (whole) {
-            sayGaps(overdrawn, say, ::overdraft)
-        } else {
-            // A few a pass, so a start facing many still names every one without flooding the log.
-            for (fresh in overdrawn.filter { it !in overdraftsNamed }.take(SWEEP_GAPS_LOGGED)) {
-                overdraftsNamed += fresh
-                say(overdraft(fresh))
-            }
-        }
-        if (whole && settling > 0 && !judgeRecent) {
-            say("  $settling positions were touched too recently; 'verify recent' judges them too.")
-        }
-        if (whole && !reachedEnd) say("  stopped on the round limit; run it again to cover the rest.")
-        return found
-    }
-
-    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, round: () -> R): List<R> =
-        buildList { do add(round()) while (size < rounds && !reachedEnd(last())) }
-
-    private inline fun <T> sayGaps(gaps: List<T>, say: (String) -> Unit, line: (T) -> String) {
-        for (gap in gaps.take(SWEEP_GAPS_LOGGED)) say(line(gap))
-        if (gaps.size > SWEEP_GAPS_LOGGED) say("  ... and ${gaps.size - SWEEP_GAPS_LOGGED} more")
-    }
-
     // With the move event switched off the server stops telling anyone that a hopper moved anything,
     // and the ledger goes quiet about automated transfers without a single error to show for it.
     private fun warnAboutSilencedHoppers() {
@@ -784,129 +694,26 @@ class PfauProtectPlugin : JavaPlugin() {
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
             val root = Commands.literal("pfauprotect").executes { help(it.source) }
             root.then(Commands.literal("help").executes { help(it.source) })
-            for (alias in listOf("lookup", "l")) root.then(lookupNode(alias))
-            for (alias in listOf("near", "n")) root.then(nearNode(alias))
-            for (alias in listOf("inspect", "i")) root.then(inspectNode(alias))
-            for (alias in listOf("reconcile", "r")) root.then(reconcileNode(alias))
-            for (alias in listOf("verify", "v")) root.then(verifyNode(alias))
-            for (alias in listOf("rollback", "rb")) root.then(rollbackNode(alias))
-            root.then(
-                gated("purge", PURGE_PERMISSION)
-                    .then(
-                        Commands.argument("age", StringArgumentType.word())
-                            .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = false) }
-                            .then(
-                                Commands.literal(
-                                    "confirm",
-                                ).executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = true) },
-                            ),
-                    ),
+            val aliased = listOf(
+                listOf("lookup", "l") to ::lookupNode,
+                listOf("near", "n") to ::nearNode,
+                listOf("inspect", "i") to ::inspectNode,
+                listOf("reconcile", "r") to ::reconcileNode,
+                listOf("verify", "v") to ::verifyNode,
+                listOf("rollback", "rb") to ::rollbackNode,
             )
-            root.then(
-                gated("chat", LOOKUP_PERMISSION)
-                    .executes { chat(it.source, LookupQuery()) }
-                    .then(
-                        Commands.argument("query", LookupArgument(chat = true))
-                            .executes { chat(it.source, it.getArgument("query", LookupQuery::class.java)) },
-                    ),
-            )
-            root.then(
-                gated("xray", LOOKUP_PERMISSION)
-                    .executes { xray(it.source, LookupQuery()) }
-                    .then(
-                        Commands.argument("query", LookupArgument())
-                            .executes { xray(it.source, it.getArgument("query", LookupQuery::class.java)) },
-                    ),
-            )
+            for ((names, node) in aliased) for (name in names) root.then(node(name))
+            root.then(purgeNode())
+            root.then(queryNode("chat", LOOKUP_PERMISSION, LookupArgument(chat = true), ::chat))
+            root.then(queryNode("xray", LOOKUP_PERMISSION, LookupArgument(), ::xray))
             root.then(gated("status", STATUS_PERMISSION).executes { status(it.source) })
-            // The console's alone: it names a file on the server's disk and runs for hours.
-            root.then(
-                Commands.literal("import").requires { it.sender is ConsoleCommandSender }
-                    .then(Commands.literal("status").executes { importStatus(it.source) })
-                    .then(Commands.literal("stop").executes { importStop(it.source) })
-                    .then(
-                        Commands.literal("coreprotect").then(
-                            Commands.argument("until", StringArgumentType.string()).then(
-                                Commands.argument("source", StringArgumentType.word()).then(
-                                    Commands.argument("file", StringArgumentType.greedyString()).executes {
-                                        importStart(
-                                            it.source,
-                                            StringArgumentType.getString(it, "until"),
-                                            StringArgumentType.getString(it, "source"),
-                                            StringArgumentType.getString(it, "file"),
-                                        )
-                                    },
-                                ),
-                            ),
-                        ),
-                    ),
-            )
-            root.then(
-                gated("mcp", MCP_PERMISSION)
-                    .then(Commands.literal("token").executes { mcpToken(it.source, revoke = false) })
-                    .then(Commands.literal("revoke").executes { mcpToken(it.source, revoke = true) }),
-            )
-            root.then(
-                gated("debug", DEBUG_PERMISSION)
-                    .executes { debug(it.source, null) }
-                    .then(Commands.literal("on").executes { debug(it.source, true) })
-                    .then(Commands.literal("off").executes { debug(it.source, false) }),
-            )
-            root.then(
-                Commands.literal("view")
-                    .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.executor is Player }
-                    .executes { view(it.source, null) }
-                    .then(Commands.literal("chat").executes { view(it.source, false) })
-                    .then(Commands.literal("dialog").executes { view(it.source, true) })
-                    .then(
-                        Commands.literal("rows").executes { rows(it.source, null) }
-                            .then(
-                                Commands.argument("rows", IntegerArgumentType.integer(1, MAX_LIMIT)).executes {
-                                    rows(it.source, IntegerArgumentType.getInteger(it, "rows"))
-                                },
-                            ),
-                    ),
-            )
+            root.then(importNode())
+            root.then(mcpNode())
+            root.then(debugNode())
+            root.then(viewNode())
             root.then(teleportNode())
-            // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
-            // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
-            // every click.
-            root.then(
-                Commands.literal("contents")
-                    .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
-                    .then(
-                        Commands.argument("payload", LongArgumentType.longArg(0))
-                            .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
-                            .then(
-                                Commands.argument("slot", IntegerArgumentType.integer(0))
-                                    .executes {
-                                        contents(
-                                            it.source,
-                                            LongArgumentType.getLong(it, "payload"),
-                                            IntegerArgumentType.getInteger(it, "slot"),
-                                        )
-                                    },
-                            ),
-                    ),
-            )
-            // What the history button of an entity's line runs: its rows around the place of that line, which for a
-            // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
-            // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
-            root.then(
-                Commands.literal("entity")
-                    .requires {
-                        val sender = it.sender
-                        val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
-                        reads && sender !is ConsoleCommandSender
-                    }
-                    .then(
-                        Commands.argument("uuid", StringArgumentType.word()).then(
-                            Commands.argument("place", StringArgumentType.word()).then(
-                                Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
-                            ),
-                        ),
-                    ),
-            )
+            root.then(contentsNode())
+            root.then(entityNode())
             root.then(
                 gated("apply", ROLLBACK_PERMISSION)
                     .executes { withRunning(it.source) { running, sender -> running.rollbacks.applyPreview(sender) } },
@@ -916,10 +723,100 @@ class PfauProtectPlugin : JavaPlugin() {
                     .executes { withRunning(it.source) { running, sender -> running.rollbacks.cancelPreview(sender) } },
             )
             event.registrar().register(root.build(), "Item ledger lookup and inspector", listOf("pp"))
-            // The API hands out a mirror of the dispatcher; the nodes the server executes are behind it.
-            (event.registrar().dispatcher.root as? ApiMirrorRootNode)?.dispatcher?.let(brackets::wrap)
+            val unwatched = brackets.wrap(MinecraftServer.getServer().commands)
+            if (unwatched.isNotEmpty()) {
+                val names = unwatched.joinToString { "/$it" }
+                logger.warning("blocks changed by $names are not logged: the server runs them past the plugin")
+            }
         }
     }
+
+    private fun purgeNode() = gated("purge", PURGE_PERMISSION)
+        .then(
+            Commands.argument("age", StringArgumentType.word())
+                .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = false) }
+                .then(
+                    Commands.literal("confirm")
+                        .executes { purge(it.source, StringArgumentType.getString(it, "age"), confirm = true) },
+                ),
+        )
+
+    // The console's alone: it names a file on the server's disk and runs for hours.
+    private fun importNode() = Commands.literal("import").requires { it.sender is ConsoleCommandSender }
+        .then(Commands.literal("status").executes { importStatus(it.source) })
+        .then(Commands.literal("stop").executes { importStop(it.source) })
+        .then(
+            Commands.literal("coreprotect").then(
+                Commands.argument("until", StringArgumentType.string()).then(
+                    Commands.argument("source", StringArgumentType.word()).then(
+                        Commands.argument("file", StringArgumentType.greedyString()).executes {
+                            importStart(
+                                it.source,
+                                StringArgumentType.getString(it, "until"),
+                                StringArgumentType.getString(it, "source"),
+                                StringArgumentType.getString(it, "file"),
+                            )
+                        },
+                    ),
+                ),
+            ),
+        )
+
+    private fun mcpNode() = gated("mcp", MCP_PERMISSION)
+        .then(Commands.literal("token").executes { mcpToken(it.source, revoke = false) })
+        .then(Commands.literal("revoke").executes { mcpToken(it.source, revoke = true) })
+
+    private fun debugNode() = gated("debug", DEBUG_PERMISSION)
+        .executes { debug(it.source, null) }
+        .then(Commands.literal("on").executes { debug(it.source, true) })
+        .then(Commands.literal("off").executes { debug(it.source, false) })
+
+    private fun viewNode() = Commands.literal("view")
+        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.executor is Player }
+        .executes { view(it.source, null) }
+        .then(Commands.literal("chat").executes { view(it.source, false) })
+        .then(Commands.literal("dialog").executes { view(it.source, true) })
+        .then(
+            Commands.literal("rows").executes { rows(it.source, null) }
+                .then(
+                    Commands.argument("rows", IntegerArgumentType.integer(1, MAX_LIMIT)).executes {
+                        rows(it.source, IntegerArgumentType.getInteger(it, "rows"))
+                    },
+                ),
+        )
+
+    // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
+    // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
+    // every click.
+    private fun contentsNode() = Commands.literal("contents")
+        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
+        .then(
+            Commands.argument("payload", LongArgumentType.longArg(0))
+                .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
+                .then(
+                    Commands.argument("slot", IntegerArgumentType.integer(0))
+                        .executes {
+                            contents(it.source, LongArgumentType.getLong(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
+                        },
+                ),
+        )
+
+    // What the history button of an entity's line runs: its rows around the place of that line, which for a
+    // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
+    // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
+    private fun entityNode() = Commands.literal("entity")
+        .requires {
+            val sender = it.sender
+            val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
+            reads && sender !is ConsoleCommandSender
+        }
+        .then(
+            Commands.argument("uuid", StringArgumentType.word()).then(
+                Commands.argument("place", StringArgumentType.word()).then(
+                    Commands.argument("type", StringArgumentType.greedyString()).executes(::entityStory),
+                ),
+            ),
+        )
 
     /** What each subcommand is for, only the ones the sender may run; a click types the command in. */
     private fun help(source: CommandSourceStack): Int {
@@ -931,7 +828,7 @@ class PfauProtectPlugin : JavaPlugin() {
                 .append(
                     Ui.hover(
                         Ui.text(entry.usage),
-                        tr("Click to type it", "Клик — подставить"),
+                        tr("Click to type it", "Клик – подставить"),
                     ).clickEvent(ClickEvent.suggestCommand(entry.typed)),
                 )
                 .append(Ui.text("  " + tr(entry.en, entry.ru), Ui.MUTED))
@@ -942,12 +839,16 @@ class PfauProtectPlugin : JavaPlugin() {
 
     private fun gated(literal: String, permission: String) = Commands.literal(literal).requires { it.sender.hasPermission(permission) }
 
-    private fun lookupNode(literal: String) = gated(literal, LOOKUP_PERMISSION)
-        .executes { lookup(it.source, LookupQuery()) }
-        .then(
-            Commands.argument("query", LookupArgument())
-                .executes { lookup(it.source, it.getArgument("query", LookupQuery::class.java)) },
-        )
+    /** `literal` alone runs [run] with an empty query; `literal <query>` runs it with the parsed one. */
+    private fun queryNode(literal: String, permission: String, argument: LookupArgument, run: (CommandSourceStack, LookupQuery) -> Int) =
+        gated(literal, permission)
+            .executes { run(it.source, LookupQuery()) }
+            .then(
+                Commands.argument("query", argument)
+                    .executes { run(it.source, it.getArgument("query", LookupQuery::class.java)) },
+            )
+
+    private fun lookupNode(literal: String) = queryNode(literal, LOOKUP_PERMISSION, LookupArgument(), ::lookup)
 
     // Centred on the player rather than on the block they are looking at, which is what makes it the
     // command to reach for when something has just happened around you and there is nothing left
@@ -985,23 +886,12 @@ class PfauProtectPlugin : JavaPlugin() {
         .then(Commands.literal("recent").executes { verify(it.source, judgeRecent = true) })
 
     // Centred like `near`.
-    private fun rollbackNode(literal: String) = gated(literal, ROLLBACK_PERMISSION)
-        .executes { context ->
-            withRunning(context.source) { running, sender ->
-                // Rollbacks.preview decides what the sender may read, and labels the target for it.
-                val query = LookupQuery()
-                running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(context.source.location)), query)
-            }
+    private fun rollbackNode(literal: String) = queryNode(literal, ROLLBACK_PERMISSION, LookupArgument(rollback = true)) { source, query ->
+        withRunning(source) { running, sender ->
+            // Rollbacks.preview decides what the sender may read, and labels the target for it.
+            running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(source.location)), query)
         }
-        .then(
-            Commands.argument("query", LookupArgument(rollback = true))
-                .executes { context ->
-                    withRunning(context.source) { running, sender ->
-                        val query = context.getArgument("query", LookupQuery::class.java)
-                        running.rollbacks.preview(sender, query.targetOr(lookupTargetAt(context.source.location)), query)
-                    }
-                },
-        )
+    }
 
     // What the mark on a lookup line runs: to where the row happened, in the world it happened in. Who is to be taken
     // is checked in the executor, not here: the server marks a node restricted when a probe with every permission but
@@ -1039,7 +929,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val player = context.source.executor as? Player ?: return null
         val sender = context.source.sender
         if (teleportRefused(sender, player)) {
-            sender.say("Teleport only works in spectator mode.")
+            sender.say(Texts.teleportSpectatorOnly)
             return null
         }
         return player
@@ -1053,7 +943,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val target = server.getPlayerExact(word)?.takeIf { viewer?.canSee(it) ?: true }
         if (target == null) {
             if (Places.looksLikeToken(word)) return teleportToPlace(context, word)
-            sender.say("$word is not online.")
+            sender.say(tr("$word is not online.", "$word не в сети."))
             return 0
         }
         val player = teleporting(context) ?: return 0
@@ -1063,11 +953,11 @@ class PfauProtectPlugin : JavaPlugin() {
         val scheduled = target.scheduler.run(this, {
             val at = target.location
             player.scheduler.run(this, {
-                if (teleportRefused(sender, player)) sender.say("Teleport only works in spectator mode.") else player.teleportAsync(at)
+                if (teleportRefused(sender, player)) sender.say(Texts.teleportSpectatorOnly) else player.teleportAsync(at)
             }, null)
         }, null)
         if (scheduled == null) {
-            sender.say("${target.name} is not online.")
+            sender.say(tr("${target.name} is not online.", "${target.name} не в сети."))
             return 0
         }
         return Command.SINGLE_SUCCESS
@@ -1078,7 +968,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val place = Places.decode(token)
         val world = place?.let { server.getWorld(it.world) }
         if (place == null || world == null) {
-            context.source.sender.say("Unknown place.")
+            context.source.sender.say(tr("Unknown place.", "Неизвестное место."))
             return 0
         }
         player.teleportAsync(Location(world, place.x + 0.5, place.y.toDouble(), place.z + 0.5, player.location.yaw, player.location.pitch))
@@ -1089,7 +979,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val player = teleporting(context) ?: return 0
         val world = if (worldName == null) player.world else server.getWorld(worldName)
         if (world == null) {
-            context.source.sender.say("Unknown world: $worldName")
+            context.source.sender.say(tr("Unknown world: $worldName", "Неизвестный мир: $worldName"))
             return 0
         }
         val at = context.getArgument("position", BlockPositionResolver::class.java).resolve(context.source)
@@ -1108,7 +998,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val entity = runCatching { UUID.fromString(StringArgumentType.getString(context, "uuid")) }.getOrNull()
         val place = Places.decode(StringArgumentType.getString(context, "place"))
         if (entity == null || place == null) {
-            context.source.sender.say("That entity or place cannot be read.")
+            context.source.sender.say(tr("That entity or place cannot be read.", "Не удалось прочитать сущность или место."))
             return 0
         }
         val at = LookupTarget(place.world, place.x, place.y, place.z, Places.text(place.world, place.x, place.y, place.z))
@@ -1118,13 +1008,34 @@ class PfauProtectPlugin : JavaPlugin() {
     }
 
     // Inline so that a refusal inside `action` can return its own 0 from the handler.
-    private inline fun withRunning(source: CommandSourceStack, action: (Running, CommandSender) -> Unit): Int {
+    private inline fun withRunning(source: CommandSourceStack, action: (Running, CommandSender) -> Unit): Int =
+        answering(source) { running, sender ->
+            action(running, sender)
+            Command.SINGLE_SUCCESS
+        }
+
+    // For an action that tells its own result: the executor's return value.
+    private inline fun answering(source: CommandSourceStack, action: (Running, CommandSender) -> Int): Int {
         val running = this.running ?: run {
-            source.sender.say("The ledger is not open.")
+            source.sender.say(tr("The ledger is not open.", "Журнал не открыт."))
             return 0
         }
-        action(running, source.sender)
-        return Command.SINGLE_SUCCESS
+        return action(running, source.sender)
+    }
+
+    private fun purge(source: CommandSourceStack, age: String, confirm: Boolean): Int =
+        answering(source) { running, sender -> purgeHistory(running, sender, age, confirm) }
+
+    private fun status(source: CommandSourceStack): Int = withRunning(source) { running, sender -> showStatus(running, sender) }
+
+    private fun chat(source: CommandSourceStack, query: LookupQuery): Int =
+        withRunning(source) { running, sender -> chatLookup(running.lookups, running.chat, sender, query) }
+
+    private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
+        runSelfChecks(running, sender) { report, hide ->
+            running.checks.checkLedger(VERIFY_ROUNDS, report, hide)
+            running.checks.checkPlanes(VERIFY_ROUNDS, judgeRecent, report, hide)
+        }
     }
 
     private fun reconcileNode(literal: String) = gated(literal, RECONCILE_PERMISSION)
@@ -1155,7 +1066,7 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun inspect(source: CommandSourceStack, desired: Boolean?): Int = withRunning(source) { running, sender ->
         val player = source.executor as? Player
         if (player == null) {
-            sender.say("Only a player can use the inspector.")
+            sender.say(Texts.onlyPlayerInspects)
             return 0
         }
         val now = running.inspector.toggle(player, desired)
@@ -1179,45 +1090,16 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun inspectPage(source: CommandSourceStack, page: Int, click: Long): Int = withRunning(source) { running, sender ->
         val player = source.executor as? Player
         if (player == null) {
-            sender.say("Only a player can use the inspector.")
+            sender.say(Texts.onlyPlayerInspects)
             return 0
         }
-        if (!running.inspector.page(player, page, click)) sender.say("That answer is not your last inspection: click the block again.")
-    }
-
-    private fun purge(source: CommandSourceStack, age: String, confirm: Boolean): Int = withRunning(source) { running, sender ->
-        val seconds = durationOrNull(age)
-        if (seconds == null || seconds < PURGE_MIN_SECONDS) {
-            sender.say("Purge refused: give an age of at least a day, for example 90d.")
-            return 0
-        }
-        if (running.rollbacks.runningSince() != null) {
-            sender.say("Purge refused: a rollback is running.")
-            return 0
-        }
-        if (confirm) {
-            sender.say("Purging everything older than $age; this walks the whole journal.")
-        } else {
-            sender.say("Counting what a purge of everything older than $age would delete.")
-        }
-        offThread(sender, "the purge failed", "The purge failed; the server log has the details.") {
-            val cutoff = System.currentTimeMillis() - seconds * 1000
-            running.drainAll()
-            val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
-            var rows = 0
-            var entities = 0
-            for (world in running.blocks.worlds) {
-                val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
-                rows += r
-                entities += e
-            }
-            val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
-            val counts = "$entries item rows, $rows block rows, $entities entity rows, $lines chat lines; $openings opening balances"
-            if (confirm) {
-                sender.say("Purged $counts written.")
-            } else {
-                sender.say("A purge would delete $counts to write. /pp purge $age confirm runs it.")
-            }
+        if (!running.inspector.page(player, page, click)) {
+            sender.say(
+                tr(
+                    "That answer is not your last inspection: click the block again.",
+                    "Это не последний ответ инспектора: кликни по блоку ещё раз.",
+                ),
+            )
         }
     }
 
@@ -1225,27 +1107,28 @@ class PfauProtectPlugin : JavaPlugin() {
         source,
     ) { running, sender ->
         if (running.cpImport?.second?.isAlive == true) {
-            sender.say("An import is already running; /pp import status tells how far it got.")
+            sender.say(
+                tr(
+                    "An import is already running; /pp import status tells how far it got.",
+                    "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл.",
+                ),
+            )
             return 0
         }
         val moment = runCatching { Instant.parse(until).toEpochMilli() }.getOrNull()
         if (moment == null) {
-            sender.say("Import refused: until is a moment such as 2026-10-14T06:00:00Z.")
-            return 0
-        }
-        // Everything from where this journal begins is in it already; brought over again it would be here twice.
-        val start = running.ledger.journalStart()
-        if (start != null && moment > start) {
-            sender.say("Import refused: this journal begins at ${Instant.ofEpochMilli(start)}; until may not be later.")
-            return 0
-        }
-        if (from != "copy" && from != "live") {
-            sender.say("Import refused: say copy for a copy of the file, live for the file CoreProtect writes.")
+            sender.say(
+                tr(
+                    "Import refused: until is a moment such as 2026-10-14T06:00:00Z.",
+                    "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z.",
+                ),
+            )
             return 0
         }
         val file = Path.of(path)
-        if (!Files.isRegularFile(file)) {
-            sender.say("Import refused: there is no file $path.")
+        val refusal = importRefusal(moment, running.ledger.journalStart(), from, path)
+        if (refusal != null) {
+            sender.say(refusal)
             return 0
         }
         val job = CoreProtectImport(
@@ -1268,26 +1151,46 @@ class PfauProtectPlugin : JavaPlugin() {
             isDaemon = true
             start()
         }
-        sender.say("Importing CoreProtect history older than $until from $path; /pp import status tells how far it got.")
+        sender.say(
+            tr(
+                "Importing CoreProtect history older than $until from $path; /pp import status tells how far it got.",
+                "Импортирую историю CoreProtect старше $until из $path; '/pp import status' покажет, докуда дошло.",
+            ),
+        )
     }
 
     private fun importStatus(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
         val (job, thread) = running.cpImport ?: run {
-            sender.say("No import was started since the server started.")
+            sender.say(tr("No import was started since the server started.", "С запуска сервера импорт не начинался."))
             return 0
         }
-        val state = job.outcome ?: if (thread.isAlive) "running" else "ended"
-        sender.say("Import $state, table ${job.table} at row ${job.at}.")
-        sender.say("Import counts: ${job.counts}")
+        val state = when (val outcome = job.outcome) {
+            null -> if (thread.isAlive) Phrase("running", "идёт") else Phrase("ended", "прерван")
+            "done" -> Phrase(outcome, "завершён")
+            "stopped" -> Phrase(outcome, "остановлен")
+            else -> Phrase(outcome, "не удался, подробности в логе сервера")
+        }
+        sender.say(
+            tr(
+                "Import $state, table ${job.table} at row ${job.at}.",
+                "Импорт: ${state.ru}, таблица ${job.table}, строка ${job.at}.",
+            ),
+        )
+        sender.say(tr("Import counts: ${job.counts}", "Счётчики импорта: ${job.counts}"))
     }
 
     private fun importStop(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
         val job = running.cpImport?.first?.takeIf { running.cpImport?.second?.isAlive == true } ?: run {
-            sender.say("No import is running.")
+            sender.say(tr("No import is running.", "Импорт не идёт."))
             return 0
         }
         job.stop()
-        sender.say("The import stops after the page it is on; running it again goes on from there.")
+        sender.say(
+            tr(
+                "The import stops after the page it is on; running it again goes on from there.",
+                "Импорт остановится после текущей страницы; повторный запуск продолжит с этого места.",
+            ),
+        )
     }
 
     private fun forgetChat(chat: ChatLog) {
@@ -1334,130 +1237,11 @@ class PfauProtectPlugin : JavaPlugin() {
         val asked = query.askedBy(sender)
         // A token in at: (the page buttons carry one) names the world.
         val target = asked.targetOr(lookupTargetAt(source.location))
-        offThread(sender, "the xray summary failed", "The lookup failed; the server log has the details.") {
-            val log = running.blocks.get(target.world) ?: return@offThread sender.say("This world's block log is not open.")
+        offThread(sender, "the xray summary failed", Texts.lookupFailed) {
+            val log = running.blocks.get(target.world) ?: return@offThread sender.say(Texts.blockLogClosed)
             val users = running.lookups.resolveAll(sender, asked.users) ?: return@offThread
             showXray(sender, log, target, asked, users)
         }
-    }
-
-    private fun chat(source: CommandSourceStack, query: LookupQuery): Int = withRunning(source) { running, sender ->
-        // Read here: the lines are drawn off the region threads, where the Bukkit API is not asked.
-        val asked = query.askedBy(sender)
-        offThread(sender, "the chat lookup failed", "The chat lookup failed; the server log has the details.") {
-            running.lookups.resolveAll(sender, chatPlayers(asked)) ?: return@offThread
-            val read = readChat(running.chat, asked, running.lookups.chatFilter(asked))
-            val runs = read.runs
-            val lines = runs.drop(asked.limit * (asked.page - 1)).take(asked.limit)
-            if (lines.isEmpty()) return@offThread sender.say("Nothing said or run matches.")
-            val drawn = lines.map { run ->
-                val line = run.first
-                val who = when (line.hit?.confidence) {
-                    Confidence.INFERRED -> Ui.hover(
-                        Ui.text("${nameOrId(line.player)}?", Ui.WHO),
-                        tr("worked out, not seen", "вычислено, не видели напрямую"),
-                    )
-                    Confidence.AGGRO -> Ui.hover(
-                        Ui.text("${nameOrId(line.player)}*", Ui.WHO),
-                        tr("a creeper went off at them; they did not light it", "крипер взорвался на нём, сам не поджигал"),
-                    )
-                    else -> Ui.text(nameOrId(line.player), Ui.WHO)
-                }
-                val what = when (line.kind) {
-                    ChatKind.CHAT -> Ui.text(": " + line.text)
-                    ChatKind.CHAT_GLOBAL -> half(" G", Ui.CHANGED, tr("global chat", "глобальный чат"), line.text)
-                    ChatKind.CHAT_LOCAL -> half(" L", Ui.MUTED, tr("local chat", "локальный чат"), line.text)
-                    // A teleport link clicked before the setting was turned on left numbers in the journal.
-                    ChatKind.COMMAND -> Ui.text(" " + if (asked.hide) Places.redactTeleport(line.text) else line.text, Ui.CHANGED)
-                    ChatKind.JOIN -> Ui.text(tr(" joined", " · вход"), Ui.GAINED)
-                    ChatKind.QUIT -> Ui.text(tr(" left", " · выход"), Ui.MUTED)
-                    ChatKind.HIT, ChatKind.TOTEM -> hitOf(run)
-                    ChatKind.BOOK -> bookOf(line.text)
-                    // Brought over from CoreProtect, which knew no halves of chat: marked, so nobody takes them for ours.
-                    ChatKind.CP_CHAT -> half(" CP", Ui.MUTED, tr("chat, from CoreProtect", "чат, из CoreProtect"), line.text)
-                    ChatKind.CP_COMMAND -> Component.text().append(
-                        cpMark(),
-                    ).append(Ui.text(" " + if (asked.hide) Places.redactTeleport(line.text) else line.text, Ui.CHANGED)).build()
-                    ChatKind.CP_JOIN -> Component.text().append(cpMark()).append(Ui.text(tr(" joined", " · вход"), Ui.GAINED)).build()
-                    ChatKind.CP_QUIT -> Component.text().append(cpMark()).append(Ui.text(tr(" left", " · выход"), Ui.MUTED)).build()
-                }
-                // A run reads at its first hit: who started is what it is looked up for. The place goes first, as on
-                // a lookup's lines.
-                val out = Component.text().append(Ui.text(" "))
-                if (line.world.isNotEmpty()) {
-                    out.append(
-                        Ui.place(line.world, line.x, line.y, line.z, asked.teleports, asked.hide),
-                    ).append(Ui.text(" "))
-                }
-                out.append(Ui.ago(run.oldest)).append(Ui.text("  ")).append(who).append(what).build()
-            }
-            showPage(
-                sender,
-                asked,
-                Ui.text(tr("chat and commands", "чат и команды")),
-                drawn,
-                emptyList(),
-                back = asked.pageCommand("chat", asked.page - 1).takeIf { asked.page > 1 },
-                forward = asked.pageCommand("chat", asked.page + 1).takeIf { runs.size > asked.limit * asked.page },
-                // A read that stopped at its cap may have left older lines behind it, so the page is not called the last.
-                more = runs.size > asked.limit * asked.page || read.cut,
-            )
-        }
-    }
-
-    // " G: text": the half of chat a line was said in, named on the hover.
-    private fun cpMark(): Component = Ui.hover(Ui.text(" CP", Ui.MUTED), tr("from CoreProtect", "из CoreProtect"))
-
-    private fun half(mark: String, color: TextColor, name: String, text: String): Component =
-        Component.text().append(Ui.hover(Ui.text(mark, color), name)).append(Ui.text(": $text")).build()
-
-    // " ✎ #3f2a1c signed «Title» p. 2, 5": the book, the title it was signed under, the pages changed, and on the
-    // hover each of them as it was and as it became.
-    private fun bookOf(text: String): Component {
-        val edit = BookEdit.of(text) ?: return Ui.text(" ✎", Ui.CHANGED)
-        val out = Component.text().append(Ui.text(" ✎ ", Ui.CHANGED)).append(Ui.text(edit.book.ifEmpty { tr("book", "книга") }, Ui.MUTED))
-        edit.title?.let { out.append(Ui.text(tr(" signed «$it»", " подписал «$it»"), Ui.GAINED)) }
-        if (edit.pages.isNotEmpty()) {
-            // The hover goes out in the page's packet: a rewritten hundred-page book is cut short there, kept whole in the log.
-            fun short(text: String) = if (text.length <= HOVER_PAGE_CHARS) text.ifEmpty { "∅" } else text.take(HOVER_PAGE_CHARS) + "…"
-            val pages = edit.pages.take(HOVER_PAGES).flatMap { page ->
-                listOf(tr("page ${page.number}:", "стр. ${page.number}:"), "− " + short(page.before), "+ " + short(page.after))
-            } + listOfNotNull(
-                tr("and ${edit.pages.size - HOVER_PAGES} more pages", "и ещё страниц: ${edit.pages.size - HOVER_PAGES}").takeIf {
-                    edit.pages.size > HOVER_PAGES
-                },
-            )
-            val numbers = tr(" p. ", " стр. ") + edit.pages.joinToString(", ") { it.number.toString() }
-            out.append(Ui.hover(Ui.text(numbers, Ui.CHANGED), *pages.toTypedArray()))
-        }
-        return out.build()
-    }
-
-    // " ⚔ Bob  netherite sword  7.0 ×3": whom, with what, how much after armour all told.
-    private fun hitOf(run: ChatRun): Component {
-        val hit = run.first.hit ?: return Component.empty()
-        val out = Component.text()
-            .append(Ui.hover(Ui.text(" ⚔ ", Ui.LOST), tr("hit", "удар")))
-            .append(Ui.text(nameOrId(hit.victim), Ui.WHO))
-        if (run.first.text.isNotEmpty()) out.append(Ui.text("  ")).append(Ui.any(run.first.text))
-        // A totem line follows the hit that cost it, whose damage that line already shows.
-        if (run.first.kind != ChatKind.TOTEM) {
-            out.append(
-                Ui.text("  "),
-            ).append(
-                Ui.hover(Ui.text(String.format(Locale.ROOT, "%.1f", run.damage), Ui.LOST), tr("damage after armour", "урон после брони")),
-            )
-        }
-        if (run.rows > 1) {
-            out.append(
-                Ui.hover(
-                    Ui.text(" ×${run.rows}", Ui.MUTED),
-                    tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"),
-                ),
-            )
-        }
-        if (run.first.kind == ChatKind.TOTEM) out.append(Ui.text(tr("  totem popped", "  сбит тотем"), Ui.LOST))
-        return out.build()
     }
 
     // How many lines this player's pages hold when no limit: is said, kept with them; bare, the config's again.
@@ -1494,66 +1278,44 @@ class PfauProtectPlugin : JavaPlugin() {
         on?.let { Debug.on = it }
         source.sender.say(
             if (Debug.on) {
-                "Debug is on: lookups and rollbacks write what they read into the server log, under [debug], " +
-                    "until /pp debug off or a restart."
+                tr(
+                    "Debug is on: lookups and rollbacks write what they read into the server log, under [debug], " +
+                        "until /pp debug off or a restart.",
+                    "Отладка включена: lookup и откат пишут в лог сервера, что читают, с меткой [debug], " +
+                        "до /pp debug off или рестарта.",
+                )
             } else {
-                "Debug is off."
+                tr("Debug is off.", "Отладка выключена.")
             },
         )
         return Command.SINGLE_SUCCESS
     }
 
-    private fun status(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
-        offThread(sender, "the status failed", "The status failed; the server log has the details.") {
-            val folder = dataFolder.toPath()
-            sender.sendMessage(Ui.text("PfauProtect ${pluginMeta.version} · " + tr("status", "состояние"), Ui.FAINT))
-            sender.say("  ledger ${megabytes(folder.resolve("ledger"))}, ${running.ledger.backlog} transfers waiting to be written")
-            for (world in server.worlds) {
-                val log = running.blocks.get(world.uid)
-                sender.say(
-                    "  ${world.name}: " + if (log == null) {
-                        "not recorded (config.yml)"
-                    } else {
-                        "${megabytes(folder.resolve("blocks").resolve(world.uid.toString()))}, ${log.backlog} changes waiting to be written"
-                    },
-                )
-            }
-            sender.say("  unexplained since the last report: ${running.uncovered.peek() ?: "nothing"}")
-            for (warning in running.ledger.registries.fillWarnings()) sender.say("  $warning")
-            val since = running.rollbacks.runningSince()
-            if (since == null) {
-                sender.say("  rollback: none running")
-            } else {
-                sender.say("  rollback: one running for ${(System.currentTimeMillis() - since) / 1000} s")
-            }
-        }
-    }
-
-    private fun megabytes(dir: Path): String = "%.1f MB".format(Locale.ROOT, bytesUnder(dir) / 1_048_576.0)
-
-    // Waits for every writer first, so a hand-run check does not report the last thing done as a finding.
-    private fun verify(source: CommandSourceStack, judgeRecent: Boolean): Int = withRunning(source) { running, sender ->
-        sender.say("Running both self-checks to the end; this reads the whole journal.")
-        offThread(sender, "the self-checks failed", "The self-checks failed; the server log has the details.") {
-            running.drainAll()
-            val hide = Places.hidden(sender)
-            checkLedger(running.ledger, VERIFY_ROUNDS, sender::say, hide)
-            checkPlanes(running.planes, VERIFY_ROUNDS, judgeRecent, sender::say, hide)
-        }
-    }
-
     private fun reconcile(source: CommandSourceStack, target: Player?): Int = withRunning(source) { running, sender ->
         if (target == null) {
-            sender.say("Name the player to reconcile.")
+            sender.say(tr("Name the player to reconcile.", "Назови игрока для сверки."))
             return 0
         }
         compare(target) { mismatches ->
-            if (mismatches.isEmpty()) return@compare sender.say("${target.name} matches the ledger; nothing differs.")
-            sender.say("${target.name} differs from the ledger on ${mismatches.size} forms:")
+            if (mismatches.isEmpty()) {
+                return@compare sender.say(
+                    tr("${target.name} matches the ledger; nothing differs.", "${target.name} совпадает с журналом; расхождений нет."),
+                )
+            }
+            sender.say(
+                tr(
+                    "${target.name} differs from the ledger on ${mismatches.size} forms:",
+                    "${target.name} расходится с журналом по предметам: ${mismatches.size}",
+                ),
+            )
             for (mismatch in mismatches) sender.say("  ${running.reconciliation.name(mismatch.form)} ${signed(mismatch.difference)}")
             sender.say(
-                "Anything held before the ledger was opened differs by exactly that much for ever; " +
-                    "a difference that stays put is that constant rather than a leak.",
+                tr(
+                    "Anything held before the ledger was opened differs by exactly that much for ever; " +
+                        "a difference that stays put is that constant rather than a leak.",
+                    "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; " +
+                        "неизменная разница – это она, а не утечка.",
+                ),
             )
         }
     }
@@ -1620,6 +1382,3 @@ class PfauProtectPlugin : JavaPlugin() {
 
     private fun listen(vararg listeners: Listener) = listeners.forEach { server.pluginManager.registerEvents(it, this) }
 }
-
-private const val HOVER_PAGES = 5
-private const val HOVER_PAGE_CHARS = 300

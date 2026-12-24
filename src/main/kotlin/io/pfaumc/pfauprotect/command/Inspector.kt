@@ -13,6 +13,7 @@ import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
+import org.bukkit.event.Cancellable
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -73,50 +74,32 @@ class Inspector(private val lookups: Lookups) : Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onInteractEntity(event: PlayerInteractEntityEvent) {
-        if (event.player.uniqueId !in enabled || event.hand != EquipmentSlot.HAND) return
-        event.isCancelled = true
-        inspect(event.player, event.rightClicked)
+        if (event.hand == EquipmentSlot.HAND) askInstead(event, event.player, event.rightClicked)
     }
 
     // A frame, a stand or an end crystal hit while inspecting is asked about rather than broken, or set off.
+    // A mob or a player is fought as usual: an inspector who could not hit back would be defenceless.
     @EventHandler(priority = EventPriority.LOWEST)
     fun onHit(event: EntityDamageByEntityEvent) {
-        val player = event.damager as? Player ?: return
-        if (player.uniqueId !in enabled) return
-        // A mob or a player is fought as usual: an inspector who could not hit back would be defenceless.
-        if (!spared(event.entity)) return
-        event.isCancelled = true
-        inspect(player, event.entity)
+        if (spared(event.entity)) askInstead(event, event.damager, event.entity)
     }
 
     // Whatever is fixed to a block breaks on the hit without being damaged first, an empty frame among them. A frame,
     // a painting or a leash knot says so as a Hanging; a cushion, which is none, through Paper's own event.
     @EventHandler(priority = EventPriority.LOWEST)
-    fun onHangingHit(event: HangingBreakByEntityEvent) {
-        val player = event.remover as? Player ?: return
-        if (player.uniqueId !in enabled) return
-        event.isCancelled = true
-        inspect(player, event.entity)
-    }
+    fun onHangingHit(event: HangingBreakByEntityEvent) = askInstead(event, event.remover, event.entity)
 
     @EventHandler(priority = EventPriority.LOWEST)
-    fun onBreak(event: EntityBreakByEntityEvent) {
-        val player = event.remover as? Player ?: return
-        if (player.uniqueId !in enabled) return
-        event.isCancelled = true
-        inspect(player, event.entity)
-    }
+    fun onBreak(event: EntityBreakByEntityEvent) = askInstead(event, event.remover, event.entity)
 
     // A minecart or a boat takes its hits through an event of its own.
     @EventHandler(priority = EventPriority.LOWEST)
-    fun onVehicleHit(event: VehicleDamageEvent) {
-        val player = event.attacker as? Player ?: return
+    fun onVehicleHit(event: VehicleDamageEvent) = askInstead(event, event.attacker, event.vehicle)
+
+    private fun askInstead(event: Cancellable, hitter: Entity?, entity: Entity) {
+        val player = hitter as? Player ?: return
         if (player.uniqueId !in enabled) return
         event.isCancelled = true
-        inspect(player, event.vehicle)
-    }
-
-    private fun inspect(player: Player, entity: Entity) {
         if (again(player, entity.uniqueId)) return
         shown -= player.uniqueId
         lookups.entity(player, entity.uniqueId, typeOf(entity), lookupTargetAt(entity.location))

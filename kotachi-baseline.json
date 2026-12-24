@@ -17,11 +17,6 @@
             "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/capture/item/ContainerCapture.kt"
         },
         {
-            "fingerprint": "b6fea757a1d61dcff5297bc739f100c9",
-            "rule": "long-file",
-            "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/command/Lookup.kt"
-        },
-        {
             "fingerprint": "312281fdafc60824e51a513013a2d9ff",
             "rule": "long-file",
             "key": "file|src/main/kotlin/io/pfaumc/pfauprotect/rollback/Confiscation.kt"
@@ -45,16 +40,6 @@
             "fingerprint": "8c5f2c2a7c6380e154fa33a4434ff79f",
             "rule": "overwide-contract",
             "key": ":/main|fun|io.pfaumc.pfauprotect.capture.block.spilled(org.bukkit.block.BlockState?)#state"
-        },
-        {
-            "fingerprint": "2b7b4cc44b9582d59f8987b6e71a3919",
-            "rule": "overwide-contract",
-            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.call(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?,kotlin.Boolean)#access"
-        },
-        {
-            "fingerprint": "083c247f81de4d1493980596160c6073",
-            "rule": "overwide-contract",
-            "key": ":/main|fun|io.pfaumc.pfauprotect.mcp.McpTools.run(kotlin.String,com.google.gson.JsonObject,io.pfaumc.pfauprotect.api.Access?)#access"
         },
         {
             "fingerprint": "821c41fab2f4f3601408b1f0a949ad6c",

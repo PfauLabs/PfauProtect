@@ -10,7 +10,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 // `slots` is where the difference sits, live minus booked, for every slot where the two disagree on the form.
-data class Mismatch(val form: ByteArray, val ledger: Int, val actual: Int, val slots: Map<Holder, Int> = emptyMap()) {
+class Mismatch(val form: ByteArray, val ledger: Int, val actual: Int, val slots: Map<Holder, Int> = emptyMap()) {
     val difference: Int get() = actual - ledger
 }
 

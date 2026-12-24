@@ -116,13 +116,20 @@ internal fun groupAsked(query: LookupQuery, ores: Map<String, List<String>>): Re
  */
 internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget, query: LookupQuery, users: Set<UUID>) {
     val ores = Settings.xrayOres
-    val group = groupAsked(query, ores).getOrElse { return sender.say("No ore group of xray.ores holds ${it.message}.") }
+    val group = groupAsked(query, ores).getOrElse {
+        return sender.say(
+            tr("No ore group of xray.ores holds ${it.message}.", "Ни одна группа руд в настройках не содержит ${it.message}."),
+        )
+    }
     val (miners, whole) = digging(log, ores, Settings.xrayRock, query.fromTs()..query.toTs(), users)
     val ranks = ranked(miners, group, Settings.xrayMinRock)
     val refused = when {
         // Cut short, it read some states and not others: rock left unread makes the rates of whoever dug it look suspect.
-        !whole -> "The read stopped before the end of the window; a shorter time: reads all of it."
-        ranks.isEmpty() -> "Nobody mined $group here in that time."
+        !whole -> tr(
+            "The read stopped before the end of the window; a shorter time: reads all of it.",
+            "Чтение остановилось раньше конца окна; более короткий time: прочитает его целиком.",
+        )
+        ranks.isEmpty() -> tr("Nobody mined $group here in that time.", "Здесь за это время никто не добывал $group.")
         else -> null
     }
     if (refused != null) return sender.say(refused)
@@ -133,7 +140,8 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
     val time = query.words.split(' ').filter { it.substringBefore(':', "").lowercase() in TIME_KEYS }
     val blocks = ores.getValue(group).joinToString(",")
     val lines = ranks.drop(query.limit * (query.page - 1)).take(query.limit).map { miner ->
-        val known = nameOrNull(miner.player)
+        // One name that does not read must not cost the whole ranking.
+        val known = runCatching { offlineName(miner.player) }.getOrNull()
         val name = known ?: miner.player.toString()
         val ore = miner.ores.getValue(group)
         val thin = miner.rock < Settings.xrayMinRock
@@ -152,17 +160,7 @@ internal fun showXray(sender: CommandSender, log: BlockLog, target: LookupTarget
         if (known == null || pin == null) drawn else drawn.clickEvent(ClickEvent.runCommand(asked.joinToString(" ")))
     }
     val title = Ui.text(tr("veins of $group per 1000 rock · ${Ui.worldName(world)}", "жилы $group на 1000 породы · ${Ui.worldName(world)}"))
-    showPage(
-        sender,
-        query,
-        title,
-        lines,
-        emptyList(),
-        back = pin?.let { pageOf(query, query.page - 1, it) }.takeIf { query.page > 1 },
-        forward = pin?.let { pageOf(query, query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page },
-    )
+    val back = pin?.let { query.pageCommand("xray", query.page - 1, it) }.takeIf { query.page > 1 }
+    val forward = pin?.let { query.pageCommand("xray", query.page + 1, it) }.takeIf { ranks.size > query.limit * query.page }
+    showPage(sender, query, ShownPage(title, lines, back, forward))
 }
-
-private fun pageOf(query: LookupQuery, page: Int, pin: String) = query.pageCommand("xray", page, pin)
-
-private fun nameOrNull(player: UUID): String? = runCatching { offlineName(player) }.getOrNull()

@@ -19,6 +19,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
@@ -48,7 +49,6 @@ import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
 import org.bukkit.entity.Fireball
 import org.bukkit.entity.LightningStrike
-import org.bukkit.entity.Player
 import org.bukkit.entity.TNTPrimed
 import org.bukkit.entity.Wither
 import org.bukkit.entity.WitherSkull
@@ -178,7 +178,7 @@ class BlockDestructionRulesTest {
     // A storm's bolt is nobody's grief, and its rows say whose it is not: the weather's, not a bystander's.
     @Test
     fun `a bolt answers to the trident's thrower, else its summoner, else the weather`() {
-        val thrower = stub(Player::class.java, mapOf("getUniqueId" to alice))
+        val thrower = playerStub(alice)
         val bolt = { by: Entity? -> stub(LightningStrike::class.java, mapOf("getCausingEntity" to by, "getUniqueId" to UUID(7L, 7L))) }
         val summoned = { id: UUID -> if (id == UUID(7L, 7L)) Attributed(bob) else null }
         assertEquals(Attributed(alice, Confidence.FACT), boltBy(bolt(thrower), summoned))
@@ -420,7 +420,7 @@ class BlockDestructionRulesTest {
 
     @Test
     fun `an entity that goes off names whoever the server recorded behind it`() {
-        val player = stub(Player::class.java, mapOf("getUniqueId" to bob))
+        val player = playerStub(bob)
         val mob = stub(Entity::class.java, emptyMap())
 
         assertEquals(bob, litBy(stub(Creeper::class.java, mapOf("getIgniter" to player)))?.uniqueId)

@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.model.Cause
@@ -22,7 +23,6 @@ import org.bukkit.entity.Cow
 import org.bukkit.entity.Creeper
 import org.bukkit.entity.EnderCrystal
 import org.bukkit.entity.IronGolem
-import org.bukkit.entity.Player
 import org.bukkit.entity.SmallFireball
 import org.bukkit.event.block.Action
 import org.bukkit.event.entity.CreatureSpawnEvent
@@ -469,7 +469,7 @@ class AttributionTest : BothPlanes() {
         ))
         fun cow() = stub(Cow::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) }))
         val egg = CraftItemStack.asBukkitCopy(NmsItemStack(Items.COW_SPAWN_EGG))
-        listener.onInteract(PlayerInteractEvent(stub(Player::class.java, mapOf("getUniqueId" to alice)), Action.RIGHT_CLICK_BLOCK, egg, null, BlockFace.UP))
+        listener.onInteract(PlayerInteractEvent(playerStub(alice), Action.RIGHT_CLICK_BLOCK, egg, null, BlockFace.UP))
 
         val hatched = cow()
         listener.onSpawn(CreatureSpawnEvent(hatched, SpawnReason.SPAWNER_EGG))

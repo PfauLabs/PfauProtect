@@ -7,9 +7,9 @@ import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.text.Component
 
 /**
- * The Russian is a noun of the action rather than a verb: a past
- * verb has a gender, and the ledger does not know the reader's. Where the cause is a thing of the game — a
- * creeper, a hopper — the line names it through the game's own translation.
+ * The word a line says for a cause. The Russian is a noun of the action rather than a verb: a past verb has a
+ * gender, and the ledger does not know the reader's. Where the cause is a thing of the game (a creeper, a hopper),
+ * the line names it through the game's own translation.
  */
 internal fun verb(cause: Cause): Component = when (cause) {
     PICKUP -> w("picked up", "подбор")

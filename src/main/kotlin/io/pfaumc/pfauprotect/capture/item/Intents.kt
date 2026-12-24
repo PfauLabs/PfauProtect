@@ -12,14 +12,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
-// The recompute is the only writer for a player's own slots, and that is not a matter of taste. The
-// pass runs a tick after the event, on the player's own queue, so two events in one tick are two
-// tasks whose order the player decides and we do not: whichever runs first sees both changes already
-// applied. An event that wrote its own row would therefore be counted twice whenever the game
-// happened to run them in the other order — rare, unreproducible, and shaped exactly like a dupe.
-//
-// So an event leaves an intent instead: what is about to happen and why. The recompute counts, the
-// event explains. An intent nobody needed is simply dropped when the pass ends.
+// The recompute is the only writer for a player's own slots: the pass runs a tick after the event in an order the
+// player decides, so an event writing its own row would be counted twice whenever the pass ran first. An event
+// leaves an intent (what is about to happen and why); one nobody needed is dropped when the pass ends.
 
 // What the pass sees of a transformation is a handful of ends that pair with nothing: the ingredients
 // leave for the Void and the product arrives out of it, in whatever quantities the snapshot says. Only
@@ -135,28 +130,57 @@ object Intents {
         // slot of its own. The pass can see that and this cannot.
         carrying: (ByteArray) -> Holder? = { null },
     ): List<Move> {
+        val pass = Pass(intents, player, carried, used)
+        for (edge in edges) pass.explain(edge)
+        pass.net(carrying)
+        pass.reportUnspent(unspent)
+        return pass.moves
+    }
+
+    // An intent that named no number is a reason and not an amount, and netting one would net an
+    // unbounded quantity; one already written has its row and must not be given a second.
+    private fun nettable(intent: Intent, left: Int) = left > 0 && intent.qty != null && !intent.recorded
+
+    // A label carries no counterparty, so it only has to be about a movement this player made: an
+    // edge between two slots neither of which is theirs happened for some other reason.
+    private fun Intent.labels(edge: Edge, player: UUID) =
+        shift == null && from == null && to == null && !recorded && matches(edge.key.form) &&
+            (edge.from.heldBy(player) || edge.to.heldBy(player))
+
+    private class Pass(
+        private val intents: List<Intent>,
+        private val player: UUID,
+        private val carried: (Nested) -> Boolean,
+        private val used: (Intent) -> Unit,
+    ) {
         // An intent that names no quantity is a reason rather than an amount and stays available for
         // the whole pass; one that names a number gives out that much in total and no more, however
         // many edges reach for it.
-        val left = IntArray(intents.size) { intents[it].qty ?: Int.MAX_VALUE }
-        val moves = ArrayList<Move>(edges.size)
-        for (edge in edges) {
+        private val left = IntArray(intents.size) { intents[it].qty ?: Int.MAX_VALUE }
+        val moves = ArrayList<Move>()
+
+        fun explain(edge: Edge) {
             if (edge.from != Void && edge.to != Void) {
                 // One click can spread a stack over a dozen slots and that is still one reason, so an
                 // intent used as a label is never used up by the edges it names.
                 val label = intents.firstOrNull { it.labels(edge, player) }
                 label?.let(used)
                 moves += Move(edge.from, edge.to, edge.key, edge.qty, label?.cause ?: causeOf(edge), Confidence.FACT)
-                continue
+            } else {
+                supplyEnd(edge)
             }
+        }
+
+        // The edge faces Void: intents give out the missing end until the quantity is covered.
+        private fun supplyEnd(edge: Edge) {
             val loss = edge.to == Void
             val end = if (loss) edge.from else edge.to
             var remaining = edge.qty
             while (remaining > 0) {
-                val index = pick(intents, left, end, edge.key.form, player, loss, carried)
+                val index = pick(end, edge.key.form, loss)
                 if (index < 0) {
                     moves += Move(edge.from, edge.to, edge.key, remaining, unexplainedCause(edge), edge.confidence)
-                    break
+                    return
                 }
                 val intent = intents[index]
                 used(intent)
@@ -165,84 +189,85 @@ object Intents {
                 remaining -= qty
                 // Already in the journal, written where the slot it came out of was still known.
                 // Writing it a second time here is what an intent like this exists to prevent.
-                if (intent.recorded) continue
-                moves += if (loss) {
-                    // Emptied out of a bundle rather than dropped out of a slot.
-                    val cause = if (end is Nested && intent.cause == Cause.DROP_FROM_HAND) Cause.BUNDLE_DUMP else intent.cause
-                    Move(edge.from, intent.to!!, edge.key, qty, cause, Confidence.FACT, intent.actor, intent.spot)
-                } else {
-                    Move(intent.from!!, edge.to, edge.key, qty, intent.cause, Confidence.FACT, intent.actor, intent.spot)
-                }
+                if (!intent.recorded) moves += spent(edge, intent, end, loss, qty)
             }
         }
+
+        // A lone intent reaching this far always names the far end, as `aims` has checked.
+        private fun spent(edge: Edge, intent: Intent, end: Holder, loss: Boolean, qty: Int): Move {
+            val far = requireNotNull(if (loss) intent.to else intent.from)
+            return if (loss) {
+                // Emptied out of a bundle rather than dropped out of a slot.
+                val cause = if (end is Nested && intent.cause == Cause.DROP_FROM_HAND) Cause.BUNDLE_DUMP else intent.cause
+                Move(edge.from, far, edge.key, qty, cause, Confidence.FACT, intent.actor, intent.spot)
+            } else {
+                Move(far, edge.to, edge.key, qty, intent.cause, Confidence.FACT, intent.actor, intent.spot)
+            }
+        }
+
+        // Order of arrival decides between equals, so the pass is reproducible from the events alone. The
+        // one exception is an intent whose movement is already written: it wins over an intent that would
+        // merely explain the same remainder, because a row written twice is worse than a row named loosely.
+        private fun pick(end: Holder, form: ByteArray, loss: Boolean): Int {
+            var found = -1
+            for (index in intents.indices) {
+                if (offers(index, end, form, loss)) {
+                    if (intents[index].recorded) return index
+                    if (found < 0) found = index
+                }
+            }
+            return found
+        }
+
+        private fun offers(index: Int, end: Holder, form: ByteArray, loss: Boolean): Boolean {
+            val intent = intents[index]
+            return left[index] > 0 && intent.aims(loss) && intent.explains(end, form, player, carried)
+        }
+
         // Two opposite movements of one form into one slot cancel before the pass sees them, and
         // `Netting.claim` says why neither half may be written alone. Run through one holder, the pair
         // moves the player's total by zero while each far end still gets its row.
-        for (out in intents.indices) {
-            val outgoing = intents[out]
-            val to = outgoing.to ?: continue
-            // An intent that would match any form must not be married to an unrelated one.
-            val form = outgoing.form ?: continue
-            if (!nettable(outgoing, left[out])) continue
-            for (into in intents.indices) {
-                if (left[out] <= 0) break
-                // An intent that named both of its ends would otherwise marry itself and spend its
-                // remainder twice over.
-                if (into == out) continue
-                val incoming = intents[into]
-                val from = incoming.from ?: continue
-                if (incoming.form?.contentEquals(form) != true || !nettable(incoming, left[into])) continue
-                val holder = outgoing.holder ?: incoming.holder ?: carrying(form) ?: continue
-                val qty = minOf(left[out], left[into])
-                left[out] -= qty
-                left[into] -= qty
-                used(outgoing)
-                used(incoming)
-                val key = ItemKey(form, null)
-                moves += Move(holder, to, key, qty, outgoing.cause, Confidence.FACT, outgoing.actor, outgoing.spot)
-                moves += Move(from, holder, key, qty, incoming.cause, Confidence.FACT, incoming.actor, incoming.spot)
+        fun net(carrying: (ByteArray) -> Holder?) {
+            for (out in intents.indices) {
+                val outgoing = intents[out]
+                val to = outgoing.to
+                // An intent that would match any form must not be married to an unrelated one.
+                val form = outgoing.form
+                if (to != null && form != null && nettable(outgoing, left[out])) {
+                    for (into in intents.indices) {
+                        // An intent that named both of its ends would otherwise marry itself and spend its
+                        // remainder twice over.
+                        if (left[out] > 0 && into != out) marry(out, into, to, form, carrying)
+                    }
+                }
             }
         }
+
+        private fun marry(out: Int, into: Int, to: Holder, form: ByteArray, carrying: (ByteArray) -> Holder?) {
+            val outgoing = intents[out]
+            val incoming = intents[into]
+            val from = incoming.from
+            if (from == null || incoming.form?.contentEquals(form) != true || !nettable(incoming, left[into])) return
+            val holder = outgoing.holder ?: incoming.holder ?: carrying(form) ?: return
+            val qty = minOf(left[out], left[into])
+            left[out] -= qty
+            left[into] -= qty
+            used(outgoing)
+            used(incoming)
+            val key = ItemKey(form, null)
+            moves += Move(holder, to, key, qty, outgoing.cause, Confidence.FACT, outgoing.actor, outgoing.spot)
+            moves += Move(from, holder, key, qty, incoming.cause, Confidence.FACT, incoming.actor, incoming.spot)
+        }
+
         // An intent that asked for a number the pass never found is the one case where the event knew
         // something the snapshot cannot show, and an event that silenced a funnel of its own on the
         // promise of this pass has to be told so it can fall back to writing the row itself.
-        for (index in intents.indices) {
-            if (intents[index].qty != null && left[index] > 0) unspent(intents[index], left[index])
+        fun reportUnspent(unspent: (Intent, Int) -> Unit) {
+            for (index in intents.indices) {
+                if (intents[index].qty != null && left[index] > 0) unspent(intents[index], left[index])
+            }
         }
-        return moves
     }
-
-    // An intent that named no number is a reason and not an amount, and netting one would net an
-    // unbounded quantity; one already written has its row and must not be given a second.
-    private fun nettable(intent: Intent, left: Int) = left > 0 && intent.qty != null && !intent.recorded
-
-    // Order of arrival decides between equals, so the pass is reproducible from the events alone. The
-    // one exception is an intent whose movement is already written: it wins over an intent that would
-    // merely explain the same remainder, because a row written twice is worse than a row named loosely.
-    private fun pick(
-        intents: List<Intent>,
-        left: IntArray,
-        end: Holder,
-        form: ByteArray,
-        player: UUID,
-        loss: Boolean,
-        carried: (Nested) -> Boolean,
-    ): Int {
-        var found = -1
-        for (index in intents.indices) {
-            val intent = intents[index]
-            if (left[index] <= 0 || !intent.aims(loss) || !intent.explains(end, form, player, carried)) continue
-            if (intent.recorded) return index
-            if (found < 0) found = index
-        }
-        return found
-    }
-
-    // A label carries no counterparty, so it only has to be about a movement this player made: an
-    // edge between two slots neither of which is theirs happened for some other reason.
-    private fun Intent.labels(edge: Edge, player: UUID) =
-        shift == null && from == null && to == null && !recorded && matches(edge.key.form) &&
-            (edge.from.heldBy(player) || edge.to.heldBy(player))
 }
 
 internal fun Holder.heldBy(player: UUID) = this is PlayerHolder && uuid == player

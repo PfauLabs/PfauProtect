@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.check.PlaneGap
 import io.pfaumc.pfauprotect.check.PlaneReport
 import io.pfaumc.pfauprotect.check.PlaneSync
@@ -36,6 +37,7 @@ import net.minecraft.world.item.ItemStackTemplate
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.BundleContents
 import org.bukkit.Bukkit
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
@@ -76,6 +78,15 @@ internal fun testCodec(vanillaIds: Boolean = false): ItemFormCodec {
     if (vanillaIds) fillTypeRegistries(registries)
     return ItemFormCodec(registries, ServerRegistries.access)
 }
+
+// The server's player cache is replaced by the two lookups a test hands in; none known by default.
+internal fun lookupsOf(
+    shared: RocksItemLog,
+    logs: BlockLogs,
+    codec: ItemFormCodec = ItemFormCodec(shared.registries, ServerRegistries.access),
+    idOfName: (String) -> UUID? = { null },
+    nameOf: (UUID) -> String? = { null },
+) = Lookups(stub(Plugin::class.java), shared, logs, codec, idOfName, nameOf)
 
 internal fun bundleOf(vararg items: ItemStack) = ItemStack(Items.BUNDLE).apply {
     set(DataComponents.BUNDLE_CONTENTS, BundleContents(items.map(ItemStackTemplate::fromNonEmptyStack)))

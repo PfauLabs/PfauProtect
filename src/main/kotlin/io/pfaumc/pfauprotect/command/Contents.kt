@@ -6,17 +6,20 @@ import io.papermc.paper.registry.data.dialog.DialogBase
 import io.papermc.paper.registry.data.dialog.action.DialogAction
 import io.papermc.paper.registry.data.dialog.body.DialogBody
 import io.papermc.paper.registry.data.dialog.type.DialogType
+import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.say
+import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
-import io.pfaumc.pfauprotect.say
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
-import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.`object`.ObjectContents
+import net.kyori.adventure.text.event.ClickEvent
 import net.minecraft.core.HolderLookup
-import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.server.MinecraftServer
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.ItemStackWithSlot
@@ -92,11 +95,10 @@ internal object ItemSprites {
 private const val CELL_WIDTH = 34
 private const val CARD_WIDTH = 160
 
-private fun keyOf(stack: ItemStack) = BuiltInRegistries.ITEM.getKey(stack.item).toString()
-
 /** A cell's face: the sprite, or the item's name when it has no sprite, and how many. */
 private fun face(stack: ItemStack): Component {
-    val picture = ItemSprites.of(keyOf(stack))?.let { (atlas, sprite) -> Component.`object`(ObjectContents.sprite(Key.key(atlas), Key.key(sprite))) }
+    val picture = ItemSprites.of(keyOf(stack.item))
+        ?.let { (atlas, sprite) -> Component.`object`(ObjectContents.sprite(Key.key(atlas), Key.key(sprite))) }
         ?: CraftItemStack.asBukkitCopy(stack).effectiveName()
     val count = if (stack.count > 1) Ui.text(" ${stack.count}") else Component.empty()
     return Component.text().append(picture).append(count).build()
@@ -142,12 +144,33 @@ internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int
 
 /** `/pp contents <payload> [slot]`: the payload is read off the player's thread, as every lookup is. */
 internal fun Plugin.openContents(player: Player, ledger: RocksItemLog, payload: Long, slot: Int?) {
-    offThread(player, "contents of payload $payload failed", "The lookup failed; the server log has the details.") {
+    offThread(player, "contents of payload $payload failed", Texts.lookupFailed) {
         val contents = ledger.payload(payload)?.let { contentsOf(it, MinecraftServer.getServer().registryAccess()) }
         when {
-            contents == null -> player.say("Nothing was inside.")
+            contents == null -> player.say(tr("Nothing was inside.", "Внутри ничего не было."))
             slot == null -> showContents(player, payload, contents)
             else -> showItem(player, payload, contents, slot)
         }
     }
+}
+
+/**
+ * Whether an item was put into a frame (true) or taken out of it (false); null for any other row and for an item turned.
+ * Told by the frame's own row: only it knows the place, the item's row names no more than the frame. What a rollback
+ * did to a frame is nobody's putting in.
+ */
+internal fun framed(ledger: RocksItemLog, row: EntityRow): Boolean? {
+    val byHand = row.kind == EntityKind.CHANGED && row.cause != Cause.ROLLBACK
+    if (!byHand || !row.isFrame) return null
+    // A payload another game version wrote may not read, and the row is then a change like any other.
+    fun holds(payload: Long?) = payload?.let(ledger::payload)?.let { runCatching { nbtOf(it).contains("Item") }.getOrNull() }
+    val (before, after) = holds(row.payloadBefore) to holds(row.payloadAfter)
+    return after.takeIf { before != null && before != after }
+}
+
+/** `+` or `-` for a frame filled or emptied, whatever became of the entity for any other. */
+internal fun signOf(ledger: RocksItemLog, row: EntityRow): String = when (framed(ledger, row)) {
+    true -> "+"
+    false -> "-"
+    null -> row.kind.sign
 }

@@ -1,6 +1,5 @@
 package io.pfaumc.pfauprotect
 
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -9,136 +8,113 @@ import java.nio.file.Path
 import kotlin.io.path.extension
 import kotlin.io.path.readText
 
-// A message built in a variable is not seen here; the live run with PPT_LANG=ru catches it.
+// A message is written as tr(english, russian) where it is said. Scans the sources: nothing said or handed to
+// Brigadier as a bare literal, and every tr() carries a Russian text. A message built in a variable is not seen
+// here; the live run with PPT_LANG=ru catches it.
 class TextsCoverageTest {
-    @AfterEach
-    fun english() {
-        Settings.language = "en"
+    private val sources: List<Pair<String, String>> by lazy {
+        Files.walk(Path.of(System.getProperty("pfauprotect.sources"))).use { paths ->
+            paths.filter { it.extension == "kt" }.toList()
+        }.map { it.fileName.toString() to it.readText() }
     }
 
     @Test
-    fun `every message the sources write comes out in Russian`() {
-        Settings.language = "ru"
-        val messages = Files.walk(Path.of(System.getProperty("pfauprotect.sources"))).use { paths ->
-            paths.filter { it.extension == "kt" }.toList()
-        }.flatMap { file ->
-            messagesIn(file.readText()).map { file.fileName.toString() to it }
+    fun `nothing is said as a bare literal`() {
+        val calls = sources.flatMap { (file, source) ->
+            SAYING.findAll(source).map { file to firstArgument(source, it.range.last + 1) }.toList()
         }
-        assertTrue(messages.size >= 60, "only ${messages.size} messages found in the sources")
-        val untranslated = messages.mapNotNull { (file, message) ->
-            val out = Texts.translate(message)
-            if (english(out)) "$file: $message -> $out" else null
-        }.distinct()
-        assertEquals(emptyList<String>(), untranslated)
+        assertTrue(calls.size >= 60, "only ${calls.size} saying calls found in the sources")
+        val bare = calls.filter { (_, argument) -> argument.startsWith("\"") && LETTER.containsMatchIn(staticText(argument)) }
+            .map { (file, argument) -> "$file: $argument" }
+        assertEquals(emptyList<String>(), bare, "wrap each in tr(english, russian) or give it a Texts getter")
     }
 
-    private fun messagesIn(source: String): List<String> {
+    // A refusal handed back by a `when` is said by the caller through a variable, where the scan above cannot see it.
+    @Test
+    fun `no branch answers with a bare sentence`() {
+        val bare = sources.flatMap { (file, source) -> BRANCH.findAll(source).map { "$file: ${it.value}" }.toList() }
+        assertEquals(emptyList<String>(), bare, "wrap each in tr(english, russian)")
+    }
+
+    @Test
+    fun `every tr has a Russian text`() {
+        val calls = sources.flatMap { (file, source) ->
+            TR.findAll(source).filterNot { source.substring(maxOf(0, it.range.first - 4), it.range.first) == "fun " }
+                .map { file to arguments(source, it.range.last + 1) }.toList()
+        }
+        assertTrue(calls.size >= 100, "only ${calls.size} tr calls found in the sources")
+        // A Russian text that is not a literal (a field of a table, a parameter) is checked where it is written.
+        val missing = calls.filter { (_, args) -> args.size == 2 && args[1].startsWith("\"") && !CYRILLIC.containsMatchIn(args[1]) }
+            .map { (file, args) -> "$file: ${args.first()}" }
+        assertEquals(emptyList<String>(), missing)
+    }
+
+    // The words a literal says itself, without the values its templates fill in.
+    private fun staticText(argument: String): String {
+        var text = argument
+        while (TEMPLATE.containsMatchIn(text)) text = text.replace(TEMPLATE, "")
+        return LITERAL.findAll(text).joinToString(" ") { it.groupValues[1] }
+    }
+
+    // The text of the first argument from `start`, which opens right after the call's parenthesis.
+    private fun firstArgument(source: String, start: Int): String =
+        source.substring(start).trimStart().take(1).let { first -> if (first == "\"") arguments(source, start).first() else first }
+
+    // The top-level arguments of the call whose parenthesis opens just before `start`, as written.
+    private fun arguments(source: String, start: Int): List<String> {
         val out = ArrayList<String>()
-        for (call in Regex("""\b(say|sayNamed|said|LiteralMessage)\(""").findAll(source)) {
-            argument(source, call.range.last + 1)?.let { out += it }
-        }
-        // A rollback's refusal is said by the caller inside its own sentence.
-        for (call in Regex("""\bRefused\(""").findAll(source)) {
-            argument(source, call.range.last + 1)?.let { out += "Rollback refused: $it." }
-        }
-        // A refusal handed back by a `when` and said by the caller.
-        for (branch in Regex("""->\s*("[A-Z][^"$]* [^"$]*")""").findAll(source)) {
-            val text = StringBuilder()
-            literal(source, branch.groups[1]!!.range.first, text)
-            out += text.toString()
-        }
-        return out
-    }
-
-    // The string literals joined from `start` on, or null when they are not a whole message.
-    private fun argument(source: String, start: Int): String? {
+        var depth = 1
         var i = start
-        val text = StringBuilder()
-        var whole = true
-        while (true) {
-            while (i < source.length && source[i].isWhitespace()) i++
-            if (i >= source.length || source[i] != '"' || source.startsWith("\"\"\"", i)) break
-            i = literal(source, i, text)
-            var j = i
-            while (j < source.length && source[j].isWhitespace()) j++
-            if (j >= source.length || source[j] != '+') break
-            i = j + 1
-            while (i < source.length && source[i].isWhitespace()) i++
-            // Joined to something that is not a string: what it ends with is not known here.
-            if (source[i] != '"') whole = false
+        var from = start
+        while (i < source.length && depth > 0) {
+            when (source[i]) {
+                '"' -> i = endOfString(source, i) - 1
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> {
+                    depth--
+                    if (depth == 0) out += source.substring(from, i).trim()
+                }
+                ',' -> if (depth == 1) {
+                    out += source.substring(from, i).trim()
+                    from = i + 1
+                }
+            }
+            i++
         }
-        return text.toString().takeIf { it.isNotEmpty() && whole && COMPOSED.none { c -> it.startsWith(c) } }
+        return out.filter { it.isNotEmpty() }
     }
 
-    // Reads one string literal from its opening quote, writing what it says with each template filled by
-    // the first string inside it (a choice of two words) or by a number; returns the index past its end.
-    private fun literal(source: String, start: Int, into: StringBuilder): Int {
+    // The index past the string literal that opens at `start`, templates and the strings inside them included.
+    private fun endOfString(source: String, start: Int): Int {
         var i = start + 1
-        while (i < source.length && source[i] != '"') {
-            val c = source[i]
+        while (source[i] != '"') {
             when {
-                c == '\\' -> {
-                    into.append(
-                        when (source[i + 1]) {
-                            'n' -> '\n'
-                            't' -> '\t'
-                            else -> source[i + 1]
-                        },
-                    )
-                    i += 2
-                }
-                c == '$' && source.getOrNull(i + 1) == '{' -> {
+                source[i] == '\\' -> i += 2
+                source[i] == '$' && source[i + 1] == '{' -> {
                     var depth = 1
-                    var j = i + 2
-                    var inner: String? = null
+                    i += 2
                     while (depth > 0) {
-                        when (source[j]) {
+                        when (source[i]) {
                             '{' -> depth++
                             '}' -> depth--
-                            '"' -> {
-                                val sb = StringBuilder()
-                                j = literal(source, j, sb) - 1
-                                if (inner == null) inner = sb.toString()
-                            }
+                            '"' -> i = endOfString(source, i) - 1
                         }
-                        j++
+                        i++
                     }
-                    // A choice of words stands as its first; anything else a number fills in.
-                    val choice = source.substring(i + 2).trimStart().let { it.startsWith("if ") || it.startsWith("when") }
-                    into.append(if (choice) inner ?: "7" else "7")
-                    i = j
                 }
-                c == '$' && source.getOrNull(i + 1)?.isLetter() == true -> {
-                    var j = i + 1
-                    while (j < source.length && (source[j].isLetterOrDigit() || source[j] == '_')) j++
-                    into.append("7")
-                    i = j
-                }
-                else -> {
-                    into.append(c)
-                    i++
-                }
+                else -> i++
             }
         }
         return i + 1
     }
 
-    // Filled in with a phrase built in a variable, whose words the translation needs and a number cannot
-    // stand in for; a live run in Russian reads them.
-    private val COMPOSED = listOf("  would swap back ", "  swapping back ", "Purged ", "A purge would delete ")
-
-    // What is left once names, ids, causes, commands and parameters are taken out: a Latin word is English.
-    private fun english(line: String): Boolean {
-        val rest = line
-            .replace(Regex("""minecraft:[a-z0-9_:/.\[\]=,-]+"""), " ")
-            .replace(Regex("""\b[a-z]+\.yml\b"""), " ")
-            .replace(Regex("""/pp( [a-z]+)?"""), " ")
-            .replace(Regex("""/\S+"""), " ")
-            .replace(Regex("""\b[a-z0-9]+(_[a-z0-9]+)+\b"""), " ")
-            .replace(Regex("""#[a-z]+"""), " ")
-            .replace(Regex("""\b[a-z]+:\S*"""), " ")
-            .replace(Regex("""\b(PfauProtect|CoreProtect|MB|KB|GB|UUID|RocksDB|NBT|MCP|ru|en)\b"""), " ")
-            .replace(Regex("""'[^']*'"""), " ")
-        return Regex("[A-Za-z]{3,}").containsMatchIn(rest)
+    private companion object {
+        val SAYING = Regex("""(?<![\w.])(?:say|sayNamed|said|LiteralMessage|Refused)\(|\.(?:say|sayNamed)\(""")
+        val TR = Regex("""(?<![\w.])(?:tr|Phrase|report)\(""")
+        val BRANCH = Regex("""->\s*"[A-Z][^"]* [^"]*"""")
+        val CYRILLIC = Regex("[а-яА-ЯёЁ]")
+        val LETTER = Regex("[A-Za-z]")
+        val TEMPLATE = Regex("""\$\{[^{}]*}""")
+        val LITERAL = Regex(""""([^"]*)"""")
     }
 }

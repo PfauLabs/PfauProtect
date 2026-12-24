@@ -107,9 +107,7 @@ object CreativeMarks {
     }
 
     /** Whether the position was marked at any moment of `[start, end]` (millis), however it stands now. */
-    fun markedDuring(block: Block, start: Long, end: Long): Boolean {
-        return read(block.chunk).markedDuring(packed(block), start, end)
-    }
+    fun markedDuring(block: Block, start: Long, end: Long): Boolean = read(block.chunk).markedDuring(packed(block), start, end)
 
     // `now` is the moment the change counts from; a rollback passes the timestamp its own rows get, so undoing it asks
     // about the same millisecond the marks moved at.

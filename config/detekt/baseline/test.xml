@@ -6,8 +6,6 @@
     <ID>AbstractClassCanBeConcreteClass:Fixtures.kt:OneLedger$OneLedger</ID>
     <ID>CyclomaticComplexMethod:Bench.kt:private fun generate</ID>
     <ID>CyclomaticComplexMethod:DiffTest.kt:DiffTest$@Test fun `every edge and every move is positive and nets each slot to what the snapshots say it gained`</ID>
-    <ID>CyclomaticComplexMethod:TextsCoverageTest.kt:TextsCoverageTest$private fun argument: String?</ID>
-    <ID>CyclomaticComplexMethod:TextsCoverageTest.kt:TextsCoverageTest$private fun literal: Int</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:Bench.kt:(_, x, y, z)</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:BlockDestructionTest.kt:BlockDestructionTest$val (attribution, listener, written, nextTick) = watched()</ID>
     <ID>ExplicitItLambdaMultipleParameters:ConfiscationTest.kt:ConfiscationTest${ sum, it -&gt; sum + it.qty }</ID>
@@ -19,23 +17,6 @@
     <ID>ForbiddenMethodCall:Bench.kt:println("opened in %.0f s".format((System.nanoTime() - opening) / 1e9))</ID>
     <ID>ForbiddenMethodCall:Bench.kt:println("round $round: ${entries.size} transactions, %.1f µs each".format((System.nanoTime() - began) / 1e3 / entries.size))</ID>
     <ID>ForbiddenMethodCall:LedgerRows.kt:println(line(log, e))</ID>
-    <ID>IgnoredReturnValue:EntityCaptureTest.kt:EntityCaptureTest$expect(PlayerInv(alice, 0), Cause.DEATH_DROP, key("diamond"), spot, 1, tag = alice)</ID>
-    <ID>IgnoredReturnValue:EntityCaptureTest.kt:EntityCaptureTest$expect(PlayerInv(bob, 0), Cause.DEATH_DROP, key("diamond"), spot, 1, tag = bob)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_MOB_GRIEF, carrot, at, 2, rolled = true)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, Spot(world, x, 64.0, 0.5), 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, Spot(world, x, 64.0, 0.5), 1, reach = 6.0)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 1, rolled = true, tag = first)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 1, rolled = true, tag = second)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.BLK_TNT, stone, at, 2)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.CAMPFIRE_COOK_DROP, stone, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.CAMPFIRE_COOK_DROP, stone, at, 3)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.MOB_DROP, leatherKey, at, 1, tag = cow)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(Void, Cause.MOB_DROP, stone, at, 1, tag = cow)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.CONTAINER_BREAK_DROP, carrot, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.CONTAINER_BREAK_DROP, vine, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, honeycomb, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, stone, at, 1)</ID>
-    <ID>IgnoredReturnValue:SpawnOriginsTest.kt:SpawnOriginsTest$expect(dropper, Cause.DROPPER_EJECT, stone, at, 1, actor)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%,d events in %.0f s".format(events, (System.nanoTime() - began) / 1e9)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%,d events, %.0f s, %,.0f/s".format(i, seconds, i / seconds)</ID>
     <ID>ImplicitDefaultLocale:Bench.kt:"%-16s %8.1f %8.1f %8.1f %8.1f %8d".format(kind, at(0.5), at(0.95), at(0.99), millis.last(), lines / samples)</ID>
@@ -63,7 +44,6 @@
     <ID>LongParameterList:PlaneSyncTest.kt:PlaneSyncTest$private fun blockRow</ID>
     <ID>LongParameterList:ReconcileTest.kt:ReconcileTest$private fun move</ID>
     <ID>LoopWithTooManyJumpStatements:DiffTest.kt:DiffTest$for</ID>
-    <ID>LoopWithTooManyJumpStatements:TextsCoverageTest.kt:TextsCoverageTest$while</ID>
     <ID>MaxLineLength:ApiTest.kt:ApiTest$assertEquals(PfauProtectException.FORBIDDEN, api(ask = rollback, playerOf = { online() }).preview(alice, at("t:1h r:5")).refusal().code)</ID>
     <ID>MaxLineLength:ApiTest.kt:ApiTest$assertEquals(listOf("added", "blk_player_place", "fact", "player", 1), listOf(placed.action, placed.cause, placed.confidence, placed.actorKind, placed.repeats))</ID>
     <ID>MaxLineLength:ApiTest.kt:ApiTest$assertEquals(listOf("container", 1, 64, 1), listOf(taken.container?.type, taken.container?.x, taken.container?.y, taken.container?.z))</ID>
@@ -73,10 +53,8 @@
     <ID>MaxLineLength:ApiTest.kt:ApiTest$log.submit(listOf(EntityChange(1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice, via = "minecraft:iron_sword")))</ID>
     <ID>MaxLineLength:ApiTest.kt:ApiTest$log.submit(listOf(EntityChange(2, 64, 2, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice)))</ID>
     <ID>MaxLineLength:ApiTest.kt:ApiTest$repeat(3) { log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_TNT, T0 + 1_000 + it, actor = bob, confidence = Confidence.INFERRED))) }</ID>
-    <ID>MaxLineLength:ApiTest.kt:ApiTest$val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), players::get, names::get)</ID>
     <ID>MaxLineLength:AttributionTest.kt:AttributionTest$assertNull(EntityOrigins().summonerOf(stub(SmallFireball::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getPersistentDataContainer" to retyped))))</ID>
     <ID>MaxLineLength:AttributionTest.kt:AttributionTest$fun cow</ID>
-    <ID>MaxLineLength:AttributionTest.kt:AttributionTest$listener.onInteract(PlayerInteractEvent(stub(Player::class.java, mapOf("getUniqueId" to alice)), Action.RIGHT_CLICK_BLOCK, egg, null, BlockFace.UP))</ID>
     <ID>MaxLineLength:AttributionTest.kt:AttributionTest$val retyped = stub(PersistentDataContainer::class.java, mapOf("get" to { _: Array&lt;out Any?&gt; -&gt; throw IllegalArgumentException("not a string") }))</ID>
     <ID>MaxLineLength:Bench.kt:"radius:10" to { places[random.nextInt(places.size)].let { (_, x, y, z) -&gt; LookupTarget(WORLD, x, y, z, "") to "radius:10" } }</ID>
     <ID>MaxLineLength:Bench.kt:"radius:100" to { places[random.nextInt(places.size)].let { (_, x, y, z) -&gt; LookupTarget(WORLD, x, y, z, "") to "radius:100" } }</ID>
@@ -89,7 +67,6 @@
     <ID>MaxLineLength:BlockCaptureTest.kt:BlockCaptureTest$touches.filed(world, listOf(BlockChange(at.x, at.y, at.z, AIR, "minecraft:farmland[moisture=0]", Cause.BLK_PLAYER_USE, now, actor = bob)))</ID>
     <ID>MaxLineLength:CodecTest.kt:CodecTest$assertEquals(withSpot.copy(damage = null), EntryCodec.decodeOrNull(key, EntryCodec.value(withSpot.copy(damage = null), registries), registries))</ID>
     <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$assertEquals(mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6), merged.mapValues { it.value.qty })</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$assertEquals(mapOf((Carrier(charlie) to id(diamond)) to 1), owed(moves(inward = false, outward = true)).filterKeys { it.second == id(diamond) })</ID>
     <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$assertEquals(mapOf(log.forms.lookup(helmet) to listOf(39), log.forms.lookup(shield) to listOf(40)), Fallen(log, deathOf(head, hand)).slots())</ID>
     <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$fun pop</ID>
     <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!</ID>
@@ -142,9 +119,7 @@
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}"""</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}"""</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$"""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}"""</ID>
-    <ID>MaxLineLength:McpServerTest.kt:McpServerTest$server = McpServer("127.0.0.1", 0, McpTools(api, "test", worlds = { listOf(stub(World::class.java, mapOf("getUID" to world, "getName" to "world", "getEnvironment" to World.Environment.NORMAL))) }), tokens, SECRET, "test", dir.resolve("audit.log"), Logger.getAnonymousLogger())</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val get = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}/mcp")).GET().build(), HttpResponse.BodyHandlers.ofString())</ID>
-    <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val lookups = Lookups(stub(Plugin::class.java), shared, logs, ItemFormCodec(shared.registries, ServerRegistries.access), { null }, { null })</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val plain = call("lookup", """{"place":"$place"}""", *sighted).getAsJsonObject("structuredContent").getAsJsonArray("rows")[0].asJsonObject</ID>
     <ID>MaxLineLength:McpServerTest.kt:McpServerTest$val refused = call("server_info", "{}", "Authorization" to "Bearer $token").getAsJsonObject("structuredContent").getAsJsonObject("error")</ID>
     <ID>MaxLineLength:MechanismTest.kt:MechanismTest$"two changes" to placedInFront(spent + SlotChange(5, box, 1, gain = false), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX)</ID>
@@ -181,13 +156,9 @@
     <ID>MaxLineLength:StorageTest.kt:StorageTest$log.submit(Transfer(Cause.DROP_FROM_HAND, aliceInv, ItemEntityRef(UUID.randomUUID()), torch, null, 2, T0 + 40, actor = alice, spot = WorldBlock(world, 500, 40_000, 500)))</ID>
     <ID>MaxLineLength:StorageTest.kt:StorageTest$val inBox = log.boxPage(world, Box(chest.x, chest.x, chest.y, chest.y, chest.z, chest.z), 0, Long.MAX_VALUE, 1000, Steps(10_000)) { true }</ID>
     <ID>MaxLineLength:StoredNumbersTest.kt:StoredNumbersTest$mapOf</ID>
-    <ID>MaxLineLength:TextsTest.kt:TextsTest$assertTranslatedKeeping("Import counts: {co_container not a player=3, co_container rows=2}", "co_container not a player", "co_container rows")</ID>
-    <ID>MaxLineLength:WorldItemsTest.kt:WorldItemsTest$fun</ID>
     <ID>NestedBlockDepth:Bench.kt:private fun generate</ID>
     <ID>NestedBlockDepth:RawRocks.kt:internal fun rawEdit</ID>
-    <ID>NestedBlockDepth:TextsCoverageTest.kt:TextsCoverageTest$private fun literal: Int</ID>
     <ID>NoNameShadowing:DiffTest.kt:DiffTest${ it &gt; 0 }</ID>
     <ID>NoNameShadowing:MetricsTest.kt:MetricsTest${ val text = URI("http://127.0.0.1:${it.port}/metrics").toURL().readText() assertTrue("pfauprotect_base_bytes{base=\"ledger\"} 1234.0" in text, text) assertTrue("pfauprotect_base_rows{base=\"ledger\",family=\"entries\"} 99.0" in text, text) assertTrue("pfauprotect_unwritten{base=\"ledger\"} 7.0" in text, text) assertTrue("pfauprotect_lookup_seconds_bucket{kind=\"user\",le=\"0.1\"}" in text, text) }</ID>
-    <ID>VariableNaming:TextsCoverageTest.kt:TextsCoverageTest$// Filled in with a phrase built in a variable, whose words the translation needs and a number cannot // stand in for; a live run in Russian reads them. private val COMPOSED = listOf(" would swap back ", " swapping back ", "Purged ", "A purge would delete ")</ID>
   </CurrentIssues>
 </SmellBaseline>

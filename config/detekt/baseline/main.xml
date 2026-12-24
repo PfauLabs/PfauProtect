@@ -4,19 +4,7 @@
   <CurrentIssues>
     <ID>ComplexCondition:BlockCapture.kt:block is GameMasterBlock &amp;&amp; !player.canUseGameMasterBlocks() &amp;&amp; !(block is CommandBlock &amp;&amp; player.isCreative &amp;&amp; player.bukkitEntity.hasPermission("minecraft.commandblock"))</ID>
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
-    <ID>ComplexCondition:BlockDestruction.kt:PistonCycles$move != null &amp;&amp; run != null &amp;&amp; pauses.get() == 0 &amp;&amp; run.repeats(move)</ID>
     <ID>ComplexCondition:CoreProtectImport.kt:CoreProtectImport$open != null &amp;&amp; open.user == row.user &amp;&amp; open.time == row.time &amp;&amp; open.wid == row.wid</ID>
-    <ID>ComplexCondition:EntityCapture.kt:EntityCapture$entity !is Hanging &amp;&amp; entity !is Minecart &amp;&amp; entity !is Boat &amp;&amp; entity !is EnderCrystal</ID>
-    <ID>ComplexCondition:EntityCapture.kt:EntityCapture$striker == LIGHTNING || striker == owner || (owner == null &amp;&amp; victim.customName() == null)</ID>
-    <ID>ComplexCondition:Lookup.kt:!all &amp;&amp; hit != null &amp;&amp; first != null &amp;&amp; first.victim == hit.victim &amp;&amp; first.confidence == hit.confidence &amp;&amp; run.first.kind == line.kind &amp;&amp; run.first.player == line.player &amp;&amp; run.first.text == line.text &amp;&amp; run.oldest - line.timestamp &lt;= FOLD_MILLIS</ID>
-    <ID>ComplexCondition:Lookup.kt:!crossing.containers &amp;&amp; (other is Container || other is PlayerEnder || other is MenuSlot)</ID>
-    <ID>ComplexCondition:Lookup.kt:RowFilter$!(kind || caused(cause)) || amount != null || event != null &amp;&amp; eventId != event</ID>
-    <ID>ComplexCondition:Lookup.kt:RowFilter$actions != null &amp;&amp; !(rollback &amp;&amp; shape) &amp;&amp; actions.none { group -&gt; group.all(seen.acts) }</ID>
-    <ID>ComplexCondition:Lookup.kt:date == null &amp;&amp; clock == null || parts.size == 2 &amp;&amp; (date == null || clock == null)</ID>
-    <ID>ComplexCondition:Lookup.kt:users.isNotEmpty() &amp;&amp; radius == null &amp;&amp; players.isEmpty() &amp;&amp; event == null</ID>
-    <ID>ComplexCondition:MobItems.kt:MobItemListener$entity is Player || entity is AbstractArrow || entity is FallingBlock &amp;&amp; !entity.isValid</ID>
-    <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; (checked &gt; 0 || unrecorded &gt; 0 || settling &gt; 0))</ID>
-    <ID>ComplexCondition:PfauProtectPlugin.kt:PfauProtectPlugin$!whole &amp;&amp; !found &amp;&amp; !(reachedEnd &amp;&amp; checked &gt; 0)</ID>
     <ID>ComplexCondition:Plan.kt:RollbackReader$before == null || after == null || row.payloadBefore != null &amp;&amp; payload == null</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
     <ID>ComplexCondition:Rollbacks.kt:ChunkRollback$alive == null &amp;&amp; (kind == EntityKind.REMOVED || kind != EntityKind.CREATED &amp;&amp; plan.removed)</ID>
@@ -25,10 +13,8 @@
     <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
-    <ID>CyclomaticComplexMethod:BlockDestruction.kt:PistonCycles$@Synchronized fun move: List&lt;() -&gt; Unit&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockMechanisms.kt:internal fun dispenseChanges: List&lt;SlotChange&gt;</ID>
     <ID>CyclomaticComplexMethod:Codec.kt:EntryCodec$private fun readHolder: Holder</ID>
-    <ID>CyclomaticComplexMethod:CommandBrackets.kt:CommandBrackets$private fun areasOf: List&lt;Area&gt;?</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$fun take</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:Confiscations$private fun fromPlayer</ID>
@@ -36,41 +22,21 @@
     <ID>CyclomaticComplexMethod:Confiscation.kt:internal fun handMoves: List&lt;HandMove&gt;?</ID>
     <ID>CyclomaticComplexMethod:Confiscation.kt:internal fun owedFor: List&lt;Owed&gt;</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onClick</ID>
-    <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$private fun pass</ID>
-    <ID>CyclomaticComplexMethod:ContainerCapture.kt:Netting$fun diff: List&lt;Edge&gt;</ID>
     <ID>CyclomaticComplexMethod:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun &lt;T : CpRow&gt; walk</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun changesOf: List&lt;WorldChange&gt;</ID>
     <ID>CyclomaticComplexMethod:CoreProtectImport.kt:CoreProtectImport$private fun importContainers</ID>
-    <ID>CyclomaticComplexMethod:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>CyclomaticComplexMethod:Holders.kt:HolderListener$@EventHandler(priority = EventPriority.MONITOR) fun onBlockUse</ID>
-    <ID>CyclomaticComplexMethod:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:internal fun useCause: Cause?</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:private fun spentElsewhere: Boolean</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun answer</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun draw: Component</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun findEverywhere: Found?</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun findPlayers: Found</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun holderRef: HolderRef</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:Lookups$private fun rowOf: LookupRow</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:fun parseLookupQuery: LookupQuery</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:internal fun amountOrNull: IntRange?</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:internal fun crosses: Boolean</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:internal fun withTwins: List&lt;Line&gt;</ID>
-    <ID>CyclomaticComplexMethod:Lookup.kt:private fun endOrNull: End?</ID>
-    <ID>CyclomaticComplexMethod:McpServer.kt:McpServer$private fun answer: JsonObject</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun run: Any</ID>
     <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun words: String</ID>
-    <ID>CyclomaticComplexMethod:MobInventories.kt:internal fun explainPocket: List&lt;Pair&lt;SlotChange, PocketLabel?&gt;&gt;</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
-    <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$private fun summoned</ID>
     <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
-    <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun chat: Int</ID>
-    <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun checkPlanes: Boolean</ID>
     <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
     <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$fun touchedBy: Map&lt;UUID, Set&lt;WorldBlock&gt;&gt;?</ID>
     <ID>CyclomaticComplexMethod:Plan.kt:RollbackReader$internal fun around: Reading</ID>
@@ -85,7 +51,6 @@
     <ID>CyclomaticComplexMethod:Rollbacks.kt:Rollbacks.Run$private fun report</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun pairChests: Map&lt;BlockPos, BlockState&gt;</ID>
     <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun putBack: Int</ID>
-    <ID>CyclomaticComplexMethod:Rollbacks.kt:internal fun refusalOf: String?</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
@@ -93,34 +58,13 @@
     <ID>DestructuringDeclarationWithTooManyEntries:Ghosts.kt:Ghosts$val (_, x, y, z) = ghost.at</ID>
     <ID>DoubleMutabilityForCollection:Registry.kt:Registries$// The numbers a batch has minted and not yet written, seen only by the thread running it: every other // thread misses them in `ids` and waits in `assign` until the batch is on disk. private var batch: LinkedHashMap&lt;Pair&lt;RegistryNamespace, String&gt;, Int&gt;? = null</ID>
     <ID>DoubleMutabilityForCollection:Storage.kt:RocksItemLog$var piece = ArrayList&lt;Transfer&gt;()</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:BlockDestructionListener$expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId)</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:BlockDestructionListener$let { roots -&gt; origins.expect(Void, Cause.BLOCK_INTERACT_DROP, roots.key, spotOf(block.location), 1, entity.uniqueId) }</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:expect(Void, cause, codec.encode(stack).key, spot, drop.amount, actor, reach, rolled = true, tag = tag)</ID>
-    <ID>IgnoredReturnValue:BlockDestruction.kt:expect(containerAt(block, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, reach)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$expect(Void, cause, key, spotOf(block.location), drop.amount, actor)</ID>
-    <ID>IgnoredReturnValue:BlockMechanisms.kt:BlockMechanismListener$let { origins.expect(Void, Cause.CAMPFIRE_COOK_DROP, it, spotOf(block.location), result.amount) }</ID>
-    <ID>IgnoredReturnValue:ContainerCapture.kt:ContainerCaptureListener$expect(slot.holder, Cause.DEATH_DROP, encoded.key, spot, qty, tag = player.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$expect(containerAt(block, 0), Cause.CONTAINER_REMOVE, it.key, spot, it.count, player.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Holders.kt:HolderListener$let { val spot = spotOf(block.location.add(0.5, 1.0, 0.5)) origins.expect(containerAt(block, 0), Cause.CONTAINER_REMOVE, it.key, spot, it.count, player.uniqueId) }</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(EntitySlot(mob.uniqueId, slot), cause, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(Void, Cause.MOB_DROP, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(Void, cause, encoded.key, spot, encoded.count, actor, reach)</ID>
-    <ID>IgnoredReturnValue:MobItems.kt:MobItemListener$expect(from(slot), Cause.CONTAINER_BREAK_DROP, key, spot, qty, killer, DEATH_REACH, tag = mob.uniqueId)</ID>
-    <ID>IgnoredReturnValue:Projectiles.kt:ProjectileListener$expect(Void, Cause.EYE_SURVIVE, key, spotOf(entity.location), 1)</ID>
-    <ID>IgnoredReturnValue:WorldItems.kt:WorldItemListener$expect(inside, Cause.CONTAINER_BREAK_DROP, child.key, spot, child.count, item.thrower)</ID>
     <ID>ImplicitDefaultLocale:Tokens.kt:Tokens.Companion$"%02x".format(it)</ID>
     <ID>InstanceOfCheckForException:Codec.kt:failure is E</ID>
     <ID>LargeClass:BlockDestruction.kt:BlockDestructionListener : Listener</ID>
-    <ID>LargeClass:Lookup.kt:Lookups</ID>
     <ID>LargeClass:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>LargeClass:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
     <ID>LongMethod:Confiscation.kt:internal fun handMoves: List&lt;HandMove&gt;?</ID>
-    <ID>LongMethod:Lookup.kt:Lookups$private fun answer</ID>
-    <ID>LongMethod:Lookup.kt:fun parseLookupQuery: LookupQuery</ID>
     <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
-    <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun registerCommand</ID>
     <ID>LongMethod:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongMethod:Rollbacks.kt:ChunkRollback$fun run: Tally</ID>
     <ID>LongMethod:Rollbacks.kt:Rollbacks$private fun run</ID>
@@ -135,10 +79,9 @@
     <ID>LongParameterList:BlockMechanisms.kt:BlockMechanismListener</ID>
     <ID>LongParameterList:BlockMechanisms.kt:BlockMechanismListener$private fun settleDispense</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expect</ID>
-    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expect: () -&gt; Int</ID>
+    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$@CanIgnoreReturnValue fun expect: () -&gt; Int</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectAny</ID>
     <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins$fun expectThrown</ID>
-    <ID>LongParameterList:BlockMechanisms.kt:SpawnOrigins.Note</ID>
     <ID>LongParameterList:BlockMechanisms.kt:internal fun slotRow</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun at: List&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun byActor: ActorRows</ID>
@@ -179,16 +122,9 @@
     <ID>LongParameterList:CoreProtectImport.kt:CoreProtectImport.CpSign</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture$private fun changedSince</ID>
-    <ID>LongParameterList:EntityCapture.kt:EntityCapture$private fun hit</ID>
     <ID>LongParameterList:Ghosts.kt:internal fun nearest: List&lt;Ghost&gt;</ID>
     <ID>LongParameterList:Intents.kt:Intent</ID>
     <ID>LongParameterList:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
-    <ID>LongParameterList:Intents.kt:Intents$private fun pick: Int</ID>
-    <ID>LongParameterList:Lookup.kt:Line</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun answer</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun holderRows: EntryPage</ID>
-    <ID>LongParameterList:Lookup.kt:Lookups$private fun planeLines: List&lt;Line&gt;</ID>
-    <ID>LongParameterList:Lookup.kt:internal fun showPage</ID>
     <ID>LongParameterList:McpServer.kt:McpServer</ID>
     <ID>LongParameterList:McpServer.kt:McpServer$private fun record</ID>
     <ID>LongParameterList:MechanismCapture.kt:MechanismCaptureListener$private fun submit</ID>
@@ -203,7 +139,6 @@
     <ID>LongParameterList:Plan.kt:PositionPlan</ID>
     <ID>LongParameterList:Plan.kt:Refill</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$internal fun around: Reading</ID>
-    <ID>LongParameterList:Plan.kt:RollbackReader$private fun origins: Map&lt;WorldBlock, String&gt;</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$private fun plan: Reading</ID>
     <ID>LongParameterList:Plan.kt:RollbackReader$private fun planOf: Reading</ID>
     <ID>LongParameterList:Rollbacks.kt:ChunkRollback</ID>
@@ -224,21 +159,12 @@
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
     <ID>LoopWithTooManyJumpStatements:BlockCapture.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:SpawnOrigins$while</ID>
     <ID>LoopWithTooManyJumpStatements:BlockMechanisms.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:Confiscations$for</ID>
     <ID>LoopWithTooManyJumpStatements:Confiscation.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:ContainerCapture.kt:ContainerCaptureListener$for</ID>
-    <ID>LoopWithTooManyJumpStatements:ContainerCapture.kt:Netting$for</ID>
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$for</ID>
     <ID>LoopWithTooManyJumpStatements:CoreProtectImport.kt:CoreProtectImport$while</ID>
     <ID>LoopWithTooManyJumpStatements:Ghosts.kt:Ghosts$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Intents.kt:Intents$for</ID>
-    <ID>LoopWithTooManyJumpStatements:Intents.kt:Intents$while</ID>
-    <ID>LoopWithTooManyJumpStatements:Lookup.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:Lookup.kt:while</ID>
-    <ID>LoopWithTooManyJumpStatements:MobInventories.kt:for</ID>
-    <ID>LoopWithTooManyJumpStatements:MobItems.kt:MobItemListener$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:RollbackReader$for</ID>
     <ID>LoopWithTooManyJumpStatements:Plan.kt:for</ID>
     <ID>LoopWithTooManyJumpStatements:Redstone.kt:for</ID>
@@ -514,8 +440,6 @@
     <ID>MagicNumber:Codec.kt:Zcode$6</ID>
     <ID>MagicNumber:Codec.kt:Zcode$7</ID>
     <ID>MagicNumber:Codec.kt:Zcode$8</ID>
-    <ID>MagicNumber:CommandBrackets.kt:Area$4</ID>
-    <ID>MagicNumber:CommandBrackets.kt:CommandBrackets$4</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$10</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$1000</ID>
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport$11</ID>
@@ -537,19 +461,11 @@
     <ID>MagicNumber:CoreProtectImport.kt:CoreProtectImport.Companion$32</ID>
     <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$0xFF</ID>
     <ID>MagicNumber:CoreProtectSource.kt:CoreProtectSource.Companion$11</ID>
-    <ID>MagicNumber:EntityCapture.kt:EntityCapture$16.0</ID>
     <ID>MagicNumber:Ghosts.kt:0.5</ID>
     <ID>MagicNumber:Ghosts.kt:4</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$54</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$8</ID>
     <ID>MagicNumber:Ghosts.kt:Ghosts$9</ID>
-    <ID>MagicNumber:Lookup.kt:1000</ID>
-    <ID>MagicNumber:Lookup.kt:3</ID>
-    <ID>MagicNumber:Lookup.kt:36</ID>
-    <ID>MagicNumber:Lookup.kt:4</ID>
-    <ID>MagicNumber:Lookup.kt:EventRef.Companion$3</ID>
-    <ID>MagicNumber:Lookup.kt:LookupQuery$1000</ID>
-    <ID>MagicNumber:Lookup.kt:Lookups$4</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$200</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$202</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$400</ID>
@@ -558,16 +474,12 @@
     <ID>MagicNumber:McpServer.kt:McpServer$413</ID>
     <ID>MagicNumber:McpServer.kt:McpServer$500</ID>
     <ID>MagicNumber:McpTools.kt:McpTools$60_000</ID>
-    <ID>MagicNumber:MobInventories.kt:12</ID>
-    <ID>MagicNumber:MobInventories.kt:3</ID>
     <ID>MagicNumber:Model.kt:Confidence.AGGRO$3</ID>
     <ID>MagicNumber:Model.kt:EntityKind.DROPPED$4</ID>
     <ID>MagicNumber:Model.kt:EntityKind.MOVED$3</ID>
     <ID>MagicNumber:Model.kt:EntityKind.PLAYER_DIED$5</ID>
     <ID>MagicNumber:Model.kt:EntityKind.TOTEM_POPPED$6</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$0.5</ID>
-    <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$1000</ID>
-    <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$1_048_576.0</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$24</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$4</ID>
     <ID>MagicNumber:PfauProtectPlugin.kt:PfauProtectPlugin$60</ID>
@@ -641,16 +553,12 @@
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (left &gt; 0) Bukkit.getAsyncScheduler().runNow(plugin) { ledger.owe(player.uniqueId, formId, -left, actor, since = asOf, slots = slots) }</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$if (marks.isNotEmpty()) sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, System.currentTimeMillis(), actor = actor, reverts = marks)))</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$private</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} from the container at ${placeText(stash.world, stash.x, stash.y, stash.z, Places.hidden(sender))} it was put into.")</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$sender?.sayNamed(" took back $got ${name(item.formId)} out of a shulker box lying at ${placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(sender))}.")</ID>
-    <ID>MaxLineLength:Confiscation.kt:Confiscations$val lying = if (piles.isEmpty()) emptyList() else listOf("${piles.map { it.taker }.distinct().size} items lying in the world: ${amounts(piles)}")</ID>
     <ID>MaxLineLength:Confiscation.kt:Confiscations$val rows = arrayListOf(Transfer(Cause.ROLLBACK, ItemEntityRef(pile.uniqueId), Void, encoded.form, encoded.damage, n, now, actor = actor))</ID>
     <ID>MaxLineLength:Confiscation.kt:Fallen$.</ID>
     <ID>MaxLineLength:Confiscation.kt:for</ID>
     <ID>MaxLineLength:Confiscation.kt:moves += HandMove(player, false, listOf(followed(ledger, player, form, qty, fromTs, pileRows)), entries.map { marks.getValue(it.first) })</ID>
     <ID>MaxLineLength:Confiscation.kt:owed += if (out.counterparty == Void) listOf(Owed(Vanished(lead.uuid), formId, n)) else trace(out.counterparty, formId, n, rowsOf, hops + 1, spent)</ID>
     <ID>MaxLineLength:Confiscation.kt:return ownRows(ledger, since, PlayerInv(player, 0), PlayerEquip(player, 0)).filter { it.itemFormId == formId &amp;&amp; it.qty &lt; 0 &amp;&amp; it.counterparty in undone }.sumOf { -it.qty }</ID>
-    <ID>MaxLineLength:Contents.kt:val</ID>
     <ID>MaxLineLength:Contents.kt:val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))</ID>
     <ID>MaxLineLength:CopperGolems.kt:internal</ID>
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport$"SELECT rowid, $SIGN_COLUMNS FROM co_sign WHERE wid = ? AND x = ? AND z = ? AND y = ? AND time &lt;= ? AND rowid &lt; ? ORDER BY time DESC, rowid DESC LIMIT 1"</ID>
@@ -664,62 +572,12 @@
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport${ CpLine(it.getLong(1), it.getLong(2), it.getInt(3), it.getInt(4), it.getInt(5), it.getInt(6), it.getInt(7), it.getString(8).orEmpty()) }</ID>
     <ID>MaxLineLength:CoreProtectImport.kt:CoreProtectImport.Companion$fun parse</ID>
     <ID>MaxLineLength:EntityOrigin.kt:EntityOriginListener$is Player -&gt; origins.appeared(event.entity.uniqueId, source.uniqueId, if (source === damager) Confidence.FACT else Confidence.INFERRED)</ID>
-    <ID>MaxLineLength:Ghosts.kt:Ghosts$if</ID>
     <ID>MaxLineLength:Ghosts.kt:fun distance</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(click.player, Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, from = takeFrom(stand, slot, taken.form), form = taken.form, qty = taken.count))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }))</ID>
     <ID>MaxLineLength:Holders.kt:HolderListener$origins.expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>MaxLineLength:Lookup.kt:// projectile's or a frame's, hence the check. An ender chest is a container (as is a station's menu slot) in CoreProtect's sense, not a hand.</ID>
-    <ID>MaxLineLength:Lookup.kt:Action$INVENTORY_ADD : Action</ID>
-    <ID>MaxLineLength:Lookup.kt:Action$INVENTORY_REMOVE : Action</ID>
-    <ID>MaxLineLength:Lookup.kt:Action$ITEM_ADD : Action</ID>
-    <ID>MaxLineLength:Lookup.kt:Action$ITEM_REMOVE : Action</ID>
-    <ID>MaxLineLength:Lookup.kt:Action$REMOVE : Action</ID>
-    <ID>MaxLineLength:Lookup.kt:EventRef.Companion$return EventRef(parts[0].toLongOrNull() ?: return null, spot.x, spot.y, spot.z, parts[2].toLongOrNull() ?: return null, spot.world)</ID>
-    <ID>MaxLineLength:Lookup.kt:LookupArgument$val keys = said.mapNotNullTo(HashSet()) { word -&gt; Param.of(word.substringBefore(':')).takeIf { ':' in word &amp;&amp; it !in REPEATABLE } }</ID>
-    <ID>MaxLineLength:Lookup.kt:LookupQuery$return</ID>
-    <ID>MaxLineLength:Lookup.kt:LookupQuery$return (listOf("/pp", subcommand) + kept + pinned + listOfNotNull(asOf?.let { "asof:$it" }, part.word?.let { "part:$it" }) + "page:$page").joinToString(" ")</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$Ui.hover(Ui.text(tr("lightning", "молния"), Ui.MUTED), tr("weather: a natural strike, no player", "гроза: природный удар, игрок ни при чём"))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$confidence = "fact"</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$fun</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$holdersAt(world, at.first, at.second, at.third).flatMap { ledger.holderPage(it, ts, toTs, reverse = true, limit = LATER_READ).entries }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if (!complete) sender.sendMessage(Ui.text(tr(" … the read stopped early; these are counts of what it saw", " … чтение остановилось раньше; это сводка прочитанного"), Ui.MUTED))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$if (at != null) at.world == world &amp;&amp; inBox(at) else box == null &amp;&amp; own(it.counterparty).let { mine -&gt; mine == null || mine != own(it.holder) }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; Ui.hover(Ui.text(tr("container", "контейнер"), Ui.MUTED), placeText(holder.world, holder.x, holder.y, holder.z, hide), tr("slot ${holder.slot}", "слот ${holder.slot}"))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is Container -&gt; if (hide) HolderRef("container", slot = holder.slot, place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("container", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z, holder.slot)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is EntitySlot</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$is WorldBlock -&gt; if (hide) HolderRef("block", place = Places.text(holder.world, holder.x, holder.y, holder.z)) else HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$it.timestamp &gt;= row.timestamp &amp;&amp; (it.stateAfter == row.stateBefore || stateOf(ledger, it.stateAfter) == quiet(stateOf(ledger, row.stateBefore)))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$ledger.actorPage(user, fromTs, toTs, itemDepth, { at -&gt; (at.spot ?: at.holder.block).let { it?.world == world &amp;&amp; inBox(it) } &amp;&amp; keeps.keeps(at) }, HOLDER_STEPS)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$opens(thing.build().hoverEvent(HoverEvent.showText(hover.build())), row.payloadBefore, row.payloadAfter, change.sign == "-", rows)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$private</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$return</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$return query.copy(causes = named.flatMap { it.reads }.toSet(), kinds = named.flatMap { it.kinds }.toSet(), actions = groups, steal = false)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$row.copy(action = actionOf(change.sign), confidence = source.confidence.name.lowercase(), thing = change.from, thingAfter = change.to, via = pressed?.first)</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$sender.sendMessage(Component.text().append(Ui.text(tr("Count of ${found.size} rows: ", "Сводка, строк ${found.size}: "), Ui.FAINT)).append(where).build())</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$sender.sendMessage(row(Ui.text(" $n", Ui.MUTED), Ui.hover(verb(key.first), key.first.name.lowercase()), who(key.second, Confidence.FACT)))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$tr("${row.drops.size} items fell out", "выпало предметов: ${row.drops.size}").takeIf { row.kind != EntityKind.DROPPED &amp;&amp; row.drops.isNotEmpty() }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$tr("block, before → after: ", "блок, было → стало: ") + "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}"</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val flow = if (into != null) null else Component.text().append(holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(holder(to, hide)).build()</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val pages = holders.map { ledger.holderPage(it, fromTs, toTs, reverse = true, limit = limit, keep = { entry -&gt; keeps.keeps(entry) &amp;&amp; also(entry) }, steps = HOLDER_STEPS) }</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val query = LookupQuery(teleports = canTeleport(sender), hide = Places.hidden(sender), rollbacks = sender is Player &amp;&amp; sender.hasPermission(ROLLBACK_PERMISSION))</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val rows = blocks.get(chest.world)?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()</ID>
-    <ID>MaxLineLength:Lookup.kt:Lookups$val same = "i ${entry.cause} $who ${entry.itemFormId} ${entry.qty &gt; 0} ${slotless(entry.holder)} ${slotless(entry.counterparty)}"</ID>
-    <ID>MaxLineLength:Lookup.kt:Param.AT -&gt; (positionOrNull(value) ?: fail(reader, BAD_POSITION, value)).let { query.copy(at = Triple(it.x, it.y, it.z), atWorld = it.world) }</ID>
-    <ID>MaxLineLength:Lookup.kt:RowFilter$return</ID>
-    <ID>MaxLineLength:Lookup.kt:RowFilter$return about(Seen(named, { it.crossing == null &amp;&amp; row.cause in it.causes }) { player, _ -&gt; player == row.actor }, shape = row.cause == Cause.BLK_SHAPE)</ID>
-    <ID>MaxLineLength:Lookup.kt:forward != null -&gt; Ui.text(tr("page $page · older rows: page:${page + 1}", "стр. $page · старые строки: page:${page + 1}"), Ui.MUTED)</ID>
-    <ID>MaxLineLength:Lookup.kt:fun</ID>
-    <ID>MaxLineLength:Lookup.kt:if</ID>
-    <ID>MaxLineLength:Lookup.kt:if (!hide) target else target.copy(label = (target.block?.let { "${it.substringAfter(':')} at " } ?: "") + Places.text(target.world, target.x, target.y, target.z))</ID>
-    <ID>MaxLineLength:Lookup.kt:if (named != null) return LookupTarget(named.world!!, named.x, named.y, named.z, placeText(named.world, named.x, named.y, named.z, hide))</ID>
-    <ID>MaxLineLength:Lookup.kt:m.groupValues[3].takeIf { it.isNotEmpty() }?.let { LocalDate.of(it.toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt()) }</ID>
-    <ID>MaxLineLength:Lookup.kt:query.copy(secondsBack = it.secondsBack, secondsUntil = it.secondsUntil, fromMillis = it.fromMillis, untilMillis = it.untilMillis)</ID>
-    <ID>MaxLineLength:Lookup.kt:val</ID>
-    <ID>MaxLineLength:Lookup.kt:val time = if (clock == null) null else CLOCK.matchEntire(clock)?.let { LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].ifEmpty { "0" }.toInt()) } ?: return null</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$if (text.length &lt;= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$return send(exchange, 400, error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"))</ID>
     <ID>MaxLineLength:McpServer.kt:McpServer$val</ID>
@@ -731,8 +589,6 @@
     <ID>MaxLineLength:McpTools.kt:runCatching { it.asJsonPrimitive.asNumber.toInt().takeIf { n -&gt; n.toDouble() == it.asDouble } }.getOrNull() ?: throw BadArguments("$key must be a whole number")</ID>
     <ID>MaxLineLength:Metrics.kt:MetricsEndpoint$GaugeWithCallback.builder().name("pfauprotect_writer_failing").help("1 while a base's writer cannot write and holds what it was handed")</ID>
     <ID>MaxLineLength:Metrics.kt:return Files.walk(dir).use { paths -&gt; paths.filter { Files.isRegularFile(it) }.mapToLong { runCatching { Files.size(it) }.getOrDefault(0) }.sum() }</ID>
-    <ID>MaxLineLength:MobInventories.kt:internal</ID>
-    <ID>MaxLineLength:MobItems.kt:MobItemListener$val slot = org.bukkit.inventory.EquipmentSlot.entries.firstOrNull { mob.canUseEquipmentSlot(it) &amp;&amp; gear.getItem(it) == event.item } ?: return</ID>
     <ID>MaxLineLength:NestedItems.kt:for ((index, child) in NestedItems.contents(box)) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)</ID>
     <ID>MaxLineLength:NestedItems.kt:val held = forms.entries.filter { it.value.then &gt; 0 }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index &lt; ItemContainerContents.MAX_SIZE }</ID>
     <ID>MaxLineLength:PfauProtectApi.kt:ChatRequest$*</ID>
@@ -748,80 +604,21 @@
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$owned(level, pos) &amp;&amp; (pos.x shr 4 == chunk.chunkX &amp;&amp; pos.z shr 4 == chunk.chunkZ || WorldBlock(world, pos.x, pos.y, pos.z) !in planned)</ID>
     <ID>MaxLineLength:Rollbacks.kt:ChunkRollback$putBack(copy, refill.at.slot, refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage), refill.qty) { codec.encode(it).form.contentEquals(refill.form) }</ID>
     <ID>MaxLineLength:Rollbacks.kt:Progress$player.sendActionBar(Ui.text(tr("Rollback: $percent% ($done/$chunks chunks)", "Откат: $percent% ($done/$chunks чанков)"), Ui.CHANGED))</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$"Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again."</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$Debug.log { " positions the players touched: ${touched?.mapValues { it.value.size } ?: "more than $MAX_ROLLBACK_ROWS rows, refused"}" }</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$LookupTarget(world, event.x, event.y, event.z, "event ${event.id} at ${placeText(world, event.x, event.y, event.z, query.hide)}")</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks$dispatch(sender, plans, where, apply, release, rows = rowsOf(query, target), leftBefore = leftBefore, since = from, began = began, done = done, hands = hands)</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks$if (null in read) listOf(Refused("those players did more in that window than one rollback reads; narrow the time")) else emptyList()</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$.</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$for</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (apply) confiscations.restore(death.uuid, back, actor, sender, fallen.births().values.flatten(), fallen.slots(), death.timestamp)</ID>
     <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (counts.isNotEmpty()) sender.sendMessage(Component.text().append(Ui.text(" $label: ", Ui.MUTED)).append(Ui.text(counts)).build())</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$if (total.skipped &gt; 0) sender.say(" stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.say(" /pp apply within $minutes minutes runs it, /pp cancel drops it${if (rows == null) "" else "; /pp lookup with the same words shows the rows"}.")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sayNamed(" ${if (apply) "giving back" else "would give back"} to $victim what they lost: ${confiscations.describe(back, Places.hidden(sender))}")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sayNamed(" ${if (apply) "giving back" else "would give back"} to $who what they lost: ${confiscations.describe(merged(back.flatMap { it.owed }), Places.hidden(sender))}")</ID>
-    <ID>MaxLineLength:Rollbacks.kt:Rollbacks.Run$sender.sendMessage(Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(Ui.text("$title: ")).append(Ui.text(Texts.translate(where), Ui.MUTED)).build())</ID>
     <ID>MaxLineLength:Rollbacks.kt:else -&gt; listOf(Transfer(Cause.ROLLBACK, Void, Void, given.marker!!, null, 1, difference.timestamp, actor = actor, reverts = given.postings))</ID>
     <ID>MaxLineLength:Rollbacks.kt:internal</ID>
     <ID>MaxLineLength:Settings.kt:Settings$if (config.contains("chat.hidden-commands")) hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()</ID>
     <ID>MaxLineLength:Settings.kt:Settings$val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$" окно может быть короче, чем нужно: позиций, которые на начало окна стояли так, как их оставил тот же игрок, и вернутся к этому: $1; больший time: возьмёт дальше."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Откат отклонён: работающие часы не успели дописать отложенные ходы, и журнал прочитался бы с отставанием на ход; попробуй ещё раз."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Откат отклонён: строк в этом окне, которые эта сборка не смогла прочитать: $1; откат по части истории вернул бы место лишь отчасти, ничего не сделано."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$"Очистка удалит строк: предметов $1, блоков $2, сущностей $3, чата $4; запишет начальных остатков: $5. /pp purge $6 confirm запустит её."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\S+) held only (\\d+) of (\\d+) (\\S+); the rest is beyond reach\\.") to " у $1 было только $2 из $3 $4; остальное недосягаемо."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\d+) positions were touched too recently; 'verify recent' judges them too\\.") to " позиций, тронутых слишком недавно: $1; их проверяет и 'verify recent'."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" (\\d+) slot postings found no room or nothing left to take out\\.") to " слотов без места или без того, что можно забрать: $1."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" /pp apply within (\\d+) minutes runs it, /pp cancel drops it(.*)\\.") to " /pp apply в течение $1 мин применит, /pp cancel сбросит$2."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" gap in (\\S+) at ($PLACE): (\\S+) stands there, the item plane holds (-?\\d+) confirmed and (-?\\d+) inferred") to " разрыв в $1 на $2: стоит $3, в плоскости предметов подтверждённых $4 и выведенных $5"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" gave back (\\d+) (\\S+) to (\\S+); (\\d+) more at their next join\\.") to " возвращено $1 $2 игроку $3; ещё $4 при следующем входе."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" registry (\\S+) has handed out (\\d+) of its (\\d+) numbers and reuses none of them: a wider field has to be in place before the last one is gone")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" right-click a container it gives back to, to see what it would hold\\.") to " ПКМ по контейнеру, в который откат возвращает предметы, покажет, что в нём будет."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" stopped on the round limit; run it again to cover the rest\\.") to " остановлено на пределе раундов; запусти ещё раз, чтобы пройти остальное."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" the window may be shorter than a full rollback needs: (\\d+) of these positions stood as the same player had left them when it opened, and go back to that; a longer time: reaches further\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" took back (\\d+) (\\S+) from the container at (.*) it was put into\\.") to " изъято $1 $2 из контейнера $3, куда их положили."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r(" you see the blocks as they would stand; nothing changes before /pp apply\\.") to " вы видите блоки такими, какими они станут; до /pp apply в мире ничего не меняется."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not a radius, expected 0 to (\\d+) blocks or 'global'") to "'$1' — не радиус; ожидается от 0 до $2 блоков или 'global'"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not a time, expected 1h, 2h-1h, 14:00, 03\\.11 or 03\\.11_14:00-03\\.11_18:00") to "'$1' – не время; ожидается 1h, 2h-1h, 14:00, 03.11 или 03.11_14:00-03.11_18:00"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)' is not an event, click a lookup line to fill one in") to "'$1' — не событие; нажми на строку поиска, чтобы подставить его"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("'(.*)': a theft is worked out for each withdrawal, so exclude:steal is not taken; use exclude:withdraw instead") to "'$1': кражу вычисляют для каждого изъятия отдельно, поэтому exclude:steal не принимается; вместо него exclude:withdraw"</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A purge would delete (\\d+) item rows, (\\d+) block rows, (\\d+) entity rows, (\\d+) chat lines; (\\d+) opening balances to write\\. /pp purge (\\S+) confirm runs it\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A rollback needs radius: the blocks around you it covers, or user: for all they did\\.") to "Откату нужен radius: сколько блоков вокруг тебя он охватывает, или user: — тогда всё, что сделал игрок."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("A rollback needs time: how far back to undo, for example time:1h\\.") to "Откату нужно time: насколько назад отменять, например time:1h."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("An import is already running; /pp import status tells how far it got\\.") to "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Another rollback is still running; apply again once it has reported\\.") to "Другой откат ещё идёт; примени снова, когда он отчитается."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Anything held before the ledger was opened differs by exactly that much for ever; a difference that stays put is that constant rather than a leak\\.") to "Всё, что было до открытия журнала, навсегда расходится ровно на эту величину; неизменная разница — это она, а не утечка."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Debug is on: lookups and rollbacks write what they read into the server log, under \\[debug\\], until /pp debug off or a restart\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: say copy for a copy of the file, live for the file CoreProtect writes\\.") to "Импорт отклонён: укажи 'copy' для копии файла или 'live' для файла, в который пишет CoreProtect."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: this journal begins at (\\S+); until may not be later\\.") to "Импорт отклонён: этот журнал начинается в $1; 'until' не может быть позже."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Import refused: until is a moment such as 2026-10-14T06:00:00Z\\.") to "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Importing CoreProtect history older than (\\S+) from (.+); /pp import status tells how far it got\\.") to "Импортирую историю CoreProtect старше $1 из $2; '/pp import status' покажет, докуда дошло."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Nothing to apply: preview a rollback with /pp rollback first\\.") to "Нечего применять: сначала предпросмотр через /pp rollback."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Purge refused: give an age of at least a day, for example 90d\\.") to "Очистка отклонена: укажи возраст не меньше дня, например 90d."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: (\\d+) positions changed in that window, more than the (\\d+) one rollback may write; narrow the radius or the time\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: (\\d+) rows in that window could not be read by this build, and a rollback over part of the history would put back part of the place; nothing was done\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Rollback refused: a running clock could not file the moves it held back in time, and the journal would be read a move behind; try again\\.")</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Running both self-checks to the end; this reads the whole journal\\.") to "Запускаю обе самопроверки до конца; это читает весь журнал."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Taking back what the rollback gave back failed; the server log has the details\\.") to "Изъятие возвращённого откатом не удалось; подробности в логе сервера."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("That answer is not your last inspection: click the block again\\.") to "Это не последний ответ инспектора: кликни по блоку ещё раз."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("The import stops after the page it is on; running it again goes on from there\\.") to "Импорт остановится после текущей страницы; повторный запуск продолжит с этого места."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Transaction invariant: (\\d+) entries, (\\d+) gaps, (\\d+) unreadable\\.") to "Инвариант транзакций: записей $1, разрывов $2, нечитаемых $3."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("Two planes: (\\d+) positions compared, (\\d+) gaps, (\\d+) overdrawn, (\\d+) the block plane never recorded, (\\d+) too recent to judge, (\\d+) unreadable\\.") to "Две плоскости: сравнено позиций $1, разрывов $2, перерасходов $3, не записано плоскостью блоков $4, слишком свежих $5, нечитаемых $6."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("action:inventory and action:item roll back what crossed the hands of the players user: names, wherever they were: give user:, and no radius:, event: or other action:\\.") to "action:inventory и action:item откатывают то, что прошло через руки игроков из user:, где бы они ни были: укажи user:, без radius:, event: и других action:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("action:steal is worked out for a lookup only; roll back action:withdraw instead\\.") to "action:steal вычисляется только для поиска; для отката укажи action:withdraw."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("amount: narrows a lookup to item rows; a rollback does not take it\\.") to "amount: сужает поиск до строк предметов; откат его не принимает."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("player: reads what a player carries and has no place to roll back; use user:\\.") to "player: читает то, что игрок несёт, и откатывать там нечего; используй user:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("radius:global undoes what named players did; give user: as well\\.") to "radius:global отменяет сделанное названными игроками; укажи и user:."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("rolledback: narrows what a lookup shows; a rollback does not take it\\.") to "rolledback: сужает только то, что показывает поиск; откат его не принимает."</ID>
-    <ID>MaxLineLength:Texts.kt:Texts$r("those players did more in that window than one rollback reads; narrow the time") to "эти игроки сделали за окно больше, чем читает один откат; сузь время"</ID>
     <ID>MaxLineLength:Ui.kt:Ui$fun entity: Component</ID>
     <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
-    <ID>MaxLineLength:Ui.kt:Ui$val mark = teleport(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())</ID>
     <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
     <ID>NestedBlockDepth:BlockStore.kt:BlockLog$private fun writeBatch</ID>
-    <ID>NestedBlockDepth:Lookup.kt:private fun endOrNull: End?</ID>
     <ID>NestedBlockDepth:Storage.kt:RocksItemLog$private fun writeAll</ID>
     <ID>NestedBlockDepth:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>NestedBlockDepth:Storage.kt:internal fun storedSchema: Long?</ID>
@@ -829,12 +626,8 @@
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ pile.itemStack = it }</ID>
     <ID>NoNameShadowing:Confiscation.kt:{ it.taker is Lying }</ID>
-    <ID>NoNameShadowing:ContainerCapture.kt:ContainerCaptureListener${ !filed(Nested(it, 0), at) }</ID>
     <ID>NoNameShadowing:Ghosts.kt:Ghosts${ it.at }</ID>
     <ID>NoNameShadowing:ItemForms.kt:ItemFormCodec${ builder.remove(it) }</ID>
-    <ID>NoNameShadowing:MobInventories.kt:{ it &gt; 0 }</ID>
-    <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin$text</ID>
-    <ID>NoNameShadowing:PfauProtectPlugin.kt:PfauProtectPlugin${ checkLedger(ledger, 1, it) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ Triple(it.x, it.y, it.z) }</ID>
     <ID>NoNameShadowing:Plan.kt:RollbackReader${ it.spot }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
@@ -855,15 +648,12 @@
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun pouredBy: Attributed?</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun whoSetOff: Attributed?</ID>
-    <ID>ReturnCount:BlockDestruction.kt:ReadBacks$fun claim: Boolean</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR) fun onCompost</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDispense</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onFurnaceBurn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$private fun smelted</ID>
     <ID>ReturnCount:BlockStore.kt:BlockLog$fun submit: Boolean</ID>
-    <ID>ReturnCount:CommandBrackets.kt:CommandBrackets.Bracketed$override fun run: Int</ID>
-    <ID>ReturnCount:Commands.kt:internal fun commandWords: List&lt;String&gt;</ID>
     <ID>ReturnCount:Confiscation.kt:Confiscations$private fun drainBox: Int</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onBlockPlace</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDropItem</ID>
@@ -871,7 +661,6 @@
     <ID>ReturnCount:ContainerCapture.kt:internal fun containerHolders: ((Int) -&gt; Holder)?</ID>
     <ID>ReturnCount:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
     <ID>ReturnCount:CoreProtectSource.kt:CoreProtectSource$fun skipFrom: Long?</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR) fun onRemoveFromWorld</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPlayerHit</ID>
@@ -885,24 +674,9 @@
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
-    <ID>ReturnCount:Lookup.kt:EventRef.Companion$fun parse: EventRef?</ID>
-    <ID>ReturnCount:Lookup.kt:LookupArgument$override fun &lt;S : Any&gt; listSuggestions: CompletableFuture&lt;Suggestions&gt;</ID>
-    <ID>ReturnCount:Lookup.kt:Lookups$private fun byUsers: Found</ID>
-    <ID>ReturnCount:Lookup.kt:Lookups$private fun stolen: Boolean</ID>
-    <ID>ReturnCount:Lookup.kt:RowFilter$fun keeps: Boolean</ID>
-    <ID>ReturnCount:Lookup.kt:fun LookupQuery.targetOr: LookupTarget</ID>
-    <ID>ReturnCount:Lookup.kt:internal fun crosses: Boolean</ID>
-    <ID>ReturnCount:Lookup.kt:internal fun spanOrNull: Pair&lt;Long, Long?&gt;?</ID>
-    <ID>ReturnCount:Lookup.kt:internal fun timeSpanOrNull: TimeSpan?</ID>
-    <ID>ReturnCount:Lookup.kt:private fun endOrNull: End?</ID>
     <ID>ReturnCount:McpServer.kt:McpServer$private fun handle</ID>
     <ID>ReturnCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>ReturnCount:MechanismCapture.kt:MechanismCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:MechanismCapture.kt:Placement$private fun capacity: Int</ID>
-    <ID>ReturnCount:MobInventories.kt:MobInventories$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
-    <ID>ReturnCount:MobItems.kt:MobItemListener$private fun summoned</ID>
-    <ID>ReturnCount:MobItems.kt:internal fun claimHeld: Int?</ID>
     <ID>ReturnCount:NestedItems.kt:NestedItems$fun contents: List&lt;Pair&lt;Int, ItemStack&gt;&gt;</ID>
     <ID>ReturnCount:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>ReturnCount:PfauProtectPlugin.kt:PfauProtectPlugin$private fun teleportToPlayer: Int</ID>
@@ -911,7 +685,6 @@
     <ID>ReturnCount:Plan.kt:RollbackReader$internal fun around: Reading</ID>
     <ID>ReturnCount:Plan.kt:RollbackReader$internal fun at: Reading</ID>
     <ID>ReturnCount:Plan.kt:RollbackReader$private fun plan: Reading</ID>
-    <ID>ReturnCount:Plan.kt:internal fun originOf: Int?</ID>
     <ID>ReturnCount:Plan.kt:internal fun quiet: String</ID>
     <ID>ReturnCount:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
@@ -936,18 +709,6 @@
     <ID>ReturnCount:Storage.kt:internal fun &lt;T&gt; RocksDB.newestInBox: BoxPage&lt;T&gt;</ID>
     <ID>ReturnCount:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>ReturnCount:Ui.kt:Ui$private fun place: Component</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$private fun blaster: UUID?</ID>
-    <ID>ReturnCount:WorldItems.kt:WorldItemListener$private fun nameBox</ID>
-    <ID>SpreadOperator:Lookup.kt:(Ui.text("[?]", Ui.WHO), *legendLines(query.hide, query.teleports, query.rollbacks))</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(if (gained) "+" else "-", entry.cause, *inPlace, worded = worded)</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back)</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(out, *back, tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))</ID>
-    <ID>SpreadOperator:Lookup.kt:Lookups$(subject, *details.toTypedArray())</ID>
-    <ID>SpreadOperator:PfauProtectPlugin.kt:PfauProtectPlugin$(Ui.text(numbers, Ui.CHANGED), *pages.toTypedArray())</ID>
-    <ID>SpreadOperator:Ui.kt:Ui$( label, *if (hide) arrayOf(tr("Place code: the coordinates are hidden", "Код места: координаты скрыты")) else emptyArray(), tr("Click to copy", "Клик — скопировать"), )</ID>
-    <ID>SpreadOperator:Ui.kt:Ui$(text("⌖", MUTED), go, where, *if (hide) arrayOf(tr("Shift+click: paste the code into chat", "Shift+клик — вставить код в чат")) else emptyArray())</ID>
-    <ID>ThrowsCount:Lookup.kt:fun parseLookupQuery: LookupQuery</ID>
     <ID>ThrowsCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Exception</ID>
     <ID>TooGenericExceptionCaught:BlockStore.kt:BlockLog$failure: Throwable</ID>
@@ -1008,21 +769,9 @@
     <ID>UnnecessarySafeCall:BlockDestruction.kt:BlockDestructionListener$(block.world as CraftWorld).handle.currentWorldData?.captureBlockStates</ID>
     <ID>UnsafeCallOnNullableType:Attribution.kt:Confidence.byId(confidence.toInt())!!</ID>
     <ID>UnsafeCallOnNullableType:BlockCapture.kt:Material.matchMaterial(it)!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.at!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.made!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$it.until!!</ID>
-    <ID>UnsafeCallOnNullableType:BlockMechanisms.kt:SpawnOrigins$note.at!!</ID>
     <ID>UnsafeCallOnNullableType:BlockStore.kt:BlockLog$seen.merge(Triple(change.x, change.y, change.z), 0) { old, _ -&gt; old + 1 }!!</ID>
-    <ID>UnsafeCallOnNullableType:ChatCapture.kt:ChatCapture$note!!</ID>
     <ID>UnsafeCallOnNullableType:CopperGolems.kt:CopperGolemListener$before!!</ID>
-    <ID>UnsafeCallOnNullableType:EntityCapture.kt:theirs.get(key)!!</ID>
-    <ID>UnsafeCallOnNullableType:Intents.kt:Intents$intent.from!!</ID>
-    <ID>UnsafeCallOnNullableType:Intents.kt:Intents$intent.to!!</ID>
     <ID>UnsafeCallOnNullableType:ItemForms.kt:ItemFormCodec$tag.get(key)!!</ID>
-    <ID>UnsafeCallOnNullableType:Lookup.kt:CLOCK.matchEntire(clock!!)!!</ID>
-    <ID>UnsafeCallOnNullableType:Lookup.kt:Lookups$refused.message!!</ID>
-    <ID>UnsafeCallOnNullableType:Lookup.kt:clock!!</ID>
-    <ID>UnsafeCallOnNullableType:Lookup.kt:named.world!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$plan.before!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:ChunkRollback$wanted.get(key)!!</ID>
     <ID>UnsafeCallOnNullableType:Rollbacks.kt:Rollbacks$radius!!</ID>
@@ -1036,20 +785,15 @@
     <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$form(key.second)!!</ID>
     <ID>UnsafeCallOnNullableType:Storage.kt:RocksItemLog$transactionEntries(entry, Int.MAX_VALUE)!!</ID>
     <ID>UnsafeCallOnNullableType:Ui.kt:Ui$world!!</ID>
-    <ID>UnusedPrivateProperty:Places.kt:Places$private const val TAG_BITS = 16</ID>
     <ID>UnusedVariable:Redstone.kt:step</ID>
     <ID>UnusedVariable:Storage.kt:RocksItemLog$step</ID>
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: $used ids used, max ${ns.maxId}")</ID>
     <ID>UseCheckOrError:Registry.kt:Registries$throw IllegalStateException("registry $ns is full: id $id exceeds max ${ns.maxId}, size $used")</ID>
     <ID>UseOrEmpty:BlockDestruction.kt:BlockDestructionListener$it?.name ?: ""</ID>
     <ID>UseOrEmpty:BlockDestruction.kt:BlockDestructionListener$state.spawnedType?.name ?: ""</ID>
-    <ID>UseOrEmpty:BlockMechanisms.kt:SpawnOrigins$witnessed.remove(tag)?.items?.toList() ?: emptyList()</ID>
     <ID>UseOrEmpty:Contents.kt:ItemSprites$ItemSprites::class.java.getResourceAsStream("/item-sprites.txt")?.bufferedReader()?.use { it.readText() } ?: ""</ID>
     <ID>UseOrEmpty:Debug.kt:Debug$request.get()?.let { " #$it" } ?: ""</ID>
-    <ID>UseOrEmpty:Lookup.kt:query.causes ?: emptySet()</ID>
-    <ID>UseOrEmpty:Lookup.kt:target.block?.let { "${it.substringAfter(':')} at " } ?: ""</ID>
     <ID>UseOrEmpty:Redstone.kt:RedstoneListener$behind.distance?.let { " " + String.format(Locale.ROOT, "%.1f", it) } ?: ""</ID>
-    <ID>VariableNaming:Lookup.kt:Lookups$private val PLAYER_TYPE = "minecraft:player"</ID>
     <ID>WildcardImport:Verbs.kt:import io.pfaumc.pfauprotect.model.Cause.*</ID>
   </CurrentIssues>
 </SmellBaseline>

@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.allayFollowing
 import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.parseLookupQuery
@@ -28,6 +29,7 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.TagParser
 import net.minecraft.core.Direction
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.Items
@@ -63,8 +65,8 @@ class RollbackRulesTest {
 
     private fun step(before: String, after: String) = Step(before, after, null)
 
-    private fun planOf(vararg steps: Step) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), null)
+    private fun planOf(vararg steps: Step, origin: String? = null) =
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), origin)
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
@@ -160,7 +162,7 @@ class RollbackRulesTest {
     @Test
     fun `an unreadable row ends the walk back to the origin`() {
         val placed = BlockRow(1, 64, 1, T0, 1, 0, Cause.BLK_PLAYER_PLACE, 0, 1, actor = alice)
-        assertEquals(0, originOf(listOf(placed)) { it.actor == alice })
+        assertEquals(0, originOf(listOf(placed)) { it.actor == alice }?.stateBefore)
         assertNull(originOf(listOf(null, placed)) { it.actor == alice })
     }
 
@@ -171,16 +173,140 @@ class RollbackRulesTest {
         val placed = BlockRow(1, 64, 1, T0, 1, 0, Cause.BLK_PLAYER_PLACE, 0, 1, actor = alice)
         val undone = BlockRow(1, 64, 1, T0 + 10, 2, 0, Cause.ROLLBACK, 1, 0, actor = alice)
         assertNull(originOf(listOf(undone, placed)) { true })
-        assertEquals(0, originOf(listOf(undone, placed)) { it.cause != Cause.ROLLBACK })
+        assertEquals(0, originOf(listOf(undone, placed)) { it.cause != Cause.ROLLBACK }?.stateBefore)
     }
 
     @Test
     fun `a wall joined otherwise than at the origin is not as it was`() {
         val joined = "minecraft:diorite_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]"
         val loose = "minecraft:diorite_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]"
-        val steps = listOf(step(joined, loose))
-        assertEquals(joined, settle(loose, steps, joined).back?.before)
-        assertNull(settle(joined, steps, joined).back)
+        val rebuilt = listOf(step(AIR, loose), step(joined, AIR))
+        assertEquals(joined, settle(loose, rebuilt, joined).back?.before)
+        assertNull(settle(joined, rebuilt, joined).back)
+    }
+
+    @Test
+    fun `a block only changed within the window and standing as at first is left alone`() {
+        val joined = "minecraft:diorite_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]"
+        val loose = "minecraft:diorite_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]"
+        assertNull(settle(joined, listOf(step(loose, joined)), joined).back)
+        assertEquals(joined, settle(loose, listOf(step(joined, loose)), joined).back?.before)
+    }
+
+    @Test
+    fun `a block only changed within the window goes back to how the window found it`() {
+        val door = { open: Boolean -> "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]" }
+        val lever = { on: Boolean -> "minecraft:lever[face=floor,facing=north,powered=$on]" }
+        for ((was, now) in listOf(door(false) to door(true), door(true) to door(false), lever(false) to lever(true))) {
+            for (origin in listOf(null, was)) {
+                val plan = planOf(step(was, now), origin = origin)
+                assertEquals(was, decide(now, null, { false }, plan).target, "$now, first $origin")
+                assertFalse(decide(was, null, { false }, plan).reshaped, "$was again, first $origin")
+            }
+        }
+    }
+
+    @Test
+    fun `a lever put there anew keeps how it is mounted`() {
+        val lever = { on: Boolean -> "minecraft:lever[face=floor,facing=north,powered=$on]" }
+        val another = "minecraft:lever[face=wall,facing=east,powered=true]"
+        val flipped = step(lever(false), lever(true))
+        val put = step(AIR, lever(false))
+        val moved = "minecraft:lever[face=wall,facing=east,powered=false]"
+        val plans = listOf(planOf(flipped), planOf(flipped, origin = lever(false)), planOf(flipped, origin = moved))
+        for (plan in plans + planOf(flipped, put, origin = AIR)) {
+            val decision = decide(another, null, { false }, plan)
+            assertTrue(decision.settled.conflict)
+            assertNull(decision.target)
+        }
+    }
+
+    // A gate opened from its other side turns round, and one put across the way is another gate.
+    @Test
+    fun `a gate opened from its other side is shut again`() {
+        val gate = { facing: String, open: Boolean -> "minecraft:oak_fence_gate[facing=$facing,in_wall=false,open=$open,powered=false]" }
+        val plan = planOf(step(gate("north", false), gate("north", true)))
+        assertEquals(gate("north", false), decide(gate("south", true), null, { false }, plan).target)
+        assertTrue(decide(gate("east", true), null, { false }, plan).settled.conflict)
+    }
+
+    @Test
+    fun `a block mounted as at the origin is not another one`() {
+        val lever = { facing: String -> "minecraft:lever[face=wall,facing=$facing,powered=false]" }
+        val plan = planOf(step(lever("north"), AIR), origin = lever("east"))
+        val decision = decide(lever("east"), null, { false }, plan)
+        assertFalse(decision.settled.conflict)
+        assertNull(decision.target)
+        val on = decide(lever("east").replace("=false", "=true"), null, { false }, plan)
+        assertFalse(on.settled.conflict, "switched since it was put back")
+    }
+
+    // What the block changes in its tag by itself, or another plugin keeps there, is nobody's later edit.
+    @Test
+    fun `a tag is compared by what was written in it`() {
+        fun tag(snbt: String) = bytesOf(TagParser.parseCompoundFully(snbt))
+        fun spawner(mob: String, delay: Int) = tag("{Delay:$delay,SpawnPotentials:[],SpawnData:{entity:{id:'$mob'}}}")
+        fun sign(line: String, rest: String = "") = tag("{front_text:{messages:[$line,'','',''],color:'black'}$rest}")
+        fun decided(state: String, before: ByteArray, after: ByteArray, live: ByteArray, stands: String = state) =
+            decide(stands, live, { false }, planOf(Step(state, state, before, payloadAfter = after))).settled
+
+        val cage = "minecraft:spawner"
+        val board = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        val pig = spawner("minecraft:pig", 20)
+        val cow = spawner("minecraft:cow", 20)
+        assertSame(pig, decided(cage, pig, cow, live = spawner("minecraft:cow", 7)).back?.payloadBefore)
+        assertTrue(decided(cage, pig, cow, live = spawner("minecraft:bee", 7)).conflict)
+
+        val old = sign("'old'")
+        val styled = sign("{text:'new',color:'red'}", ",BukkitValues:{'other:mark':1b}")
+        assertSame(old, decided(board, old, sign("'new'"), live = styled).back?.payloadBefore)
+        assertTrue(decided(board, old, sign("'new'"), live = sign("'other'")).conflict)
+        assertTrue(decided(board, old, sign("'new'"), live = styled, stands = board.replace("=0", "=4")).conflict, "a sign put anew")
+
+        fun trial(mob: String) = tag("{normal_config:{spawn_potentials:[{data:{entity:{id:'$mob'}},weight:1}]},next_mob_spawns_at:7L}")
+        val (zombie, husk) = trial("minecraft:zombie") to trial("minecraft:husk")
+        assertTrue(decided("minecraft:trial_spawner", zombie, husk, live = trial("minecraft:stray")).conflict)
+
+        // Water poured into the sign after its text was changed: one position, and two steps of the same block.
+        val wet = board.replace("=false", "=true")
+        fun poured(text: ByteArray, live: ByteArray) =
+            decide(wet, live, { false }, planOf(Step(board, wet, text), Step(board, board, old, payloadAfter = sign("'new'"))))
+        val undone = poured(sign("'new'"), live = sign("'new'"))
+        assertEquals(board, undone.target)
+        assertSame(old, undone.settled.back?.payloadBefore)
+        val between = sign("'between'")
+        val drained = planOf(Step(wet, board, old), origin = board)
+        assertNull(decide(board, old, { false }, drained).target, "dry as at first")
+        assertTrue(decide(board, sign("'later'"), { false }, drained).settled.conflict, "rewritten since it was drained")
+        val rewrittenBack = poured(sign("'new'"), live = old)
+        assertEquals(board, rewrittenBack.target, "the text is back already, the water is not")
+        assertSame(old, rewrittenBack.settled.back?.payloadBefore)
+        val (water, text) = Step(board, wet, sign("'new'")) to Step(board, board, old, payloadAfter = sign("'new'"))
+        val earlier = Step(board, board, sign("'bob'"), rollback = true, payloadAfter = old)
+        val past = decide(wet, old, { false }, planOf(water, text, earlier))
+        assertSame(old, past.settled.back?.payloadBefore, "not past the earlier rollback, to what it undid")
+        assertFalse(past.settled.conflict)
+        assertEquals(board, past.target)
+        val (first, second) = Step(board, board, old, payloadAfter = between) to Step(wet, wet, between, payloadAfter = sign("'new'"))
+        assertNull(decide(wet, old, { false }, planOf(second, first)).target, "another's water between her two texts stays")
+        assertTrue(poured(sign("'new'"), live = sign("'later'")).let { it.settled.conflict && it.target == null }, "rewritten since")
+        val stopped = poured(between, live = between).settled
+        assertTrue(stopped.conflict, "rewritten in between")
+        assertSame(between, stopped.back?.payloadBefore)
+    }
+
+    @Test
+    fun `a sign rewritten within the window gets its text back`() {
+        val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        fun line(text: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$text','','',''],color:'black'}}"))
+        val (old, new) = line("old") to line("new")
+        val plan = planOf(Step(sign, sign, old, payloadAfter = new), origin = sign)
+        assertSame(old, decide(sign, new, { false }, plan).settled.back?.payloadBefore)
+        assertTrue(decide(sign, new, { false }, plan).retagged)
+        assertFalse(decide(sign, old, { false }, plan).retagged)
+        val later = decide(sign, line("later"), { false }, plan)
+        assertTrue(later.settled.conflict)
+        assertNull(later.target)
     }
 
     @Test
@@ -209,7 +335,7 @@ class RollbackRulesTest {
             "t:1h r:global u:Steve a:item" to null,
         )
         for ((query, refusal) in refusals) {
-            val said = refusalOf(parseLookupQuery(query))
+            val said = refusalOf(parseLookupQuery(query))?.en
             if (refusal == null) assertNull(said, "$query") else assertTrue(said?.contains(refusal) == true, "$query -> $said")
         }
     }

@@ -66,6 +66,7 @@ import org.bukkit.event.player.PlayerShearEntityEvent
 import org.bukkit.persistence.PersistentDataType
 import java.util.UUID
 import net.minecraft.world.entity.EquipmentSlot as NmsEquipmentSlot
+import org.bukkit.inventory.EquipmentSlot as BukkitEquipmentSlot
 import java.util.concurrent.ConcurrentHashMap
 
 // A mob's drops scatter around where it died, and a big one is wider than a block.
@@ -80,8 +81,6 @@ private const val REWARD_REACH = 3.0
 // The form and not the count. A mob picks up one stack into one slot and gives it up whole.
 private val HELD_KEYS = Array(ENTITY_ITEM_SLOT + 1) { NamespacedKey("pfauprotect", "held_$it") }
 
-private fun heldKey(slot: Int) = HELD_KEYS[slot]
-
 // The item an entity was placed from — a boat, a stand, a frame — kept apart from anything it wears.
 internal const val ENTITY_ITEM_SLOT = 16
 
@@ -94,7 +93,7 @@ internal fun horseSlot(window: Int): Int = when (window) {
     else -> ENTITY_ITEM_SLOT + window - 1
 }
 
-internal fun slotIndex(slot: org.bukkit.inventory.EquipmentSlot): Int = CraftEquipmentSlot.getNMS(slot).ordinal
+internal fun slotIndex(slot: BukkitEquipmentSlot): Int = CraftEquipmentSlot.getNMS(slot).ordinal
 
 // How many of the form an equipment slot holds right now; nothing for a slot that is not equipment,
 // such as the item a stand was placed from.
@@ -107,17 +106,18 @@ internal fun ItemFormCodec.holding(mob: LivingEntity, slot: Int, form: ByteArray
 private val HELD_SLOTS = 0..ENTITY_ITEM_SLOT
 
 internal fun bookHeld(entity: Entity, slot: Int, form: ByteArray) {
-    entity.persistentDataContainer.set(heldKey(slot), PersistentDataType.BYTE_ARRAY, form)
+    entity.persistentDataContainer.set(HELD_KEYS[slot], PersistentDataType.BYTE_ARRAY, form)
 }
 
 internal fun heldBy(entity: Entity): Map<Int, ByteArray> {
     val data = entity.persistentDataContainer
-    return HELD_SLOTS.mapNotNull { slot -> data.get(heldKey(slot), PersistentDataType.BYTE_ARRAY)?.let { slot to it } }
+    if (data.isEmpty) return emptyMap()
+    return HELD_SLOTS.mapNotNull { slot -> data.get(HELD_KEYS[slot], PersistentDataType.BYTE_ARRAY)?.let { slot to it } }
         .toMap()
 }
 
 internal fun unbookHeld(entity: Entity, slot: Int) {
-    entity.persistentDataContainer.remove(heldKey(slot))
+    entity.persistentDataContainer.remove(HELD_KEYS[slot])
 }
 
 // Laid, dug up, shed or brought as a present: the animal made it, nobody put it in.
@@ -152,12 +152,11 @@ internal fun heldDrop(need: Int, holding: Int?, later: List<Int>): Boolean = hol
  * what it booked when it went. A slot taken from the removed entity's list is gone from it, so the
  * rest can be written off afterwards as what nothing dropped.
  */
-internal fun claimHeld(live: Map<Int, ByteArray>, gone: MutableMap<Int, ByteArray>?, form: ByteArray): Int? {
-    heldSlotOf(live, form)?.let { return it }
-    val slot = gone?.let { heldSlotOf(it, form) } ?: return null
-    gone.remove(slot)
-    return slot
-}
+internal fun claimHeld(live: Map<Int, ByteArray>, gone: MutableMap<Int, ByteArray>?, form: ByteArray): Int? =
+    heldSlotOf(live, form) ?: gone?.let { removed -> heldSlotOf(removed, form)?.also { removed.remove(it) } }
+
+// A drop by a player, an arrow or a falling block already broken on landing is booked by another capture.
+private fun bookedElsewhere(entity: Entity) = entity is Player || entity is AbstractArrow || entity is FallingBlock && !entity.isValid
 
 // What falls out of a living mob that is not dying, and everything that falls out of one that is. The
 // drops of a death never pass through the drop event — they are handed out after the death event — so
@@ -237,7 +236,7 @@ class MobItemListener(
         val mob = event.entity as? LivingEntity ?: return
         if (mob is Player || !wornThrough(event.item, event.damage)) return
         val gear = mob.equipment ?: return
-        val slot = org.bukkit.inventory.EquipmentSlot.entries.firstOrNull { mob.canUseEquipmentSlot(it) && gear.getItem(it) == event.item } ?: return
+        val slot = BukkitEquipmentSlot.entries.firstOrNull { mob.canUseEquipmentSlot(it) && gear.getItem(it) == event.item } ?: return
         val index = slotIndex(slot)
         val form = heldBy(mob)[index] ?: codec.encodeOrNull(event.item)?.form ?: return
         unbookHeld(mob, index)
@@ -296,7 +295,7 @@ class MobItemListener(
         // A player's drop is the capture's; an arrow's is the projectile listener's. A falling block
         // that broke on landing is removed before it drops itself, and the block capture expects that
         // drop out of the position it fell from; one that timed out in the air drops while still here.
-        if (entity is Player || entity is AbstractArrow || entity is FallingBlock && !entity.isValid) return
+        if (bookedElsewhere(entity)) return
         val item = event.itemDrop
         val encoded = codec.encodeOrNull(item.itemStack) ?: return
         // A villager sharing food, an allay handing over what it collected: out of the pocket, which
@@ -362,9 +361,19 @@ class MobItemListener(
             CreatureSpawnEvent.SpawnReason.BUCKET -> Cause.BUCKET_RELEASE_MOB
             else -> return
         }
+        for ((slot, stack) in carriedBy(entity, cause)) {
+            val encoded = codec.encodeOrNull(stack) ?: continue
+            bookHeld(entity, slot, encoded.form)
+            pending.add(Void, EntitySlot(entity.uniqueId, slot), cause, encoded.key, encoded.count)
+        }
+        bookInventory(entity, cause)
+    }
+
+    // The gear, a frame's item and a cart's own item, by the slot each is booked into.
+    private fun carriedBy(entity: Entity, cause: Cause): List<Pair<Int, BukkitItemStack>> {
         val booked = ArrayList<Pair<Int, BukkitItemStack>>()
         (entity as? LivingEntity)?.equipment?.let { gear ->
-            for (slot in org.bukkit.inventory.EquipmentSlot.entries) {
+            for (slot in BukkitEquipmentSlot.entries) {
                 if (!entity.canUseEquipmentSlot(slot)) continue
                 val stack = gear.getItem(slot)
                 if (!stack.isEmpty) booked += slotIndex(slot) to stack
@@ -376,11 +385,10 @@ class MobItemListener(
         if (cause == Cause.CMD_SUMMON_ITEMS && (entity is Minecart || entity is Boat)) {
             booked += ENTITY_ITEM_SLOT to entity.pickItemStack
         }
-        for ((slot, stack) in booked) {
-            val encoded = codec.encodeOrNull(stack) ?: continue
-            bookHeld(entity, slot, encoded.form)
-            pending.add(Void, EntitySlot(entity.uniqueId, slot), cause, encoded.key, encoded.count)
-        }
+        return booked
+    }
+
+    private fun bookInventory(entity: Entity, cause: Cause) {
         val inventory = (entity as? InventoryHolder)?.inventory
         if (inventory == null || carriesInventory(entity)) return
         val holders = containerHolders(inventory) ?: return
@@ -421,12 +429,13 @@ class MobItemListener(
         fun spend(need: Int, key: ItemKey, left: IntArray, fits: (Int) -> Boolean, from: (Int) -> Holder): Int {
             var rest = need
             for (slot in left.indices) {
-                if (rest <= 0) break
-                if (left[slot] <= 0 || !fits(slot)) continue
-                val qty = minOf(rest, left[slot])
-                left[slot] -= qty
-                rest -= qty
-                origins.expect(from(slot), Cause.CONTAINER_BREAK_DROP, key, spot, qty, killer, DEATH_REACH, tag = mob.uniqueId)
+                // Once nothing is needed, `fits` and `from` are no longer asked: `from` may unbook a slot.
+                if (rest > 0 && left[slot] > 0 && fits(slot)) {
+                    val qty = minOf(rest, left[slot])
+                    left[slot] -= qty
+                    rest -= qty
+                    origins.expect(from(slot), Cause.CONTAINER_BREAK_DROP, key, spot, qty, killer, DEATH_REACH, tag = mob.uniqueId)
+                }
             }
             return rest
         }
@@ -441,16 +450,18 @@ class MobItemListener(
             need = spend(need, encoded.key, pocketLeft, { pockets[it].key.form.contentEquals(encoded.form) }) {
                 pocketSlot(mob, pockets[it].slot)
             }
-            if (need <= 0) continue
-            val later = drops.subList(index + 1, drops.size).mapNotNull { it?.takeIf { d -> d.form.contentEquals(encoded.form) }?.count }
-            val slot = heldSlotOf(held, encoded.form)?.takeIf { heldDrop(need, holding[it], later) }
-            if (slot != null) {
-                held.remove(slot)
-                // A stand broken gives back the stand it was placed from, out of the slot that booked it.
-                val cause = if (slot == ENTITY_ITEM_SLOT) Cause.ENTITY_BREAK_DROP else Cause.MOB_EQUIPMENT_DROP
-                origins.expect(EntitySlot(mob.uniqueId, slot), cause, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
-            } else {
-                origins.expect(Void, Cause.MOB_DROP, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
+            if (need > 0) {
+                val later = drops.subList(index + 1, drops.size)
+                    .mapNotNull { it?.takeIf { d -> d.form.contentEquals(encoded.form) }?.count }
+                val slot = heldSlotOf(held, encoded.form)?.takeIf { heldDrop(need, holding[it], later) }
+                if (slot != null) {
+                    held.remove(slot)
+                    // A stand broken gives back the stand it was placed from, out of the slot that booked it.
+                    val cause = if (slot == ENTITY_ITEM_SLOT) Cause.ENTITY_BREAK_DROP else Cause.MOB_EQUIPMENT_DROP
+                    origins.expect(EntitySlot(mob.uniqueId, slot), cause, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
+                } else {
+                    origins.expect(Void, Cause.MOB_DROP, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
+                }
             }
         }
         // Equipment drops by chance; what the ledger booked and the death did not drop went with it.
@@ -480,24 +491,28 @@ class MobItemListener(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onRemove(event: EntityRemoveEvent) {
         val entity = event.entity
-        if (entity is Player) return
+        if (entity is Player || writtenElsewhere(event.cause, entity is LivingEntity)) return
         val living = entity is LivingEntity
-        when (event.cause) {
-            // Saved with the chunk, or already written by the death or the drop that ended it.
-            EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT, EntityRemoveEvent.Cause.DROP,
-            EntityRemoveEvent.Cause.TRANSFORMATION, EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE -> return
-            EntityRemoveEvent.Cause.DEATH -> if (living) return
-            else -> Unit
-        }
         if (living) pocketGone(entity)
         val held = heldBy(entity)
         if (held.isEmpty()) return
         for (slot in held.keys) unbookHeld(entity, slot)
         val id = entity.uniqueId
-        if (living) return writtenOff(id, held, Cause.MOB_EQUIPMENT_LOST)
-        // Broken, it drops what it was right after this; what no drop took by the next tick is gone.
-        removed[id] = held.toMutableMap()
-        later(entity.location) { removed.remove(id)?.let { writtenOff(id, it, Cause.ENTITY_BREAK_DROP) } }
+        if (living) {
+            writtenOff(id, held, Cause.MOB_EQUIPMENT_LOST)
+        } else {
+            // Broken, it drops what it was right after this; what no drop took by the next tick is gone.
+            removed[id] = held.toMutableMap()
+            later(entity.location) { removed.remove(id)?.let { writtenOff(id, it, Cause.ENTITY_BREAK_DROP) } }
+        }
+    }
+
+    // Saved with the chunk, or already written by the death or the drop that ended it.
+    private fun writtenElsewhere(cause: EntityRemoveEvent.Cause, living: Boolean) = when (cause) {
+        EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT, EntityRemoveEvent.Cause.DROP,
+        EntityRemoveEvent.Cause.TRANSFORMATION, EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE -> true
+        EntityRemoveEvent.Cause.DEATH -> living
+        else -> false
     }
 
     private fun writtenOff(entity: UUID, held: Map<Int, ByteArray>, cause: Cause) {

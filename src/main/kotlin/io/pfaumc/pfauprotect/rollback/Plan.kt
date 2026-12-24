@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Debug
+import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
@@ -36,7 +37,13 @@ import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
 import io.pfaumc.pfauprotect.storage.Window
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.ListTag
+import net.minecraft.nbt.NbtOps
+import net.minecraft.nbt.Tag
+import net.minecraft.world.level.block.entity.SignText
 import java.util.UUID
+import kotlin.jvm.optionals.getOrNull
 import kotlin.math.abs
 
 // Rows one rollback may undo, per plane: those its filter keeps. A place with more of them in the window is
@@ -69,20 +76,17 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 private const val ORIGIN_WALK = 64
 
 /**
- * What a position held before the players a rollback names first touched it, from its rows older than the
- * window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
+ * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
+ * than the window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
  * else's row. Null where the rollback undoes rollbacks, which have no such beginning.
  */
-internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): Int? {
-    var origin: Int? = null
+internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): BlockRow? {
+    var origin: BlockRow? = null
     for (row in older) {
         // A row that cannot be read may be anybody's: no beginning is known past it, and the position is
         // rolled back as the window has it.
-        if (row == null) return null
-        if (keepsRow(row)) {
-            if (row.cause == Cause.ROLLBACK) return null
-            origin = row.stateBefore
-        } else if (!passable(row)) break
+        if (row == null || keepsRow(row) && row.cause == Cause.ROLLBACK) return null
+        if (keepsRow(row)) origin = row else if (!passable(row)) break
     }
     return origin
 }
@@ -168,9 +172,19 @@ internal fun passing(state: String): Boolean = blockNameOf(state) in FIRES || fl
  */
 internal fun backAsAir(state: String): Boolean = passing(state) || blockNameOf(state) == "minecraft:moving_piston"
 
-/** One row of a position read backwards: the position went from `before` to `after`. */
-/** One row of a position; [rollback] when a rollback wrote it, whose creative marks open a millisecond after it. */
-class Step(val before: String, val after: String, val payloadBefore: ByteArray?, val timestamp: Long = 0, val rollback: Boolean = false)
+/**
+ * One row of a position, which went from `before` to `after`; [rollback] when a rollback wrote it, whose creative
+ * marks open a millisecond after it.
+ */
+class Step(
+    val before: String,
+    val after: String,
+    val payloadBefore: ByteArray?,
+    val timestamp: Long = 0,
+    val rollback: Boolean = false,
+    // Read only where the block stayed: its name is the same whoever wrote last, and what the tag says tells.
+    val payloadAfter: ByteArray? = null,
+)
 
 /** What undoing a position comes to: `back` is the step whose `before` it returns to, null for none. */
 class Settled(val back: Step?, val conflict: Boolean)
@@ -178,16 +192,23 @@ class Settled(val back: Step?, val conflict: Boolean)
 /**
  * A position the window opens on in the middle of the players' work, standing again as it did before they
  * first touched it, is done: undone from the window's start it would get back their own TNT, their own
- * burnt walls. A wall or a pane is that block only in the shape it had.
+ * burnt walls. A wall or a pane is that block only in the shape it had. Where the window only changed the
+ * block that stands there, its name says nothing: a door opened is done when it is shut as at first, and a
+ * sign's state does not tell its text, so the steps decide.
  */
-fun settle(standing: String, steps: List<Step>, origin: String?): Settled =
+fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
     // The block itself, with fire and running liquid kept as what they are: air a break left is not the
     // running water the stone was put into, and taking one for the other would skip the stone's break.
-    if (origin != null && nameOf(standing) == nameOf(origin) && !reshaped(standing, origin)) {
-        Settled(null, conflict = false)
-    } else {
-        settle(standing, steps)
+    val name = nameOf(standing)
+    val replaced = steps.any { nameOf(it.before) != name || nameOf(it.after) != name }
+    val rewritten = steps.any { it.before == it.after }
+    val asBefore = when {
+        origin == null -> false
+        replaced -> name == nameOf(origin) && !reshaped(standing, origin)
+        else -> !rewritten && quiet(standing) == quiet(origin)
     }
+    return if (asBefore) Settled(null, conflict = false) else settle(standing, steps)
+}
 
 /**
  * Blocks are compared, not whole states: a fence, a wire or a leaf changes its properties with its
@@ -198,17 +219,98 @@ fun settle(standing: String, steps: List<Step>, origin: String?): Settled =
  *
  * Water and lava are one block at any level: a flow turns into a source between two sources with no row.
  */
-fun settle(standing: String, steps: List<Step>): Settled {
+fun settle(standing: String, steps: List<Step>): Settled = walk(standing, steps, Step::before, Step::after, ::same)
+
+// How a block was put: set with it, and changed by nothing but putting it anew.
+private val MOUNT = Regex("(?<=[\\[,])(face|facing|axis|half|hinge|rotation|orientation)=[^,\\]]+")
+
+private fun mountOf(state: String): List<String> {
+    val mount = MOUNT.findAll(state).map { it.value }.toList()
+    // A gate opened from its other side turns to face the opener.
+    return if (blockNameOf(state).endsWith("_fence_gate")) mount.map { it.replace("south", "north").replace("west", "east") } else mount
+}
+
+/**
+ * Mounted as no step had a block of that name, it is another one put there since. As at the origin it is the owner's
+ * put back, where the steps replaced the block; where they only changed it, they may have remounted it themselves
+ * before the window, and it has to be the origin's block through and through.
+ */
+internal fun remounted(standing: String, steps: List<Step>, origin: String?): Boolean {
+    val mounts = steps.flatMap { listOf(it.before, it.after) }.filter { nameOf(it) == nameOf(standing) }.map(::mountOf)
+    val replaced = steps.any { nameOf(it.before) != nameOf(it.after) }
+    val asFirst = origin != null && nameOf(standing) == nameOf(origin) &&
+        (if (replaced) mountOf(standing) == mountOf(origin) else quiet(standing) == quiet(origin))
+    return mounts.isNotEmpty() && mountOf(standing) !in mounts && !asFirst
+}
+
+/** Standing and reading as before the players first touched it, a sign is done, whatever the steps wrote on it. */
+internal fun readsAsFirst(standing: String, payload: ByteArray?, plan: PositionPlan): Boolean {
+    val written = writtenIn(plan.originTag)
+    return plan.origin != null && written.isNotEmpty() && quiet(standing) == quiet(plan.origin) && writtenIn(payload) == written
+}
+
+/**
+ * [settle] for one block through all the steps, a sign or a spawner, by what is written there: what somebody else
+ * wrote since stays, and a step with one tag, water poured in, left the writing as it was. Null for anything else, and
+ * where the steps wrote nothing and nobody did since: then the states decide.
+ * An earlier rollback in the way may have undone somebody else's edit, which is not to be walked back into: the walk
+ * that runs into one is made again without them.
+ */
+internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>): Settled? {
+    if (!steps.all(::tellsWriting)) return null
+    val before = steps.associateWith { writtenIn(it.payloadBefore ?: it.payloadAfter) }
+    val after = steps.associateWith { writtenIn(it.payloadAfter ?: it.payloadBefore) }
+    fun by(some: List<Step>) = walk(writtenIn(payload), some, before::getValue, after::getValue) { a, b -> a == b }
+    val walked = if (by(steps).conflict) steps.filterNot { it.rollback }.ifEmpty { steps } else steps
+    val settled = by(walked)
+    // The writing is back already, and the block stands as the steps left it: the water they poured in goes. Poured in
+    // between them by somebody else, it is no step's `before` on the way back, and stays.
+    val states = walk(quiet(standing), walked, { quiet(it.before) }, { quiet(it.after) }) { a, b -> a == b }
+    val poured = !states.conflict && states.back === walked.last() && quiet(walked.last().before) != quiet(standing)
+    return when {
+        settled.back == null && !settled.conflict && poured -> states
+        else -> settled.takeIf { it.conflict || steps.any { step -> before[step] != after[step] } }
+    }
+}
+
+// One that changed the tag alone has to have both on record: with one it does not say what was written.
+private fun tellsWriting(step: Step): Boolean {
+    val tags = listOfNotNull(step.payloadBefore, step.payloadAfter).size
+    return nameOf(step.before) == nameOf(step.after) && tags >= (if (step.before == step.after) 2 else 1)
+}
+
+// What a hand or a command writes in a tag and the block never changes by itself. The rest of it moves on its own,
+// a spawner's countdown or a command block's last output, and other plugins keep their data there.
+private val WRITTEN = listOf(
+    "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
+    "Command", "auto", "profile", "patterns",
+)
+
+private fun writtenIn(payload: ByteArray?): Map<String, Any> {
+    val tag = payload?.let(::nbtOf) ?: return emptyMap()
+    return WRITTEN.mapNotNull { key -> tag.get(key)?.let { key to written(key, it, tag) } }.toMap()
+}
+
+private fun written(key: String, value: Tag, tag: CompoundTag): Any = when (key) {
+    // By the letters: an imported text has none of the styling the sign itself keeps.
+    "front_text", "back_text" -> SignText.CODEC.parse(NbtOps.INSTANCE, value).result().getOrNull()
+        ?.let { side -> Triple(side.getMessages(false).map { it.string }, side.color, side.hasGlowingText()) } ?: value
+    // With nothing to choose from, a spawner keeps to the mob an egg gave it; otherwise it draws the next one itself.
+    "SpawnPotentials" -> (value as? ListTag)?.takeUnless { it.isEmpty() }
+        ?: tag.getCompoundOrEmpty("SpawnData").getCompoundOrEmpty("entity").getStringOr("id", "")
+    else -> value
+}
+private fun <S> walk(standing: S, steps: List<Step>, before: (Step) -> S, after: (Step) -> S, same: (S, S) -> Boolean): Settled {
     var state = standing
     var back: Step? = null
     for (step in steps) {
         when {
-            same(state, step.after) -> {
-                state = step.before
+            same(state, after(step)) -> {
+                state = before(step)
                 back = step
             }
-            same(state, step.before) -> continue
-            same(state, steps.last().before) -> break
+            same(state, before(step)) -> continue
+            same(state, before(steps.last())) -> break
             else -> return Settled(back, conflict = true)
         }
     }
@@ -262,6 +364,8 @@ class EntityPlan(
     // Changed by a hand within the window, not only led: a horse tamed on the ride, an allay handed an item. Only
     // then does one led away get its NBT back too; one only walked off on a lead keeps what its owner did to it since.
     val changed: Boolean = oldest.kind == EntityKind.CHANGED,
+    // A frame as the newest change the filter keeps left it; null for any other entity.
+    val left: ByteArray? = null,
 ) {
     val uuid: UUID get() = oldest.uuid
     val type: String get() = oldest.type
@@ -307,14 +411,19 @@ class PositionPlan(
     val dropped: List<UUID>,
     // What the position held before the players first touched it, where the window opens on their work.
     val origin: String?,
+    // Its tag then, read only where the block stayed through the steps and what is written on it may tell.
+    val originTag: ByteArray? = null,
 )
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
 
 sealed interface Reading
 
-// `positions` is set where the refusal is the position limit, which a smaller radius gets under.
-class Refused(val reason: String, val positions: Int? = null) : Reading
+// `positions` is set where the refusal is the position limit, which a smaller radius gets under. The API takes the
+// English `reason`; the chat reads the line in its language.
+class Refused(val phrase: Phrase, val positions: Int? = null) : Reading {
+    val reason get() = phrase.en
+}
 
 class Planned(
     val world: UUID,
@@ -574,7 +683,7 @@ class RollbackReader(
         fun ofEvent(entry: LedgerEntry) = spots == null || entry.holder.block?.let { Triple(it.x, it.y, it.z) } in spots
         return plan(
             world, read.rows + passedBy(read.rows, read.nature, ::turf), slots.filter(::ofEvent), losses.filter(::ofEvent),
-            read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read.rows, read.foreign, fromTs, keeps),
+            read.entityRows, read.created, keeps::names, toTs, read.unreadable, origins(log, world, read, fromTs, keeps),
         )
     }
 
@@ -582,20 +691,13 @@ class RollbackReader(
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
     // holds, so it gets no origin. Nor does any position of a rollback that names nobody: every older row is
     // then "theirs", and the walk would reach back to before the chest a blast just took was ever built.
-    private fun origins(
-        log: BlockLog,
-        world: UUID,
-        rows: List<BlockRow>,
-        foreign: List<BlockRow>,
-        fromTs: Long,
-        keeps: RowFilter,
-    ): Map<WorldBlock, String> {
+    private fun origins(log: BlockLog, world: UUID, read: Collected, fromTs: Long, keeps: RowFilter): Map<WorldBlock, BlockRow> {
         if (fromTs <= 0 || !keeps.namesUsers) return emptyMap()
-        val touched = foreign.mapTo(HashSet()) { it.spot }
-        return rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
+        val touched = read.foreign.mapTo(HashSet()) { it.spot }
+        return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
             originOf(
                 log.rowsBefore(x, y, z, fromTs, ORIGIN_WALK),
-            ) { keeps.keeps(it) }?.let(::state)?.let { WorldBlock(world, x, y, z) to it }
+            ) { keeps.keeps(it) }?.let { WorldBlock(world, x, y, z) to it }
         }.toMap()
     }
 
@@ -609,7 +711,7 @@ class RollbackReader(
         named: (UUID) -> Boolean,
         toTs: Long,
         unreadable: Int,
-        origins: Map<WorldBlock, String>,
+        origins: Map<WorldBlock, BlockRow>,
     ): Reading {
         if (unreadable > 0) return unreadable(unreadable)
         // Given back once already, a posting is skipped — unless what gave it back is being rolled back
@@ -631,7 +733,8 @@ class RollbackReader(
                 continue
             }
             if (primed(row, before)) continue
-            val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK)
+            val written = row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) }?.let { ledger.payload(it) }
+            val step = Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written)
             steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += step
         }
         val refills = HashMap<WorldBlock, MutableList<Refill>>()
@@ -714,6 +817,8 @@ class RollbackReader(
                     bucketOf(ledger, removals.maxByOrNull { it.eventId } ?: oldest),
                     health, healOnly, led = story.any { it.kind == EntityKind.MOVED },
                     changed = story.any { it.kind == EntityKind.CHANGED && it.cause != Cause.ENTITY_HURT },
+                    left = story.filter { it.isFrame && it.kind == EntityKind.CHANGED }.maxWithOrNull(ENTITY_ROW_ORDER)
+                        ?.payloadAfter?.let(ledger::payload),
                 )
         }
         if (unnamed > 0) return unreadable(unnamed)
@@ -729,7 +834,8 @@ class RollbackReader(
                     breaks[it].orEmpty(),
                     entities[it].orEmpty(),
                     dropped[it].orEmpty(),
-                    origins[it],
+                    origins[it]?.let { first -> state(first.stateBefore) },
+                    origins[it]?.payloadBefore?.takeIf { _ -> steps[it].orEmpty().all(::tellsWriting) }?.let(ledger::payload),
                 )
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
@@ -744,31 +850,54 @@ class RollbackReader(
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 
     internal fun tooMany(positions: Int) = Refused(
-        "$positions positions changed in that window, more than the ${Settings.maxRollbackPositions} one rollback " +
-            "may write; narrow the radius or the time",
+        Phrase(
+            "$positions positions changed in that window, more than the ${Settings.maxRollbackPositions} one rollback " +
+                "may write; narrow the radius or the time",
+            "за это окно изменилось позиций: $positions, а один откат записывает не больше " +
+                "${Settings.maxRollbackPositions}; сузь радиус или время",
+        ),
         positions,
     )
 
-    private fun closed() = refused("the block history of this world is not open")
+    private fun closed() = refused(Phrase("the block history of this world is not open", "журнал блоков этого мира не открыт"))
 
     // What the admin is told names the plane; the log under `/pp debug` names the limit.
     private fun tooMuch(what: History, limit: String): Refused {
         Debug.log { "  refused: ${what.name.lowercase()} history over the $limit" }
         return when (what) {
-            History.BLOCK -> Refused("that window holds more block history than one rollback reads; narrow the radius or the time")
-            History.ITEM -> Refused("that window holds more item history than one rollback reads; narrow the radius or the time")
-            History.ENTITY -> Refused("that window holds more entity history than one rollback reads; narrow the radius or the time")
+            History.BLOCK -> Refused(
+                Phrase(
+                    "that window holds more block history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории блоков, чем читает один откат; сузь радиус или время",
+                ),
+            )
+            History.ITEM -> Refused(
+                Phrase(
+                    "that window holds more item history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории предметов, чем читает один откат; сузь радиус или время",
+                ),
+            )
+            History.ENTITY -> Refused(
+                Phrase(
+                    "that window holds more entity history than one rollback reads; narrow the radius or the time",
+                    "в этом окне больше истории сущностей, чем читает один откат; сузь радиус или время",
+                ),
+            )
         }
     }
 
     private fun unreadable(count: Int) = refused(
-        "$count rows in that window could not be read by this build, and a rollback over part of the " +
-            "history would put back part of the place; nothing was done",
+        Phrase(
+            "$count rows in that window could not be read by this build, and a rollback over part of the " +
+                "history would put back part of the place; nothing was done",
+            "строк в этом окне, которые эта сборка не смогла прочитать: $count; откат по части истории вернул бы " +
+                "место лишь отчасти, ничего не сделано",
+        ),
     )
 
-    private fun refused(reason: String): Refused {
-        Debug.log { "  refused: $reason" }
-        return Refused(reason)
+    private fun refused(phrase: Phrase): Refused {
+        Debug.log { "  refused: ${phrase.en}" }
+        return Refused(phrase)
     }
 }
 
