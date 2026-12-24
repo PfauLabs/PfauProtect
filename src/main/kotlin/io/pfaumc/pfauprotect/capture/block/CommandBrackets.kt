@@ -30,7 +30,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
-import org.bukkit.Bukkit
+import net.minecraft.world.level.chunk.status.ChunkStatus
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -42,7 +42,8 @@ private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place")
 // A block coordinate shifted right by this is its chunk's.
 private const val CHUNK_SHIFT = 4
 
-// A physics update from a fill spills over, and the server itself loads this much around the area.
+// A physics update from a fill spills over: `/fill` and `/clone` wait until the region holds this much
+// around the area. Kept equal to theirs, so the wait here is over exactly when their own would be.
 private const val HOP_BUFFER_CHUNKS = 2
 
 // Beyond this an area is not read: a structure placed with the bounds guessed at can reach it, and
@@ -82,6 +83,25 @@ internal class Area(
     inline fun forEachPosition(action: (x: Int, y: Int, z: Int) -> Unit) {
         for (x in minX..maxX) for (y in minY..maxY) for (z in minZ..maxZ) action(x, y, z)
     }
+
+    /** Whether `/fill` and `/clone` write here within the call: this region holds the area, loaded, with the margin around it. */
+    fun writable(): Boolean {
+        val fromX = minChunkX - HOP_BUFFER_CHUNKS
+        val fromZ = minChunkZ - HOP_BUFFER_CHUNKS
+        val toX = maxChunkX + HOP_BUFFER_CHUNKS
+        val toZ = maxChunkZ + HOP_BUFFER_CHUNKS
+        return TickThread.isTickThreadFor(level, fromX, fromZ, toX, toZ) && level.`moonrise$areChunksLoaded`(fromX, fromZ, toX, toZ)
+    }
+
+    /** Runs the task where [writable] holds; [onRegion] would run it at once on a region whose margin is not loaded yet. */
+    fun onLoaded(task: () -> Unit) = level.`moonrise$loadChunksAsync`(
+        minChunkX - HOP_BUFFER_CHUNKS,
+        maxChunkX + HOP_BUFFER_CHUNKS,
+        minChunkZ - HOP_BUFFER_CHUNKS,
+        maxChunkZ + HOP_BUFFER_CHUNKS,
+        ChunkStatus.FULL,
+        Priority.NORMAL,
+    ) { task() }
 
     fun onRegion(task: () -> Unit) = level.`canvas$loadOrRunAtChunksAsync`(
         minChunkX - HOP_BUFFER_CHUNKS,
@@ -226,11 +246,14 @@ class CommandBrackets(
             val written = if (name == "clone" && context.nodes.none { it.node.name == "move" }) areas.drop(1) else areas
             // Run here when nothing has to hop: the count of a fill is what `execute store` and a
             // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
-            // before the command has run.
-            return if (areas.all { it.owned() }) {
+            // before the command has run. A fill or a clone called without its margin would put the write
+            // off to a later task, and whatever others did until then would be filed under its author.
+            val margin = name == "fill" || name == "clone"
+            return if (areas.all { if (margin) it.writable() else it.owned() }) {
                 bracket(written, kind, actor, source, rethrow = true) { original.run(context) }
             } else {
-                areas.first().onRegion { bracket(written, kind, actor, source) { original.run(context) } }
+                val hopped = { bracket(written, kind, actor, source) { original.run(context) } }
+                if (name == "fill") areas.first().onLoaded { hopped() } else areas.first().onRegion { hopped() }
                 Command.SINGLE_SUCCESS
             }
         }
@@ -244,11 +267,12 @@ class CommandBrackets(
             run: () -> Int,
         ): Int {
             val before = ConcurrentHashMap<Int, Array<Standing>>()
-            // An area this region does not own is read on its own region, queued now so it runs before
-            // the command's own hop there, which is queued behind it.
-            areas.forEachIndexed { index, area ->
-                if (area.owned()) before[index] = read(area) else area.onRegion { before[index] = read(area) }
-            }
+            // What a clone reads or clears is this region's and changes within the call; its target may be
+            // another's, where the clone hops the same way. Both reads take that way too: the first is queued
+            // ahead of the clone's own task there, the second right behind it.
+            val target = if (kind == Writes.CLONE) areas.last() else null
+            fun there(area: Area, task: () -> Unit) = if (area === target) area.onRegion(task) else task()
+            areas.forEachIndexed { index, area -> there(area) { before[index] = read(area) } }
             val births = CommandBirths.Area(areas.first(), kind.filled, actor)
             val result = try {
                 CommandBirths.during(births) { run() }
@@ -262,7 +286,7 @@ class CommandBrackets(
             // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
             areas.forEachIndexed { index, area ->
                 val elsewhere = areas.drop(index + 1)
-                area.onRegion { before[index]?.let { settle(Before(area, it, elsewhere), kind, actor, retry = true) } }
+                there(area) { before[index]?.let { settle(Before(area, it, elsewhere), kind, actor) } }
             }
             return result
         }
@@ -328,7 +352,7 @@ class CommandBrackets(
     // An area as it stood before the command; what lies in [elsewhere] too is settled there.
     private class Before(val area: Area, val stood: Array<Standing>, val elsewhere: List<Area>)
 
-    private fun settle(before: Before, kind: Writes, actor: UUID?, retry: Boolean) {
+    private fun settle(before: Before, kind: Writes, actor: UUID?) {
         val area = before.area
         val after = read(area)
         val world = area.level.world.uid
@@ -338,15 +362,7 @@ class CommandBrackets(
             if (before.elsewhere.none { it.contains(area.level, x, y, z) }) difference.add(x, y, z, before.stood[index], after[index])
             index++
         }
-        // The server may finish the write a tick after the call that asked for it; read again once.
-        if (difference.rows.isEmpty()) {
-            if (retry && plugin.isEnabled) {
-                Bukkit.getRegionScheduler().runDelayed(plugin, area.level.world, area.minChunkX, area.minChunkZ, {
-                    settle(before, kind, actor, retry = false)
-                }, 1)
-            }
-            return
-        }
+        if (difference.rows.isEmpty()) return
         logs.get(world)?.submit(difference.rows)
         if (difference.moved) sink(difference.transfers())
         difference.writeOff(plugin, placed, sink)
