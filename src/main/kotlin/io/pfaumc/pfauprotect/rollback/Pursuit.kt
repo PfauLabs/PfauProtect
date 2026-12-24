@@ -89,14 +89,15 @@ internal class Pursuit(
     }
 
     private fun fromCarrier(carrier: UUID, all: List<Owed>) {
-        val oweAll = {
-            for (item in all) {
-                ledger.owe(carrier, Debt(item.formId, item.qty, order.actor, item.since, answer = order.answer(item)))
-                taken(item.formId, item.qty)
-            }
-        }
+        val oweAll = { all.forEach { owe(carrier, it) } }
         val player = tools.plugin.server.getPlayer(carrier) ?: return tools.offThread(oweAll)
         tools.onPlayer(player, { tools.offThread(oweAll) }) { fromPlayer(player, all) }
+    }
+
+    /** Leaves it to be taken on their next join. Off the region threads. */
+    fun owe(carrier: UUID, item: Owed) {
+        ledger.owe(carrier, Debt(item.formId, item.qty, order.actor, item.since, answer = order.answer(item)))
+        taken(item.formId, item.qty)
     }
 
     /** What they hold no more is looked for in what they put it into. On the player's own thread. */
@@ -124,7 +125,10 @@ internal class Pursuit(
             when {
                 haul.left == 0 -> Unit
                 item.trail.leads -> fromStashes(item, haul.left)
-                waits -> order.missing.add(player.uniqueId, Missed(this, item.of(haul.left)))
+                waits -> {
+                    val later = order.missing.short(player.uniqueId, Missed(this, item.of(haul.left)))
+                    if (later > 0) tools.offThread { owe(player.uniqueId, item.of(later)) }
+                }
                 else -> gone(item.formId, haul.left)
             }
         }
@@ -220,7 +224,7 @@ internal class Pursuit(
     private fun fromLying(entity: UUID, all: List<Owed>) {
         val missing = { all.forEach { gone(it.formId, it.qty) } }
         val absent = {
-            goneSince(all.sumOf { it.qty }, all.first().formId)
+            goneSince(tools, order, all.sumOf { it.qty }, all.first().formId)
             missing()
         }
         tools.onEntity<Item>(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
@@ -229,7 +233,7 @@ internal class Pursuit(
     // On the thread of the region the pile lies in.
     private fun fromPile(pile: Item, owed: Owed) {
         if (!pile.isValid) {
-            goneSince(owed.qty, owed.formId)
+            goneSince(tools, order, owed.qty, owed.formId)
             gone(owed.formId, owed.qty)
             return
         }
@@ -257,13 +261,13 @@ internal class Pursuit(
         val name = tools.name(owed.formId)
         order.sender?.sayNamed(tr("  took back $n $name lying in the world.", "  изъято $n $name, лежавших в мире."))
     }
+}
 
-    private fun goneSince(qty: Int, formId: Long) {
-        val name = tools.name(formId)
-        order.sender?.sayNamed(
-            tr("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
-        )
-    }
+private fun goneSince(tools: Tools, order: Order, qty: Int, formId: Long) {
+    val name = tools.name(formId)
+    order.sender?.sayNamed(
+        tr("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
+    )
 }
 
 /** Some of a form a player did not have when it was to be taken, and what was to take it. */
@@ -271,14 +275,29 @@ internal class Missed(val pursuit: Pursuit, val item: Owed)
 
 /**
  * What one rollback did not find with players. It gives back and takes on several threads at once, in no order: what it
- * gives a player whom it has still to take the same from is taken right then, or they would keep it.
+ * gives a player whom it has still to take the same from is taken right then, or they would keep it. What they are to get
+ * only on their next join, for want of room, is taken on that join.
  */
 internal class Missing {
     private val left = HashMap<Pair<UUID, Long>, ArrayDeque<Missed>>()
+    private val later = HashMap<Pair<UUID, Long>, Int>()
 
+    /** Keeps what a player turned out not to have. How much of it they are to get on their next join, to owe it till then. */
     @Synchronized
-    fun add(player: UUID, missed: Missed) {
-        left.getOrPut(player to missed.item.formId, ::ArrayDeque) += missed
+    fun short(player: UUID, missed: Missed): Int {
+        val key = player to missed.item.formId
+        val n = minOf(missed.item.qty, later[key] ?: 0)
+        if (n > 0) later.merge(key, -n, Int::plus)
+        if (n < missed.item.qty) left.getOrPut(key, ::ArrayDeque) += Missed(missed.pursuit, missed.item.of(missed.item.qty - n))
+        return n
+    }
+
+    /** What is to be owed by a player who gets [n] only on their next join. */
+    @Synchronized
+    fun postpone(player: UUID, formId: Long, n: Int): List<Missed> {
+        val owed = claim(player, formId, n)
+        later.merge(player to formId, n - owed.sumOf { it.item.qty }, Int::plus)
+        return owed
     }
 
     /** What is to be taken of [n] just given to a player. */

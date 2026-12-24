@@ -125,7 +125,7 @@ class Confiscations(
         if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks) }
         if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
-        for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1) }
+        for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
     }
 
     // Given back once more and that undone at once: the postings stand as if nothing had given them back.
@@ -154,7 +154,7 @@ class Confiscations(
 
     // Whatever the take fails with is logged by name, and the debt stays for the next join.
     @Suppress("TooGenericExceptionCaught")
-    private fun collect(player: Player, delay: Long) {
+    private fun collect(player: Player, delay: Long, under: Order? = null) {
         if (!plugin.isEnabled) return
         Bukkit.getAsyncScheduler().runNow(plugin) {
             val owedItems = ledger.owedBy(player.uniqueId)
@@ -190,7 +190,9 @@ class Confiscations(
                         val orders = HashMap<Pair<UUID?, Long>, Order>()
                         settleEach(turns, forgive) { item ->
                             val run = item.debt.answer?.run ?: 0
-                            val order = orders.getOrPut(item.actor to run) { Order(item.actor, sender = null, run) }
+                            val order = orders.getOrPut(item.actor to run) {
+                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: Missing())
+                            }
                             val made = madeFor[item]
                             if (made == null) {
                                 Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
@@ -261,8 +263,8 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         // What went between the read and the take (a pile no longer there, what its taker used up and put
         // nowhere to be found) is gone for good like a burned pile, and given out of nothing the same way,
         // so every posting marked below was given back one way or the other. Not where an earlier giving back is undone:
-        // what its player no longer has, nobody gets.
-        val gone = if (move.origin.undoes) { _, _ -> } else fromNothing
+        // what its player no longer has, nobody gets, unless the undoing gives it to them yet.
+        val gone = if (move.origin.undoes) null else fromNothing
         val (vanished, held) = move.owed.partition { it.taker is Vanished }
         // One let off a debt they had not paid gets nothing: they have it.
         val (own, others) = held.partition { move.origin.undoes && it.taker == Carrier(move.player) }
@@ -309,9 +311,7 @@ class Captures(internal val slots: ContainerCaptureListener, internal val items:
  * Whose word a take or a give goes by, and who hears of it: nobody, on the join of a player who owed it. [run] is when the
  * rollback began, under which it is all kept on record; 0 for a preview, and for a debt from before there were records.
  */
-internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0) {
-    val missing = Missing()
-
+internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0, val missing: Missing = Missing()) {
     /** What a debt for [item] answers for, once its taker is not there to pay. */
     fun answer(item: Owed): Answer? = answers(item, item.qty)?.let { Answer(run, item.formId, it) }
 
@@ -414,7 +414,7 @@ internal class Giving(private val tools: Tools) {
      */
     fun give(player: UUID, gift: Gift, order: Order) {
         val oweLater = { tools.offThread { owe(player, gift, order) } }
-        val online = Bukkit.getPlayer(player)
+        val online = tools.plugin.server.getPlayer(player)
         val form = ledger.form(gift.formId)
         if (online == null || form == null) {
             oweLater()
@@ -449,8 +449,10 @@ internal class Giving(private val tools: Tools) {
         null
     }
 
-    private fun owe(player: UUID, gift: Gift, order: Order) =
+    private fun owe(player: UUID, gift: Gift, order: Order) {
         ledger.owe(player, Debt(gift.formId, -gift.qty, order.actor, gift.asOf, gift.slots, gift.answer))
+        for (missed in order.missing.postpone(player, gift.formId, gift.qty)) missed.pursuit.owe(player, missed.item)
+    }
 
     // What the player got is on record as got at each place it was given for. Back into the hands it was lost from, there is
     // none: the giving back itself is on record. What is left of the answer, for what did not fit.

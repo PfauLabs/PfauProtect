@@ -1,6 +1,8 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.ServerRegistries
@@ -42,6 +44,7 @@ import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.bukkit.Server
@@ -388,26 +391,52 @@ class ConfiscationTest : TracedLoot() {
         return Tools(stub(Plugin::class.java, plugin.toMap()), log, codec, captures) {}
     }
 
+    // A diamond the ledger knows, and hands to put it into; what is left for another thread is done at once.
+    private inner class Gems {
+        private val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        private val atOnce = stub(
+            AsyncScheduler::class.java,
+            mapOf("runNow" to { a: Array<out Any?> -> null.also { (a[1] as Consumer<Any?>).accept(null) } }),
+        )
+        val tools = toolsOf(
+            codec,
+            "getLogger" to Logger.getAnonymousLogger(),
+            "getServer" to stub(
+                Server::class.java,
+                mapOf("getAsyncScheduler" to atOnce, "getPlayer" to { a: Array<out Any?> -> online?.takeIf { it.uniqueId == a[0] } }),
+            ),
+        )
+        var online: Player? = null
+        val giving = Giving(tools)
+        val id = codec.encode(ItemStack(Items.DIAMOND)).form.let { gem ->
+            log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 32, T0))
+            log.drain()
+            log.forms.lookup(gem)!!
+        }
+
+        fun give(player: Player, n: Int, order: Order) = giving.toPlayer(player, Gift(id, n), Made(ItemStack(Items.DIAMOND)), order)
+    }
+
+    private fun stackOf(item: Item, n: Int): BukkitItemStack = CraftItemStack.asBukkitCopy(ItemStack(item, n))
+
     // Bob took 32 out of a chest and threw 10 to Alice: he has 22, gets those 10 back, and all 32 are taken. The two run
     // side by side, and whichever comes first he is to keep none.
     @Test
     fun `what a player did not have is taken when the same rollback gives it to them`() {
-        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
-        val gem = codec.encode(ItemStack(Items.DIAMOND)).form
-        log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 32, T0))
-        log.drain()
-        val id = log.forms.lookup(gem)!!
-        val tools = toolsOf(codec, "getLogger" to Logger.getAnonymousLogger())
-        val giving = Giving(tools)
+        val gems = Gems()
         for (givenFirst in listOf(true, false)) {
             val order = Order(alice, sender = null, T0 + 1_000)
-            val slots = arrayOfNulls<BukkitItemStack>(3)
-            slots[0] = CraftItemStack.asBukkitCopy(ItemStack(Items.DIAMOND, 22))
+            val slots = arrayOf(stackOf(Items.DIAMOND, 22), null, null)
             val player = carrying(slots)
             val taken = ArrayList<Int>()
             val steps = listOf(
-                { giving.toPlayer(player, Gift(id, 10), Made(ItemStack(Items.DIAMOND)), order) },
-                { Pursuit(tools, giving, order) { _, n -> taken += n }.fromPlayer(player, listOf(Owed(Carrier(bob), id, 32))) },
+                { gems.give(player, 10, order) },
+                {
+                    Pursuit(gems.tools, gems.giving, order) { _, n -> taken += n }
+                        .fromPlayer(player, listOf(Owed(Carrier(bob), gems.id, 32)))
+                },
             )
             (if (givenFirst) steps else steps.reversed()).forEach { it() }
 
@@ -415,10 +444,48 @@ class ConfiscationTest : TracedLoot() {
         }
     }
 
+    // Bob threw all 32 to Alice and has no room for them: he gets them on his next join, and is to give them up then.
+    @Test
+    fun `what a player has no room for is taken when they get it`() {
+        val gems = Gems()
+        for (givenFirst in listOf(true, false)) {
+            val order = Order(alice, sender = null, T0 + 1_000)
+            val player = carrying(arrayOf(stackOf(Items.STONE, 64)))
+            val steps = listOf(
+                { gems.give(player, 32, order) },
+                { Pursuit(gems.tools, gems.giving, order).fromPlayer(player, listOf(Owed(Carrier(bob), gems.id, 32))) },
+            )
+            (if (givenFirst) steps else steps.reversed()).forEach { it() }
+
+            val debts = log.owedBy(bob)
+            assertEquals(listOf(-32, 32), debts.map { it.qty }.sorted(), "given first: $givenFirst")
+            log.forgive(debts)
+        }
+    }
+
+    // Undoing the rollback that left Bob with none, Alice is to get her ten from him before he has got his 32.
+    @Test
+    fun `an undone giving back waits for what its player is to get`() {
+        val gems = Gems()
+        val order = Order(alice, sender = null, T0 + 1_000)
+        val slots = arrayOfNulls<BukkitItemStack>(3)
+        val player = carrying(slots)
+        gems.online = player
+        val move = HandMove(alice, back = true, listOf(Owed(Carrier(bob), gems.id, 10)), emptyList(), Origin(undoes = true))
+        HandWork(gems.tools, gems.giving).restore(move, PlayerInv(alice, 0), order)
+        gems.give(player, 32, order)
+
+        assertEquals(22 to listOf(-10), slots.sumOf { it?.amount ?: 0 } to log.owedBy(alice).map { it.qty })
+    }
+
     private fun carrying(slots: Array<BukkitItemStack?>): Player {
         fun put(all: Array<out Any?>): Any {
-            for (stack in all[0] as Array<*>) slots[slots.indexOf(null)] = stack as BukkitItemStack
-            return HashMap<Int, BukkitItemStack>()
+            val left = HashMap<Int, BukkitItemStack>()
+            for ((i, stack) in (all[0] as Array<*>).withIndex()) {
+                val free = slots.indexOf(null)
+                if (free < 0) left[i] = stack as BukkitItemStack else slots[free] = stack as BukkitItemStack
+            }
+            return left
         }
         val inventory = stub(
             PlayerInventory::class.java,
@@ -428,6 +495,12 @@ class ConfiscationTest : TracedLoot() {
                 "setItem" to { a: Array<out Any?> -> null.also { slots[a[0] as Int] = a[1] as BukkitItemStack? } },
                 "addItem" to ::put,
             ),
+        )
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val scheduler = stub(
+            EntityScheduler::class.java,
+            mapOf("run" to { a: Array<out Any?> -> stub(ScheduledTask::class.java).also { (a[1] as Consumer<Any?>).accept(it) } }),
         )
         val grid = stub(Inventory::class.java, mapOf("getType" to InventoryType.CRAFTING))
         val shut = stub(InventoryView::class.java, mapOf("getTopInventory" to grid))
@@ -439,6 +512,7 @@ class ConfiscationTest : TracedLoot() {
                 "getInventory" to inventory,
                 "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
                 "getOpenInventory" to shut,
+                "getScheduler" to scheduler,
             ),
         )
     }
