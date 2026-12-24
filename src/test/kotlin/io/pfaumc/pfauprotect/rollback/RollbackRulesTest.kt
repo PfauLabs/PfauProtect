@@ -450,6 +450,10 @@ class RollbackRulesTest {
         assertTrue(decided().let { it.settled.conflict && it.page == null }, "taken by somebody else, it stays taken")
         val broken = decide(AIR, null, { false }, planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2))))
         assertEquals(1 to state, broken.page to broken.target)
+        // Bob put a lectern and a book of his own where hers was broken.
+        val hers = planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2)))
+        val another = decide(state, page(3), { true }, hers)
+        assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
     }
 
     @Test

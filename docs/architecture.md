@@ -251,7 +251,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   a slot of a block's or another entity's container throws straight out of it. The click pins that slot to the drop's
   intent (`droppingFrom`, cleared by the next pass), since an intent otherwise explains only the player's own slots.
   Their own ender chest and crafting grid stay `DROP_FROM_MENU`.
-- `steal` is a withdrawal from a container somebody else placed. Whose it is comes from the placement row, so nobody is
+- `steal` is a withdrawal from a container the player did not place: another's, or the world's own, which has no
+  placement row in a journal read to its end. Whose it is comes from that row, so nobody is
   called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
   finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it).
 - A click filed as itself (`QUICK_MOVE`, `HOTBAR_SWAP`, `COLLECT_ALL` and the other `BOXED` causes) between a
@@ -265,7 +266,9 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   has no place; `steal` leaves frames out, and `include:` still matches the frame's own name, not the item in it.
 - A page turned on a lectern is a row of its own (`BLK_LECTERN_PAGE`, `action:interact`) whose payloads hold the page
   alone, never the book: put back from them, a book taken since would be there twice. A rollback opens the book at the
-  page it lay at (`openAt`) without the signal a page turned by hand sends, unless somebody else has turned it since.
+  page it lay at (`openAt`) without the signal a page turned by hand sends, unless it lies open at another one since.
+  As with a sign's text, what lies there is compared and not who left it: a book turned on and back by another player,
+  or another book put back on the lectern, is not told apart.
   A jump by a link inside a book raises no event on the server and is not written, and taking the book off does not
   note its page: put back without a page turned since, it lies open at the first.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double

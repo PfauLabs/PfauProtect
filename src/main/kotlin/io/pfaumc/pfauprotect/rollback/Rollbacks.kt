@@ -353,20 +353,26 @@ private fun writtenOn(payload: ByteArray, plan: PositionPlan): ByteArray {
     return if (turned != null && returns && pageOf(payload) == null) turned else payload
 }
 
+// On a lectern the states alone led back to, the book may be another player's, put there after theirs was broken.
+private fun pageBack(standing: String, target: String?, back: Step?, byWriting: Boolean): Int? {
+    val theirs = byWriting || blockOf(standing) != LECTERN
+    return back?.payloadBefore?.takeIf { theirs && blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
+}
+
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
+    val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
     val settled = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
-            ?: settle(standing, plan.steps, plan.origin)
+        else -> written ?: settle(standing, plan.steps, plan.origin)
     }
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
-    val page = settled.back?.payloadBefore?.takeIf { blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
+    val page = pageBack(standing, target, settled.back, byWriting = written != null)
     val retagged = !reshaped &&
         if (page != null) page != pageOf(payload) else settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
     return Decision(settled, target, reshaped, retagged, page)
