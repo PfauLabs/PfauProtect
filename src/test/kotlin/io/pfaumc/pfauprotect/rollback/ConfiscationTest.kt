@@ -308,6 +308,25 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(mapOf(Carrier(charlie) to 6, Lying(thrown.uuid) to 1), summed(owed.trail.passed))
     }
 
+    // Bob and Alice threw ten each on one pile, Charlie picked ten up and the rest despawned: he has ten of the loot, not
+    // ten for each of them. Who needs them first is known only when their own hands have been looked into.
+    @Test
+    fun `what two thieves threw on one pile is asked for once`() {
+        val thrown = pile()
+        for (thief in listOf(bob, alice)) {
+            log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(thief, 4), diamond, null, 10, T0))
+            log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(thief, 4), thrown, diamond, null, 10, T0 + 1))
+        }
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 10, T0 + 2))
+        log.submit(Transfer(Cause.ITEM_DESPAWN, thrown, Void, diamond, null, 10, T0 + 3))
+        log.drain()
+
+        val owed = owedFor(log, returned(PlayerInv(bob, 4) to 10, PlayerInv(alice, 4) to 10).apply { since = T0 })
+        val passed = owed.map { it.trail.passed.single() }
+        assertEquals(listOf(Carrier(charlie) to 10, Carrier(charlie) to 10), passed.map { it.taker to it.qty })
+        assertEquals(listOf(4, 6, 0), listOf(passed[1].claim(4), passed[0].claim(10), passed[1].claim(6)))
+    }
+
     // Before the theft Bob had thrown Charlie diamonds of his own, and Charlie had taken some from the pile the loot
     // fell into later.
     @Test

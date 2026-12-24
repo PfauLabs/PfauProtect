@@ -139,6 +139,8 @@ class RepairRulesTest {
         assertEquals(listOf(inside to 5), rows(last, back, first))
         assertEquals(listOf(inside to 5), rows(first, back), "gone through place by place, out of one chest and into another")
         assertEquals(emptyList<Any>(), rows(last, back))
+        val (left, arrived) = refill(4, 1, 7) to refill(4, -1, 0)
+        assertEquals(listOf(inside to 7), rows(arrived, left), "carried from chest to chest by a hopper, one transaction")
     }
 
     // The thief moved the diamonds out of the chest into a bundle or a shulker box they carry.

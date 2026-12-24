@@ -305,7 +305,7 @@ class Runner(
         val total = Tally().apply {
             since = found.since
             hands += found.hands
-            slots += found.hands.count { it.back }
+            slots += found.hands.count { it.back && !it.unread }
         }
 
         fun start(work: Work) {
@@ -399,7 +399,7 @@ class Runner(
             val owed = owedFor(ledger, total, spent)
             Report(ask, found, total).tell()
             if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
-            if (reached(owed + fallen.flatMap { it.second } + total.hands.flatMap { it.owed })) {
+            if (reached(owed + fallen.flatMap { it.second } + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
                 undoHands()
             }
@@ -425,24 +425,29 @@ class Runner(
 
         // A killed player gets back what fell out of them, wherever it went.
         private fun giveBack(fallen: Fallen, back: List<Owed>) {
-            if (fallen.cut) {
-                val who = nameOrId(fallen.player)
-                sender.sayNamed(
-                    tr(
-                        "  what $who lost is not given back: more happened to it than one rollback reads.",
-                        "  потерянное игроком $who не возвращено: с ним случилось больше, чем читает один откат.",
-                    ),
-                )
-            }
+            sayUnread(fallen.player, fallen.cut)
             if (back.isEmpty()) return
             sayGivingBack(fallen.player, back)
             if (apply) confiscations.restore(fallen.move(back), actor, sender)
         }
 
+        private fun sayUnread(player: UUID, forms: Collection<Long>) {
+            if (forms.isEmpty()) return
+            val who = nameOrId(player)
+            val what = forms.map(confiscations::name).distinct().joinToString(", ")
+            sender.sayNamed(
+                tr(
+                    "  left as it is for $who: $what; more happened to it than one rollback reads.",
+                    "  для $who оставлено как есть: $what; с этим случилось больше, чем читает один откат.",
+                ),
+            )
+        }
+
         // What crossed a player's hands: one line each way per player, then each crossing on its own.
         private fun undoHands() {
             for ((player, moves) in total.hands.groupBy { it.player }) {
-                val (back, away) = moves.partition { it.back }
+                sayUnread(player, moves.filter { it.unread }.flatMap { move -> move.owed.map { it.formId } })
+                val (back, away) = moves.filterNot { it.unread }.partition { it.back }
                 if (back.isNotEmpty()) sayGivingBack(player, merged(back.flatMap { it.owed }))
                 if (away.isNotEmpty()) sayTakingBack(merged(away.flatMap { it.owed }))
                 if (!apply) continue

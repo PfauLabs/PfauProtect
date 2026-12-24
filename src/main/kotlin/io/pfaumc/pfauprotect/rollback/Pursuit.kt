@@ -176,7 +176,7 @@ internal class Pursuit(
     private fun fromPassed(item: Owed, need: Int) {
         var left = need
         val next = item.trail.passed.mapNotNull { one ->
-            val n = minOf(one.qty, left)
+            val n = one.claim(minOf(one.qty, left))
             left -= n
             if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since) else null
         }

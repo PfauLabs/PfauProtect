@@ -362,7 +362,27 @@ class LossesTest : TracedLoot() {
 
         val fallen = Fallen(log, deathOf(fell))
         assertTrue(fallen.restitution().isEmpty())
-        assertTrue(fallen.cut)
+        assertEquals(setOf(log.forms.lookup(diamond)), fallen.cut)
+    }
+
+    // Bob moved Alice's stone about all day, more than is read: where it went is not known, but her diamonds he has.
+    @Test
+    fun `a history cut short keeps back only the items it is of`() {
+        val (gems, rubble) = pile() to pile()
+        for ((pile, item) in listOf(gems to diamond, rubble to stone)) {
+            log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 0), pile, item, null, 2, T0))
+            log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 1), item, null, 2, T0 + 1))
+        }
+        for (n in 1..5_001) log.submit(Transfer(Cause.QUICK_MOVE, PlayerInv(bob, 1), PlayerInv(bob, 2), stone, null, 1, T0 + 1 + n))
+        log.drain()
+        val (diamondId, stoneId) = log.forms.lookup(diamond)!! to log.forms.lookup(stone)!!
+
+        val fallen = Fallen(log, deathOf(gems, rubble))
+        val back = fallen.restitution()
+        assertEquals(listOf(Triple(Carrier(bob), diamondId, 2)), back.map { Triple(it.taker, it.formId, it.qty) })
+        assertEquals(setOf(stoneId), fallen.cut)
+        assertEquals(fallen.births().getValue(gems.uuid), fallen.move(back).marks)
+        assertEquals(mapOf(diamondId to false, stoneId to true), moves(false, true).associate { it.owed.single().formId to it.unread })
     }
 
     // Bob carried the pile off and dropped it far away, where it still lies: that chunk is the one to load.

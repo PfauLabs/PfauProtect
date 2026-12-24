@@ -190,7 +190,7 @@ internal class GivenBack {
 /**
  * What the rows of the boxes given back still need, each box once: given, taken and given again within one rollback it
  * holds what the last giving made, and taken for good it needs nothing. The last by time, the newest undone first: the
- * places are gone through in no such order.
+ * places are gone through in no such order. A hopper's own move is one transaction at both ends: it ends where it left.
  */
 internal class Restocks {
     private val moved = ArrayList<Refill>()
@@ -200,7 +200,7 @@ internal class Restocks {
     }
 
     fun rows(timestamp: Long, actor: UUID?): List<Transfer> = moved.groupBy { ItemKey(it.form, null) }.values
-        .map { box -> box.minBy { it.posting.txId } }.filter { it.qty > 0 }
+        .map { box -> box.minWith(compareBy<Refill> { it.posting.txId }.thenByDescending { it.qty }) }.filter { it.qty > 0 }
         .flatMap { it.made?.restock.orEmpty() }.map { it.row(timestamp, actor) }
 }
 

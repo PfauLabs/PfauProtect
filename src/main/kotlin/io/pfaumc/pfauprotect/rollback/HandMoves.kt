@@ -24,7 +24,7 @@ import kotlin.math.abs
  * One crossing of a player's hands to undo. `back`: what left them goes back to them, taken from wherever
  * it is now, and what went into nothing (eaten, burnt, thrown, despawned) out of nothing, as CoreProtect
  * gives it. Otherwise what came into them is taken away. `marks` are what a second rollback finds already
- * given back.
+ * given back. `unread`: more happened to it than one rollback reads, and it is left as it is.
  */
 internal class HandMove(
     val player: UUID,
@@ -32,6 +32,7 @@ internal class HandMove(
     val owed: List<Owed>,
     val marks: List<PostingRef>,
     val origin: Origin = Origin(),
+    val unread: Boolean = false,
 )
 
 /** The slots a player lost each form from, and when: it goes back there, as it was then. */
@@ -97,7 +98,9 @@ internal class HandReader(
             val owed = trails.follow(player, form, entries.sumOf { it.second }, window.first)
             moves += HandMove(player, back = false, listOf(owed), entries.map { marks.getValue(it.first) })
         }
-        return moves.takeUnless { histories.cut }
+        return moves.map { move ->
+            if (move.owed.none { it.formId in histories.cut }) move else HandMove(player, move.back, move.owed, emptyList(), unread = true)
+        }
     }
 
     private fun undoneFor(giver: UUID?, source: LedgerEntry) = giver in named && source.timestamp in window && keeps(source)
@@ -303,8 +306,8 @@ internal class Fallen(
 
     val player: UUID get() = death.uuid
 
-    /** Whether more happened to what fell than one rollback reads: then nothing of it can be given back. */
-    val cut: Boolean get() = histories.cut
+    /** What more happened to than one rollback reads, by form: nothing of it can be given back. */
+    val cut: Set<Long> get() = histories.cut
 
     // The pass writes the spent totem a tick or so after the event that wrote the row, from a slot of either
     // hand. The first one written from the row on is this pop's: a second pop needs a second lethal blow,
@@ -339,11 +342,14 @@ internal class Fallen(
         val gone = restituted()
         val fell = world?.let { WorldBlock(it, death.x, death.y, death.z) }
         val back = merged(read.keys.filter { it !in gone }.flatMap { losses.pileNow(it, death.timestamp, fell) })
-        return if (histories.cut) emptyList() else back
+        return back.filter { it.formId !in cut }
     }
 
-    /** The whole of `back` returned to the victim, every birth of a pile marked by it. */
-    fun move(back: List<Owed>) = HandMove(death.uuid, back = true, back, births().values.flatten(), Origin(slots(), death.timestamp))
+    /** The whole of `back` returned to the victim, every birth of a pile marked by it but what is [cut]. */
+    fun move(back: List<Owed>): HandMove {
+        val left = read.values.flatten().filter { it.itemFormId in cut }.mapTo(HashSet()) { it.ref }
+        return HandMove(death.uuid, back = true, back, births().values.flatten() - left, Origin(slots(), death.timestamp))
+    }
 
     /**
      * The births of the piles, by pile: what a rollback that gave the victim back their loss marks as given

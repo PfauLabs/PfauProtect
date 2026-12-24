@@ -546,12 +546,13 @@ private class Planner(
 
     fun plan(places: Neighbourhood): Reading {
         val others = places.others()
-        val mine = read.rows.filterNot { row ->
-            others[WorldBlock(world, row.x, row.y, row.z)]?.let { !it.last && ROW_ORDER.compare(row, it.row) < 0 } == true
-        }
+        val under = { at: WorldBlock, before: (BlockRow) -> Boolean -> others[at]?.let { !it.last && before(it.row) } == true }
+        val mine = read.rows.filterNot { row -> under(WorldBlock(world, row.x, row.y, row.z)) { ROW_ORDER.compare(row, it) < 0 } }
+        // What the block gave up that somebody else built over is not to be had back without it.
+        val standing = { entry: LedgerEntry -> !under(checkNotNull(entry.holder.block)) { entry.timestamp < it.timestamp } }
         val rows = mine + passedBy(mine, read.nature) { stateName(ledger, it.stateBefore) in TURFS }
-        val entries = owing(read.slots.filter(::ofEvent))
-        val losses = read.losses.filter(::ofEvent)
+        val entries = owing(read.slots.filter(::ofEvent).filter(standing))
+        val losses = read.losses.filter(::ofEvent).filter(standing)
         val steps = stepsOf(rows)
         val refills = refillsOf(entries)
         val stories = Stories(ledger, read)
@@ -568,8 +569,9 @@ private class Planner(
         }
         if (refusal != null) return refusal
         val dropped = read.entityRows.filter { it.kind == EntityKind.DROPPED }.groupBy { WorldBlock(world, it.x, it.y, it.z) }
+            .mapValues { (at, rows) -> rows.filterNot { row -> under(at) { row.timestamp < it.timestamp } } }
         val breaks = losses.groupBy { it.holder as WorldBlock }
-        val plants = plantsOf(read.rows)
+        val plants = plantsOf(mine)
         val chunks = positions
             .map {
                 val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())

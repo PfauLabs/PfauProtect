@@ -16,6 +16,11 @@ import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -190,6 +195,31 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(STONE, undone(7, AIR, Long.MAX_VALUE).target)
         assertEquals(STONE, undone(11, AIR, Long.MAX_VALUE).target, "his block, not the air under hers")
         assertEquals(AIR, undone(13, STONE, Long.MAX_VALUE).target, "moved out and back by a piston")
+    }
+
+    // Alice broke Bob's chest and made off with what was in it. He built stone over it, and she broke that too: the stone
+    // goes back, and the chest it stands in place of cannot take its diamonds, nor is what it was made of hers to give.
+    @Test
+    fun `what a block built over since gave up is left with whoever has it`() {
+        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+        val at = WorldBlock(world, 1, 64, 1)
+        val changes = listOf(chest to AIR, AIR to STONE, STONE to AIR).withIndex()
+        for ((n, change) in changes) {
+            val by = if (n == 1) Cause.BLK_PLAYER_PLACE to bob else Cause.BLK_PLAYER_BREAK to alice
+            log.submit(BlockChange(1, 64, 1, change.first, change.second, by.first, T0 + 100L * n, actor = by.second))
+        }
+        log.drain()
+        val (box, diamond, stone) = Triple(byteArrayOf(1), byteArrayOf(2), byteArrayOf(3))
+        shared.submit(Transfer(Cause.BLOCK_DROP, at, Void, box, null, 1, T0, actor = alice))
+        val fell = ItemEntityRef(UUID.randomUUID())
+        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 1, 64, 1, 0), fell, diamond, null, 10, T0 + 40))
+        shared.submit(Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 200, actor = alice))
+        shared.drain()
+
+        val plan = positions(around(rollbackFilter(alice))).single()
+        assertEquals(STONE, decide(AIR, null, { false }, plan).target)
+        assertEquals(emptyList<Int>(), plan.refills.map { it.qty })
+        assertEquals(listOf(shared.forms.lookup(stone)), plan.gone.breaks.map { it.itemFormId })
     }
 
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.
