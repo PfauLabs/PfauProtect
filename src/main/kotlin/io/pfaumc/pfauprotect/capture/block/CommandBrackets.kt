@@ -160,6 +160,10 @@ internal class Difference(
 
     val rows = ArrayList<BlockChange>()
     val replaced = ArrayList<WorldBlock>()
+
+    // Where air stood there is no item, only at times the note of a block that went unseen, taken by another plugin.
+    // What stands there now has to be broken before another block is put down, and the break takes the note.
+    val overAir = ArrayList<WorldBlock>()
     private val moves = ArrayList<Move>()
 
     val moved: Boolean get() = moves.isNotEmpty()
@@ -175,13 +179,17 @@ internal class Difference(
                 payloadBefore = was.payload, payloadAfter = now.payload,
             )
         }
-        if (was.state.block != now.state.block) replaced += WorldBlock(world, x, y, z)
-        val old = was.contents.orEmpty()
-        val new = now.contents.orEmpty()
+        if (was.state.block != now.state.block) {
+            (if (was.state.isAir && !now.state.canBeReplaced()) overAir else replaced) += WorldBlock(world, x, y, z)
+        }
+        moveSlots(was.contents.orEmpty(), now.contents.orEmpty()) { slot -> Container(world, x, y, z, slot) }
+    }
+
+    private fun moveSlots(old: List<Pair<ItemKey, Int>?>, new: List<Pair<ItemKey, Int>?>, holder: (Int) -> Container) {
         for (slot in 0 until maxOf(old.size, new.size)) {
             val gone = old.getOrNull(slot)
             val come = new.getOrNull(slot)
-            val at = Container(world, x, y, z, slot)
+            val at = holder(slot)
             if (gone != null && come != null && gone.first == come.first) {
                 val difference = come.second - gone.second
                 if (difference > 0) moves += Move(Void, at, come.first, difference, filled, made)
@@ -202,9 +210,9 @@ internal class Difference(
     }
 
     // A block a player put down still holds the item it was made from; whatever replaced it took it away.
-    fun writeOff(placed: PlacedForms, sink: (List<Transfer>) -> Unit) {
-        if (replaced.isEmpty()) return
-        val gone = placed.takeFormsAt(replaced).map { (at, form) -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
+    fun writeOff(placed: PlacedForms, sink: (List<Transfer>) -> Unit, positions: List<WorldBlock> = replaced + overAir) {
+        if (positions.isEmpty()) return
+        val gone = placed.takeFormsAt(positions).map { (at, form) -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
         if (gone.isNotEmpty()) sink(gone)
     }
 }

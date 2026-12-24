@@ -161,6 +161,8 @@ internal class PlacedNotes(
 
     override fun clearFormAt(at: WorldBlock) = overlay.putNote(FORMS, at, null)
 
+    // Cleared only where there was one: most blocks an explosion or a rollback reaches were never placed, and a
+    // clear for each would cost the region thread as much again as the read.
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
-        overlay.notes(FORMS, positions).also { positions.forEach(::clearFormAt) }
+        overlay.notes(FORMS, positions).also { found -> found.keys.forEach(::clearFormAt) }
 }

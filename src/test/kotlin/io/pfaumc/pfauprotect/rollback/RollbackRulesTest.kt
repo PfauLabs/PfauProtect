@@ -366,10 +366,15 @@ class RollbackRulesTest {
         assertTrue(rows.all { it.cause == Cause.ROLLBACK && it.from == Void && it.qty == 7 }, "$rows")
         assertEquals(given, rows.flatMap { it.reverts })
 
-        val dug = difference().apply {
-            add(1, 64, 2, Standing(Blocks.STONE.defaultBlockState(), null, null), Standing(Blocks.AIR.defaultBlockState(), null, null))
-        }
+        val stone = Standing(Blocks.STONE.defaultBlockState(), null, null)
+        val air = Standing(Blocks.AIR.defaultBlockState(), null, null)
+        val dug = difference().apply { add(1, 64, 2, stone, air) }
         assertEquals(listOf(Cause.ROLLBACK), dug.rows.map { it.cause })
+        assertEquals(listOf(WorldBlock(world, 1, 64, 2)), dug.replaced)
+        val over = difference().apply { add(1, 64, 2, air, stone) }
+        assertEquals(emptyList<WorldBlock>() to listOf(WorldBlock(world, 1, 64, 2)), over.replaced to over.overAir)
+        val wet = difference().apply { add(1, 64, 2, air, Standing(Blocks.WATER.defaultBlockState(), null, null)) }
+        assertEquals(1, wet.replaced.size, "another block may be put down into it at once")
     }
 
     // A stolen stack goes back into the slot it left; when somebody has filled that slot since, it goes

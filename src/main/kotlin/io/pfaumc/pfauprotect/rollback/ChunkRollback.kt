@@ -236,6 +236,10 @@ class ChunkRollback(
             val difference = differenceOf(stamp, paired, doused)
             val moves = listOf(givenBackRows(difference, givenBack, actor), restock.map { it.row(stamp, actor) })
             file(difference, moves, logs.get(world), placed, sink)
+            // A crater is all air: asked for here, its notes held up the region thread for a tick or two.
+            if (difference.overAir.isNotEmpty() && plugin.isEnabled) {
+                plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink, difference.overAir) }
+            }
             // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
             for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
             for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)

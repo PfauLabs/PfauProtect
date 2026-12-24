@@ -84,8 +84,8 @@ internal const val MAX_UNDO_DEPTH = 16
 
 private const val MAX_REGION_SIDE_CHUNKS = 32
 
-// The widest radius whose square fits the region read wherever its centre falls: 2r blocks starting on
-// a chunk's last block reach into ceil(2r / 16) chunks after it.
+// The widest radius a lookup takes: the walk of its box opens an iterator for every chunk the box touches. Wherever
+// the centre falls, 2r blocks starting on a chunk's last block reach into ceil(2r / 16) chunks after it.
 internal const val MAX_REGION_RADIUS = (MAX_REGION_SIDE_CHUNKS - 1) * 8
 
 private const val LEDGER_CLOSED = "the ledger is closed"

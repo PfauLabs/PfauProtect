@@ -13,10 +13,13 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.LOGGER
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import java.util.UUID
+import java.util.logging.Level
 import kotlin.math.abs
 import org.bukkit.entity.Entity
+import org.rocksdb.RocksDBException
 
 /**
  * Something a rollback gave back, and where it had gone: `qty` above zero was put back and is followed
@@ -188,7 +191,12 @@ internal fun file(
 ) {
     if (difference.rows.isNotEmpty()) log?.submit(difference.rows)
     moves.filter { it.isNotEmpty() }.forEach(sink)
-    difference.writeOff(placed, sink)
+    try {
+        difference.writeOff(placed, sink, difference.replaced)
+    } catch (failure: RocksDBException) {
+        // The blocks are back and their rows filed: that stands, and what was given back is still to be taken.
+        LOGGER.log(Level.SEVERE, "the items of the blocks a rollback replaced were not written off", failure)
+    }
 }
 
 internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID?): List<Transfer> {
