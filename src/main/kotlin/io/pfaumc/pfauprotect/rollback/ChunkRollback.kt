@@ -37,6 +37,7 @@ import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
+import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.level.storage.TagValueInput
@@ -231,6 +232,7 @@ class ChunkRollback(
             quietObservers(level, put)
             val doused = douse(level, spots, codec)
             refill()
+            openPages()
             // After the blocks, so a frame comes back to a wall that is there again.
             undoEntities(apply = true)
             val difference = differenceOf(stamp, paired, doused)
@@ -244,6 +246,12 @@ class ChunkRollback(
             for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
             for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
             for ((pos, was) in doused) level.updateNeighboursOnBlockSet(pos, was.state)
+        }
+
+        // After the books: one put back on its lectern opens at the first page.
+        private fun openPages() = decisions.forEachIndexed { i, decision ->
+            val lectern = level.getBlockEntity(spots[i]) as? LecternBlockEntity
+            if (touched[i] && decision.page != null && lectern != null) openAt(lectern, decision.page, level.registryAccess())
         }
 
         // What a source being taken away had run into goes with it, before anything is put back, and so does a
@@ -319,8 +327,12 @@ class ChunkRollback(
             // A position of the plan that was only doused or paired is one row, written here with the rest of the plan.
             val beside = (paired + doused).mapTo(HashSet()) { it.first }
             positions.forEachIndexed { i, plan ->
+                val turned = decisions[i].page != null && !decisions[i].reshaped
+                val now = standingAt(level, spots[i], codec)
                 difference.add(
-                    plan.at.x, plan.at.y, plan.at.z, before[i], standingAt(level, spots[i], codec),
+                    plan.at.x, plan.at.y, plan.at.z,
+                    if (turned) before[i].byPage() else before[i],
+                    if (turned) now.byPage() else now,
                     blockRow = touched[i] || spots[i] in beside,
                 )
             }
@@ -463,8 +475,8 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
         ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
     if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
     val entity = level.getBlockEntity(pos) ?: return
-    if (payload != null) {
-        val tag = nbtOf(payload)
+    val tag = payload?.let(::nbtOf)
+    if (tag != null && loads(entity, tag, replaced = next != null)) {
         entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
         // The tag still holds what the block held when the row was written, and the slot postings give
         // that back; loading it as well would hand everything out twice.

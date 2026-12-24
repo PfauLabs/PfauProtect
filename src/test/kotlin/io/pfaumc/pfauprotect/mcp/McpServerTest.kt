@@ -123,6 +123,18 @@ class McpServerTest : BothPlanes() {
         assertTrue(listed.getAsJsonObject("result").getAsJsonArray("tools").any { it.asJsonObject.get("name").asString == "start_preview" })
     }
 
+    // JSON-RPC wants the id in every answer, null where the request did not give one to read.
+    @Test
+    fun `a message that cannot be read is answered with a null id`() {
+        for ((body, code) in listOf("{broken" to -32700, "[1]" to -32600)) {
+            val answered = post(body, *gateway())
+            val error = JsonParser.parseString(answered.body()).asJsonObject
+            assertEquals(400, answered.statusCode())
+            assertTrue(error.has("id") && error.get("id").isJsonNull, answered.body())
+            assertEquals(code, error.getAsJsonObject("error").get("code").asInt)
+        }
+    }
+
     @Test
     fun `whoever cannot say who they are is turned away`() {
         val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""

@@ -65,7 +65,8 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   and item listeners feed `TickCoalescer`, which merges changes within a tick, and `Uncovered`, which counts
   what could not be explained, by reason.
 - Player slots are written only by the recompute pass. Events leave an `Intent` (`Intents.kt`), and the pass
-  diffs the inventory and assigns causes.
+  diffs the inventory and assigns causes. An item swapped into the hand and used up before the pass ran never shows in
+  the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
 - Listener registration order matters: `NestedCaptureListener` must be registered before `BlockMechanismListener`.
 
 **Attribution (`Attribution.kt`, plus `SpawnOrigins`/`EntityOrigins`).** Attribution climbs a ladder: direct
@@ -220,7 +221,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   A row is `rolled back` when a later rollback row at its place put back its state as a rollback puts it (`quiet`),
   also after the window's end when the window has one. The item rows of a change whose block row is on screen
   (the block's own item form written off or put in within `TWIN_MILLIS`, and what the same transaction dropped
-  with no place of its own when it touched only that place) are no lines of their own: the block line's hover lists
+  with no place of its own when it touched only that place) are no lines of their own, also when the block went into
+  water or grass and its line reads `~`: the block line's hover lists
   them (`withTwins`, `Line.twins`; a folded run adds up those of all its lines). `#count` and the API's rows still
   count them as rows of their own. A container's spilt contents stay lines.
 - In the list parameters (`user:`, `player:`, `action:`, `include:`, `exclude:`) `,` is either and `&` is all of
@@ -251,6 +253,10 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   a slot of a block's or another entity's container throws straight out of it. The click pins that slot to the drop's
   intent (`droppingFrom`, cleared by the next pass), since an intent otherwise explains only the player's own slots.
   Their own ender chest and crafting grid stay `DROP_FROM_MENU`.
+- `steal` is a withdrawal from a container the player did not place: another's, or the world's own, which has no
+  placement row in a journal read to its end. Whose it is comes from that row, so nobody is
+  called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
+  finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it).
 - A click filed as itself (`QUICK_MOVE`, `HOTBAR_SWAP`, `COLLECT_ALL` and the other `BOXED` causes) between a
   player's hands and a container is a deposit or a withdrawal by which end is the container (`boxedInto`), for the
   filters (`container`, `+container`, `-container`, `steal`) as for how its line is drawn: a shift-click into a chest is
@@ -260,6 +266,13 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   glowstone in an anchor goes to `Void`. A potted plant is a block of its own, not an item kept, so `+container` does not
   show it. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
   has no place; `steal` leaves frames out, and `include:` still matches the frame's own name, not the item in it.
+- A page turned on a lectern is a row of its own (`BLK_LECTERN_PAGE`, `action:interact`) whose payloads hold the page
+  alone, never the book: put back from them, a book taken since would be there twice. A rollback opens the book at the
+  page it lay at (`openAt`) without the signal a page turned by hand sends, unless it lies open at another one since.
+  As with a sign's text, what lies there is compared and not who left it: a book turned on and back by another player,
+  or another book put back on the lectern, is not told apart.
+  A jump by a link inside a book raises no event on the server and is not written, and taking the book off does not
+  note its page: put back without a page turned since, it lies open at the first.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double
   chest: each slot is filed under the half it belongs to. The other half (`LookupTarget.twin`) is what stands there
   when asked; the API asks the chest's region for any radius-less read but `part:block`, and a chunk not in memory

@@ -130,7 +130,7 @@ object Intents {
         // slot of its own. The pass can see that and this cannot.
         carrying: (ByteArray) -> Holder? = { null },
     ): List<Move> {
-        val pass = Pass(intents, player, carried, used)
+        val pass = Pass(edges, intents, player, carried, used)
         for (edge in edges) pass.explain(edge)
         pass.net(carrying)
         pass.reportUnspent(unspent)
@@ -148,6 +148,7 @@ object Intents {
             (edge.from.heldBy(player) || edge.to.heldBy(player))
 
     private class Pass(
+        private val edges: List<Edge>,
         private val intents: List<Intent>,
         private val player: UUID,
         private val carried: (Nested) -> Boolean,
@@ -216,7 +217,16 @@ object Intents {
                     if (found < 0) found = index
                 }
             }
-            return found
+            return if (found < 0 && loss && end.heldBy(player)) intents.indices.firstOrNull { swappedIn(it, form) } ?: -1 else found
+        }
+
+        // Swapped into the hand and used before this pass looked, an item is gone from the slot it was swapped out of,
+        // and the hand it was used from shows no loss at all: the use then explains the loss of the other slot.
+        private fun swappedIn(index: Int, form: ByteArray): Boolean {
+            val intent = intents[index]
+            val hand = intent.holder?.takeIf { it.heldBy(player) } ?: return false
+            return left[index] > 0 && !intent.recorded && intent.aims(loss = true) && intent.matches(form) &&
+                edges.none { it.from == hand && it.to == Void && intent.matches(it.key.form) }
         }
 
         private fun offers(index: Int, end: Holder, form: ByteArray, loss: Boolean): Boolean {

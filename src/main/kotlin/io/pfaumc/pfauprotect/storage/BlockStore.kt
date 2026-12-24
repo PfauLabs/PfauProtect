@@ -642,14 +642,16 @@ class BlockLog(
      * The rows of a position older than `ts`, newest first, at most `limit` of them. One this build cannot
      * read comes back as null, where it stood, so a walk back over them stops there rather than past it.
      */
-    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> {
+    fun rowsBefore(x: Int, y: Int, z: Int, ts: Long, limit: Int): List<BlockRow?> = gate.reading({ emptyList() }) {
         val found = ArrayList<BlockRow?>()
-        walkPosition(x, y, z, reverse = true) { row ->
-            // Its time is in the key, which decodes when the rest does not.
-            if (row == null || row.timestamp < ts) found += row
+        forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
+            // By the time in the key, which decodes when the rest does not: a later row is none of these, readable or not.
+            // One cut short is taken at the earliest time it may have had: among these it is one that cannot be read.
+            val whole = key.copyOf(maxOf(key.size, Zcode.SIZE + Long.SIZE_BYTES))
+            if (timeAt(whole, Zcode.SIZE) < ts) found += blockRow(key, value)
             found.size < limit
         }
-        return found
+        found
     }
 
     // One position's rows under the base's lock, newest first when [reverse], each null where this build cannot

@@ -1,7 +1,12 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.pagePayload
 import kotlin.math.abs
 import net.minecraft.core.BlockPos
+import net.minecraft.core.HolderLookup
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.util.ProblemReporter
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
@@ -10,6 +15,7 @@ import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.ChestType
+import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
@@ -138,3 +144,18 @@ private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boo
 internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState =
     ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
         .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
+
+// A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
+internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this
+
+// A turned page's tag names no book: loaded, it would take the one lying there. `openAt` turns the page.
+internal fun loads(entity: BlockEntity, tag: CompoundTag, replaced: Boolean): Boolean =
+    entity !is LecternBlockEntity || replaced && tag.contains("Book")
+
+/** Opens the book on a lectern at a page through its tag: `setPage` would send out the signal of a page turned by hand. */
+internal fun openAt(lectern: LecternBlockEntity, page: Int, registries: HolderLookup.Provider) {
+    if (!lectern.hasBook()) return
+    val tag = lectern.saveWithFullMetadata(registries).apply { putInt("Page", page) }
+    lectern.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, registries, tag))
+    lectern.setChanged()
+}

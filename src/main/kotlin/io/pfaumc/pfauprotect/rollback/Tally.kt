@@ -107,26 +107,51 @@ class Tally {
     }
 }
 
-/** What a rollback does at one position given what stands there: `target` is the state it puts back. */
-internal class Decision(val settled: Settled, val target: String?, val reshaped: Boolean, val retagged: Boolean) {
+/** What a rollback does at one position given what stands there: `target` is the state it puts back, `page` a lectern's. */
+internal class Decision(
+    val settled: Settled,
+    val target: String?,
+    val reshaped: Boolean,
+    val retagged: Boolean,
+    val page: Int? = null,
+) {
     /** The state to set; null where the block stays and at most its tag goes back. */
     val state: String? get() = target.takeIf { reshaped }
 }
 
+private const val LECTERN = "minecraft:lectern"
+
+// A lectern whose book this rollback puts back on it reads as when the book was taken: left out, the page it was turned
+// to before that would look like somebody else's later change.
+private fun writtenOn(payload: ByteArray, plan: PositionPlan): ByteArray {
+    val turned = plan.steps.first().payloadAfter
+    val returns = blockOf(plan.steps.first().after) == LECTERN && plan.refills.any { it.qty > 0 }
+    return if (turned != null && returns && pageOf(payload) == null) turned else payload
+}
+
+// On a lectern the states alone led back to, the book may be another player's, put there after theirs was broken.
+private fun pageBack(standing: String, target: String?, back: Step?, byWriting: Boolean): Int? {
+    val theirs = byWriting || blockOf(standing) != LECTERN
+    return back?.payloadBefore?.takeIf { theirs && blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
+}
+
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
+    val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
     val settled = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> payload.takeIf { sameBlock }?.let { settleText(standing, it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
+        else -> written ?: settle(standing, plan.steps, plan.origin)
     }
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
-    // postings' business, and its tag would hand back what they already give back.
-    val retagged = !reshaped && settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
-    return Decision(settled, target, reshaped, retagged)
+    // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
+    val page = pageBack(standing, target, settled.back, byWriting = written != null)
+    val retagged = !reshaped &&
+        if (page != null) page != pageOf(payload) else settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
+    return Decision(settled, target, reshaped, retagged, page)
 }
 
 /** Counts the position in the tally, and says whether the rollback changes anything there. */

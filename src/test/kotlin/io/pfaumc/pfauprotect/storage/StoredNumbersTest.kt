@@ -118,6 +118,7 @@ class StoredNumbersTest {
                 "CREATIVE_STASH" to 0xBA,
                 "CREATIVE_UNSTASH" to 0xBB,
                 "BLK_CREATIVE_PLACE" to 0xBC,
+                "BLK_LECTERN_PAGE" to 0xBD,
                 "CRAFT_CONSUME" to 0x40,
                 "CRAFT_RESULT" to 0x41,
                 "CRAFT_REMAINDER" to 0x42,
