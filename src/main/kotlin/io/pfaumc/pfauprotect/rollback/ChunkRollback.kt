@@ -104,7 +104,7 @@ class ChunkRollback(
     fun drainLeft(level: ServerLevel, chunk: ChunkPlan) {
         if (chunk.positions.isEmpty()) return
         val low = maxOf(level.minY, chunk.positions.minOf { it.at.y } - DRAIN_SPAN)
-        val high = minOf(level.maxY - 1, chunk.positions.maxOf { it.at.y } + DRAIN_SPAN)
+        val high = minOf(level.maxY, chunk.positions.maxOf { it.at.y } + DRAIN_SPAN)
         val seen = HashSet<BlockPos>()
         val orphaned = LinkedHashMap<BlockPos, BlockState>()
         val columns = ChunkPos(chunk.chunkX, chunk.chunkZ)
