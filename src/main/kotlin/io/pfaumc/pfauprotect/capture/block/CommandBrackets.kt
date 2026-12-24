@@ -563,6 +563,8 @@ class CommandBrackets(
         }
     }
 
+    // ponytail: a selector that picks at random picks anew for the command, and another entity is read than written; to file
+    // that takes handing the command the one picked here.
     // The entities a `/data` or a `/loot replace` writes to. Players are not `/data`'s to change, and what `/loot` puts in
     // their slots is read by their own capture.
     private fun entitiesWritten(context: CommandContext<CommandSourceStack>): List<NmsEntity> {

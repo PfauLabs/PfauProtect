@@ -57,9 +57,15 @@ internal fun commandUse(words: List<String>): CommandUse? {
             args.getOrNull(0) == "modify" -> CommandUse(args.getOrNull(2), change = Cause.CMD_ITEM_MODIFY)
             else -> null
         }
-        "loot" -> if (args.getOrNull(0) == "give") CommandUse(args.getOrNull(1), gain = Cause.CMD_LOOT) else null
+        "loot" -> lootUse(args)
         else -> null
     }
+}
+
+private fun lootUse(args: List<String>): CommandUse? = when {
+    args.getOrNull(0) == "give" -> CommandUse(args.getOrNull(1), gain = Cause.CMD_LOOT)
+    args.take(2) == listOf("replace", "entity") -> CommandUse(args.getOrNull(2), gain = Cause.CMD_LOOT, loss = Cause.CMD_LOOT)
+    else -> null
 }
 
 class CommandListener(

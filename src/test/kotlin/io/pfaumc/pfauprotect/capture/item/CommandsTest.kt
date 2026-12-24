@@ -43,6 +43,10 @@ class CommandsTest {
         val loot = commandUse(commandWords("loot give Steve loot minecraft:chests/simple_dungeon"))!!
         assertEquals("Steve", loot.targets)
         assertEquals(Cause.CMD_LOOT, loot.gain)
+        val replaced = commandUse(commandWords("loot replace entity Steve weapon.mainhand loot minecraft:chests/simple_dungeon"))!!
+        assertEquals("Steve", replaced.targets)
+        assertEquals(Cause.CMD_LOOT to Cause.CMD_LOOT, replaced.gain to replaced.loss)
+        assertNull(commandUse(commandWords("loot replace block 0 64 0 container.0 loot minecraft:chests/simple_dungeon")))
         assertNull(commandUse(commandWords("loot spawn 0 64 0 loot minecraft:chests/simple_dungeon")))
         assertNull(commandUse(commandWords("tp Steve 0 64 0")))
     }
