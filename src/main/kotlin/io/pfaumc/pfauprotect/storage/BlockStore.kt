@@ -687,8 +687,9 @@ class BlockLog(
         val found = ArrayList<BlockRow?>()
         forEachUnder(BlockCodec.positionPrefix(x, y, z), reverse = true) { key, value ->
             // By the time in the key, which decodes when the rest does not: a later row is none of these, readable or not.
-            // A key cut short before its time may be any of them, and is one that cannot be read.
-            if (key.size < Zcode.SIZE + Long.SIZE_BYTES || timeAt(key, Zcode.SIZE) < ts) found += blockRow(key, value)
+            // One cut short is taken at the earliest time it may have had: among these it is one that cannot be read.
+            val whole = key.copyOf(maxOf(key.size, Zcode.SIZE + Long.SIZE_BYTES))
+            if (timeAt(whole, Zcode.SIZE) < ts) found += blockRow(key, value)
             found.size < limit
         }
         found
