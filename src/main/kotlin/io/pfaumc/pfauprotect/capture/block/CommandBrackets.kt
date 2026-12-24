@@ -34,6 +34,7 @@ import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.chunk.status.ChunkStatus
+import net.minecraft.world.level.gamerules.GameRules
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.bukkit.command.CommandSender
 import java.util.UUID
@@ -70,6 +71,21 @@ private const val PLACE_STRUCTURE_REACH = 64
 
 private val COMMAND_FIELD = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
 
+/**
+ * Whether the command throws before it hops anywhere: too much at once, a copy over its own source, a chunk not loaded. The
+ * dispatcher has to hear that, and what waits for a region first would answer otherwise: `/fill` would load what it refuses.
+ */
+private fun refusedAtOnce(name: String, areas: List<Area>, context: CommandContext<CommandSourceStack>): Boolean {
+    if (name != "fill" && name != "clone") return false
+    if (areas.first().volume > context.source.level.gameRules.get(GameRules.MAX_BLOCK_MODIFICATIONS)) return true
+    if (name == "fill") return false
+    val (from, to) = areas
+    val over = from.level === to.level && from.box.intersects(to.box) && context.nodes.none { it.node.name in OVERLAPPING }
+    return over || !from.loaded() || !to.loaded()
+}
+
+private val OVERLAPPING = setOf("force", "move")
+
 /** A box of blocks in one level, both corners included. */
 internal class Area(
     val level: ServerLevel,
@@ -89,6 +105,8 @@ internal class Area(
     private val maxChunkZ: Int get() = maxZ shr CHUNK_SHIFT
 
     fun contains(level: ServerLevel, x: Int, y: Int, z: Int) = level === this.level && x in minX..maxX && y in minY..maxY && z in minZ..maxZ
+
+    fun loaded() = level.hasChunksAt(BlockPos(minX, minY, minZ), BlockPos(maxX, maxY, maxZ))
 
     fun owned() = TickThread.isTickThreadFor(level, minChunkX, minChunkZ, maxChunkX, maxChunkZ)
 
@@ -325,7 +343,7 @@ class CommandBrackets(
 
         /** The command was run: a clone's write is on its way there by now. */
         @Volatile
-        var asked = false
+        private var asked = false
 
         @Volatile
         private var stood: Array<Standing>? = null
@@ -344,6 +362,12 @@ class CommandBrackets(
             if (over.get()) return
             stood = read(area)
             if (if (clone) !asked else System.nanoTime() < until) area.queue(::again)
+        }
+
+        /** The command came back. Without its answer, it writes here in a later task: this goes on ahead of it. */
+        fun returned() {
+            asked = true
+            if (!clone && !over.get() && area.owned()) area.queue(::again)
         }
 
         /** The command answers: what it wrote stands, and nobody else has been here since. */
@@ -365,7 +389,8 @@ class CommandBrackets(
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
                 .getOrNull()
             // An area of nothing is one outside the world, which the command itself refuses.
-            if (areas.isNullOrEmpty() || areas.any { it.volume !in 1..MAX_BRACKET_BLOCKS }) return original.run(context)
+            val known = !areas.isNullOrEmpty() && areas.all { it.volume in 1..MAX_BRACKET_BLOCKS }
+            if (areas == null || !known || refusedAtOnce(name, areas, context)) return original.run(context)
             val by = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
             // `/data` and `/loot` hop by themselves, and answer the same whether they did.
             return if (name == "data" || name == "loot") answered(Late(areas.single(), by), context) else owning(areas, by, context)
@@ -413,8 +438,7 @@ class CommandBrackets(
             try {
                 return original.run(Told(context.source, late::written).runs(context)).also { ran = true }
             } finally {
-                late.asked = true
-                if (!ran) late.cancel()
+                if (ran) late.returned() else late.cancel()
             }
         }
     }
@@ -433,8 +457,11 @@ class CommandBrackets(
     private fun areasOf(name: String, context: CommandContext<CommandSourceStack>): List<Area>? {
         val level = context.source.level
         return when (name) {
-            "setblock" -> BlockPosArgument.getBlockPos(context, "pos").let { listOf(Area.of(level, it, it)) }
-            "fill" -> listOf(Area.of(level, BlockPosArgument.getBlockPos(context, "from"), BlockPosArgument.getBlockPos(context, "to")))
+            "setblock" -> BlockPosArgument.getLoadedBlockPos(context, "pos").let { listOf(Area.of(level, it, it)) }
+            "fill" -> {
+                val (from, to) = listOf("from", "to").map { BlockPosArgument.getLoadedBlockPos(context, it) }
+                listOf(Area.of(level, from, to))
+            }
             "clone" -> cloneAreas(context)
             "place" -> placeAreas(context)
             "data", "loot" -> listOfNotNull(blockWritten(context)?.let { Area.of(level, it, it) })
@@ -459,10 +486,10 @@ class CommandBrackets(
         val level = context.source.level
         val from = argumentOrNull { DimensionArgument.getDimension(context, "sourceDimension") } ?: level
         val to = argumentOrNull { DimensionArgument.getDimension(context, "targetDimension") } ?: level
-        val begin = BlockPosArgument.getBlockPos(context, "begin")
-        val end = BlockPosArgument.getBlockPos(context, "end")
+        val begin = BlockPosArgument.getLoadedBlockPos(context, from, "begin")
+        val end = BlockPosArgument.getLoadedBlockPos(context, from, "end")
         val copied = Area.of(from, begin, end)
-        val destination = BlockPosArgument.getBlockPos(context, "destination")
+        val destination = BlockPosArgument.getLoadedBlockPos(context, to, "destination")
         val target = Area.of(
             to,
             destination,
@@ -474,8 +501,9 @@ class CommandBrackets(
     // Guessed around where it places, by what it places; null when the command names nothing placeable.
     private fun placeAreas(context: CommandContext<CommandSourceStack>): List<Area>? {
         val what = context.nodes.getOrNull(1)?.node?.name ?: return null
-        val at = argumentOrNull { BlockPosArgument.getBlockPos(context, if (what == "jigsaw") "position" else "pos") }
-            ?: BlockPos.containing(context.source.position)
+        val named = if (what == "jigsaw") "position" else "pos"
+        val given = context.nodes.any { it.node.name == named }
+        val at = if (given) BlockPosArgument.getLoadedBlockPos(context, named) else BlockPos.containing(context.source.position)
         val reach = when (what) {
             "feature" -> PLACE_FEATURE_REACH
             "template" -> PLACE_TEMPLATE_REACH
