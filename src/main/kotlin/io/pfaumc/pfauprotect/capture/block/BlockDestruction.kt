@@ -654,11 +654,16 @@ class BlockDestructionListener(
     }
 
     // As a fire that spread, it may take the air a block burnt away in this very tick left: the burn's read-back files
-    // the block to fire, and a row of the fire's own would make it drop the block.
+    // the block to fire, and a row of the fire's own would make it drop the block. That read notes the place on whoever burnt
+    // the block, and the fire there is this one: it is noted again after it.
     internal fun lavaLit(block: Block, lit: String, by: Attributed?) {
         val at = positionOf(block)
-        by.noted()?.let { attribution.placed(at, lit, it) }
-        if (!readBacks.pending(at)) changed(block, block.blockData, lit, Cause.BLK_FIRE_SPREAD, by)
+        val burnt = readBacks.pending(at)
+        by.noted()?.let {
+            attribution.placed(at, lit, it)
+            if (burnt && plugin.isEnabled) onRegionOf(block) { attribution.placed(at, lit, it) }
+        }
+        if (!burnt) changed(block, block.blockData, lit, Cause.BLK_FIRE_SPREAD, by)
     }
 
     // The same for the other chain: emptying a bucket raises no placement, so the water it puts down

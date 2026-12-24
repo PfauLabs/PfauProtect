@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.captureListener
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Nested
@@ -187,6 +188,32 @@ class ForeignSlotTest {
         assertEquals(emptyList<Pair<Intent, Int>>(), unspent)
     }
 
+    // A rollback empties a box lying in a chest the player has open and writes that itself. The same box in the player's own
+    // slots is their pass's to write, under the reason the rollback left.
+    @Test
+    fun `what is taken out of a box is written by the pass only in the player's own slots`() {
+        val box = fullBox()
+        val owner = NestedItems.own(box)
+        val emptied = CraftItemStack.asBukkitMirror(box.copy().apply { set(DataComponents.CONTAINER, ItemContainerContents.EMPTY) })
+        val chest = arrayOfNulls<BukkitItemStack>(27)
+        val (clicker, view) = seated(inventoryStub(chest, InventoryType.CHEST, Inventory::class.java), InventoryType.CHEST)
+        fun taken(slots: Array<BukkitItemStack?>, told: () -> Unit = {}): List<List<Any?>> {
+            slots[4] = CraftItemStack.asBukkitMirror(box)
+            listener.onOpen(InventoryOpenEvent(view))
+            written.clear()
+            slots[4] = emptied
+            told()
+            listener.recompute(clicker)
+            slots[4] = null
+            return written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) }
+        }
+        assertEquals(emptyList<Any>(), taken(chest))
+        listener.recompute(clicker)
+        val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
+        val rows = taken(own) { listener.intend(clicker, Intent(Cause.ROLLBACK, to = Void, form = diamond, qty = 4)) }
+        assertEquals(listOf(listOf(Nested(owner, 0), Void, 4, Cause.ROLLBACK)), rows)
+    }
+
     // The ender chest's slots are the player's own, so a drop key there stays an ordinary drop out of them.
     @Test
     fun `a drop key over the ender chest is a drop out of the player's own slot`() {
@@ -244,6 +271,19 @@ class ForeignSlotTest {
         assertEquals(
             listOf(listOf(Void, Nested(NestedItems.ownerOf(box)!!, 0), 4)),
             written.flatten().map { listOf(it.from, it.to, it.qty) },
+        )
+    }
+
+    // The table deals its loot into the slots by itself: which got what is only seen once it has. What lay there is not of it.
+    @Test
+    fun `loot a chest cart rolled is filed in the slots it fell into`() {
+        val cart = UUID.randomUUID()
+        val slots = arrayOf(BukkitItemStack(Material.BONE, 3), null, BukkitItemStack(Material.BONE, 4), BukkitItemStack(Material.STONE, 9))
+        val generated = listOf(Stack(codec.encode(NmsItemStack(Items.BONE)).key, 5))
+        listener.recordLoot(inventoryStub(slots, InventoryType.CHEST, Inventory::class.java), generated, player) { EntitySlot(cart, it) }
+        assertEquals(
+            listOf(listOf(Void, EntitySlot(cart, 0), 3, Cause.LOOT_GENERATE), listOf(Void, EntitySlot(cart, 2), 2, Cause.LOOT_GENERATE)),
+            written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) },
         )
     }
 

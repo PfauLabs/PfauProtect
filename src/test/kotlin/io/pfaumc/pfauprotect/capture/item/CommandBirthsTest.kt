@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.capture.item
 
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.model.Cause
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -67,6 +68,25 @@ class CommandBirthsTest {
             assertEquals(listOf(drops), CommandBirths.awaited.toList(), "what was given up on is dropped")
         } finally {
             CommandBirths.written(drops)
+        }
+    }
+
+    // Two of them hop to one place at once, and which gets there first is not theirs to say.
+    @Test
+    fun `what drops where two authors' commands are due is nobody's`() {
+        val due = listOf(alice, bob, alice).map {
+            CommandBirths.Area(there, BoundingBox(100, 64, 100, 100, 64, 100), Cause.CMD_LOOT, it, javaClass.name)
+        }
+        fun named() = CommandBirths.at(there, 100.5, 64.0, 100.5)
+        try {
+            CommandBirths.await(due[0])
+            CommandBirths.await(due[1])
+            assertEquals(listOf(Cause.CMD_LOOT, null), listOf(named()?.cause, named()?.actor))
+            CommandBirths.written(due[1])
+            CommandBirths.await(due[2])
+            assertEquals(alice, named()?.actor)
+        } finally {
+            due.forEach(CommandBirths::written)
         }
     }
 }

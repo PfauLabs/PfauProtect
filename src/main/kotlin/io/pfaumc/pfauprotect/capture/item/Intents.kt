@@ -90,7 +90,13 @@ data class Move(
     val confidence: Confidence,
     val actor: UUID? = null,
     val spot: WorldBlock? = null,
-)
+) {
+    /** Whether a player put something into the box or the bundle of this name, or took it out. */
+    fun reachesInto(owner: UUID): Boolean {
+        val inside = listOf(from, to).any { it is Nested && it.ownerId == owner }
+        return inside && (from is PlayerHolder || to is PlayerHolder)
+    }
+}
 
 // Intents belong to one player and are read on that player's own region thread a tick after they are
 // written, so nothing here contends beyond the handover between the two.

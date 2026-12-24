@@ -17,6 +17,7 @@ import io.pfaumc.pfauprotect.capture.item.pocketSlot
 import io.pfaumc.pfauprotect.capture.item.slotIndex
 import io.pfaumc.pfauprotect.capture.item.unbookHeld
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
@@ -80,7 +81,11 @@ class CommandEdits(
     fun reading(handle: NmsEntity, cause: Cause, actor: UUID?): () -> Unit {
         val entity = handle.bukkitEntity
         touch(entity)
-        if (cause == Cause.CMD_LOOT) rollLoot(handle)
+        // It waits only in a chest that rides, which then holds nothing else.
+        if (cause == Cause.CMD_LOOT && rollLoot(handle)) {
+            val now = System.currentTimeMillis()
+            sink(slotsOf(entity).map { (at, slot) -> slotRow(true, at, Void, slot.key, slot.count, Cause.LOOT_GENERATE, now) })
+        }
         // What the pocket did unseen up to now is not the command's: written before it is read.
         val pockets = inventories.caughtUp(entity)
         val before = Reading(snapshotOf(handle), slotsOf(entity), pockets, currentTick())
@@ -105,21 +110,30 @@ class CommandEdits(
         }
     }
 
+    // Whether something came into the slot or went out of it, what, and how many. What the ledger never had there does not go.
+    private fun changeOf(was: Slot?, come: Slot?): List<Triple<Boolean, Slot, Int>> {
+        val same = was?.key == come?.key
+        val gone = (was?.count ?: 0) - (if (same) come?.count ?: 0 else 0)
+        val got = (come?.count ?: 0) - (if (same) was?.count ?: 0 else 0)
+        return listOfNotNull(
+            was?.takeIf { gone > 0 && it.known }?.let { Triple(false, it, gone) },
+            come?.takeIf { got > 0 }?.let { Triple(true, it, got) },
+        )
+    }
+
     private fun moved(entity: Entity, before: Reading, by: By): List<Transfer> {
         val rows = ArrayList<Transfer>()
         val now = slotsOf(entity)
         for (holder in before.slots.keys + now.keys) {
             val was = before.slots[holder]
             val come = now[holder]
-            fun row(gain: Boolean, of: Slot, qty: Int) {
-                rows += slotRow(gain, holder, Void, of.key, qty, by.cause, before.timestamp, actor = by.actor, spot = by.at)
+            for ((gain, slot, qty) in changeOf(was, come)) {
+                rows += slotRow(gain, holder, Void, slot.key, qty, by.cause, before.timestamp, actor = by.actor, spot = by.at)
             }
-            if (was != null && come != null && was.key == come.key) {
-                if (come.count > was.count) row(true, come, come.count - was.count)
-                if (come.count < was.count && was.known) row(false, was, was.count - come.count)
-            } else {
-                if (was?.known == true) row(false, was, was.count)
-                if (come != null) row(true, come, come.count)
+            // More of what nobody had filed makes the whole stack known: what was there first came with nobody's doing.
+            if (was?.known == false && come?.key == was.key && come.count > was.count) {
+                val found = Cause.ITEM_SPAWN
+                rows += slotRow(true, holder, Void, was.key, was.count, found, before.timestamp, confidence = Confidence.INFERRED)
             }
             note(entity, holder, was, come)
         }

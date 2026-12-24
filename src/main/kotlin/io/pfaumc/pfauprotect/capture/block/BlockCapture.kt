@@ -1,9 +1,7 @@
 package io.pfaumc.pfauprotect.capture.block
-import com.destroystokyo.paper.loottable.PaperLootableInventoryData
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
-import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.placesBlock
 import io.pfaumc.pfauprotect.capture.item.positionOf
 import io.pfaumc.pfauprotect.model.Cause
@@ -16,9 +14,7 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.EnchantmentTags
-import net.minecraft.world.RandomizableContainer
 import net.minecraft.world.attribute.EnvironmentAttributes
-import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.CommandBlock
@@ -127,25 +123,6 @@ private fun brokenRefused(player: ServerPlayer, pos: BlockPos, state: NmsBlockSt
 // a plugin left in the container underneath them.
 internal fun payloadOf(entity: BlockEntity?, registries: HolderLookup.Provider): ByteArray? =
     entity?.saveWithFullMetadata(registries)?.let(::bytesOf)
-
-/** Whether a chest or a cart still holds a table its loot is rolled from: reading or writing one of its slots would roll it. */
-internal fun lootWaits(holder: Any?): Boolean = when (holder) {
-    is RandomizableContainer -> holder.lootTable != null && unfilled(holder.lootableData())
-    is ContainerEntity -> holder.containerLootTable != null && unfilled(holder.lootableData())
-    else -> false
-}
-
-/** Whether a block's tag names a table its loot was still to be rolled from. */
-internal fun lootWaitsIn(tag: ByteArray?): Boolean = tag != null && nbtOf(tag).contains(RandomizableContainer.LOOT_TABLE_TAG)
-
-// Where the server refills chests, the table stays on one that was rolled already.
-private fun unfilled(data: PaperLootableInventoryData?) = data == null || data.lastFill == -1L
-
-/** `/loot` writes into slots and so rolls what waits there itself: rolled ahead of it, that loot is not taken for the command's. */
-internal fun rollLoot(holder: Any?) {
-    (holder as? RandomizableContainer)?.unpackLootTable(null)
-    (holder as? ContainerEntity)?.unpackChestVehicleLootTable(null)
-}
 
 internal fun payloadAt(block: Block): ByteArray? {
     // Every block on a running server is the server's own; a test's stub block has no block entity to read.

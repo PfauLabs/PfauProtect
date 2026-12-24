@@ -173,6 +173,8 @@ data class Nested(val ownerId: UUID, val index: Int) : Holder(HolderType.NESTED)
 
 data object Void : Holder(HolderType.VOID, addressable = false, carriesSlot = false)
 
+private val PILE_WRITES = setOf(Cause.CMD_DATA_MERGE, Cause.CMD_LOOT)
+
 data class LedgerEntry(
     val holder: Holder,
     val timestamp: Long,
@@ -197,6 +199,11 @@ data class LedgerEntry(
 
     /** Made by a command on the ground, out of nothing or out of a block it broke. */
     val commandBorn: Boolean get() = spot != null && qty > 0 && holder is ItemEntityRef && counterparty == Void && cause != Cause.ROLLBACK
+
+    /** Written off a pile by a command that rewrote it. */
+    val commandTaken: Boolean get() = spot != null && qty < 0 && holder is ItemEntityRef && counterparty == Void && cause in PILE_WRITES
+
+    val commanded: Boolean get() = commandBorn || commandTaken
 }
 
 data class PostingRef(val txId: Long, val ordinal: Int)

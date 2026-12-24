@@ -364,12 +364,13 @@ class MobItemListener(
             CreatureSpawnEvent.SpawnReason.BUCKET -> Cause.BUCKET_RELEASE_MOB
             else -> return
         }
-        for ((slot, stack) in carriedBy(entity, cause)) {
+        val carried = carriedBy(entity, cause)
+        for ((slot, stack) in carried) {
             val encoded = codec.encodeOrNull(stack) ?: continue
             bookHeld(entity, slot, encoded.form)
             pending.add(Void, EntitySlot(entity.uniqueId, slot), cause, encoded.key, encoded.count)
         }
-        bookInventory(entity, cause)
+        bookInventory(entity, cause, carried.mapTo(HashSet()) { (slot, _) -> EntitySlot(entity.uniqueId, slot) })
     }
 
     // The gear, a frame's item and a cart's own item, by the slot each is booked into.
@@ -391,13 +392,15 @@ class MobItemListener(
         return booked
     }
 
-    private fun bookInventory(entity: Entity, cause: Cause) {
+    // The window of a mount shows the saddle and the armour it wears, which are [worn] and booked already.
+    private fun bookInventory(entity: Entity, cause: Cause, worn: Set<Holder>) {
         val inventory = (entity as? InventoryHolder)?.inventory
         if (inventory == null || carriesInventory(entity)) return
         val holders = containerHolders(inventory) ?: return
         for (slot in 0 until inventory.size) {
-            val encoded = codec.encodeOrNull(inventory.getItem(slot)) ?: continue
-            pending.add(Void, holders(slot), cause, encoded.key, encoded.count)
+            val holder = holders(slot)
+            val encoded = codec.encodeOrNull(inventory.getItem(slot))
+            if (encoded != null && holder !in worn) pending.add(Void, holder, cause, encoded.key, encoded.count)
         }
     }
 

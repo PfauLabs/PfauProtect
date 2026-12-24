@@ -650,8 +650,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // The actor-time entry of a row [ACTOR_INDEXED] holds, on the side it left, so each movement has one.
     private fun actorKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val actor = entry.actor ?: return null
-        // A deposit out of the void has no side it left, so its one posting is the one indexed. Neither has what a command made.
-        val indexed = entry.cause in ACTOR_INDEXED && (entry.qty < 0 || entry.cause == Cause.CP_CONTAINER_ADD) || entry.commandBorn
+        // A deposit out of the void has no side it left, so its one posting is the one indexed. So it is with what a command
+        // did to a pile.
+        val indexed = entry.cause in ACTOR_INDEXED && (entry.qty < 0 || entry.cause == Cause.CP_CONTAINER_ADD) || entry.commanded
         if (!indexed) return null
         return actorIndexKey(ids.id(RegistryNamespace.PLAYER, actor), entry.timestamp, key)
     }
@@ -829,7 +830,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     fun owedBy(player: UUID): List<OwedItem> = debts.owedBy(player)
 
     /** A form for a row that moves nothing to be written under, whichever; null in a ledger that has none. */
-    internal fun anyForm(): ByteArray? = forms.valueOf(0)
+    internal fun anyForm(): ByteArray? = forms.any()
 
     /** What everybody owes and is owed, for an undoing to find what the rollback it undoes left on record. */
     internal fun allOwed(): List<OwedItem> = debts.all()
@@ -862,8 +863,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         .mapNotNull { laid -> laid.party.ref?.let { it to laid } }.groupBy({ it.first }, { it.second })
 
     /**
-     * How much of what each posting carried is asked for already by the rollbacks begun at [since] or later, and not given
-     * back again: paid by whoever got it, or owed.
+     * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to the
+     * rollbacks begun at [since] or later, or owed to any.
      */
     internal fun askedSince(since: Long): Map<PostingRef, Int> {
         val asked = HashMap<PostingRef, Int>()
@@ -1275,6 +1276,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
 
         fun valueOf(id: Long): ByteArray? = valueById[id]
+
+        fun any(): ByteArray? = valueById.values.firstOrNull()
 
         // The ids this thread mints from `recording()` on, so the writer can forget the ones whose rows a
         // rolled-back transaction took with it. Other threads stage into batches of their own.

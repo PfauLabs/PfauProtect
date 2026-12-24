@@ -3,6 +3,7 @@ import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.lootIsFiled
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
@@ -40,6 +41,7 @@ import org.bukkit.Bukkit
 import org.bukkit.Keyed
 import org.bukkit.Material
 import org.bukkit.block.Block
+import org.bukkit.block.Chest
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
 import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.entity.Entity
@@ -105,6 +107,8 @@ class Snapshot(
     // Container items this very snapshot gave a name to. The name is part of the form, so on its own
     // it would read as one item going and another arriving in the same slot.
     val named: Map<Holder, Naming> = emptyMap(),
+    // Those of the container items that lie in a slot of a block or an entity, where others get to them as well.
+    val aside: Set<UUID> = emptySet(),
 ) {
     fun sees(nested: Nested) = nested.ownerId in containers
 }
@@ -391,11 +395,20 @@ internal fun shiftOf(top: Inventory): Shift? = when (top) {
 // crafting grid with no click. Only a transformation is the player's own business on such a slot, and it names a shift.
 // ponytail: a server plugin that cancels a click and sorts the chest itself loses its rows here (the
 // close-time check then books the drift); none runs on vanilla. Tell viewers apart if one ever does.
-internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?): List<Move> {
+// What is in a box or a bundle lying on such a slot, one of [aside], is no more this player's than the slot.
+internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?, aside: Set<UUID> = emptySet()): List<Move> {
     if (shift != null) return moves
+    // A bundle closes up behind what is taken out of it: the player's own doing where they reached into it.
+    val others = aside.filterNot { owner -> moves.any { it.reachesInto(owner) } }
     return moves.filterNot { move ->
-        (move.from == Void && isForeign(move.to)) || (move.to == Void && isForeign(move.from)) ||
-            (move.from is Container && move.to is Container)
+        val ends = setOf(move.from, move.to)
+        val far = (ends - Void).singleOrNull()
+        val inside = ends.mapNotNull { (it as? Nested)?.ownerId }
+        when {
+            Void in ends -> far != null && (isForeign(far) || inside.any { it in aside })
+            inside.size == ends.size -> inside.all { it in others }
+            else -> ends.all { it is Container }
+        }
     }
 }
 
@@ -704,8 +717,9 @@ class ContainerCaptureListener(
     // chest hands out items that were never received and can never balance.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onLootGenerate(event: LootGenerateEvent) {
-        if (!plugin.isEnabled) return
-        val block = (event.inventoryHolder as? BlockInventoryHolder)?.block ?: return
+        if (!plugin.isEnabled || lootIsFiled()) return
+        val holder = event.inventoryHolder
+        val block = (holder as? BlockInventoryHolder)?.block
         val generated = event.loot.mapNotNull { codec.stackOf(it) }
         if (generated.isEmpty()) return
         // Vault and trial rewards roll per player on purpose, so who triggered the table is what tells
@@ -713,11 +727,21 @@ class ContainerCaptureListener(
         val actor = (event.entity as? Player)?.uniqueId
         // The table shuffles its result into slots only after this event returns, so which slot each
         // stack landed in is knowable a tick later and from the container itself, not from the list.
-        Bukkit.getRegionScheduler().run(plugin, block.location) { recordLoot(block, generated, actor) }
+        if (block != null) {
+            Bukkit.getRegionScheduler().run(plugin, block.location) {
+                val state = block.state
+                // One half of a double chest has a table and slots of its own.
+                val inventory = (state as? Chest)?.blockInventory ?: (state as? ContainerBlock)?.inventory
+                if (inventory != null) recordLoot(inventory, generated, actor) { slot -> containerAt(block, slot) }
+            }
+        } else if (holder is Entity) {
+            // A chest that rides: a cart's or a boat's.
+            holder.scheduler.run(plugin, { recordLoot(holder.inventory, generated, actor, containerHolders(holder.inventory)) }, null)
+        }
     }
 
-    private fun recordLoot(block: Block, generated: List<Stack>, actor: UUID?) {
-        val inventory = (block.state as? ContainerBlock)?.inventory ?: return
+    internal fun recordLoot(inventory: Inventory, generated: List<Stack>, actor: UUID?, at: ((slot: Int) -> Holder)?) {
+        if (at == null) return
         val pending = HashMap<ItemKey, Int>()
         for (stack in generated) pending.merge(stack.key, stack.count, Int::plus)
         val timestamp = System.currentTimeMillis()
@@ -732,7 +756,7 @@ class ContainerCaptureListener(
                         Transfer(
                             cause = Cause.LOOT_GENERATE,
                             from = Void,
-                            to = containerAt(block, slot),
+                            to = at(slot),
                             key = found.key,
                             qty = qty,
                             timestamp = timestamp,
@@ -1217,7 +1241,7 @@ class ContainerCaptureListener(
                 holder.heldBy(player.uniqueId) && stack.key.form.contentEquals(form)
             }?.key
         }
-        for (group in transactions(withoutForeignEnds(moves, shift), shift)) {
+        for (group in transactions(withoutForeignEnds(moves, shift, after.aside), shift)) {
             val kind = if (shift != null && group.size > 1) shift.kind else Kind.TRANSFER
             sink(group.map { transferOf(it, timestamp, kind) })
         }
@@ -1288,7 +1312,7 @@ class ContainerCaptureListener(
 
     private fun snapshot(player: Player, view: InventoryView, cursor: BukkitItemStack? = null): Snapshot {
         val stacks = LinkedHashMap<Holder, Stack>()
-        val containers = HashSet<UUID>()
+        val containers = HashMap<UUID, Holder>()
         val named = HashMap<Holder, Naming>()
         val top = view.topInventory
         val topHolder = topHolders(player, top)
@@ -1303,7 +1327,7 @@ class ContainerCaptureListener(
         val holders = playerHolders(player.uniqueId, inventory)
         for (slot in 0 until inventory.size) record(stacks, containers, named, holders(slot), inventory.getItem(slot))
         record(stacks, containers, named, PlayerCursor(player.uniqueId), cursor ?: (player.itemOnCursor as BukkitItemStack?))
-        return Snapshot(stacks, containers, named)
+        return Snapshot(stacks, containers.keys, named, containers.filterValues(::isForeign).keys)
     }
 
     // Bukkit hands out live mirrors of the server's stacks, so a snapshot has to turn every slot into
@@ -1315,7 +1339,7 @@ class ContainerCaptureListener(
     // cannot be reached to change without being taken out first.
     private fun record(
         into: MutableMap<Holder, Stack>,
-        containers: MutableSet<UUID>,
+        containers: MutableMap<UUID, Holder>,
         named: MutableMap<Holder, Naming>,
         holder: Holder,
         stack: BukkitItemStack?,
@@ -1333,7 +1357,7 @@ class ContainerCaptureListener(
         into[holder] = Stack(encoded.key, encoded.count)
         if (owner == null) return
         if (unnamed != null) named[holder] = Naming(unnamed, owner)
-        containers += owner
+        containers[owner] = holder
         for ((index, child) in contents) {
             val inside = codec.encode(child)
             into[Nested(owner, index)] = Stack(inside.key, inside.count)

@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.capture.block
 import com.destroystokyo.paper.event.block.BlockDestroyEvent
+import io.papermc.paper.threadedregions.scheduler.RegionScheduler
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
@@ -37,6 +38,7 @@ import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
+import org.bukkit.Server
 import org.bukkit.World
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
@@ -53,6 +55,7 @@ import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.entity.EntityChangeBlockEvent
 import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.entity.EntityRemoveEvent
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -95,6 +98,9 @@ class BlockDestructionTest : BothPlanes() {
     // Late enough for every row the handlers write at the wall clock to have settled.
     private val settled get() = System.currentTimeMillis() + 10 * SETTLE_MILLIS
 
+    // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
+    private var plugin: Plugin = disabledPlugin()
+
     private fun listener(
         attribution: Attribution = Attribution(shared.registries, logs),
         sink: (List<Transfer>) -> Unit = {},
@@ -102,8 +108,7 @@ class BlockDestructionTest : BothPlanes() {
         readBacks: ReadBacks = ReadBacks { now },
         later: (Location, () -> Unit) -> Unit = { _, _ -> },
     ) = BlockDestructionListener(
-        // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
-        plugin = disabledPlugin(),
+        plugin = plugin,
         logs = logs,
         attribution = attribution,
         codec = codec,
@@ -380,7 +385,8 @@ class BlockDestructionTest : BothPlanes() {
         val attribution = Attribution(shared.registries, logs)
         val written = ArrayList<List<Transfer>>()
         val nextTick = ArrayList<() -> Unit>()
-        return Watched(attribution, listener(attribution, { written += it }, touches) { _, task -> nextTick += task }, written, nextTick)
+        val listener = listener(attribution, { written += it }, touches, later = { _, task -> nextTick += task })
+        return Watched(attribution, listener, written, nextTick)
     }
 
     @Test
@@ -571,9 +577,6 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(alice, row.actor)
     }
 
-    // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
-    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
-    // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
     // Lava lights the air a plank burnt away in this tick left: the burn's own read is on its way and files the plank to
     // fire. Lit in plain air, the fire is a row of its own.
     @Test
@@ -590,6 +593,29 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(listOf(Cause.BLK_FIRE_SPREAD), rowsAt(3, 64, 1).map { it.cause })
     }
 
+    // The burn's read notes the place on Alice, who lit the plank; the fire that stands there came of Bob's lava.
+    @Test
+    fun `a fire lava lit where a block burnt stays on whoever poured the lava`() {
+        val fire = Blocks.FIRE.defaultBlockState().asBlockData().asString
+        val at = WorldBlock(world, 1, 64, 1)
+        val attribution = Attribution(shared.registries, logs)
+        val readBacks = ReadBacks { now }.also { it.claim(at) }
+        val queued = ArrayList<Runnable>()
+        val execute = { a: Array<out Any?> -> null.also { queued += a.last() as Runnable } }
+        val regions = stub(RegionScheduler::class.java, mapOf("execute" to execute))
+        val server = stub(Server::class.java, mapOf("getRegionScheduler" to regions))
+        plugin = stub(Plugin::class.java, mapOf("isEnabled" to true, "getServer" to server))
+
+        listener(attribution, readBacks = readBacks)
+            .lavaLit(blockStub(world, 1, 64, 1, airData), fire, Attributed(bob))
+        attribution.placed(at, fire, alice)
+        queued.forEach(Runnable::run)
+        assertEquals(bob, attribution.placerAt(at, fire)?.actor)
+    }
+
+    // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
+    // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
+    // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)

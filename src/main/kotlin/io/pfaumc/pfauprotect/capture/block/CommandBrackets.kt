@@ -4,6 +4,7 @@ import ca.spottedleaf.concurrentutil.util.Priority
 import ca.spottedleaf.moonrise.common.util.TickThread
 import com.mojang.brigadier.Command
 import com.mojang.brigadier.context.CommandContext
+import com.mojang.brigadier.context.ParsedArgument
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.tree.CommandNode
 import io.papermc.paper.threadedregions.RegionizedServer
@@ -30,6 +31,7 @@ import net.minecraft.commands.arguments.DimensionArgument
 import net.minecraft.commands.arguments.EntityArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.commands.arguments.coordinates.Vec3Argument
+import net.minecraft.commands.arguments.selector.EntitySelector
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.ComponentUtils
@@ -44,6 +46,8 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.Vec3
 import org.bukkit.command.CommandSender
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Supplier
 import net.minecraft.world.entity.Entity as NmsEntity
@@ -65,12 +69,14 @@ private const val HOP_BUFFER_CHUNKS = 2
 // holding millions of states to compare would cost the tick more than the command did.
 private const val MAX_BRACKET_BLOCKS = 4_000_000L
 
-// How long what a `/data` or a `/loot` is to write is read over and over, when what it takes from is on another region.
-private const val WAIT_NANOS = 1_000_000_000L
+// How long a command may be away: `/loot` and `/data` hop to what they take from and then to what they write, loading both,
+// and go without a word where the entity they take from is gone by then.
+private const val PATIENCE_NANOS = 60_000_000_000L
 
-// How long a `/loot spawn` may be away: it hops to what it loots and then to the point, loading both, and goes without a word
-// where the entity it loots is gone by then.
-private const val SPAWN_PATIENCE_NANOS = 60_000_000_000L
+// How long what it is to write is read as closely as can be, and how often after that.
+private const val CLOSE_NANOS = 1_000_000_000L
+private const val PAUSE_MILLIS = 50L
+private val PAUSE = CompletableFuture.delayedExecutor(PAUSE_MILLIS, TimeUnit.MILLISECONDS)
 
 // How far the bounds of a `/place` are guessed, by what it places: the command does not say before it
 // runs. A template is at most a structure block's 48.
@@ -79,6 +85,8 @@ private const val PLACE_TEMPLATE_REACH = 48
 private const val PLACE_STRUCTURE_REACH = 64
 
 private val COMMAND_FIELD = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
+
+private val ARGUMENTS_FIELD = CommandContext::class.java.getDeclaredField("arguments").apply { isAccessible = true }
 
 /**
  * Whether the command throws before it hops anywhere: too much at once, a copy over its own source, a chunk not loaded. The
@@ -132,6 +140,9 @@ internal class Area(
     private val maxChunkZ: Int get() = maxZ shr CHUNK_SHIFT
 
     fun contains(level: ServerLevel, x: Int, y: Int, z: Int) = level === this.level && x in minX..maxX && y in minY..maxY && z in minZ..maxZ
+
+    /** The place of a position in the order [forEachPosition] goes in. */
+    fun indexOf(x: Int, y: Int, z: Int) = ((x - minX) * (maxY - minY + 1) + y - minY) * (maxZ - minZ + 1) + z - minZ
 
     fun loaded() = level.hasChunksAt(BlockPos(minX, minY, minZ), BlockPos(maxX, maxY, maxZ))
 
@@ -242,7 +253,8 @@ internal class Difference(
 
     val moved: Boolean get() = moves.isNotEmpty()
 
-    fun add(x: Int, y: Int, z: Int, was: Standing, now: Standing, blockRow: Boolean = true) {
+    /** Files how a position changed; what it holds now was brought [from] another where that is known. */
+    fun add(x: Int, y: Int, z: Int, was: Standing, now: Standing, blockRow: Boolean = true, from: WorldBlock? = null) {
         val stateChanged = was.state != now.state
         val payloadChanged = !(was.payload contentEquals now.payload)
         if (blockRow && (stateChanged || payloadChanged)) {
@@ -254,7 +266,14 @@ internal class Difference(
             )
         }
         if (was.state.block != now.state.block) replaced += WorldBlock(world, x, y, z)
-        moveSlots(was.contents.orEmpty(), now.contents.orEmpty()) { slot -> Container(world, x, y, z, slot) }
+        val held = now.contents.orEmpty()
+        moveSlots(was.contents.orEmpty(), if (from == null) held else emptyList()) { slot -> Container(world, x, y, z, slot) }
+        if (from != null) {
+            for ((slot, item) in held.withIndex()) {
+                val source = Container(from.world, from.x, from.y, from.z, slot)
+                item?.let { moves += Move(source, Container(world, x, y, z, slot), it.first, it.second, filled, Kind.TRANSFER) }
+            }
+        }
     }
 
     private fun moveSlots(old: List<Pair<ItemKey, Int>?>, new: List<Pair<ItemKey, Int>?>, holder: (Int) -> Container) {
@@ -285,6 +304,12 @@ internal class Difference(
     fun writeOff(placed: PlacedForms) =
         placed.writeOff(replaced) { at, form -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
 }
+
+/** The loot just rolled into a block that held nothing else. */
+internal fun rolledRows(world: UUID, pos: BlockPos, now: Standing, timestamp: Long): List<Transfer> =
+    Difference(world, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Kind.TRANSFER, null, timestamp)
+        .apply { add(pos.x, pos.y, pos.z, Standing(now.state, now.payload, null), now, blockRow = false) }
+        .transfers()
 
 /**
  * Stands in for whoever runs a command, to hear the moment it answers: the last thing it does, on the region it wrote on and
@@ -326,6 +351,27 @@ internal class Told(private val real: CommandSourceStack, private val answering:
     )
 }
 
+/** What an argument of a command named. A selector that picks at random would pick others for the command than were read. */
+private class Named(private val argument: String, val found: List<NmsEntity>) :
+    EntitySelector(
+        found.size, true, false, emptyList(), null, { it }, null, EntitySelector.ORDER_ARBITRARY, false, null, null, null, false,
+    ) {
+    override fun findSingleEntity(sender: CommandSourceStack): NmsEntity = found.single()
+
+    override fun findEntities(sender: CommandSourceStack): List<NmsEntity> = found
+
+    /** The command as it was given, but for the argument, which finds these again. */
+    fun handedTo(context: CommandContext<CommandSourceStack>): CommandContext<CommandSourceStack> {
+        @Suppress("UNCHECKED_CAST") // Declared so; only the type of the field is lost.
+        val given = ARGUMENTS_FIELD.get(context) as Map<String, ParsedArgument<CommandSourceStack, *>>
+        val range = given.getValue(argument).range
+        return CommandContext(
+            context.source, context.input, given + (argument to ParsedArgument(range.start, range.end, this)), context.command,
+            context.rootNode, context.nodes, context.range, context.child, context.redirectModifier, context.isForked,
+        )
+    }
+}
+
 /**
  * Brackets each block command with a read of its area before and after, on the region that owns it, and
  * files whatever changed under whoever ran it. The node's own executor is swapped for the bracket, so the
@@ -357,7 +403,7 @@ class CommandBrackets(
 
     private class By(val kind: Writes, val actor: UUID?)
 
-    private inner class Blocks(private val area: Area, private val by: By) : Watched {
+    private inner class Blocks(private val area: Area, private val by: By, private val moving: Moving? = null) : Watched {
         private val clone = by.kind == Writes.CLONE
 
         override fun owned() = if (clone) area.ownedAround() else area.owned()
@@ -368,9 +414,16 @@ class CommandBrackets(
 
         override fun read(): () -> Unit {
             // `/loot` names one block.
-            if (by.kind == Writes.LOOT) rollLoot(area.level.getBlockEntity(BlockPos(area.minX, area.minY, area.minZ)))
+            if (by.kind == Writes.LOOT) rollIn(BlockPos(area.minX, area.minY, area.minZ))
             val stood = read(area)
-            return { settle(Before(area, stood), by) }
+            return { settle(Before(area, stood, moving), by) }
+        }
+
+        // Filed ahead of the command: what it writes over had come out of the table by then.
+        private fun rollIn(pos: BlockPos) {
+            if (!rollLoot(area.level.getBlockEntity(pos))) return
+            val rolled = rolledRows(area.level.world.uid, pos, standingAt(area.level, pos, codec), System.currentTimeMillis())
+            if (rolled.isNotEmpty()) sink(rolled)
         }
 
         // An answer from elsewhere is a refusal by where the command takes from.
@@ -409,7 +462,7 @@ class CommandBrackets(
     // ponytail: of several, what else happens to one between the read and the answer is filed as the command's as well; to
     // tell them apart takes hearing of each write.
     internal class Late(private val watched: Watched, private val births: CommandBirths.Area? = null, private val alone: Boolean = true) {
-        private val until = System.nanoTime() + WAIT_NANOS
+        private val since = System.nanoTime()
         private val over = AtomicBoolean()
         private val repeats = births == null && alone
 
@@ -429,7 +482,13 @@ class CommandBrackets(
         private fun again() {
             if (over.get()) return
             stood = watched.read()
-            if (if (births != null) !asked else repeats && System.nanoTime() < until) watched.queue(::again)
+            val waited = System.nanoTime() - since
+            when {
+                if (births != null) asked else !repeats || waited > PATIENCE_NANOS -> Unit
+                waited < CLOSE_NANOS -> watched.queue(::again)
+                // It takes its time: read over in every spare moment of the region until then, this would keep a core busy.
+                else -> PAUSE.execute { watched.queue(::again) }
+            }
         }
 
         /** The command came back. Without its answer, it writes here in a later task: this goes on ahead of it. */
@@ -452,9 +511,11 @@ class CommandBrackets(
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
-            val entities = runCatching { entitiesWritten(context) }
+            val named = runCatching { entitiesWritten(context) }
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
-                .getOrDefault(emptyList())
+                .getOrNull()
+            // Players are not `/data`'s to change, and what `/loot` puts in their slots is read by their own capture.
+            val entities = named?.found.orEmpty().filterNot { it is ServerPlayer }
             return when {
                 name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" ->
                     spawned(context, Vec3Argument.getVec3(context, "targetPos"), Cause.CMD_LOOT, LootCommand::class.java)
@@ -464,7 +525,8 @@ class CommandBrackets(
                     Cause.CMD_SUMMON_ITEMS,
                     SummonCommand::class.java,
                 )
-                entities.isNotEmpty() -> answered(entities.map { Late(Edited(it, by(context)), alone = entities.size == 1) }, context)
+                named != null && entities.isNotEmpty() ->
+                    answered(entities.map { Late(Edited(it, by(context)), alone = named.found.size == 1) }, named.handedTo(context))
                 else -> overBlocks(context)
             }
         }
@@ -497,7 +559,7 @@ class CommandBrackets(
                 cause,
                 (context.source.entity as? ServerPlayer)?.uuid,
                 command.name,
-                SPAWN_PATIENCE_NANOS,
+                PATIENCE_NANOS,
             )
             CommandBirths.await(drops)
             var ran = false
@@ -525,9 +587,12 @@ class CommandBrackets(
 
         private fun bracket(areas: List<Area>, by: By, context: CommandContext<CommandSourceStack>, rethrow: Boolean = false): Int {
             // What a clone reads or clears is this region's and changes within the call; its target may be another's.
-            val late = if (by.kind == Writes.CLONE) Late(Blocks(areas.last(), by), birthsIn(areas.last(), by)) else null
-            val here = if (late == null) areas else areas.dropLast(1)
+            val clone = by.kind == Writes.CLONE
+            val here = if (clone) areas.dropLast(1) else areas
             val before = here.map(::read)
+            val every = context.nodes.none { it.node.name == "filtered" }
+            val moving = if (clone && here.isNotEmpty()) Moving(here.first(), before.first(), areas.last(), every) else null
+            val late = if (clone) Late(Blocks(areas.last(), by, moving), birthsIn(areas.last(), by)) else null
             val result = try {
                 CommandBirths.during(areas.map { birthsIn(it, by) }) {
                     if (late == null) original.run(context) else answered(listOf(late), context)
@@ -540,7 +605,7 @@ class CommandBrackets(
                 return 0
             }
             // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
-            here.forEachIndexed { index, area -> settle(Before(area, before[index], areas.drop(index + 1)), by) }
+            here.forEachIndexed { index, area -> settle(Before(area, before[index], moving, areas.drop(index + 1)), by) }
             return result
         }
 
@@ -582,19 +647,15 @@ class CommandBrackets(
         }
     }
 
-    // ponytail: a selector that picks at random picks anew for the command, and another entity is read than written; to file
-    // that takes handing the command the one picked here.
-    // The entities a `/data` or a `/loot replace` writes to. Players are not `/data`'s to change, and what `/loot` puts in
-    // their slots is read by their own capture.
-    private fun entitiesWritten(context: CommandContext<CommandSourceStack>): List<NmsEntity> {
+    // The entities a `/data` or a `/loot replace` writes to.
+    private fun entitiesWritten(context: CommandContext<CommandSourceStack>): Named? {
         val words = context.nodes.drop(1).map { it.node.name }
-        if (words.getOrNull(1) != "entity") return emptyList()
-        val named = when (words.first()) {
-            in DATA_WRITES -> listOf(EntityArgument.getEntity(context, "target"))
-            "replace" -> EntityArgument.getEntities(context, "entities").toList()
-            else -> emptyList()
+        if (words.getOrNull(1) != "entity") return null
+        return when (words.first()) {
+            in DATA_WRITES -> Named("target", listOf(EntityArgument.getEntity(context, "target")))
+            "replace" -> Named("entities", EntityArgument.getEntities(context, "entities").toList())
+            else -> null
         }
-        return named.filterNot { it is ServerPlayer }
     }
 
     // The one block a `/data` or a `/loot` writes to; null where it only reads, or gives to an entity.
@@ -647,8 +708,26 @@ class CommandBrackets(
         return out.toTypedArray()
     }
 
-    // An area as it stood before the command; what lies in [elsewhere] too is settled there.
-    private class Before(val area: Area, val stood: Array<Standing>, val elsewhere: List<Area> = emptyList())
+    // An area as it stood before the command, and what a clone was [moving] then; what lies in [elsewhere] too is settled there.
+    private class Before(val area: Area, val stood: Array<Standing>, val moving: Moving?, val elsewhere: List<Area> = emptyList()) {
+        /**
+         * Files what became of a position. What was carried off is filed where it arrived, as one movement: a rollback of
+         * either end finds the other by it.
+         */
+        fun file(difference: Difference, at: Triple<Int, Int, Int>, was: Standing, after: Array<Standing>) {
+            val (x, y, z) = at
+            val now = after[area.indexOf(x, y, z)]
+            val source = elsewhere.isNotEmpty()
+            val left = when {
+                moving == null -> false
+                source -> now.state != was.state
+                else -> moving.leaves(x, y, z) { after[area.indexOf(it.x, it.y, it.z)] }
+            }
+            val before = if (left) Standing(was.state, was.payload, null) else was
+            val stands = if (left && source && moving != null) moving.leftAs(x, y, z, now) else now
+            difference.add(x, y, z, before, stands, from = if (source) null else moving?.cameFrom(x, y, z, now))
+        }
+    }
 
     private fun settle(before: Before, by: By) {
         val area = before.area
@@ -658,10 +737,10 @@ class CommandBrackets(
         val difference = Difference(world, Cause.BLK_COMMAND, kind.emptied, kind.filled, kind.made, by.actor, System.currentTimeMillis())
         var index = 0
         area.forEachPosition { x, y, z ->
-            if (before.elsewhere.none { it.contains(area.level, x, y, z) }) difference.add(x, y, z, before.stood[index], after[index])
-            index++
+            val was = before.stood[index++]
+            if (before.elsewhere.none { it.contains(area.level, x, y, z) }) before.file(difference, Triple(x, y, z), was, after)
         }
-        if (difference.rows.isEmpty()) return
+        if (difference.rows.isEmpty() && !difference.moved) return
         logs.get(world)?.submit(difference.rows)
         if (difference.moved) sink(difference.transfers())
         difference.writeOff(placed)

@@ -47,6 +47,7 @@ private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { is
 private class Frame(type: net.minecraft.world.entity.EntityType<out ItemFrame>, level: net.minecraft.world.level.Level) :
     ItemFrame(type, level) {
     var holds: String? = null
+    var count = 1
     var air = 0
     var fixed = false
 
@@ -77,7 +78,7 @@ private class Seen(server: CraftServer, handle: ItemFrame) : CraftItemFrame(serv
     override fun getWorld(): World = ground
     override fun getLocation(): Location = Location(ground, 3.5, 64.0, 3.5)
     override fun getItem(): BukkitItemStack =
-        saved.holds?.let { CraftItemStack.asBukkitCopy(NmsItemStack(Items.ELYTRA)) } ?: BukkitItemStack.empty()
+        saved.holds?.let { CraftItemStack.asBukkitCopy(NmsItemStack(Items.ELYTRA, saved.count)) } ?: BukkitItemStack.empty()
     override fun getPersistentDataContainer() = data
 }
 
@@ -105,6 +106,7 @@ class CommandEditsTest : BothPlanes() {
         seen.saved = (unsafe.allocateInstance(Frame::class.java) as Frame).also {
             it.passengers = ImmutableList.of()
             it.holds = holds
+            it.count = 1
         }
         NmsEntity::class.java.getDeclaredField("bukkitEntity").apply { isAccessible = true }.set(seen.saved, seen)
         return seen
@@ -170,5 +172,17 @@ class CommandEditsTest : BothPlanes() {
         commanded(frame) { frame.saved.holds = null }
         assertTrue(sunk.isEmpty(), "$sunk")
         assertEquals(1, rowsOf(frame).size)
+    }
+
+    // Added to, the whole stack is on the ledger from there on, and all of it is written off when it goes.
+    @Test
+    fun `what lay in a slot unfiled is filed as found when a command adds to it`() {
+        val frame = frame("minecraft:elytra")
+        commanded(frame) { frame.saved.count = 3 }
+        assertEquals(mapOf(Cause.ITEM_SPAWN to 1, Cause.CMD_DATA_MERGE to 2), sunk.associate { it.cause to it.qty })
+        // Only what was added is the author's to have undone.
+        assertEquals(mapOf(Cause.ITEM_SPAWN to null, Cause.CMD_DATA_MERGE to alice), sunk.associate { it.cause to it.actor })
+        commanded(frame) { frame.saved.holds = null }
+        assertEquals(listOf(3), sunk.map { it.qty })
     }
 }

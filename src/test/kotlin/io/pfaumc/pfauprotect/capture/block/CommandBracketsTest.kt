@@ -8,9 +8,16 @@ import io.papermc.paper.brigadier.NullCommandSender
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.Kind
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.world
 import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
@@ -19,7 +26,9 @@ import net.minecraft.commands.ParseContext
 import net.minecraft.commands.PlaceholderRegistries
 import net.minecraft.commands.PlaceholderRegistries.PlaceholderBehavior
 import net.minecraft.commands.arguments.ValidationWrapper
+import net.minecraft.commands.arguments.selector.EntitySelector
 import net.minecraft.core.BlockPos
+import net.minecraft.nbt.TagParser
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.RegistryDataLoader
 import net.minecraft.server.commands.LootCommand
@@ -29,6 +38,8 @@ import net.minecraft.server.permissions.PermissionSet
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.flag.FeatureFlags
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.ChestBlockEntity
@@ -38,7 +49,9 @@ import net.minecraft.world.phys.Vec3
 import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.CraftWorld
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -178,11 +191,17 @@ class CommandBracketsTest : BothPlanes() {
             .getChild("slot").getChild("loot").getChild("loot_table")
         val seen = ArrayList<String>()
         var fails = false
+        // Named by the selector for whoever runs it; nothing of it is asked but by the faked reading.
+        val picked = unsafe.allocateInstance(ArmorStand::class.java) as ArmorStand
         for (node in listOf(merge, replace)) {
             COMMAND.set(
                 node,
                 Command<CommandSourceStack> { context ->
                     seen += "ran"
+                    // Picked once: asked for somebody who has no entity, it is the one that was read.
+                    val target = context.nodes[3].node.name
+                    val stranger = context.source.withEntity(unsafe.allocateInstance(ArmorStand::class.java) as ArmorStand)
+                    assertSame(picked, context.getArgument(target, EntitySelector::class.java).findEntities(stranger).single())
                     if (fails) {
                         context.source.sendFailure(Component.literal("no"))
                     } else {
@@ -202,8 +221,6 @@ class CommandBracketsTest : BothPlanes() {
         CommandBrackets(logs, codec, NoPlacedForms, reads, { true }) {}.wrap(commands)
 
         val level = bareLevel()
-        // Named by the selector for whoever runs it; nothing of it is asked but by the faked reading.
-        val entity = unsafe.allocateInstance(ArmorStand::class.java) as ArmorStand
         val source = CommandSourceStack(
             Heard(accepts = true, informs = false),
             Vec3.ZERO,
@@ -211,7 +228,7 @@ class CommandBracketsTest : BothPlanes() {
             level,
             PermissionSet.ALL_PERMISSIONS,
             level.server,
-            entity,
+            picked,
         )
 
         // Parsed as the server parses it, which alone lets `@s` through, and handed the sender the way the server does.
@@ -285,6 +302,63 @@ class CommandBracketsTest : BothPlanes() {
         chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
         assertNull(contentsOf(chest, codec))
         assertEquals(0, rolled)
+    }
+
+    // What waits in a chest is rolled ahead of `/loot`, which may write over it at once: a tick later it is not there to be found.
+    @Test
+    fun `loot rolled ahead of a command is filed as the chest's own`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        val chest = object : ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState()) {
+            override fun unpackLootTable(player: Player?) {
+                if (lootTable == null) return
+                lootTable = null
+                assertTrue(lootIsFiled())
+                setItem(3, ItemStack(Items.BONE, 2))
+            }
+        }
+        assertFalse(rollLoot(chest))
+        chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
+        assertTrue(rollLoot(chest))
+        assertFalse(lootIsFiled())
+
+        val row = rolledRows(world, chest.blockPos, Standing(chest.blockState, null, contentsOf(chest, codec)), 5).single()
+        assertEquals(listOf(Cause.LOOT_GENERATE, Void, Container(world, 1, 64, 1, 3), 2), listOf(row.cause, row.from, row.to, row.qty))
+    }
+
+    // Three in a row are carried one to the east: a chest with diamonds, one nobody opened, and dirt, onto a chest with bones.
+    @Test
+    fun `a clone that moves files what it carried as one movement and where an unopened chest went`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        fun held(stack: ItemStack) = listOf(codec.encode(stack).key to stack.count)
+        val chest = Blocks.CHEST.defaultBlockState()
+        val table = bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}"""))
+        val gems = Standing(chest, null, held(ItemStack(Items.DIAMOND, 5)))
+        val unopened = Standing(chest, table, null)
+        val dirt = Standing(Blocks.DIRT.defaultBlockState(), null, null)
+        val bones = Standing(chest, null, held(ItemStack(Items.BONE, 2)))
+        val air = Standing(Blocks.AIR.defaultBlockState(), null, null)
+        val level = bareLevel()
+        fun row(from: Int) = Area(level, from, 64, 0, from + 2, 64, 0)
+        val before = arrayOf(gems, unopened, dirt, bones)
+        val after = arrayOf(air, gems, unopened, dirt)
+        for (every in listOf(true, false)) {
+            val moving = Moving(row(0), before.copyOfRange(0, 3), row(1), every)
+            val (cleared, filled) = Cause.CMD_CLONE_MOVE_VOID to Cause.CMD_CLONE_CONTAINER
+            val difference = Difference(level.uuid, Cause.BLK_COMMAND, cleared, filled, Kind.CLONE, alice, 5)
+            for (x in 1..3) {
+                val left = moving.leaves(x, 64, 0) { after[it.x] }
+                assertEquals(x < 3, left, "$x")
+                val was = if (left) Standing(before[x].state, before[x].payload, null) else before[x]
+                difference.add(x, 64, 0, was, after[x], from = moving.cameFrom(x, 64, 0, after[x]))
+            }
+            fun at(x: Int) = Container(level.uuid, x, 64, 0, 0)
+            assertEquals(
+                setOf(listOf(at(0), at(1), 5, Kind.TRANSFER), listOf(at(3), Void, 2, Kind.TRANSFER)),
+                difference.transfers().mapTo(HashSet()) { listOf(it.from, it.to, it.qty, it.kind) },
+            )
+            assertNull(movedTo(moving.leftAs(0, 64, 0, air).payload), "its postings tell")
+            assertEquals(WorldBlock(level.uuid, 2, 64, 0), movedTo(moving.leftAs(1, 64, 0, air).payload))
+        }
     }
 
     // A level that only says which it is.

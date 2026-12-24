@@ -27,6 +27,8 @@ object CommandBirths {
 
         val expired: Boolean get() = System.nanoTime() - since > patience
 
+        fun unnamed() = Area(world, box, cause, null, command, patience)
+
         // A drop is thrown from the middle of its block and bounces, so a block's width of slack.
         fun holds(world: UUID, x: Double, y: Double, z: Double) = world == this.world &&
             x >= box.minX() - 1 && x <= box.maxX() + 2 && y >= box.minY() - 1 && y <= box.maxY() + 2 &&
@@ -58,8 +60,12 @@ object CommandBirths {
 
     internal fun written(area: Area) = awaited.remove(area)
 
-    private inline fun find(holds: (Area) -> Boolean): Area? =
-        running.get()?.firstOrNull(holds) ?: awaited.firstOrNull { holds(it) && !it.expired && inside(it.command) }
+    private inline fun find(holds: (Area) -> Boolean): Area? {
+        running.get()?.firstOrNull(holds)?.let { return it }
+        val due = awaited.filter { holds(it) && !it.expired && inside(it.command) }
+        // Which of two commands due here is the one writing cannot be told: nobody is named rather than the other's author.
+        return due.firstOrNull()?.let { first -> if (due.all { it.actor == first.actor }) first else first.unnamed() }
+    }
 
     // Asked only inside an awaited area: a player's own doing there meanwhile is not the command's.
     private fun inside(command: String) = StackWalker.getInstance().walk { frames -> frames.anyMatch { it.className == command } }
