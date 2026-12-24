@@ -1106,6 +1106,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     private fun refKey(ref: PostingRef): ByteArray = ByteWriter(Long.SIZE_BYTES + 1).longBE(ref.txId).byte(ref.ordinal).toByteArray()
 
+    /** What gave this posting back last, whether that stands or was undone since. */
+    internal fun giverOf(ref: PostingRef): Long? = gate.reading({ null }) {
+        db.get(compensatedCf, refKey(ref))?.let { ByteReader(it).longBE() }
+    }
+
     /**
      * Which of these postings a rollback has already given back, each with the transaction that gave
      * it back. A giving back can be given back in turn — a rollback undone by rolling back its own rows

@@ -487,7 +487,7 @@ internal class Giving(private val tools: Tools) {
             val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
             val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at)
             val notes = shares.take(n).map { Settlement(order.run, laid.gift.formId, it, party) }
-            tools.sink(listOf(Transfer(Cause.ROLLBACK, Void, party.who, form, null, n, now, actor = order.actor, notes = notes)))
+            tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), form, n, order, notes)))
         }
         if (made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
     }

@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
@@ -12,6 +13,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Swap
+import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
@@ -32,7 +34,11 @@ private const val JOIN_POLL_MILLIS = 50L
 private const val TAKEN_ROWS = 1000
 
 /** So many of a form to be put down in the world, where they lay when they were taken. */
-internal class Laid(val at: WorldBlock, val gift: Gift)
+internal class Laid(val at: WorldBlock, val gift: Gift) {
+    /** The one row of a [pile] put down there. It says where, for its chunk to be held once the pile is looked for. */
+    fun row(pile: ItemEntityRef, form: ByteArray, n: Int, order: Order, notes: List<Settlement>) =
+        Transfer(Cause.ROLLBACK, Void, pile, form, null, n, System.currentTimeMillis(), actor = order.actor, spot = at, notes = notes)
+}
 
 /** Where an earlier rollback put something back, and which rollbacks may have. */
 private class Site(val place: Holder, val spot: WorldBlock?, val runs: List<Long>)
@@ -78,11 +84,34 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         if (places.isEmpty()) emptyList() else ledger.settledOutOf(places)
     }
 
+    private val all: List<RunNote> by lazy(ledger::runs)
+
     /** Every rollback among them. */
-    val ran: List<Long> get() = runs.values.flatten().map { it.start }
+    val ran: List<Long> get() = runs.keys.flatMap(::at).distinct()
 
     /** Which of them ran at that time. */
-    fun at(time: Long): List<Long> = runs.getValue(time).map { it.start }
+    fun at(time: Long): List<Long> = standing(runs.getValue(time).map { it.start })
+
+    /**
+     * [some], and those that did again what others had undone of them: what stands of the first is kept under the last, which a
+     * window that ends before it does not see.
+     */
+    fun standing(some: List<Long>): List<Long> {
+        val found = LinkedHashSet(some)
+        var latest = some
+        while (latest.isNotEmpty()) {
+            val undone = all.filter { run -> run.undid.any { it in latest } }.map { it.start }
+            latest = all.filter { run -> run.undid.any { it in undone } }.map { it.start }.filter(found::add)
+        }
+        return found.toList()
+    }
+
+    /** The note by which a giving back or a taking away stands now: itself, or that of its redoing. None where it is undone. */
+    fun standing(note: HandNote): HandNote? {
+        val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return null
+        val undoing = ledger.giverOf(mark)?.let { PostingRef(it, 0) } ?: return note
+        return standing(listOf(note.run)).flatMap(ledger::handsOf).firstOrNull { it.mark == undoing }?.let(::standing)
+    }
 
     // An apply takes the debts it may strike off away from any join, which would settle them meanwhile; one being settled
     // this moment is waited for, and is then on record as settled.
@@ -151,12 +180,13 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
 internal class Undoing(
     private val ledger: RocksItemLog,
     private val undid: List<Undid>,
-    private val notes: List<HandNote>,
+    noted: List<HandNote>,
     private val order: Order,
     private val spent: Spent,
     private val hands: Boolean = false,
 ) {
     private val earlier = Earlier(ledger, undid, order)
+    private val notes = noted.mapNotNull(earlier::standing).distinctBy { it.run to it.hands }
     private val undone = LinkedHashMap<Settlement, Int>()
     private val filed = ArrayList<Settlement>()
     private val pending: List<Pending> = earlier.debts(if (hands) notes.map { it.run } else earlier.ran)
@@ -201,6 +231,9 @@ internal class Undoing(
         places.filter { it.qty > 0 }.forEach(::takeAgain)
         if (hands) notes.forEach(::undoHands)
     }
+
+    /** The rollbacks something of is undone, for the record of this one. */
+    val undoes: List<Long> get() = (earlier.ran + notes.map { it.run }).distinct()
 
     /** The debts no join settles before [exchange]: to be let go of where that is not to be. */
     val claimed: List<OwedItem> get() = pending.map { it.item }
@@ -322,8 +355,6 @@ internal class Undoing(
      */
     private fun undoHands(note: HandNote) {
         val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return
-        // Undone and redone since, it stands by the redoing, which is undone in its place.
-        if (notes.any { it.mark == mark }) return
         val hands = Hands(note, listOf(mark))
         val site = Site(note.hands, note.spot, listOf(note.run))
         val before = moves.size

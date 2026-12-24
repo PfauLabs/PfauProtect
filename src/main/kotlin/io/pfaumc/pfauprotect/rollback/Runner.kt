@@ -451,8 +451,8 @@ class Runner(
             if (apply) ledger.drain()
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
             val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
-            if (apply) ledger.fileRun(RunNote(order.run, ended, actor))
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
+            if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
                 plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent) }

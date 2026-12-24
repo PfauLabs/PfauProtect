@@ -59,7 +59,7 @@ class UndoingTest : TracedLoot() {
         Undoing(log, undid.toList(), notes, Order(alice, sender = null, at), Spent(), hands = notes.isNotEmpty())
 
     private fun Undoing.done(run: Long = second) = apply {
-        log.fileRun(RunNote(run, run + 100, alice))
+        log.fileRun(RunNote(run, run + 100, alice, undoes))
         log.exchange(exchange())
     }
 
@@ -223,6 +223,21 @@ class UndoingTest : TracedLoot() {
         val undoing = undo(second, undid(first, -5))
         assertTrue(undoing.owing.isEmpty())
         assertEquals(listOf(Triple(lay, id, 5)), undoing.laid.map { Triple(it.at, it.gift.formId, it.gift.qty) })
+    }
+
+    // Far from the chest nobody holds its chunk, and unloaded it would read as gone.
+    @Test
+    fun `a pile put down again is found where it lies`() {
+        steal(5)
+        val pile = pile()
+        val lay = WorldBlock(world, 160, 64, 160)
+        val party = Party(pile, second + 20, second + 20, lay)
+        log.fileRun(RunNote(second, second + 100, alice))
+        log.submit(Laid(lay, Gift(id, 5)).row(pile, diamond, 5, Order(alice, null), listOf(paid(second, -5, party))))
+        log.drain()
+
+        val found = undo(0, undid(second, 5)).owed.single().taker as Lying
+        assertEquals(pile.uuid to lay, found.entity to found.spot)
     }
 
     // Alice, killed by Bob, got her five back out of nothing. Undone, they are taken from her; asked a second time, the
@@ -407,6 +422,22 @@ class UndoingTest : TracedLoot() {
         assertEquals(listOf(block to -1), undo(0, undid(third, -7)).owing.map { (_, debt) -> debt.formId to debt.qty })
     }
 
+    // Rolled back, undone and rolled back again; then undone by a window that ends before the last two.
+    @Test
+    fun `what a redone rollback took goes back with the undoing of the first`() {
+        steal(5)
+        filed(first, paid(first, 5, Party(PlayerInv(bob, 0), T0, first + 9)))
+        undo(second, undid(first, -5)).done()
+        undo(third, undid(second, 5)).done(third)
+        assertTrue(debts().isEmpty())
+
+        val undoing = undo(0, undid(first, -5))
+        assertEquals(listOf(bob to -5), undoing.owing.map { (player, debt) -> player to debt.qty })
+        // Another rollback of the same chest is none of its redoing.
+        filed(third + 5_000, paid(third + 5_000, 5, Party(PlayerInv(alice, 0), T0)))
+        assertEquals(listOf(bob to -5), undo(0, undid(first, -5)).owing.map { (player, debt) -> player to debt.qty })
+    }
+
     // Never there to get it back or to pay again: in the end it goes back as it was when it was taken, a box with all it held.
     @Test
     fun `a giving back struck off and undone keeps the moment it was taken at`() {
@@ -447,7 +478,7 @@ class UndoingTest : TracedLoot() {
         var mark = posting(PlayerInv(alice, 3), T0 + 1)
         val notes = listOf(first to alice, second to bob, third to alice).map { (run, player) ->
             val note = HandNote(run, PlayerInv(player, 0), back = true, spot, mark)
-            log.fileRun(RunNote(run, run + 100, alice))
+            log.fileRun(RunNote(run, run + 100, alice, listOf(run - 10_000)))
             log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = listOf(note)))
             log.drain()
             mark = PostingRef(log.compensated(listOf(mark)).getValue(mark), 0)
@@ -455,9 +486,24 @@ class UndoingTest : TracedLoot() {
         }
         log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(alice, 3), diamond, null, 5, third + 10))
         log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(PlayerInv(alice, 0), 5)))))
-        filed(third, paid(third, 5, Party(PlayerInv(bob, 0), third), PlayerInv(alice, 0)))
+        log.submit(
+            Transfer(
+                Cause.ROLLBACK,
+                Void,
+                Void,
+                diamond,
+                null,
+                1,
+                third + 50,
+                notes = listOf(paid(third, 5, Party(PlayerInv(bob, 0), third), PlayerInv(alice, 0))),
+            ),
+        )
+        log.drain()
 
-        val moves = undo(third + 10_000, notes = notes).moves
-        assertEquals(5, moves.sumOf { move -> move.owed.sumOf { it.qty } })
+        // All three in the window, the first two, the first alone: what is undone is the one that stands, the last.
+        for (seen in listOf(notes, notes.take(2), notes.take(1), notes.drop(2))) {
+            val moves = undo(0, notes = seen).moves
+            assertEquals(5, moves.sumOf { move -> move.owed.sumOf { it.qty } }, "${seen.size}")
+        }
     }
 }

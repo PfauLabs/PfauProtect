@@ -160,8 +160,11 @@ internal class Debts(
     }
 }
 
-/** One rollback on record. `end` is when its last row was written, 0 where the server stopped under it. */
-class RunNote(val start: Long, val end: Long, val actor: UUID?)
+/**
+ * One rollback on record. `end` is when its last row was written, 0 where the server stopped under it; `undid`, the rollbacks
+ * it undid something of.
+ */
+class RunNote(val start: Long, val end: Long, val actor: UUID?, val undid: List<Long> = emptyList())
 
 // Runs, settlements and hands, each keyed by when the run began.
 private const val UNDO = "undo:"
@@ -227,8 +230,10 @@ internal class UndoBook(
     private val registries: Registries,
 ) {
     fun fileRun(batch: WriteBatch, run: RunNote) {
-        val value = ByteWriter(Long.SIZE_BYTES + UUID_SIZE).longBE(run.end)
+        val value = ByteWriter(NOTE_SIZE).longBE(run.end).byte(if (run.actor == null) 0 else 1)
         run.actor?.let { value.uuid(it) }
+        value.varInt(run.undid.size)
+        for (earlier in run.undid) value.longBE(earlier)
         batch.put(cf, runKey(RUNS, run.start).toByteArray(), value.toByteArray())
     }
 
@@ -307,7 +312,8 @@ internal class UndoBook(
     private fun runNote(key: ByteArray, bytes: ByteArray): RunNote {
         val value = ByteReader(bytes)
         val end = value.longBE()
-        return RunNote(ByteReader(key.copyOfRange(RUNS.size, key.size)).longBE(), end, if (value.remaining > 0) value.uuid() else null)
+        val actor = if (value.byte() == 1) value.uuid() else null
+        return RunNote(ByteReader(key.copyOfRange(RUNS.size, key.size)).longBE(), end, actor, List(value.varInt()) { value.longBE() })
     }
 
     /**
