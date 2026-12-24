@@ -34,12 +34,14 @@ import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.commands.LootCommand
+import net.minecraft.server.commands.SummonCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.level.gamerules.GameRules
 import net.minecraft.world.level.levelgen.structure.BoundingBox
+import net.minecraft.world.phys.Vec3
 import org.bukkit.command.CommandSender
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,7 +50,7 @@ import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
-private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot")
+private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon")
 
 private val DATA_WRITES = setOf("merge", "remove", "modify")
 
@@ -454,7 +456,14 @@ class CommandBrackets(
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
                 .getOrDefault(emptyList())
             return when {
-                name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" -> spawned(context)
+                name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" ->
+                    spawned(context, Vec3Argument.getVec3(context, "targetPos"), Cause.CMD_LOOT, LootCommand::class.java)
+                name == "summon" -> spawned(
+                    context,
+                    argumentOrNull { Vec3Argument.getVec3(context, "pos") } ?: context.source.position,
+                    Cause.CMD_SUMMON_ITEMS,
+                    SummonCommand::class.java,
+                )
                 entities.isNotEmpty() -> answered(entities.map { Late(Edited(it, by(context)), alone = entities.size == 1) }, context)
                 else -> overBlocks(context)
             }
@@ -481,14 +490,13 @@ class CommandBrackets(
 
         // It writes no block, so nothing is read: what it drops is named as it spawns, on the region of the point and maybe in
         // a later task.
-        private fun spawned(context: CommandContext<CommandSourceStack>): Int {
-            val at = BlockPos.containing(Vec3Argument.getVec3(context, "targetPos"))
+        private fun spawned(context: CommandContext<CommandSourceStack>, at: Vec3, cause: Cause, command: Class<*>): Int {
             val drops = CommandBirths.Area(
                 context.source.level.world.uid,
-                BoundingBox(at),
-                Cause.CMD_LOOT,
+                BoundingBox(BlockPos.containing(at)),
+                cause,
                 (context.source.entity as? ServerPlayer)?.uuid,
-                LootCommand::class.java.name,
+                command.name,
                 SPAWN_PATIENCE_NANOS,
             )
             CommandBirths.await(drops)

@@ -194,6 +194,9 @@ data class LedgerEntry(
     val spot: WorldBlock? = null,
 ) {
     val ref: PostingRef get() = PostingRef(txId, ordinal)
+
+    /** Made by a command on the ground, out of nothing or out of a block it broke. */
+    val commandBorn: Boolean get() = spot != null && qty > 0 && holder is ItemEntityRef && counterparty == Void && cause != Cause.ROLLBACK
 }
 
 data class PostingRef(val txId: Long, val ordinal: Int)

@@ -117,6 +117,7 @@ internal class RowFilter(
 ) {
     internal val namesUsers: Boolean get() = users.isNotEmpty()
     internal fun names(player: UUID): Boolean = users.any { player in it }
+    internal val players: Set<UUID> get() = users.flatMapTo(HashSet()) { it }
     private val causes = query.causes
     private val kinds = query.kinds
     private val all = query.all

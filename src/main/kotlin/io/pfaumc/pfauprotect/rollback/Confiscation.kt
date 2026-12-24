@@ -123,7 +123,7 @@ class Confiscations(
     internal fun carryOut(undoing: Undoing, order: Order) {
         if (undoing.empty) return
         ledger.exchange(undoing.exchange())
-        if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks) }
+        if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks, undoing.unmade) }
         if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
         for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
@@ -241,6 +241,14 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order) {
         if (order.run == 0L) return
         tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), Party(who, order.run))))
+    }
+
+    /** Marks what commands made as taken back: a second rollback asks nobody for it, and undoing this one finds it. */
+    fun unmake(births: List<LedgerEntry>, order: Order) {
+        for (birth in births) {
+            val note = HandNote(order.run, birth.holder, back = false, birth.spot, birth.ref)
+            ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
+        }
     }
 
     // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.

@@ -3,7 +3,6 @@ package io.pfaumc.pfauprotect.storage
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Party
-import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
@@ -276,7 +275,7 @@ internal class UndoBook(
         val prefix = runKey(HANDS, run).toByteArray()
         val found = ArrayList<HandNote>()
         db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
-            val hands = ByteReader(key.copyOfRange(prefix.size, key.size)).holder(registries) as PlayerInv
+            val hands = ByteReader(key.copyOfRange(prefix.size, key.size)).holder(registries)
             val value = ByteReader(bytes)
             val back = value.byte() == 1
             val mark = PostingRef(value.longBE(), value.byte())

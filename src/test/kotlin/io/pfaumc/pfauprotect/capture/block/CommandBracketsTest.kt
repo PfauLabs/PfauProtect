@@ -23,6 +23,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.RegistryDataLoader
 import net.minecraft.server.commands.LootCommand
+import net.minecraft.server.commands.SummonCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.permissions.PermissionSet
 import net.minecraft.world.entity.decoration.ArmorStand
@@ -91,13 +92,34 @@ class CommandBracketsTest : BothPlanes() {
 
     // The drop is made on the region of the point, maybe after the command came back: only its answer ends the wait.
     @Test
-    fun `a loot spawn is awaited until it answers or fails`() {
+    fun `a loot spawn is awaited until it answers or fails`() = awaited(
+        listOf("loot", "spawn", "targetPos", "loot", "loot_table"),
+        "loot spawn 1 64 2 loot minecraft:empty",
+        Cause.CMD_LOOT,
+        LootCommand::class.java,
+    ) { LootCommand.register(it) }
+
+    // Its own words need the registry of entities to parse: the place it takes by default is where it is run from.
+    @Test
+    fun `a summon is awaited until it answers or fails`() = awaited(
+        listOf("summon", "entity"),
+        "here",
+        Cause.CMD_SUMMON_ITEMS,
+        SummonCommand::class.java,
+    ) { it.register(Commands.literal("here").executes { 1 }) }
+
+    private fun awaited(
+        path: List<String>,
+        words: String,
+        cause: Cause,
+        command: Class<*>,
+        parses: (CommandDispatcher<CommandSourceStack>) -> Unit,
+    ) {
         // Ahead of the tree: building it needs the server bootstrapped.
         val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
         val building = CommandBuildContext.simple(FeatureFlags.VANILLA_SET)
         val commands = Commands.createVanilla(Commands.CommandSelection.DEDICATED, building, true)
-        val spawn = commands.parseBox().dispatcher.root.getChild("loot")
-            .getChild("spawn").getChild("targetPos").getChild("loot").getChild("loot_table")
+        val spawn = path.fold(commands.parseBox().dispatcher.root as CommandNode<*>) { node, name -> node.getChild(name) }
         var then: (CommandSourceStack) -> Unit = {}
         var answering: CommandSourceStack? = null
         COMMAND.set(
@@ -113,7 +135,7 @@ class CommandBracketsTest : BothPlanes() {
         val level = bareLevel()
         val source = CommandSourceStack(
             Heard(accepts = true, informs = false),
-            Vec3.ZERO,
+            Vec3(1.0, 64.0, 2.0),
             Vec2.ZERO,
             level,
             PermissionSet.ALL_PERMISSIONS,
@@ -121,8 +143,7 @@ class CommandBracketsTest : BothPlanes() {
             level.server,
         )
         // The server parses with a source of its own kind; the same words are parsed here and handed to its executor.
-        val parsing = CommandDispatcher<CommandSourceStack>().also { LootCommand.register(it) }
-        val words = "loot spawn 1 64 2 loot minecraft:empty"
+        val parsing = CommandDispatcher<CommandSourceStack>().also(parses)
 
         @Suppress("UNCHECKED_CAST") // whatever the tree is parsed with, its executors take a CommandSourceStack
         val bracketed = spawn.command as Command<CommandSourceStack>
@@ -130,8 +151,8 @@ class CommandBracketsTest : BothPlanes() {
 
         run()
         val awaited = CommandBirths.awaited.single()
-        assertEquals(Cause.CMD_LOOT, awaited.cause)
-        assertEquals(LootCommand::class.java.name, awaited.command)
+        assertEquals(cause, awaited.cause)
+        assertEquals(command.name, awaited.command)
         assertTrue(awaited.writes(level.uuid, 1, 64, 2))
         answering!!.sendSuccess(Supplier { Component.literal("dropped") }, false)
         assertEquals(emptyList<Any>(), CommandBirths.awaited.toList(), "answered later")

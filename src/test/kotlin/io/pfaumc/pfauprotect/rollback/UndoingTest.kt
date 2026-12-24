@@ -252,6 +252,39 @@ class UndoingTest : TracedLoot() {
         assertEquals(emptyMap<Taker, Int>(), anew())
     }
 
+    // `/loot spawn` made five, and the rollback of it took them off the ground: undone they lie there again, undone once more
+    // they are asked for where they were put.
+    @Test
+    fun `what a command made lies there again with the undoing and is taken with the undoing of that`() {
+        val made = pile()
+        log.submit(Transfer(Cause.CMD_LOOT, Void, made, diamond, null, 5, T0, actor = bob, spot = spot))
+        log.drain()
+        val birth = posting(made, T0)
+        val mark = { of: PostingRef, note: HandNote ->
+            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, note.run + 60, reverts = listOf(of), notes = listOf(note)))
+            log.drain()
+        }
+        filed(first, paid(first, 5, Party(made, at = first, source = spot), place = made))
+        mark(birth, HandNote(first, made, back = false, spot, birth))
+
+        val players = Undoing(log, emptyList(), log.handsOf(first), Order(alice, sender = null, second), Spent(), hands = true)
+        assertTrue(players.empty, "it went through nobody's hands")
+        val undoing = Undoing(log, emptyList(), log.handsOf(first), Order(alice, sender = null, second), Spent()).done()
+        assertEquals(listOf(Triple(spot, id, 5)), undoing.laid.map { Triple(it.at, it.gift.formId, it.gift.qty) })
+        val note = undoing.unmade.single()
+        assertEquals(undoing.marks.single(), note.mark)
+        mark(note.mark, note)
+        assertTrue(Undoing(log, emptyList(), log.handsOf(first), Order(alice, null), Spent()).laid.isEmpty(), "undone once")
+
+        val again = pile()
+        filed(second)
+        val put = listOf(paid(second, -5, Party(again, second, second, spot), made))
+        log.submit(undoing.laid.single().row(again, diamond, 5, Order(alice, null, second), put))
+        log.drain()
+        val redone = Undoing(log, emptyList(), log.handsOf(second), Order(alice, sender = null, third), Spent())
+        assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), summed(redone.owed))
+    }
+
     // Far from the chest nobody holds its chunk, and unloaded it would read as gone.
     @Test
     fun `a pile put down again is found where it lies`() {

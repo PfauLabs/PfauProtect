@@ -8,8 +8,8 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * A block command running on this thread. What drops inside the areas it writes while it runs — the blocks a
- * `fill … destroy` breaks — is the command's doing, and the spawn funnel names it so rather than
+ * A block command running on this thread. What drops inside the areas it writes while it runs, as from the blocks a
+ * `fill … destroy` breaks, is the command's doing, and the spawn funnel names it so rather than
  * booking a birth nobody explained.
  */
 object CommandBirths {
@@ -37,7 +37,8 @@ object CommandBirths {
 
     private val running = ThreadLocal<List<Area>?>()
 
-    // Where a clone or a `/loot spawn` is still to write, on whatever region that is: no thread is the command's until it does.
+    // Where a clone, a `/loot spawn` or a `/summon` is still to write, on whatever region that is: no thread is the command's
+    // until it does.
     internal val awaited = CopyOnWriteArrayList<Area>()
 
     internal fun <T> during(areas: List<Area>, body: () -> T): T {

@@ -238,7 +238,7 @@ internal class Found(
     val began: Long,
 ) {
     /** Whether nobody is to get or give anything for what no place tells of: a death, or what crossed hands. */
-    val handless: Boolean get() = plans.all { it.deaths.isEmpty() } && hands.empty
+    val handless: Boolean get() = plans.all { it.deaths.isEmpty() && it.births.isEmpty() } && hands.empty
 
     /** The same with nothing of that: hands come after every place, and a /pp cancel leaves what is not begun. */
     fun withoutHands() = Found(
@@ -460,6 +460,8 @@ class Runner(
             val fallen = found.plans.flatMap { plan ->
                 plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent) }
             }.map { it to it.restitution() }
+            val births = found.plans.flatMap { it.births }
+            total.births += births
             val paid = { item: Owed, share: Share, from: Holder -> if (apply) confiscations.notePaid(item, share, from, order) }
             val owed = merged(owedFor(ledger, total, spent, paid) + undoing.owed)
             if (!ask.wanted()) return ask.done(DROPPED)
@@ -478,6 +480,7 @@ class Runner(
                 debts.letGo()
             }
             total.buckets.forEach(::swapBack)
+            if (apply) confiscations.hands.unmake(births, order)
             if (owed.isEmpty()) return
             say.takingBack(owed)
             if (apply) confiscations.take(owed, order)

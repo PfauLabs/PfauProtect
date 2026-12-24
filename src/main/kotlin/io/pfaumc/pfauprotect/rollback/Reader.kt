@@ -17,6 +17,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerEquip
@@ -231,6 +232,12 @@ private fun refused(phrase: Phrase): Refused {
 private val ON_PLACE = setOf(Cause.CONTAINER_PLACE_UNPACK)
 private val ON_BREAK = setOf(Cause.BLOCK_DROP, Cause.CONTAINER_BREAK_DROP, Cause.CONTAINER_BREAK_PACK)
 
+// The commands whose items fall out of the blocks they break.
+private val BREAKING = setOf(Cause.CMD_SETBLOCK_FILL_FILL, Cause.CMD_CLONE_CONTAINER)
+
+// Where a posting's place is in the world: its holder's own, or for a pile the spot it was made at.
+private val LedgerEntry.standsAt get() = holder.block ?: spot
+
 // A break's own block row is written at once, what it moved out of the slots at the end of the tick.
 private const val CARRIED_LAG_MILLIS = 1_000L
 
@@ -250,6 +257,9 @@ private class Collected(val asked: WorldRead) {
     val created = ArrayList<EntityRow>()
     val slots = ArrayList<LedgerEntry>()
     val losses = ArrayList<LedgerEntry>()
+
+    /** What commands made on the ground. */
+    val births = ArrayList<LedgerEntry>()
     var unreadable = 0
     var budget = WALK_BUDGET
         private set
@@ -292,7 +302,11 @@ private class Collected(val asked: WorldRead) {
     // Of the postings of a position itself only what it gave up is wanted.
     fun addItems(entries: List<LedgerEntry>, unreadable: Int) {
         this.unreadable += unreadable
-        for (entry in entries) if (entry.holder is Container) slots += entry else if (entry.qty < 0) losses += entry
+        for (entry in entries) when {
+            entry.holder is Container -> slots += entry
+            entry.commandBorn -> births += entry
+            entry.qty < 0 -> losses += entry
+        }
     }
 
     // What a block's own break or placing moved, the block itself and its slots, goes back with the block
@@ -302,19 +316,19 @@ private class Collected(val asked: WorldRead) {
     fun keeps(entry: LedgerEntry): Boolean = keeps.keeps(entry) || when (entry.cause) {
         in ON_PLACE -> carried(entry, placing = true)
         in ON_BREAK -> carried(entry, placing = false)
-        else -> false
+        else -> entry.commandBorn && carried(entry, placing = false)
     }
 
     private fun carried(entry: LedgerEntry, placing: Boolean): Boolean {
-        val at = entry.holder.block ?: return false
+        val at = entry.standsAt ?: return false
         return movers[Triple(at.x, at.y, at.z) to entry.actor].orEmpty()
             .any { (ts, placed) -> placed == placing && abs(entry.timestamp - ts) <= CARRIED_LAG_MILLIS }
     }
 
     // Each position's reads are capped on their own, so the sums are held to the cap here as around a place.
     fun overCap(): Refused? = when {
-        rows.size + slots.size > MAX_ROLLBACK_ROWS ->
-            tooMuch(if (slots.size > rows.size) History.ITEM else History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS")
+        rows.size + slots.size + births.size > MAX_ROLLBACK_ROWS ->
+            tooMuch(if (slots.size + births.size > rows.size) History.ITEM else History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS")
         entityRows.size > MAX_ROLLBACK_ROWS -> tooMuch(History.ENTITY, "entity rows cap $MAX_ROLLBACK_ROWS")
         losses.size > MAX_ROLLBACK_ROWS -> tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS")
         else -> null
@@ -371,7 +385,7 @@ class RollbackReader(
         val page = ledger.boxPage(asked.world, box, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, steps) {
             // A player's drop or pickup comes with the box too, through its spot; filtered here so it neither
             // counts against the row cap nor the walk budget.
-            (it.holder is Container || it.holder is WorldBlock) && read.keeps(it)
+            (it.holder is Container || it.holder is WorldBlock || it.commandBorn) && read.keeps(it)
         }
         Debug.log {
             "  item plane: kept ${page.entries.size} postings, unreadable ${page.unreadable}; complete ${page.complete}, " +
@@ -391,7 +405,7 @@ class RollbackReader(
         val refusal = positions.firstNotNullOfOrNull { at ->
             val ranOut = read.collect(at)?.let { tooMuch(it, "walk budget $WALK_BUDGET at ${at.x} ${at.y} ${at.z}") }
             ranOut ?: itemsAt(at, read) ?: read.overCap()
-        }
+        } ?: bornOf(read) ?: read.overCap()
         if (refusal != null) return refusal
         Debug.log {
             "  kept ${read.rows.size} block and ${read.entityRows.size} entity rows, ${read.slots.size} slot postings, " +
@@ -406,6 +420,19 @@ class RollbackReader(
             val page = ledger.holderPage(holder, read.asked.fromTs, read.asked.toTs, limit = MAX_ROLLBACK_ROWS)
             if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of $holder")
             read.addItems(page.entries.filter(read::keeps), page.unreadable)
+        }
+        return null
+    }
+
+    // By who ran the command, as the positions of a rollback without a radius are found: a pile is under no position.
+    private fun bornOf(read: Collected): Refused? {
+        val asked = read.asked
+        for (player in asked.keeps.players) {
+            val page = ledger.actorPage(player, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, {
+                it.commandBorn && it.spot?.world == asked.world && read.keeps(it)
+            })
+            if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of what $player made by command")
+            read.addItems(page.entries, page.unreadable)
         }
         return null
     }
@@ -442,7 +469,7 @@ class RollbackReader(
             page.entries.mapNotNullTo(ends) { it.counterparty.block }
         }
         val thrown = ledger.actorPage(user, fromTs, toTs, MAX_ROLLBACK_ROWS).takeIf { it.complete && it.unreadable == 0 }
-        return thrown?.entries?.mapNotNullTo(ends) { it.holder.block }
+        return thrown?.entries?.mapNotNullTo(ends) { it.standsAt }
     }
 
     /**
@@ -567,7 +594,7 @@ private class Planner(
         val under = { at: WorldBlock, before: (BlockRow) -> Boolean -> others[at]?.let { !it.last && before(it.row) } == true }
         val mine = read.rows.filterNot { row -> under(WorldBlock(world, row.x, row.y, row.z)) { ROW_ORDER.compare(row, it) < 0 } }
         // What the block gave up that somebody else built over is not to be had back without it.
-        val standing = { entry: LedgerEntry -> !under(checkNotNull(entry.holder.block)) { entry.timestamp < it.timestamp } }
+        val standing = { entry: LedgerEntry -> !under(checkNotNull(entry.standsAt)) { entry.timestamp < it.timestamp } }
         val rows = mine + passedBy(mine, read.nature) { stateName(ledger, it.stateBefore) in TURFS }
         val entries = owing(read.slots.filter(::ofEvent).filter(standing))
         val losses = read.losses.filter(::ofEvent).filter(standing)
@@ -592,13 +619,22 @@ private class Planner(
                 rows.filterNot { row -> under(at) { row.timestamp < it.timestamp } || unmatched[at]?.settled(row.timestamp) == true }
             }
         val breaks = losses.groupBy { it.holder as WorldBlock }
+        // Out of a block a command broke, it is that block's drop. A command that put the same block there again wrote no row.
+        val changed = (read.rows + read.foreign).mapTo(HashSet()) { WorldBlock(world, it.x, it.y, it.z) }
+        val (fell, made) = read.births.filter(::ofEvent).filter(standing)
+            .partition { it.cause in BREAKING && it.standsAt in changed }
+        val spilled = fell.groupBy { it.standsAt }
+        val given = ledger.compensated(made.map { it.ref })
+        val births = made.filter { it.ref !in given }
         val plants = plantsOf(mine)
         val chunks = positions
             .map {
                 val settled = { time: Long -> unmatched[it]?.settled(time) == true }
                 val gone = GivenUp(
                     breaks[it].orEmpty().filterNot { entry -> settled(entry.timestamp) },
-                    dropped[it].orEmpty().flatMap { row -> row.drops },
+                    dropped[it].orEmpty().flatMap { row -> row.drops } +
+                        spilled[it].orEmpty().filterNot { entry -> settled(entry.timestamp) }
+                            .map { entry -> (entry.holder as ItemEntityRef).uuid },
                     plants[it].orEmpty().filterNot { plant -> settled(plant.left.at) },
                     unmatched[it]?.rollback?.takeIf { undoing },
                 )
@@ -611,12 +647,12 @@ private class Planner(
         val deaths = read.entityRows.filter(::countsAsDeath)
         Debug.log {
             "  planned: ${positions.size} positions in ${chunks.size} chunks, ${rows.size} block and ${read.entityRows.size} " +
-                "entity rows, ${entries.size} slot postings, ${losses.size} losses, ${deaths.size} deaths"
+                "entity rows, ${entries.size} slot postings, ${losses.size} losses, ${births.size} births, ${deaths.size} deaths"
         }
-        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, deaths)
+        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, deaths, births)
     }
 
-    private fun ofEvent(entry: LedgerEntry) = spots == null || entry.holder.block?.let { Triple(it.x, it.y, it.z) } in spots
+    private fun ofEvent(entry: LedgerEntry) = spots == null || entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots
 
     // A death with nobody behind it is no one's to take back.
     private fun countsAsDeath(row: EntityRow) =

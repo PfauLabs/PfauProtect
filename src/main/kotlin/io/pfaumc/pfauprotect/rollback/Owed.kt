@@ -504,7 +504,7 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
     private val undone = tally.undone.toHashSet()
 
     // From when they got it: what they gave away before that was not this.
-    fun all(): List<Owed> = (settled() + slots() + piles() + drops()).map {
+    fun all(): List<Owed> = (settled() + slots() + piles() + drops() + made()).map {
         val undated = it.taker is Carrier && it.qty > 0 && it.since <= 0
         if (undated) Owed(it.taker, it.formId, it.qty, it.trail, tally.since, it.shares) else it
     }
@@ -537,6 +537,11 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
     private fun drops(): List<Owed> = dropsOf(ledger, tally).flatMap { (drop, places) ->
         val shares = Shares(places)
         tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty)).map { it.came(shares.take(it.qty)) }
+    }
+
+    // A pile it was put on may be somebody's: only as much as the command made.
+    private fun made(): List<Owed> = tally.births.flatMap { birth ->
+        tracer.trace(birth.holder, Load(birth.itemFormId, birth.qty)).map { it.at(birth.holder) }
     }
 
     // What nobody has any more cannot be taken back from anybody, nor what went with a container this same rollback

@@ -650,8 +650,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // The actor-time entry of a row [ACTOR_INDEXED] holds, on the side it left, so each movement has one.
     private fun actorKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val actor = entry.actor ?: return null
-        // A deposit out of the void has no side it left, so its one posting is the one indexed.
-        if (entry.cause !in ACTOR_INDEXED || entry.qty >= 0 && entry.cause != Cause.CP_CONTAINER_ADD) return null
+        // A deposit out of the void has no side it left, so its one posting is the one indexed. Neither has what a command made.
+        val indexed = entry.cause in ACTOR_INDEXED && (entry.qty < 0 || entry.cause == Cause.CP_CONTAINER_ADD) || entry.commandBorn
+        if (!indexed) return null
         return actorIndexKey(ids.id(RegistryNamespace.PLAYER, actor), entry.timestamp, key)
     }
 

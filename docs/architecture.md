@@ -44,7 +44,7 @@ the damage; rows without a spot stay version 0). The player's own posting also g
 layout under `HolderType.SPOT_TAG` (0xF0), whose value is that posting's `entries` key, so `boxPage` finds it by radius;
 the item entity's half is not indexed, which keeps one movement from showing twice. What a command makes or takes on
 the ground or on an entity (`/loot spawn`, `/summon item`, `/data`) carries a spot too: its other end is the void, so its
-one posting is the one indexed. Schema 8; rows written before it
+one posting is the one indexed, and by whoever ran the command in `by_actor`. Schema 8; rows written before it
 have no spot and stay unindexed.
 
 `by_actor` (schema 9) leads from a player to rows that name them only as the actor, with none of their slots at either
@@ -85,7 +85,11 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   its own scheduler (`CommandEdits`). The row is `ENTITY_COMMAND`, the slot postings are under the command's cause, and
   the notes the captures keep on the entity (held slots, pocket) are brought along. A rollback gives back every key the
   command changed, also those a hand's change would leave (`commandedKeys`), but not where the entity is or its memories.
-- `/loot spawn` writes no block: its point is only awaited (`CommandBirths`), and what `LootCommand` spawns there is its.
+- `/loot spawn` and `/summon` write no block: their point is only awaited (`CommandBirths`), and what `LootCommand` or
+  `SummonCommand` spawns there is theirs.
+- What a command made on the ground (`commandBorn`) is rolled back too. Out of a block that goes back it is that block's
+  drop. Anything else (`Planned.births`) is a place of its own, kept under the pile's name in `undo:s` and `undo:h`, and its
+  posting is marked as given back, so it is asked for once. Of a pile `/data` added to, only what was added is asked for.
 - Listener registration order matters: `NestedCaptureListener` must be registered before `BlockMechanismListener`.
 
 **Attribution (`Attribution.kt`, plus `SpawnOrigins`/`EntityOrigins`).** Attribution climbs a ladder: direct

@@ -187,9 +187,12 @@ internal class Undoing(
 ) {
     private val earlier = Earlier(ledger, undid, order)
     private val notes = noted.mapNotNull(earlier::standing).distinctBy { it.run to it.hands }
+
+    // What a command made is a place of its own, and is undone with the places.
+    private val mine = notes.filter { (it.hands is ItemEntityRef) != hands }
     private val undone = LinkedHashMap<Settlement, Int>()
     private val filed = ArrayList<Settlement>()
-    private val pending: List<Pending> = earlier.debts(if (hands) notes.map { it.run } else earlier.ran)
+    private val pending: List<Pending> = earlier.debts((if (hands) emptyList() else earlier.ran) + mine.map { it.run })
 
     /** What is owed to players from now on, for them to get at once or on their next join. */
     val owing = ArrayList<Pair<UUID, Debt>>()
@@ -212,6 +215,9 @@ internal class Undoing(
     /** What was put back into a place and is taken out of it [again] at once: those postings still stand as they were. */
     val again = ArrayList<PostingRef>()
 
+    /** That what commands had made is there again, or once more is not, for undoing this in its turn. */
+    val unmade = ArrayList<HandNote>()
+
     /** Whether a rollback from before these records were kept is among those undone: what it took does not go back. */
     var unrecorded = false
         private set
@@ -229,7 +235,16 @@ internal class Undoing(
             }
         }
         places.filter { it.qty > 0 }.forEach(::takeAgain)
-        if (hands) notes.forEach(::undoHands)
+        for (note in mine) {
+            val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: continue
+            if (hands) {
+                undoHands(note, mark)
+            } else {
+                undoAll(Site(note.hands, note.spot, listOf(note.run)))
+                marks += mark
+                unmade += HandNote(order.run, note.hands, !note.back, note.spot, mark)
+            }
+        }
     }
 
     /** The rollbacks something of is undone, for the record of this one. */
@@ -238,7 +253,7 @@ internal class Undoing(
     /** The debts no join settles before [exchange]: to be let go of where that is not to be. */
     val claimed: List<OwedItem> get() = pending.map { it.item }
 
-    val empty: Boolean get() = if (hands) notes.isEmpty() else undid.isEmpty()
+    val empty: Boolean get() = mine.isEmpty() && (hands || undid.isEmpty())
 
     // What went back into a place though what it was taken for stays where it is, its owner having it already: out again.
     // ponytail: a posting stands or not as a whole, so of one that went back in part, what is taken again goes to nobody later.
@@ -353,8 +368,7 @@ internal class Undoing(
      * A giving back to a player, or a taking away, undone: it stands for as long as what it marked counts as given back.
      * What a player got is taken from them and goes to whoever paid; what was taken away goes back to them.
      */
-    private fun undoHands(note: HandNote) {
-        val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return
+    private fun undoHands(note: HandNote, mark: PostingRef) {
         val hands = Hands(note, listOf(mark))
         val site = Site(note.hands, note.spot, listOf(note.run))
         val before = moves.size

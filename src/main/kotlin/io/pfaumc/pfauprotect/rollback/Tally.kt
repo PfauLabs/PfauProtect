@@ -83,6 +83,9 @@ class Tally {
     val traces = ArrayList<Trace>()
     val piles = ArrayList<Fell>()
     val breaks = ArrayList<LedgerEntry>()
+
+    // What commands made on the ground out of no block that goes back; set on the total.
+    val births = ArrayList<LedgerEntry>()
     val jobs = ArrayList<EntityJob>()
 
     val undid = ArrayList<Undid>()

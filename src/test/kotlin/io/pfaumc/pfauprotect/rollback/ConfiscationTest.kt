@@ -437,6 +437,22 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(listOf(-3), log.holderEntries(ItemEntityRef(into), 0, Long.MAX_VALUE).map { it.qty })
     }
 
+    // `/data` made Bob's three on the ground ten, and Alice picked four of them up: only what the command made is asked for.
+    @Test
+    fun `of a pile a command added to only what it added is taken`() {
+        val some = pile()
+        val at = WorldBlock(world, 1, 64, 1)
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), some, diamond, null, 3, T0))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, Void, some, diamond, null, 7, T0 + 1, actor = charlie, spot = at))
+        log.submit(Transfer(Cause.PICKUP, some, PlayerInv(alice, 0), diamond, null, 4, T0 + 2))
+        log.drain()
+        val birth = log.holderEntries(some, T0 + 1, T0 + 1).single()
+
+        val owed = owedFor(log, Tally().apply { births += birth })
+        assertEquals(mapOf<Taker, Int>(Lying(some.uuid) to 6, Carrier(alice) to 1), summed(owed))
+        assertEquals(setOf<Holder>(some), owed.flatMap { it.shares.rest }.mapTo(HashSet()) { it.place })
+    }
+
     // A diamond the ledger knows, and hands to put it into; what is left for another thread is done at once.
     private inner class Gems {
         private val codec = ItemFormCodec(log.registries, ServerRegistries.access)

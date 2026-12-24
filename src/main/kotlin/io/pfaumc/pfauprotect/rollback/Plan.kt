@@ -196,7 +196,7 @@ class Around(val first: Beginning? = null, val retaken: Boolean = false)
 
 /**
  * What a position gave up: the item plane's side of the breaks, whose transactions also say what fell out of it,
- * and the items it dropped when something other than a hand broke it. `plants` is who took a plant out of the flower pot
+ * and the items it dropped when something other than a hand, a command too, broke it. `plants` is who took a plant out of the flower pot
  * there, and who put one in, below zero. `undoes` is the step of an earlier rollback that this one undoes.
  */
 class GivenUp(
@@ -255,6 +255,8 @@ class Planned(
     val rows: Int,
     val postings: Int,
     val deaths: List<EntityRow>,
+    // What commands made on the ground that came out of no block: nothing stands there to go back with it.
+    val births: List<LedgerEntry> = emptyList(),
 ) : Reading {
     val positions: Int get() = chunks.sumOf { it.positions.size }
 }

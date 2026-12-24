@@ -41,14 +41,15 @@ class Settlement(
 
 /**
  * That a rollback gave [player] back what they had lost, or took away what had come to them, which no row at a place
- * tells: [spot] is where it happened, [mark] a posting given back by it for as long as it stands.
+ * tells; or took what a command had made, [hands] then being the pile it was made as. [spot] is where it happened, [mark] a
+ * posting given back by it for as long as it stands.
  */
 class HandNote(
     override val run: Long,
-    val hands: PlayerInv,
+    val hands: Holder,
     val back: Boolean,
     val spot: WorldBlock?,
     val mark: PostingRef,
 ) : UndoNote {
-    val player: UUID get() = hands.uuid
+    val player: UUID get() = (hands as PlayerInv).uuid
 }
