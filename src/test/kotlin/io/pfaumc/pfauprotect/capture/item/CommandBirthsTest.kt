@@ -45,4 +45,28 @@ class CommandBirthsTest {
             CommandBirths.written(target)
         }
     }
+
+    // `/loot spawn` drops from its own class, in a task no thread is marked for: this class stands for it.
+    @Test
+    fun `an area awaited by another command is its own inside that command until patience runs out`() {
+        fun loot(patience: Long) = CommandBirths.Area(
+            there,
+            BoundingBox(100, 64, 100, 100, 64, 100),
+            Cause.CMD_LOOT,
+            alice,
+            javaClass.name,
+            patience,
+        )
+        val gone = loot(-1)
+        CommandBirths.await(gone)
+        assertNull(CommandBirths.at(there, 100.5, 64.0, 100.5))
+        val drops = loot(Long.MAX_VALUE)
+        CommandBirths.await(drops)
+        try {
+            assertEquals(Cause.CMD_LOOT, CommandBirths.at(there, 100.5, 64.0, 100.5)?.cause)
+            assertEquals(listOf(drops), CommandBirths.awaited.toList(), "what was given up on is dropped")
+        } finally {
+            CommandBirths.written(drops)
+        }
+    }
 }

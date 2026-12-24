@@ -13,7 +13,20 @@ import java.util.concurrent.CopyOnWriteArrayList
  * booking a birth nobody explained.
  */
 object CommandBirths {
-    internal class Area(val world: UUID, private val box: BoundingBox, val cause: Cause, val actor: UUID?) {
+    // [command] is the server class whose frames write an awaited area. [patience] bounds the wait for a command that may
+    // never answer: the area it leaves behind would claim the next one's doing.
+    internal class Area(
+        val world: UUID,
+        private val box: BoundingBox,
+        val cause: Cause,
+        val actor: UUID?,
+        val command: String = CloneCommands::class.java.name,
+        private val patience: Long = Long.MAX_VALUE,
+    ) {
+        private val since = System.nanoTime()
+
+        val expired: Boolean get() = System.nanoTime() - since > patience
+
         // A drop is thrown from the middle of its block and bounces, so a block's width of slack.
         fun holds(world: UUID, x: Double, y: Double, z: Double) = world == this.world &&
             x >= box.minX() - 1 && x <= box.maxX() + 2 && y >= box.minY() - 1 && y <= box.maxY() + 2 &&
@@ -24,9 +37,8 @@ object CommandBirths {
 
     private val running = ThreadLocal<List<Area>?>()
 
-    // Where a clone is still to write, on whatever region that is: no thread is the command's until it does.
-    private val awaited = CopyOnWriteArrayList<Area>()
-    private val cloneCommand = CloneCommands::class.java.name
+    // Where a clone or a `/loot spawn` is still to write, on whatever region that is: no thread is the command's until it does.
+    internal val awaited = CopyOnWriteArrayList<Area>()
 
     internal fun <T> during(areas: List<Area>, body: () -> T): T {
         val outer = running.get()
@@ -38,15 +50,18 @@ object CommandBirths {
         }
     }
 
-    internal fun await(area: Area) = awaited.add(area)
+    internal fun await(area: Area) {
+        awaited.removeIf { it.expired }
+        awaited.add(area)
+    }
 
     internal fun written(area: Area) = awaited.remove(area)
 
     private inline fun find(holds: (Area) -> Boolean): Area? =
-        running.get()?.firstOrNull(holds) ?: awaited.firstOrNull(holds)?.takeIf { cloning() }
+        running.get()?.firstOrNull(holds) ?: awaited.firstOrNull { holds(it) && !it.expired && inside(it.command) }
 
-    // Asked only inside an area a clone is on its way to: a player's own doing there meanwhile is not the command's.
-    private fun cloning() = StackWalker.getInstance().walk { frames -> frames.anyMatch { it.className == cloneCommand } }
+    // Asked only inside an awaited area: a player's own doing there meanwhile is not the command's.
+    private fun inside(command: String) = StackWalker.getInstance().walk { frames -> frames.anyMatch { it.className == command } }
 
     internal fun at(world: UUID, x: Double, y: Double, z: Double): Area? = find { it.holds(world, x, y, z) }
 

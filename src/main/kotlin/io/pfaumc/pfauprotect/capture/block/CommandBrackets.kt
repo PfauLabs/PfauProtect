@@ -28,9 +28,11 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.DimensionArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
+import net.minecraft.commands.arguments.coordinates.Vec3Argument
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.ComponentUtils
+import net.minecraft.server.commands.LootCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.chunk.status.ChunkStatus
@@ -43,8 +45,8 @@ import java.util.function.Supplier
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
-// ponytail: what `/data` does to an entity and what `/loot spawn` drops are not filed as theirs: that takes reading entities
-// before and after, the way areas are read here, and naming the birth of what is dropped.
+// ponytail: what `/data` does to an entity is not filed as its author's: that takes reading entities before and after, the way
+// areas are read here.
 private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot")
 
 private val DATA_WRITES = setOf("merge", "remove", "modify")
@@ -62,6 +64,10 @@ private const val MAX_BRACKET_BLOCKS = 4_000_000L
 
 // How long what a `/data` or a `/loot` is to write is read over and over, when what it takes from is on another region.
 private const val WAIT_NANOS = 1_000_000_000L
+
+// How long a `/loot spawn` may be away: it hops to what it loots and then to the point, loading both, and goes without a word
+// where the entity it loots is gone by then.
+private const val SPAWN_PATIENCE_NANOS = 60_000_000_000L
 
 // How far the bounds of a `/place` are guessed, by what it places: the command does not say before it
 // runs. A template is at most a structure block's 48.
@@ -377,6 +383,7 @@ class CommandBrackets(
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
+            if (name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn") return spawned(context)
             // Whatever goes wrong while the area is worked out, the command itself still has to run.
             val areas = runCatching { areasOf(name, context) }
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
@@ -387,6 +394,27 @@ class CommandBrackets(
             val by = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
             // `/data` and `/loot` hop by themselves, and answer the same whether they did.
             return if (name == "data" || name == "loot") answered(Late(areas.single(), by), context) else owning(areas, by, context)
+        }
+
+        // It writes no block, so nothing is read: what it drops is named as it spawns, on the region of the point and maybe in
+        // a later task.
+        private fun spawned(context: CommandContext<CommandSourceStack>): Int {
+            val at = BlockPos.containing(Vec3Argument.getVec3(context, "targetPos"))
+            val drops = CommandBirths.Area(
+                context.source.level.world.uid,
+                BoundingBox(at),
+                Cause.CMD_LOOT,
+                (context.source.entity as? ServerPlayer)?.uuid,
+                LootCommand::class.java.name,
+                SPAWN_PATIENCE_NANOS,
+            )
+            CommandBirths.await(drops)
+            var ran = false
+            try {
+                return original.run(Told(context.source) { CommandBirths.written(drops) }.runs(context)).also { ran = true }
+            } finally {
+                if (!ran) CommandBirths.written(drops)
+            }
         }
 
         // Run here when nothing has to hop: the count of a fill is what `execute store` and a
