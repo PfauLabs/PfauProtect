@@ -342,6 +342,7 @@ class RollbackRulesTest {
             "t:1h r:global" to "give user:",
             "t:1h r:5 amount:>=8" to "amount:",
             "t:1h r:5 rolledback:no" to "rolledback:",
+            "t:1h r:5 part:contents" to "part:",
             "t:1h r:5 a:steal" to "action:steal",
             EventRef(1, 0, 64, 0, T0).toString() to null,
             "t:1h r:5" to null,

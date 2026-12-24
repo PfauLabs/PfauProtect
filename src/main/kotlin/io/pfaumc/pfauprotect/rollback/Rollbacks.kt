@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
+import io.pfaumc.pfauprotect.command.Part
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.command.allOf
 import io.pfaumc.pfauprotect.command.offThread
@@ -91,6 +92,10 @@ private fun lookupOnlyRefusal(query: LookupQuery): Phrase? = when {
         "rolledback: сужает только то, что показывает поиск; откат его не принимает.",
     )
     query.steal -> Phrase(
+    query.part != Part.ALL -> Phrase(
+        "part: narrows what a lookup shows; a rollback does not take it.",
+        "part: сужает только то, что показывает поиск; откат его не принимает.",
+    )
         "action:steal is worked out for a lookup only; roll back action:withdraw instead.",
         "action:steal вычисляется только для поиска; для отката укажи action:withdraw.",
     )

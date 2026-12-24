@@ -38,12 +38,13 @@ class LookupTest {
             CommandContext<Any>(Any(), "", emptyMap(), null, null, emptyList(), StringRange.at(0), null, null, false),
             SuggestionsBuilder("", 0),
         ).get().list.map { it.text }
-        val answerOnly = listOf("player:", "limit:", "page:", "filter:")
+        val answerOnly = listOf("player:", "limit:", "page:")
 
         assertTrue(offered(LookupArgument()).containsAll(answerOnly + "#count"))
+        assertFalse("filter:" in offered(LookupArgument()), "only the chat reads it")
         val rollback = offered(LookupArgument(rollback = true))
         assertTrue(rollback.containsAll(listOf("user:", "time:", "radius:", "action:", "include:", "exclude:")), "$rollback")
-        assertTrue(rollback.none { it in answerOnly || it.startsWith("#") }, "$rollback")
+        assertTrue(rollback.none { it in answerOnly + "filter:" || it.startsWith("#") }, "$rollback")
         // The chat log has no place, no items and no rows of the planes to count.
         assertEquals(
             setOf("user:", "time:", "filter:", "action:", "exclude:", "page:", "#all"),
@@ -113,10 +114,11 @@ class LookupTest {
         val bad = assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("a:pvp&bogus") }
         assertEquals("a:pvp&".length, bad.cursor)
         // Separators alone are no value, or a rollback would read `u:&` as nobody named.
-        for (words in listOf("u:&", "a:,&", "e:&,", "f:&", "t:1h &")) {
+        for (words in listOf("u:&", "a:,&", "e:&,", "t:1h &")) {
             assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(words) }, words)
         }
-        assertEquals(",", parseLookupQuery("f:,").filter)
+        assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("f:&", chat = true) }
+        assertEquals(",", parseLookupQuery("f:,", chat = true).filter)
     }
 
     @Test
@@ -127,7 +129,7 @@ class LookupTest {
 
         assertTrue(keeps(hit(alice, bob)) && keeps(hit(bob, alice)))
         assertFalse(keeps(hit(alice, carol)) || keeps(hit(carol, bob)) || keeps(ChatLine(0, ChatKind.CHAT, alice, "hi Bob")))
-        val text = chatFilter(parseLookupQuery("f:sell&diamond"), names::get)
+        val text = chatFilter(parseLookupQuery("f:sell&diamond", chat = true), names::get)
         assertTrue(text(ChatLine(0, ChatKind.CHAT, alice, "Sell you a diamond")))
         assertFalse(text(ChatLine(0, ChatKind.CHAT, alice, "sell")))
     }
@@ -163,7 +165,7 @@ class LookupTest {
         val either = chatFilter(parseLookupQuery("a:pvp,book"), names::get)
         assertTrue(either(edit) && either(hit))
         assertFalse(either(said))
-        assertTrue(chatFilter(parseLookupQuery("f:#3f2a1c0d"), names::get)(edit))
+        assertTrue(chatFilter(parseLookupQuery("f:#3f2a1c0d", chat = true), names::get)(edit))
         assertFalse(chatFilter(parseLookupQuery("e:book"), names::get)(edit))
         // `&` is all of them in one line, and no line is a hit and a book at once.
         assertFalse(chatFilter(parseLookupQuery("a:pvp&book"), names::get).let { it(edit) || it(hit) })
@@ -514,9 +516,9 @@ class LookupTest {
 
     @Test
     fun `a chat page button asks the same question with no place`() {
-        val query = parseLookupQuery("u:Bob f:tnt t:1h page:2")
+        val query = parseLookupQuery("u:Bob f:tnt t:1h page:2", chat = true)
         val command = query.pageCommand("chat", 3)
-        val asked = parseLookupQuery(command.removePrefix("/pp chat "))
+        val asked = parseLookupQuery(command.removePrefix("/pp chat "), chat = true)
         assertEquals(query.copy(page = 3, words = asked.words), asked)
     }
 
@@ -635,7 +637,7 @@ class LookupTest {
             "u:Steve  bogus:1" to ("unknown parameter" to 9),
             "u:Steve &" to ("has no value" to 8),
             "u:&" to ("has no value" to 2),
-            "f:&" to ("has no value" to 2),
+            "u:Steve f:foo" to ("only /pp chat reads" to 8),
             "t:1d r:x" to ("is not a radius" to 7),
             "t:x" to ("is not a time" to 2),
             "l:x" to ("is not a row count" to 2),
@@ -660,7 +662,7 @@ class LookupTest {
         }
         // Chat reads its own halves, a comma in `filter:` is text, and yes and no go by several spellings.
         assertEquals(emptySet<Cause>(), parseLookupQuery(StringReader("a:global"), chat = true).causes)
-        assertEquals("a,b", parseLookupQuery("f:a,b").filter)
+        assertEquals("a,b", parseLookupQuery("f:a,b", chat = true).filter)
         for (yes in listOf("yes", "TRUE", "y", "1")) assertEquals(true, parseLookupQuery("undone:$yes").rolledBack, yes)
         for (no in listOf("no", "False", "n", "0")) assertEquals(false, parseLookupQuery("undone:$no").rolledBack, no)
     }
