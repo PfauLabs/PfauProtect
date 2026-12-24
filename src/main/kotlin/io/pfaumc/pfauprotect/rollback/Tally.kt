@@ -159,15 +159,10 @@ private fun pageBack(standing: String, target: String?, back: Step?, byWriting: 
     return back?.payloadBefore?.takeIf { theirs && blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
 }
 
-private fun settled(standing: String, payload: ByteArray?, written: Settled?, plan: PositionPlan): Settled {
-    val walked = when {
-        readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
-        remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> written ?: settle(standing, plan.steps, plan.originFor(payload))
-    }
-    // Air is nobody's: what the players broke goes back whoever emptied the place after them.
-    val theirs = plan.retaken && walked.back != null && blockOf(standing) != "minecraft:air"
-    return if (theirs) Settled(null, conflict = true) else walked
+private fun settled(standing: String, payload: ByteArray?, written: Settled?, plan: PositionPlan): Settled = when {
+    readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
+    remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
+    else -> written ?: settle(standing, plan.steps, plan.originFor(payload))
 }
 
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
@@ -182,6 +177,12 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     val page = pageBack(standing, target, settled.back, byWriting = written != null)
     val retagged = !reshaped &&
         if (page != null) page != pageOf(payload) else settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
+    // Air is nobody's: what the players broke goes back whoever emptied the place after them. Where nothing would change,
+    // an earlier rollback has put the block back already, and nobody is in the way.
+    if (plan.retaken && settled.back != null && blockOf(standing) != "minecraft:air") {
+        val stopped = Settled(null, conflict = reshaped || retagged || settled.conflict)
+        return Decision(stopped, target = null, reshaped = false, retagged = false)
+    }
     return Decision(settled, target, reshaped, retagged, page)
 }
 

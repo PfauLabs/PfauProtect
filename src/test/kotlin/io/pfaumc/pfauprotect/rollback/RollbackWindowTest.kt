@@ -197,6 +197,30 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(AIR, undone(13, STONE, Long.MAX_VALUE).target, "moved out and back by a piston")
     }
 
+    // Alice's fire took planks a command had set, her lava ran in, and a rollback put the planks back. Asked again it finds
+    // them as they were, and nobody who took the place since.
+    @Test
+    fun `what an earlier rollback put back is not somebody else's later change`() {
+        val planks = "minecraft:oak_planks"
+        val lava = "minecraft:lava[level=8]"
+        val changes = listOf(
+            Triple(AIR, planks, Cause.BLK_COMMAND to null),
+            Triple(planks, AIR, Cause.BLK_FIRE_BURN to alice),
+            Triple(AIR, lava, Cause.BLK_LIQUID_FLOW to alice),
+            Triple(lava, planks, Cause.ROLLBACK to bob),
+        )
+        for ((n, change) in changes.withIndex()) {
+            val (before, after, by) = change
+            log.submit(BlockChange(1, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second))
+        }
+        log.drain()
+
+        for (from in listOf(0, T0 + 50)) {
+            val again = decide(planks, null, { false }, positions(around(rollbackFilter(alice), from = from)).single())
+            assertEquals(false to null, again.settled.conflict to again.state, "from $from")
+        }
+    }
+
     // Alice broke Bob's chest and made off with what was in it. He built stone over it, and she broke that too: the stone
     // goes back, and the chest it stands in place of cannot take its diamonds, nor is what it was made of hers to give.
     @Test
