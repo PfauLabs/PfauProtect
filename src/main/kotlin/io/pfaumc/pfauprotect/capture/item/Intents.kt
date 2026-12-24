@@ -220,11 +220,12 @@ object Intents {
         }
 
         // Swapped into the hand and used before this pass looked, an item is gone from the slot it was swapped out of,
-        // and the hand it was used from shows no loss at all: the use then explains the loss of the other slot.
+        // and the hand it was used from shows no loss at all: the use then explains the loss of the other slot. One that
+        // names no item, a creative click, would explain any loss there is.
         private fun swappedIn(index: Int, form: ByteArray): Boolean {
             val intent = intents[index]
             val hand = intent.holder?.takeIf { it.heldBy(player) } ?: return false
-            return left[index] > 0 && !intent.recorded && intent.aims(loss = true) && intent.matches(form) &&
+            return left[index] > 0 && intent.form != null && !intent.recorded && intent.aims(loss = true) && intent.matches(form) &&
                 edges.none { it.from == hand && it.to == Void && intent.matches(it.key.form) }
         }
 
