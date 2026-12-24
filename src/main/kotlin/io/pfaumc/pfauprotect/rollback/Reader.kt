@@ -527,6 +527,7 @@ private class Planner(
         val stories = Stories(ledger, read)
         val entities = stories.plans()
         val positions = steps.keys + refills.keys + entities.keys
+        val firsts = origins.mapNotNull { (at, row) -> originIn(row)?.let { at to it } }.toMap()
         val missing = unnamed + stories.unnamed
         val refusal = stories.refused ?: when {
             missing > 0 -> unreadable(missing)
@@ -540,8 +541,8 @@ private class Planner(
         val chunks = positions
             .map {
                 val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())
-                val first = origins[it]?.let(::originIn)
-                PositionPlan(it, steps[it].orEmpty(), refills[it].orEmpty(), entities[it].orEmpty(), gone, first, retaken = it in retaken)
+                val here = steps[it].orEmpty()
+                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, firsts[it], retaken = it in retaken)
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
             .map { (chunk, plans) -> ChunkPlan(chunk.first, chunk.second, plans) }
@@ -581,15 +582,17 @@ private class Planner(
     private fun stepOf(row: BlockRow): Step? {
         val before = state(row.stateBefore)
         val after = state(row.stateAfter)
-        val payload = row.payloadBefore?.let(ledger::payload)
-        val untagged = row.payloadBefore != null && payload == null
-        if (before == null || after == null || untagged) {
+        if (before == null || after == null) {
             unnamed++
             return null
         }
-        val written = row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) }?.let(ledger::payload)
+        val payload = payload(row.payloadBefore)
+        val written = payload(row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) })
         return Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written).takeUnless { primed(row, before) }
     }
+
+    // One on record that cannot be read is no missing one: taken for that, it would be somebody's text lost with no word.
+    private fun payload(id: Long?): ByteArray? = id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
 
     // The plant of a flower pot goes back with the block, so whoever took it out owes it as they owe what they took out of
     // a slot; one they planted themselves is that much less.
@@ -622,7 +625,7 @@ private class Planner(
     }
 
     private fun originIn(row: BlockRow): Beginning? =
-        state(row.stateBefore)?.let { before -> Beginning(before, row.payloadBefore?.let(ledger::payload)) }
+        state(row.stateBefore)?.let { before -> Beginning(before, payload(row.payloadBefore)) }
 
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }
@@ -671,7 +674,7 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
     }
 
     private fun planFrom(oldest: EntityRow, story: List<EntityRow>): EntityPlan? {
-        val tags = tagsOf(oldest, story) ?: return null
+        val tags = tagsOf(oldest, story)
         val slots = slotsSince(oldest, story) ?: return null
         // Changed or led first and bucketed after: the bucket is the removal's, not the first row's.
         val bucketed = story.filter { it.kind == EntityKind.REMOVED }.maxByOrNull { it.eventId } ?: oldest
@@ -679,16 +682,16 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         return EntityPlan(at, story, oldest, tags, if (story.isStruckOnly) emptyList() else slots, bucketOf(ledger, bucketed))
     }
 
-    private fun tagsOf(oldest: EntityRow, story: List<EntityRow>): EntityTags? {
-        val before = oldest.payloadBefore?.let(ledger::payload)
-        if (before == null && (oldest.payloadBefore != null || oldest.kind != EntityKind.CREATED)) {
-            unnamed++
-            return null
-        }
+    private fun tagsOf(oldest: EntityRow, story: List<EntityRow>): EntityTags {
+        // Only what brought it into the world has nothing before it.
+        if (oldest.payloadBefore == null && oldest.kind != EntityKind.CREATED) unnamed++
         val firstBlow = story.filter { it.cause == Cause.ENTITY_HURT }.minWithOrNull(ENTITY_ROW_ORDER)
-        val struck = firstBlow?.payloadBefore?.let(ledger::payload)
         val framed = story.filter { it.isFrame && it.kind == EntityKind.CHANGED }.maxWithOrNull(ENTITY_ROW_ORDER)
-        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, framed?.payloadAfter?.let(ledger::payload))
+        val read = listOf(oldest.payloadBefore, firstBlow?.payloadBefore, framed?.payloadAfter).map { id ->
+            id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
+        }
+        val (before, struck, left) = read
+        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left)
     }
 
     // Whatever its own slots did after the moment it goes back to has to be undone with it, whoever

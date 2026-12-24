@@ -17,8 +17,13 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityChange
+import io.pfaumc.pfauprotect.storage.hex
+import io.pfaumc.pfauprotect.storage.rawEdit
+import io.pfaumc.pfauprotect.storage.rawRowsOf
 import io.pfaumc.pfauprotect.world
+import java.util.HexFormat
 import net.minecraft.nbt.CompoundTag
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -328,5 +333,31 @@ class RollbackEntityTest : PlannedRollbacks() {
 
         val plan = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
         assertEquals(listOf(-1, 1), plan.slots.map { it.qty }.sorted())
+    }
+
+    // A damaged base: what a sign, a frame or a struck wolf held is on record and cannot be read. Taken for nothing on
+    // record, the rollback would go ahead by what is left.
+    @Test
+    fun `a tag on record that cannot be read refuses the rollback`() {
+        val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        fun tag(n: Int) = bytesOf(CompoundTag().apply { putFloat("Health", n.toFloat()) })
+        fun entity(z: Int, type: String, cause: Cause, before: ByteArray, after: ByteArray?) =
+            EntityChange(z, 64, z, EntityKind.CHANGED, cause, type, UUID.randomUUID(), T0, actor = alice, before = before, after = after)
+        log.submit(listOf(BlockChange(1, 64, 1, sign, sign, Cause.BLK_PLAYER_USE, T0, actor = alice, payloadBefore = tag(1), payloadAfter = tag(2))))
+        log.submit(listOf(entity(2, "minecraft:item_frame", Cause.ENTITY_CHANGED, tag(1), tag(3))))
+        log.submit(listOf(entity(3, "minecraft:wolf", Cause.ENTITY_HURT, tag(4), null)))
+        drainBoth()
+        assertEquals(3, positions(around(rollbackFilter(alice))).size)
+        closeAll()
+        val stored = rawRowsOf(dir.resolve("items"), "block_payloads").entries.associate { (id, tag) -> tag to HexFormat.of().parseHex(id) }
+        rawEdit(dir.resolve("items")) { raw, family ->
+            for (n in 2..4) raw.delete(family("block_payloads"), stored.getValue(tag(n).hex()))
+        }
+        openPlanes()
+
+        for (at in 1..3) {
+            val one = boxAround(at, 64, at, 0)
+            assertTrue(RollbackReader(shared, logs).around(world, one, 0, Long.MAX_VALUE, rollbackFilter(alice)) is Refused, "$at")
+        }
     }
 }
