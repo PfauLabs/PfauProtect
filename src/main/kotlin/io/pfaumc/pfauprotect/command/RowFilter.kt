@@ -98,6 +98,12 @@ internal fun stateName(ledger: RocksItemLog, id: Int): String = blockNameOf(stat
 internal fun stateOf(ledger: RocksItemLog, id: Int): String =
     ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id) ?: "block state $id"
 
+/** What a filter asks of others: whether an id is a player's, and who hung the frame of a row, null where no row tells. */
+internal class Known(val isPlayer: (UUID) -> Boolean = { false }, private val hungBy: (EntityRow) -> UUID? = { null }) {
+    /** Out of a frame somebody else had hung. One nobody is known to have hung may be the taker's own. */
+    fun stolen(row: EntityRow): Boolean = row.actor != null && hungBy(row)?.let { it != row.actor } == true
+}
+
 // A rollback reads `user:` as what they did, never as standing near it, and leaves rollback rows (a narrower rollback would undo
 // the first) and purge openings alone unless asked for by name.
 internal class RowFilter(
@@ -107,7 +113,7 @@ internal class RowFilter(
     private val users: List<Set<UUID>> = emptyList(),
     excludedPlayers: Map<String, UUID> = emptyMap(),
     private val rollback: Boolean = false,
-    private val isPlayer: (UUID) -> Boolean = { false },
+    private val known: Known = Known(),
 ) {
     internal val namesUsers: Boolean get() = users.isNotEmpty()
     internal fun names(player: UUID): Boolean = users.any { player in it }
@@ -145,7 +151,7 @@ internal class RowFilter(
         if (!caused(entry.cause)) return false
         if (amount != null && abs(entry.qty) !in amount) return false
         if (plain) return true
-        val acts = { action: Action -> action.crossing?.let { crosses(entry, it, isPlayer) } ?: action.takes(entry) }
+        val acts = { action: Action -> action.crossing?.let { crosses(entry, it, known.isPlayer) } ?: action.takes(entry) }
         return about(Seen(setOf(itemKey(ledger, entry.itemFormId)), acts) { player, _ -> namesUser(entry, setOf(player)) })
     }
 
@@ -153,13 +159,13 @@ internal class RowFilter(
     fun keeps(row: EntityRow): Boolean {
         // A rollback's own rows stay `action:rollback`'s alone, whatever they did to an entity.
         val countsKind = row.cause != Cause.ROLLBACK && row.cause != Cause.PURGE_OPENING
-        val framed = if (plain) null else framed(ledger, row)
-        val boxes = { action: Action -> boxes(action, framed) }
+        val frame = if (plain || !row.isFrame) null else Framed(ledger, row)
+        val boxes = { action: Action -> boxes(action, frame?.putIn) { known.stolen(row) } }
         val ofKind = { action: Action -> countsKind && row.kind in action.kinds || boxes(action) }
         val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || ofKind(action)) }
         val names = { player: UUID, group: Collection<UUID> -> player == row.actor || player == row.uuid && row.actor in group }
         return keepsActed(row.cause, row.eventId, row.confidence, row.kind in kinds && countsKind || asked(boxes)) &&
-            (plain || about(Seen(setOf(row.type), acts, names)))
+            (plain || about(Seen(setOf(row.type) + frame?.names.orEmpty(), acts, names)))
     }
 
     // A row names a block rather than an item, so the filter is about either state; naming an item no block is made of hides the plane.
@@ -179,8 +185,9 @@ internal class RowFilter(
     private fun pottedIn(row: BlockRow): Pair<Block, Block>? =
         if (plain || row.cause == Cause.ROLLBACK) null else potted(stateOf(ledger, row.stateBefore), stateOf(ledger, row.stateAfter))
 
-    // Theft is told by who put the container down, which a frame's row does not say.
-    private fun boxes(action: Action, framed: Boolean?) = framed != null && action != Action.STEAL && framed in action.boxed
+    // Theft is told by who put the container down, which a pot's row does not say.
+    private fun boxes(action: Action, framed: Boolean?, stolen: () -> Boolean = { false }) =
+        framed != null && framed in action.boxed && (action != Action.STEAL || stolen())
 
     private fun asked(of: (Action) -> Boolean) = actions?.any { it.any(of) } == true
 

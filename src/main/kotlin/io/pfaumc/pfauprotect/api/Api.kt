@@ -123,23 +123,25 @@ internal class Api(
 
     /**
      * The other half of a double chest standing at [target], asked where it stands. A chunk not in memory is not
-     * loaded for it: that chest is read one half alone.
+     * loaded for it: there the journal says what stands.
      */
-    private fun withTwin(target: LookupTarget): LookupTarget {
-        val server = serverOf() ?: return target
-        val world = server.getWorld(target.world) ?: return target
-        val found = CompletableFuture<LookupTarget>()
-        // A plugin going down refuses the task, and a lagging region may not get to it: either way one half is read.
+    private fun withTwin(target: LookupTarget): LookupTarget =
+        serverOf()?.let { standing(it, target) } ?: target.copy(twin = lookups.twinOf(target))
+
+    private fun standing(server: org.bukkit.Server, target: LookupTarget): LookupTarget? {
+        val world = server.getWorld(target.world) ?: return null
+        val found = CompletableFuture<LookupTarget?>()
+        // A plugin going down refuses the task, and a lagging region may not get to it.
         return try {
             server.regionScheduler.execute(plugin, world, target.x shr 4, target.z shr 4) {
                 val loaded = world.isChunkLoaded(target.x shr 4, target.z shr 4)
-                found.complete(if (loaded) target.copy(twin = chestTwinOf(world.getBlockAt(target.x, target.y, target.z))) else target)
+                found.complete(if (loaded) target.copy(twin = chestTwinOf(world.getBlockAt(target.x, target.y, target.z))) else null)
             }
             found.get(TWIN_SECONDS, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
-            target
+            null
         } catch (_: IllegalPluginAccessException) {
-            target
+            null
         }
     }
 

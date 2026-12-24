@@ -9,6 +9,7 @@ import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.api.PfauProtectException
 import io.pfaumc.pfauprotect.attribution.quiet
+import io.pfaumc.pfauprotect.capture.block.connectedChestPos
 import io.pfaumc.pfauprotect.model.BLOCK_CAUSES
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -44,6 +45,8 @@ import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
 import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.text.Component
+import net.minecraft.commands.arguments.blocks.BlockStateParser
+import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.level.block.EntityBlock
@@ -917,8 +920,24 @@ class Lookups(
             groupsOf(query.users),
             excluded,
             rollback,
-            isPlayer = { uuid -> seen.computeIfAbsent(uuid) { knownName(it) != null } },
+            Known({ uuid -> seen.computeIfAbsent(uuid) { knownName(it) != null } }, ::hungBy),
         )
+    }
+
+    // The row does not say which world it is of: the frame's own id does, and it hangs where it was hung.
+    private fun hungBy(row: EntityRow): UUID? = blocks.worlds.firstNotNullOfOrNull { world ->
+        blocks.get(world)?.entitiesAt(row.x, row.y, row.z, 0, row.timestamp, PLACER_READ)?.rows
+            ?.firstOrNull { it.uuid == row.uuid && it.kind == EntityKind.CREATED }?.actor
+    }
+
+    /** The other half of the double chest that stands here by the newest row of the place, for where the chunk is not in memory. */
+    fun twinOf(target: LookupTarget): WorldBlock? {
+        val row = blocks.get(target.world)?.at(target.x, target.y, target.z, 0, Long.MAX_VALUE, limit = 1, reverse = true)?.firstOrNull()
+        val name = row?.let { stateOf(ledger, it.stateAfter) } ?: return null
+        // One this game no longer reads tells nothing.
+        return runCatching { BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, name, false).blockState() }.getOrNull()
+            ?.let { connectedChestPos(BlockPos(target.x, target.y, target.z), it) }
+            ?.let { WorldBlock(target.world, it.x, it.y, it.z) }
     }
 
     internal fun chatFilter(query: LookupQuery): (ChatLine) -> Boolean = chatFilter(query, idOf)

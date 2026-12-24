@@ -198,6 +198,22 @@ class ApiTest : BothPlanes() {
         assertEquals(listOf(1), api().lookup(LookupRequest(world, 1, 64, 1, "a:steal r:1"), null).answer().rows.map { it.amount })
     }
 
+    // Nobody is near and the chunk is not loaded: the half asked of is known by its row for one of two.
+    @Test
+    fun `the other half of a double chest is read where the chunk is not loaded`() {
+        val half = "minecraft:chest[facing=north,type=left,waterlogged=false]"
+        log.submit(listOf(BlockChange(1, 64, 1, AIR, half, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
+        log.drain()
+        for ((x, n) in listOf(0 to 2, 1 to 1, 2 to 3)) {
+            val chest = Container(world, x, 64, 1, 4)
+            shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), form, null, n, T0 + 1_000L * n, actor = bob))
+        }
+        shared.drain()
+
+        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "a:-container"), null).answer().rows
+        assertEquals(listOf(3, 1), rows.map { it.amount })
+    }
+
     // Alice turned the page and Bob turned it on; his turning was undone, hers was not.
     @Test
     fun `undoing one player's page leaves the other's unmarked`() {

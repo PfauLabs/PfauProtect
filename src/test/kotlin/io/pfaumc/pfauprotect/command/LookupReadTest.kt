@@ -638,7 +638,8 @@ class LookupReadTest : BothPlanes() {
         shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), PlayerEnder(alice, 3), diamond, null, 1, T0 + 7))
         shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 2), Nested(UUID.randomUUID(), 0), diamond, null, 1, T0 + 8))
         shared.drain()
-        fun filter(words: String, isPlayer: (UUID) -> Boolean = { false }) = RowFilter(shared, parseLookupQuery(words), isPlayer = isPlayer)
+        fun filter(words: String, isPlayer: (UUID) -> Boolean = { false }) =
+            RowFilter(shared, parseLookupQuery(words), known = Known(isPlayer))
 
         // A slot-0 read covers every slot, so one move can answer with both its halves.
         fun RowFilter.on(ts: Long, holder: Holder) =
@@ -885,7 +886,10 @@ class LookupReadTest : BothPlanes() {
             "action:container" to listOf("-", "+"),
             "action:+container" to listOf("+"),
             "action:-container" to listOf("-"),
+            // Nobody is known to have hung it.
             "action:steal" to emptyList(),
+            "include:diamond" to listOf("~", "-", "~", "+"),
+            "include:emerald" to emptyList(),
             "exclude:container" to listOf("~", "~"),
             "" to listOf("~", "-", "~", "+"),
         )
@@ -894,6 +898,25 @@ class LookupReadTest : BothPlanes() {
             val told = lines.map { if ("+ put in" in it) "+" else if ("- took out" in it) "-" else "~" }
             assertEquals(signs, told, "$action: $lines")
         }
+    }
+
+    @Test
+    fun `an item out of a frame somebody else hung is stolen`() {
+        fun frame(item: String?) = bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
+        for ((x, hanger) in listOf(10 to bob, 11 to alice)) {
+            val uuid = UUID.randomUUID()
+            val type = "minecraft:item_frame"
+            val hung = EntityChange(x, 64, -3, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, type, uuid, T0, actor = hanger)
+            val changed = EntityChange(x, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, type, uuid, T0, actor = alice)
+            log.submit(listOf(hung))
+            log.submit(listOf(changed.copy(timestamp = T0 + 1000, before = frame(null), after = frame("minecraft:diamond"))))
+            log.submit(listOf(changed.copy(timestamp = T0 + 2000, before = frame("minecraft:diamond"), after = frame(null))))
+        }
+        log.drain()
+
+        val lines = said(parseLookupQuery("a:steal radius:3")).filter { "item_frame" in it }
+        assertEquals(1, lines.size, "$lines")
+        assertTrue("- took out" in lines.single())
     }
 
     // A plant in a flower pot is a block of its own, and the item's row has no place: the pot's row is the one a radius finds.
@@ -1523,7 +1546,7 @@ class LookupReadTest : BothPlanes() {
             asked++
             return id == alice
         }
-        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), isPlayer = ::isPlayer)
+        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), known = Known(::isPlayer))
 
         assertFalse(filter(setOf(bob)).keeps(entry))
         assertEquals(0, asked)
