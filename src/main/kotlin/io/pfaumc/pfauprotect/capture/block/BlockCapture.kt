@@ -1,7 +1,9 @@
 package io.pfaumc.pfauprotect.capture.block
+import com.destroystokyo.paper.loottable.PaperLootableInventoryData
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.placesBlock
 import io.pfaumc.pfauprotect.capture.item.positionOf
 import io.pfaumc.pfauprotect.model.Cause
@@ -128,10 +130,16 @@ internal fun payloadOf(entity: BlockEntity?, registries: HolderLookup.Provider):
 
 /** Whether a chest or a cart still holds a table its loot is rolled from: reading or writing one of its slots would roll it. */
 internal fun lootWaits(holder: Any?): Boolean = when (holder) {
-    is RandomizableContainer -> holder.lootTable != null
-    is ContainerEntity -> holder.containerLootTable != null
+    is RandomizableContainer -> holder.lootTable != null && unfilled(holder.lootableData())
+    is ContainerEntity -> holder.containerLootTable != null && unfilled(holder.lootableData())
     else -> false
 }
+
+/** Whether a block's tag names a table its loot was still to be rolled from. */
+internal fun lootWaitsIn(tag: ByteArray?): Boolean = tag != null && nbtOf(tag).contains(RandomizableContainer.LOOT_TABLE_TAG)
+
+// Where the server refills chests, the table stays on one that was rolled already.
+private fun unfilled(data: PaperLootableInventoryData?) = data == null || data.lastFill == -1L
 
 /** `/loot` writes into slots and so rolls what waits there itself: rolled ahead of it, that loot is not taken for the command's. */
 internal fun rollLoot(holder: Any?) {

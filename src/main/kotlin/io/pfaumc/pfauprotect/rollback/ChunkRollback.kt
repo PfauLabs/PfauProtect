@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.lootWaits
+import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
 import io.pfaumc.pfauprotect.capture.block.standingAt
@@ -203,14 +204,15 @@ class ChunkRollback(
             val target = decision.state
             val standing = level.getBlockState(pos)
             val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
-            // A chest that goes back with its loot not rolled yet has nothing in it to draw.
-            val unrolled = decision.settled.back?.payloadBefore?.let { nbtOf(it).contains(RandomizableContainer.LOOT_TABLE_TAG) } == true
-            val copy = slotsOf((state.block as? EntityBlock)?.takeUnless { unrolled }?.newBlockEntity(pos, state)) ?: return null
+            val copy = slotsOf((state.block as? EntityBlock)?.newBlockEntity(pos, state)) ?: return null
             // Loot nobody has rolled yet stays so: a preview changes nothing.
             val now = slotsOf(level.getBlockEntity(pos)?.takeUnless(::lootWaits))
-            val kept = target == null || decision.settled.back?.payloadBefore == null && standing.block == state.block
+            val tag = decision.settled.back?.payloadBefore
+            val kept = target == null || (tag == null || plan.stayed) && standing.block == state.block
             if (now != null && kept) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
-            for (refill in plan.refills) move(refill, copy)
+            // A chest that goes back with its loot not rolled yet has nothing in it, and what came and went since is not given back.
+            val unrolled = !kept && lootWaitsIn(tag)
+            if (!unrolled) for (refill in plan.refills) move(refill, copy)
             return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
         }
     }
@@ -283,7 +285,7 @@ class ChunkRollback(
             // A block back where one stands again is what lets the drops of its break be taken back.
             val returnsBlock = state != null && !emptied(state)
             try {
-                put(level, spots[i], state, back?.payloadBefore, keep = plan.refills.isEmpty())
+                put(level, spots[i], state, back?.payloadBefore, plan)
                 touched[i] = true
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
                 if (returnsBlock) restored(plan)
@@ -471,18 +473,11 @@ private fun quietObservers(level: ServerLevel, put: List<BlockPos>) {
     }
 }
 
-private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: ByteArray?, keep: Boolean) {
+private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: ByteArray?, plan: PositionPlan) {
     val next = state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state }
-    // A container an earlier rollback already put back and filled, reshaped again by a second one (a chest
-    // half paired otherwise): its postings were given back then and are not given again (`keep`: nothing
-    // left to refill here), so what it holds now stays in it. Cleared with the tag below, the store went
-    // empty. Where postings still refill it they rebuild it whole, and keeping it too would double it.
-    // Loot not rolled yet is no item to keep, and an empty box keeps nothing: the tag says what it is rolled from.
     val held = (level.getBlockEntity(pos) as? BaseContainerBlockEntity)
-        ?.takeIf { keep && (next == null || level.getBlockState(pos).block == next.block) }
-        ?.takeUnless(::lootWaits)
-        ?.takeUnless { it.isEmpty }
-        ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
+        ?.takeIf { next == null || level.getBlockState(pos).block == next.block }
+        ?.let { keptIn(it, plan) }
     if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
     val entity = level.getBlockEntity(pos) ?: return
     val tag = payload?.let(::nbtOf)

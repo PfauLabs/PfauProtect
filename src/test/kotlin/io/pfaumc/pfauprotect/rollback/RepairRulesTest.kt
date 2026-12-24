@@ -28,8 +28,10 @@ import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.LiquidBlock
+import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -201,6 +203,30 @@ class RepairRulesTest {
         val hers = planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2)))
         val another = decide(state, page(3), { true }, hers)
         assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
+    }
+
+    // A command that only named a full chest must not empty it, and a griefer's chest on the spot of the owner's is no chest
+    // of the owner's.
+    @Test
+    fun `a chest that stood all along keeps what it holds, another in its place does not`() {
+        val at = WorldBlock(world, 1, 64, 1)
+        val state = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        val taken = Refill(ledgerEntry(Container(world, 1, 64, 1, 0), PlayerInv(alice, 0)).copy(qty = -1), diamond)
+        val chest = ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState())
+        fun kept(stayed: Boolean, vararg refills: Refill): Int? {
+            val steps = if (stayed) listOf(step(state, state)) else listOf(step(AIR, state), step(state, AIR))
+            return keptIn(chest, PositionPlan(at, steps, refills.toList()))?.sumOf { it.count }
+        }
+        assertEquals(listOf(0, 0, null, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
+        val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
+        val none = bytesOf(CompoundTag())
+        val rolledSince = PositionPlan(at, listOf(Step(state, state, table, payloadAfter = table)))
+        assertEquals(0, keptIn(chest, rolledSince)?.sumOf { it.count }, "opened after the row, its loot was had already")
+        assertNull(keptIn(chest, PositionPlan(at, listOf(Step(state, state, table, payloadAfter = none)))), "the row took the table")
+        chest.setItem(4, NmsItemStack(Items.DIAMOND, 5))
+        assertEquals(listOf(5, 5, 5, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
+        chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
+        assertNull(kept(true), "loot nobody has rolled yet is no item")
     }
 
     @Test

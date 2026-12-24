@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.attribution.mountOf
 import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.attribution.sameBlock
+import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.reshaped
 import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -220,6 +221,14 @@ class PositionPlan(
     val origin: String? = around.first?.state
     val originTag: ByteArray? = around.first?.tag
     val retaken: Boolean = around.retaken
+
+    /**
+     * The very block stood here all along: what it holds now is what its postings speak of. Not so where the rows themselves
+     * took its loot table away: it held nothing before them but that.
+     */
+    internal val stayed: Boolean
+        get() = steps.all { sameBlock(it.before, it.after) } &&
+            (!lootWaitsIn(steps.lastOrNull()?.payloadBefore) || lootWaitsIn(steps.first().payloadAfter))
 
     /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
     internal fun originFor(payload: ByteArray?): String? {

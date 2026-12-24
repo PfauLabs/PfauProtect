@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.pagePayload
 import net.minecraft.core.BlockPos
 import net.minecraft.core.HolderLookup
@@ -9,6 +10,7 @@ import net.minecraft.util.ProblemReporter
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
+import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
@@ -145,6 +147,18 @@ private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boo
 /** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */
 internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
     .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
+
+/**
+ * What a container the rollback changes is left with before its postings are given back, null for what its tag says and
+ * nothing else. One that [PositionPlan.stayed] keeps all it holds, though that be nothing: its loot was rolled then. Another
+ * put in its place is emptied where postings refill it, as they rebuild it whole; without any, an earlier rollback gave them
+ * back already (a chest half paired otherwise), and what is in it stays. Loot not rolled yet is no item to keep.
+ */
+internal fun keptIn(box: BaseContainerBlockEntity, plan: PositionPlan): List<NmsItemStack>? {
+    if (lootWaits(box)) return null
+    val stays = plan.stayed || plan.refills.isEmpty() && !box.isEmpty
+    return if (stays) List(box.containerSize) { box.getItem(it).copy() } else null
+}
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
 internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this
