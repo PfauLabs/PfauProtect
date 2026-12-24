@@ -659,7 +659,7 @@ class Lookups(
             (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED) && row.uuid == victim && keeps.keeps(row)
         }
         val (deaths, walked) = if (wantsDeaths) {
-            deathsOf(players, query, died) { world, rows -> planeLines(world, emptyList(), rows, keeps) }
+            deathsOf(players, query, died) { world, rows -> planeLines(world, emptyList(), rows, keeps, Later()) }
         } else {
             emptyList<Line>() to true
         }
@@ -773,24 +773,19 @@ class Lookups(
 
     private class Later(val rows: List<BlockRow> = emptyList(), val entities: List<EntityRow> = emptyList())
 
-    private fun planeLines(
-        world: UUID,
-        rows: List<BlockRow>,
-        entities: List<EntityRow>,
-        keeps: RowFilter,
-        later: Later = Later(),
-    ): List<Line> {
-        val blockLines = marked(rows, later.rows).filter { keeps.keeps(it.first) }.map { (row, back) -> lineOf(world, row, back) }
+    private fun planeLines(world: UUID, rows: List<BlockRow>, entities: List<EntityRow>, keeps: RowFilter, later: Later): List<Line> {
+        val blockLines = marked(world, rows, later.rows).filter { keeps.keeps(it.first) }.map { (row, back) -> lineOf(world, row, back) }
         val entityRows = markedEntities(entities, later.entities).filter { keeps.keeps(it.first) }
         return blockLines + entityRows.map { (row, back) -> lineOf(world, row, back) }
     }
 
     // Read among the rows at hand and the later ones, and before the filter, which under action: would drop the rollback rows.
-    private fun marked(rows: List<BlockRow>, later: List<BlockRow> = emptyList()): List<Pair<BlockRow, Boolean>> {
+    private fun marked(world: UUID, rows: List<BlockRow>, later: List<BlockRow>): List<Pair<BlockRow, Boolean>> {
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
         val edits = rows.filter { it.cause != Cause.ROLLBACK && it.spot in rollbacks }.groupBy { it.spot }
         return rows.map { row ->
-            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { putsBack(it, row, edits.getValue(row.spot)) }
+            val undone = row.cause != Cause.ROLLBACK &&
+                rollbacks[row.spot].orEmpty().any { putsBack(world, it, row, edits.getValue(row.spot)) }
             row to undone
         }
     }
@@ -798,14 +793,16 @@ class Lookups(
     private fun rewritten(row: BlockRow) = row.stateBefore == row.stateAfter && row.payloadBefore != null && row.payloadAfter != null
 
     // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written, and
-    // reaches from the newest edit that found it so. The edits before that one, somebody else's perhaps, stand. A chest a
-    // command filled has nothing written in it, and goes by its state.
-    private fun putsBack(rollback: BlockRow, row: BlockRow, edits: List<BlockRow>): Boolean {
+    // reaches from the newest edit that found it so, which the window or the page may leave out. The edits before that one,
+    // somebody else's perhaps, stand. A chest a command filled has nothing written in it, and goes by its state.
+    private fun putsBack(world: UUID, rollback: BlockRow, row: BlockRow, edits: List<BlockRow>): Boolean {
         val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
         if (back.isNotEmpty() && rewritten(row)) {
-            val from = edits.filter { edit ->
+            fun newestIn(some: List<BlockRow>) = some.filter { edit ->
                 edit.timestamp <= rollback.timestamp && edit.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back
             }.maxOfOrNull { it.timestamp }
+            val from = newestIn(edits) ?: blocks.get(world)?.at(row.x, row.y, row.z, 0, rollback.timestamp, PLACER_READ, reverse = true)
+                ?.filter { it.cause != Cause.ROLLBACK }?.let(::newestIn)
             return from != null && row.timestamp in from..rollback.timestamp
         }
         val restored = rollback.stateAfter == row.stateBefore ||
@@ -885,7 +882,13 @@ class Lookups(
         )
     }
 
-    private class Placements(val rows: List<BlockRow>, val complete: Boolean)
+    // Of two in one millisecond the event says which came first; the halves put in one event are of one moment.
+    private fun BlockRow.isAfter(other: BlockRow) = compareValuesBy(this, other, BlockRow::timestamp, BlockRow::eventId) > 0
+
+    // [since], how far back they are read: what stood there earlier may have been another container.
+    private class Placements(val rows: List<BlockRow>, val complete: Boolean, val since: Long) {
+        fun by(at: Long): BlockRow? = rows.firstOrNull { it.timestamp <= at && it.cause in PLACED_BY_PLAYER }
+    }
 
     // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
     // A position whose placement may have been missed says nothing either way, and its withdrawals are not counted as
@@ -898,17 +901,19 @@ class Lookups(
         val read = placers.getOrPut(chest) {
             val log = blocks.get(chest.world)
             val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
-            Placements(rows, log != null && rows.size < PLACER_READ && rows.lastOrNull()?.let(::foundContainer) != true)
+            val whole = log != null && rows.size < PLACER_READ
+            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, if (whole) 0 else rows.lastOrNull()?.timestamp ?: 0)
         }
-        val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
+        val placed = read.by(entry.timestamp)
         // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
-        val known = placed != null || read.complete || generated(chest, entry.timestamp)
+        val known = placed != null || read.complete || generated(chest, read.since..entry.timestamp)
         return known && taker != null && taker != placed?.actor
     }
 
-    private fun generated(chest: Container, by: Long): Boolean =
-        ledger.holderPage(chest, 0, by, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS).entries.isNotEmpty()
+    private fun generated(chest: Container, within: LongRange): Boolean = ledger
+        .holderPage(chest, within.first, within.last, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS)
+        .entries.isNotEmpty()
 
     private fun foundContainer(row: BlockRow): Boolean =
         BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock
@@ -929,7 +934,7 @@ class Lookups(
     // The row does not say which world it is of: the frame's own id does, and it hangs where it was hung.
     private fun hungBy(row: EntityRow): UUID? = blocks.worlds.firstNotNullOfOrNull { world ->
         blocks.get(world)?.entitiesAt(row.x, row.y, row.z, 0, row.timestamp, PLACER_READ)?.rows
-            ?.firstOrNull { it.uuid == row.uuid && it.kind == EntityKind.CREATED }?.actor
+            ?.firstOrNull { it.uuid == row.uuid && it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }?.actor
     }
 
     /**
@@ -950,11 +955,11 @@ class Lookups(
         val own = newest(here)
         val twin = own?.let { row ->
             joined(here, row)?.takeIf { at ->
-                val since = newest(at)?.takeIf { it.timestamp > row.timestamp }
+                val since = newest(at)?.takeIf { it.isAfter(row) }
                 since == null || joined(at, since) == here
             }
         } ?: Direction.Plane.HORIZONTAL.map(here::relative).firstOrNull { beside ->
-            newest(beside)?.takeIf { own == null || it.timestamp > own.timestamp }?.let { joined(beside, it) } == here
+            newest(beside)?.takeIf { own == null || it.isAfter(own) }?.let { joined(beside, it) } == here
         }
         return twin?.let { WorldBlock(target.world, it.x, it.y, it.z) }
     }

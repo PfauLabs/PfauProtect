@@ -515,7 +515,7 @@ class PfauProtectPlugin : JavaPlugin() {
         server.onlinePlayers.forEach { player ->
             player.scheduler.run(this, { capture.afterJoinRead(player) { creativeModes.sync(player) } }, null)
         }
-        val api = Api(this, lookups, chat, PluginChanges(blocks, ledger, uncovered::submit), rollbacks::preview, rollbacks::pendingSince)
+        val api = Api(this, lookups, chat, PluginChanges(blocks, ledger), rollbacks::preview, rollbacks::pendingSince)
         running.api = api
         server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)
         server.globalRegionScheduler.runAtFixedRate(this, {

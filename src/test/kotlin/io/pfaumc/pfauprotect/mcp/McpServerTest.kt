@@ -60,7 +60,7 @@ class McpServerTest : BothPlanes() {
         val lookups = lookupsOf(shared, logs)
         // Nobody is online: what the gateway vouches for counts, and for a token's owner the server says they
         // hold everything but pfauprotect.mcp unless the test grants that too.
-        val changes = PluginChanges(logs, shared, shared::submit)
+        val changes = PluginChanges(logs, shared)
         val api = Api(stub(Plugin::class.java), lookups, chat, changes, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
             if (access.granted != null) allowed(access, permission) { null } else permission != "pfauprotect.mcp" || tokenHoldsMcp
         }

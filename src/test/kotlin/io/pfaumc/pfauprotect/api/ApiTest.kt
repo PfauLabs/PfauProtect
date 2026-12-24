@@ -67,7 +67,7 @@ class ApiTest : BothPlanes() {
         val names = players.entries.associate { (name, id) -> id to name }
         val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
         val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
-        val changes = PluginChanges(logs, shared, shared::submit)
+        val changes = PluginChanges(logs, shared)
         return Api(stub(Plugin::class.java), lookups, log, changes, preview, pendingSince, playerOf, ask)
     }
 
