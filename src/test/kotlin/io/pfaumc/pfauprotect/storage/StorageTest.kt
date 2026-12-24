@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
@@ -1115,6 +1116,24 @@ class StorageTest : OneLedger() {
         val kept = log.holderEntries(aliceInv, T0 + 40, T0 + 40).single()
         assertEquals(-2, kept.qty)
         assertNull(kept.spot)
+    }
+
+    // What a command drops or puts on an entity comes out of the void, so no other half can be found in its place. A pile
+    // a rollback laid is told by the row of what it gave back.
+    @Test
+    fun `what a command made without a place of its own is found around its spot`() {
+        val pile = ItemEntityRef(UUID.randomUUID())
+        val frame = EntitySlot(UUID.randomUUID(), 0)
+        log.submit(Transfer(Cause.CMD_LOOT, Void, pile, torch, null, 2, T0 + 40, actor = alice, spot = dropAt))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, frame, Void, torch, null, 1, T0 + 41, actor = alice, spot = dropAt))
+        log.submit(Transfer(Cause.ROLLBACK, Void, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 42, spot = dropAt))
+        log.drain()
+
+        val found = log.boxPage(world, aroundDrop, 0, Long.MAX_VALUE, 10, Steps(100)) { true }.entries
+        assertEquals(setOf(pile to 2, frame to -1), found.map { it.holder to it.qty }.toSet())
+
+        log.purgeBefore(T0 + 100, dryRun = false)
+        reopen { assertTrue(spotRows().isEmpty()) }
     }
 
     // The drop has no positional holder: the spot finds the player's posting, and only that one, so a radius

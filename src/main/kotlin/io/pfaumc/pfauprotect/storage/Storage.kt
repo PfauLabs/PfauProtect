@@ -634,11 +634,13 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         return ChunkTime.key(key.copyOfRange(1, POSITIONAL_HEAD_SIZE), key[0].toInt() and BYTE_MASK, key, POSITIONAL_HEAD_SIZE)
     }
 
-    // The chunk-time entry of a player's posting that has a spot, which has no position in its key. Its
-    // value is the posting's key, as the entry cannot be turned back into it.
+    // The chunk-time entry of a posting with a spot that has no position in its key: a player's, or what a command
+    // made or took on the ground or on an entity, whose other end is the void. Its value is the posting's key, as the
+    // entry cannot be turned back into it.
     private fun spotKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val spot = entry.spot ?: return null
-        if (entry.holder !is PlayerHolder) return null
+        val commanded = entry.counterparty == Void && entry.cause != Cause.ROLLBACK
+        if (entry.holder !is PlayerHolder && !commanded) return null
         val scope = ByteWriter(EntryCodec.WORLD_NO_SIZE).shortBE(ids.id(RegistryNamespace.WORLD, spot.world)).toByteArray()
         val position = Zcode.encode(spot.x, spot.y, spot.z) + key.copyOfRange(key.size - ROW_TAIL_SIZE, key.size)
         return ChunkTime.key(scope, HolderType.SPOT_TAG, position, 0)

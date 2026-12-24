@@ -393,6 +393,7 @@ internal fun slotRow(
     kind: Kind = Kind.TRANSFER,
     confidence: Confidence = Confidence.FACT,
     actor: UUID? = null,
+    spot: WorldBlock? = null,
 ) = Transfer(
     cause = cause,
     from = if (gain) other else slot,
@@ -403,6 +404,7 @@ internal fun slotRow(
     kind = kind,
     confidence = confidence,
     actor = actor,
+    spot = spot,
 )
 
 /**

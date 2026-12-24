@@ -42,7 +42,9 @@ A player's drop, pickup or throw has no positional holder, so a `Transfer` may c
 Both postings store it in the entry value (record version 1: world number and `Zcode` position between the actor and
 the damage; rows without a spot stay version 0). The player's own posting also gets a `by_chunk` entry of the usual
 layout under `HolderType.SPOT_TAG` (0xF0), whose value is that posting's `entries` key, so `boxPage` finds it by radius;
-the item entity's half is not indexed, which keeps one movement from showing twice. Schema 8; rows written before it
+the item entity's half is not indexed, which keeps one movement from showing twice. What a command makes or takes on
+the ground or on an entity (`/loot spawn`, `/summon item`, `/data`) carries a spot too: its other end is the void, so its
+one posting is the one indexed. Schema 8; rows written before it
 have no spot and stay unindexed.
 
 `by_actor` (schema 9) leads from a player to rows that name them only as the actor, with none of their slots at either
