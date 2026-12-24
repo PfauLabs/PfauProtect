@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.storage
 
+import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import io.pfaumc.pfauprotect.storage.rocks.forEachRow
@@ -20,6 +21,12 @@ interface PlacedForms {
     fun clearFormAt(at: WorldBlock)
     fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray>
 
+    /**
+     * Forgets the forms of [positions] and files a [row] for each there was. Read off the region thread, and still only what
+     * stood before the call: a block put down right after it keeps its own.
+     */
+    fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer)
+
     fun takeFormAt(at: WorldBlock): ByteArray? = formAt(at).also { clearFormAt(at) }
 }
 
@@ -31,29 +38,36 @@ private const val OWNERS = 1
 // cleared note.
 private data class NoteKey(val family: Int, val at: WorldBlock)
 
+private sealed interface Queued
+
 // Compared by identity: the writer takes a note off the overlay only if it is still this very write.
-private class NoteWrite(val key: NoteKey, val value: ByteArray?)
+private class NoteWrite(val key: NoteKey, val value: ByteArray?) : Queued
+
+// Notes to be cleared, and the rows for what they turn out to hold.
+private class NoteWriteOff(val cleared: List<NoteWrite>, val row: (WorldBlock, ByteArray) -> Transfer) : Queued
 
 /** The notes against block positions, on their way to the base through the ledger's writer. */
 internal class NoteOverlay(
     private val db: RocksDB,
-    private val placedFormsCf: ColumnFamilyHandle,
-    private val nestedOwnersCf: ColumnFamilyHandle,
+    // By [FORMS] and [OWNERS].
+    private val families: List<ColumnFamilyHandle>,
     private val gate: BaseGate,
     private val writeOptions: WriteOptions,
     private val progress: WriterProgress<*>,
+    // Writes one transaction, and what else belongs into the same batch.
+    private val file: (List<Transfer>, (WriteBatch) -> Unit) -> Unit,
 ) {
     private val pendingNotes = ConcurrentHashMap<NoteKey, NoteWrite>()
-    private val noteQueue = LinkedBlockingQueue<NoteWrite>()
+    private val noteQueue = LinkedBlockingQueue<Queued>()
 
     // What the writer took off `noteQueue` and could not write yet; the writer's alone.
-    private var heldNotes: List<NoteWrite>? = null
+    private val held = ArrayDeque<Queued>()
 
     val isEmpty: Boolean get() = noteQueue.isEmpty()
 
     fun note(family: Int, at: WorldBlock): ByteArray? {
         pendingNotes[NoteKey(family, at)]?.let { return it.value }
-        return gate.reading({ null }) { db.get(familyOf(family), blockKey(at)) }
+        return gate.reading({ null }) { db.get(families[family], blockKey(at)) }
     }
 
     fun notes(family: Int, positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = gate.reading({ emptyMap() }) {
@@ -66,7 +80,7 @@ internal class NoteOverlay(
         }
         if (unsettled.isEmpty()) return found
         val keys = unsettled.map(::blockKey)
-        val values = db.multiGetAsList(List(keys.size) { familyOf(family) }, keys)
+        val values = db.multiGetAsList(List(keys.size) { families[family] }, keys)
         unsettled.forEachIndexed { i, at -> values[i]?.let { found[at] = it } }
         found
     }
@@ -80,18 +94,37 @@ internal class NoteOverlay(
         progress.offer(noteQueue, write, 1, bounded = false)
     }
 
-    /** The writer's step ahead of each batch: every note taken off the queue, kept until the base takes it. */
+    fun writeOff(family: Int, positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) {
+        if (gate.closed || positions.isEmpty()) return
+        val cleared = positions.map { NoteWrite(NoteKey(family, it), null) }
+        for (note in cleared) pendingNotes[note.key] = note
+        progress.offer(noteQueue, NoteWriteOff(cleared, row), 1, bounded = false)
+    }
+
+    /**
+     * The writer's step ahead of each batch: every note taken off the queue, kept until the base takes it. In their order,
+     * so a write-off finds in the base what was noted before it and nothing that was after.
+     */
     fun writePending() {
-        val notes = heldNotes ?: ArrayList<NoteWrite>().also { noteQueue.drainTo(it) }
-        if (notes.isNotEmpty()) {
-            heldNotes = notes
-            writeNotes(notes)
-            heldNotes = null
-            progress.written.addAndGet(notes.size.toLong())
+        if (held.isEmpty()) noteQueue.drainTo(held)
+        while (held.isNotEmpty()) {
+            val notes = held.takeWhile { it is NoteWrite }.filterIsInstance<NoteWrite>()
+            if (notes.isEmpty()) writeOff(held.first() as NoteWriteOff) else writeNotes(notes)
+            val done = maxOf(notes.size, 1)
+            repeat(done) { held.removeFirst() }
+            progress.written.addAndGet(done.toLong())
         }
     }
 
-    private fun familyOf(family: Int) = if (family == FORMS) placedFormsCf else nestedOwnersCf
+    private fun writeOff(off: NoteWriteOff) = gate.reading({}) {
+        val keys = off.cleared.map { blockKey(it.key.at) }
+        val stood = db.multiGetAsList(off.cleared.map { families[it.key.family] }, keys)
+        val rows = off.cleared.mapIndexedNotNull { i, note -> stood[i]?.let { off.row(note.key.at, it) } }
+        if (rows.isNotEmpty()) {
+            file(rows) { batch -> off.cleared.forEachIndexed { i, note -> batch.delete(families[note.key.family], keys[i]) } }
+        }
+        for (note in off.cleared) pendingNotes.remove(note.key, note)
+    }
 
     // On the writer thread. A note set again while this one waited stays on the overlay: only the
     // write that is still the latest for its position comes off it.
@@ -101,7 +134,8 @@ internal class NoteOverlay(
                 for (note in notes) {
                     val key = blockKey(note.key.at)
                     val value = note.value
-                    if (value == null) batch.delete(familyOf(note.key.family), key) else batch.put(familyOf(note.key.family), key, value)
+                    val family = families[note.key.family]
+                    if (value == null) batch.delete(family, key) else batch.put(family, key, value)
                 }
                 db.write(writeOptions, batch)
             }
@@ -165,4 +199,6 @@ internal class PlacedNotes(
     // clear for each would cost the region thread as much again as the read.
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
         overlay.notes(FORMS, positions).also { found -> found.keys.forEach(::clearFormAt) }
+
+    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) = overlay.writeOff(FORMS, positions, row)
 }

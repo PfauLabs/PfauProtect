@@ -38,6 +38,7 @@ import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
 class StorageTest : OneLedger() {
@@ -630,6 +631,90 @@ class StorageTest : OneLedger() {
         log.drain()
         assertArrayEquals(pickaxe, log.formAt(here))
         assertNull(log.formAt(there))
+    }
+
+    // What stands at a place and what was written off there, oldest first, by the writer's own order.
+    private fun formsOf(at: WorldBlock) = log.formAt(at)?.toList() to
+        log.holderEntries(at, 0, Long.MAX_VALUE).sortedBy { it.txId }.map { log.form(it.itemFormId)!!.toList() to it.qty }
+
+    private fun writeOff(at: WorldBlock) = log.writeOff(listOf(at, at.copy(y = 200))) { where, form ->
+        Transfer(Cause.BLK_COMMAND, where, Void, form, null, 1, T0 + 50)
+    }
+
+    // The writer waits in the middle of a batch for as long as [body] runs, so all of it is still on its way.
+    private fun whileWriting(body: () -> Unit) {
+        val (writing, go) = CountDownLatch(1) to CountDownLatch(1)
+        log.beforeWrite = {
+            writing.countDown()
+            go.await()
+        }
+        log.submit(Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, T0 + 40))
+        writing.await()
+        try {
+            body()
+        } finally {
+            log.beforeWrite = {}
+            go.countDown()
+        }
+    }
+
+    // A command takes a block away, a player puts the very same one down, and only then the writer gets to either.
+    @Test
+    fun `a block put down after a write-off keeps its own form`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        log.setFormAt(at, pickaxe)
+        log.drain()
+        whileWriting {
+            writeOff(at)
+            assertNull(log.formAt(at))
+            log.setFormAt(at, pickaxe)
+            assertArrayEquals(pickaxe, log.formAt(at))
+        }
+        log.drain()
+        val once = pickaxe.toList() to listOf(pickaxe.toList() to -1)
+        assertEquals(once, formsOf(at))
+        reopen()
+        assertEquals(once, formsOf(at))
+
+        whileWriting {
+            writeOff(at)
+            log.setFormAt(at, cobblestone)
+            writeOff(at)
+        }
+        log.drain()
+        assertEquals(null to listOf(pickaxe, pickaxe, cobblestone).map { it.toList() to -1 }, formsOf(at))
+    }
+
+    // The row and the clearing go down together: once each on a disk that refused them at first, both when the server stops
+    // with them still queued, neither when the disk never takes them.
+    @Test
+    fun `a write-off is written whole or not at all`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        val written = null to listOf(pickaxe.toList() to -1)
+        fun placed() {
+            log.setFormAt(at, pickaxe)
+            log.drain()
+        }
+        val refusals = AtomicInteger(1)
+        placed()
+        log.beforeWrite = { if (refusals.getAndDecrement() > 0) throw RocksDBException("No space left on device") }
+        writeOff(at)
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (refusals.get() >= 0 || log.backlog > 0 || log.failing) {
+            check(System.nanoTime() < deadline) { "the writer did not write the refused write-off again" }
+            Thread.sleep(5)
+        }
+        assertEquals(written, formsOf(at))
+
+        placed()
+        log.beforeWrite = { throw RocksDBException("No space left on device") }
+        writeOff(at)
+        reopen()
+        assertEquals(pickaxe.toList() to written.second, formsOf(at))
+
+        whileWriting { writeOff(at) }
+        reopen()
+        assertEquals(null to written.second + written.second, formsOf(at))
     }
 
     // A shulker loses its mark when it is broken, so the name has to outlive the box standing there,

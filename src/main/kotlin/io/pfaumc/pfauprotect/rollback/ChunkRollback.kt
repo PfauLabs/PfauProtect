@@ -75,8 +75,8 @@ private const val DRAIN_SPAN = 40
 private const val FLOW_LIMIT = 8192
 
 /**
- * One chunk of a rollback, on the thread of the region that owns it. Nothing here touches the ledger but the one
- * batched read of what replaced blocks were built from: the plan was read before, and the rows go to the writers' queues.
+ * One chunk of a rollback, on the thread of the region that owns it. Nothing here touches the ledger: the plan was
+ * read before, and the rows go to the writers' queues.
  */
 class ChunkRollback(
     private val plugin: Plugin,
@@ -241,10 +241,6 @@ class ChunkRollback(
             val difference = differenceOf(stamp, paired, doused)
             val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
             file(difference, moves, logs.get(world), placed, sink)
-            // A crater is all air: asked for here, its notes held up the region thread for a tick or two.
-            if (difference.overAir.isNotEmpty() && plugin.isEnabled) {
-                plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink, difference.overAir) }
-            }
             // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
             for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
             for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)

@@ -389,9 +389,7 @@ class RollbackRulesTest {
         assertEquals(listOf(Cause.ROLLBACK), dug.rows.map { it.cause })
         assertEquals(listOf(WorldBlock(world, 1, 64, 2)), dug.replaced)
         val over = difference().apply { add(1, 64, 2, air, stone) }
-        assertEquals(emptyList<WorldBlock>() to listOf(WorldBlock(world, 1, 64, 2)), over.replaced to over.overAir)
-        val wet = difference().apply { add(1, 64, 2, air, Standing(Blocks.WATER.defaultBlockState(), null, null)) }
-        assertEquals(1, wet.replaced.size, "another block may be put down into it at once")
+        assertEquals(listOf(WorldBlock(world, 1, 64, 2)), over.replaced, "the note of a block another plugin took may be there")
     }
 
     @Test

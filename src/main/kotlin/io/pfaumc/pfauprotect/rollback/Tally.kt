@@ -15,12 +15,9 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.ItemKey
-import io.pfaumc.pfauprotect.storage.LOGGER
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import org.bukkit.entity.Entity
-import org.rocksdb.RocksDBException
 import java.util.UUID
-import java.util.logging.Level
 import kotlin.math.abs
 
 /**
@@ -281,8 +278,7 @@ internal fun rollbackDifference(world: UUID, actor: UUID?, timestamp: Long) =
 
 /**
  * Files what the rollback of one chunk did, each of [moves] as a transaction of its own, and writes off what the
- * blocks it replaced were built from. That too in the region's own task, on the one batched read it takes: left to
- * a later one, a block put down in between would have its own item written off.
+ * blocks it replaced were built from.
  */
 internal fun file(
     difference: Difference,
@@ -293,12 +289,7 @@ internal fun file(
 ) {
     if (difference.rows.isNotEmpty()) log?.submit(difference.rows)
     moves.filter { it.isNotEmpty() }.forEach(sink)
-    try {
-        difference.writeOff(placed, sink, difference.replaced)
-    } catch (failure: RocksDBException) {
-        // The blocks are back and their rows filed: that stands, and what was given back is still to be taken.
-        LOGGER.log(Level.SEVERE, "the items of the blocks a rollback replaced were not written off", failure)
-    }
+    difference.writeOff(placed)
 }
 
 internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID?): List<Transfer> {

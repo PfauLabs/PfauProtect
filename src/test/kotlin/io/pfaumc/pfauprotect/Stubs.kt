@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect
 
+import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import net.kyori.adventure.text.Component
@@ -67,4 +68,5 @@ internal object NoPlacedForms : PlacedForms {
     override fun setFormAt(at: WorldBlock, form: ByteArray) = Unit
     override fun clearFormAt(at: WorldBlock) = Unit
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = emptyMap()
+    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) = Unit
 }

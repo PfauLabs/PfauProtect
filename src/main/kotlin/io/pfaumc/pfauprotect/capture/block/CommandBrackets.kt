@@ -190,7 +190,7 @@ internal fun standingAt(level: ServerLevel, pos: BlockPos, codec: ItemFormCodec)
  * What something other than a hand did to a set of positions, from a reading of each before and after:
  * a block row where the state or the tag changed, and per slot the items that went or came. A slot that
  * kept its item and changed its count moves only the difference. A position whose block was replaced is
- * collected in `replaced`, because the item a player built it from is still booked to it and has to be
+ * collected as well, because the item a player built it from is still booked to it and has to be
  * written off.
  */
 internal class Difference(
@@ -205,11 +205,9 @@ internal class Difference(
     private class Move(val from: Holder, val to: Holder, val key: ItemKey, val qty: Int, val cause: Cause, val kind: Kind)
 
     val rows = ArrayList<BlockChange>()
-    val replaced = ArrayList<WorldBlock>()
 
-    // Where air stood there is no item, only at times the note of a block that went unseen, taken by another plugin.
-    // What stands there now has to be broken before another block is put down, and the break takes the note.
-    val overAir = ArrayList<WorldBlock>()
+    // Where air stood there may still be the note of a block that went unseen, taken by another plugin.
+    val replaced = ArrayList<WorldBlock>()
     private val moves = ArrayList<Move>()
 
     val moved: Boolean get() = moves.isNotEmpty()
@@ -225,9 +223,7 @@ internal class Difference(
                 payloadBefore = was.payload, payloadAfter = now.payload,
             )
         }
-        if (was.state.block != now.state.block) {
-            (if (was.state.isAir && !now.state.canBeReplaced()) overAir else replaced) += WorldBlock(world, x, y, z)
-        }
+        if (was.state.block != now.state.block) replaced += WorldBlock(world, x, y, z)
         moveSlots(was.contents.orEmpty(), now.contents.orEmpty()) { slot -> Container(world, x, y, z, slot) }
     }
 
@@ -256,11 +252,8 @@ internal class Difference(
     }
 
     // A block a player put down still holds the item it was made from; whatever replaced it took it away.
-    fun writeOff(placed: PlacedForms, sink: (List<Transfer>) -> Unit, positions: List<WorldBlock> = replaced + overAir) {
-        if (positions.isEmpty()) return
-        val gone = placed.takeFormsAt(positions).map { (at, form) -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
-        if (gone.isNotEmpty()) sink(gone)
-    }
+    fun writeOff(placed: PlacedForms) =
+        placed.writeOff(replaced) { at, form -> Transfer(emptied, at, Void, form, null, 1, timestamp, actor = actor) }
 }
 
 /**
@@ -536,8 +529,7 @@ class CommandBrackets(
         if (difference.rows.isEmpty()) return
         logs.get(world)?.submit(difference.rows)
         if (difference.moved) sink(difference.transfers())
-        // Here and not off the region thread: a block put down next would have its own item written off instead.
-        difference.writeOff(placed, sink)
+        difference.writeOff(placed)
     }
 
     /**

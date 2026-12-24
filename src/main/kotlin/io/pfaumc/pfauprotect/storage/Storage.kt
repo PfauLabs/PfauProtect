@@ -512,7 +512,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
-    private val overlay = NoteOverlay(db, placedFormsCf, nestedOwnersCf, gate, writeOptions, progress)
+    private val overlay = NoteOverlay(db, listOf(placedFormsCf, nestedOwnersCf), gate, writeOptions, progress) { rows, also ->
+        writing.withLock { writeAll(listOf(rows), also) }
+    }
     private val notes = PlacedNotes(overlay, db, nestedOwnersCf)
 
     private val writerThread = Thread(::runWriter, "pfauprotect-ledger-writer").apply { isDaemon = true }
@@ -872,6 +874,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.takeFormsAt(positions)
 
+    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) = notes.writeOff(positions, row)
+
     override fun close() {
         intake.withLock { running = false }
         writerThread.join()
@@ -946,7 +950,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // it again as it was.
     // Anything thrown, errors included, takes the forms and transaction numbers back before the retry.
     @Suppress("TooGenericExceptionCaught")
-    private fun writeAll(transactions: List<List<Transfer>>) {
+    private fun writeAll(transactions: List<List<Transfer>>, also: (WriteBatch) -> Unit = {}) {
         val txIdBefore = nextTxId
         forms.recording()
         try {
@@ -968,6 +972,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 // Once for the batch, after the last number it took: written per transaction, each was another
                 // version of the same key in the memtable, and the meta family flushed every few seconds.
                 batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
+                also(batch)
                 beforeWrite()
                 db.write(writeOptions, batch)
             }
