@@ -1,6 +1,5 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.world
 import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
@@ -8,13 +7,14 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.FormKey
+import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -29,8 +29,7 @@ class DiffTest {
     private fun bag(slot: Int) = PlayerInv(alice, slot)
     private val cursor = PlayerCursor(alice)
 
-    private fun seen(vararg rows: Pair<Holder, Stack>, containers: Set<UUID> = emptySet()) =
-        Snapshot(mapOf(*rows), containers)
+    private fun seen(vararg rows: Pair<Holder, Stack>, containers: Set<UUID> = emptySet()) = Snapshot(mapOf(*rows), containers)
 
     @Test
     fun `wearing a tool down in place moves nothing`() {
@@ -248,8 +247,11 @@ class DiffTest {
         fun intent(): Intent {
             val form = forms.random(random).toByteArray().takeIf { random.nextBoolean() }
             val qty = random.nextInt(1, 6).takeIf { random.nextBoolean() }
-            return if (random.nextBoolean()) Intent(Cause.PICKUP, from = ground, form = form, qty = qty)
-            else Intent(Cause.BLOCK_PLACE, to = placed, form = form, qty = qty)
+            return if (random.nextBoolean()) {
+                Intent(Cause.PICKUP, from = ground, form = form, qty = qty)
+            } else {
+                Intent(Cause.BLOCK_PLACE, to = placed, form = form, qty = qty)
+            }
         }
 
         repeat(300) { round ->
@@ -285,10 +287,20 @@ class DiffTest {
 
             val context = "round $round: $edges"
             assertTrue(edges.all { it.qty > 0 }, context)
-            assertEquals(expected.filterValues { it != 0 }, net(edges.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }), context)
+            assertEquals(
+                expected.filterValues { it != 0 },
+                net(edges.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }),
+                context,
+            )
             // Splitting an edge between intents and naming its far end must leave every slot's balance as it was.
             assertTrue(moves.all { it.qty > 0 }, "$moves, $context")
-            assertEquals(expected.filterValues { it != 0 }, net(moves.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }), "$moves, $context")
+            assertEquals(
+                expected.filterValues {
+                    it != 0
+                },
+                net(moves.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }),
+                "$moves, $context",
+            )
 
             // Only an end nothing named is a guess: a pair was seen on both sides, an intent named the far end.
             assertTrue(edges.all { (it.confidence == Confidence.INFERRED) == (it.from == Void || it.to == Void) }, context)

@@ -53,7 +53,10 @@ object Places {
                     require(it.size == KEY_BYTES) { "expected $KEY_BYTES bytes, got ${it.size}" }
                 }
             }.onFailure {
-                log.severe("$file is unusable (${it.message}); places are shown as '?' to viewers who may not see coordinates. Delete the file and restart to make a new key (old tokens then stop working).")
+                log.severe(
+                    "$file is unusable (${it.message}); places are shown as '?' to viewers who may not see coordinates. " +
+                        "Delete the file and restart to make a new key (old tokens then stop working).",
+                )
             }.getOrNull()
             return
         }
@@ -68,7 +71,10 @@ object Places {
         }.onSuccess { key = fresh }.onFailure {
             key = null
             runCatching { Files.deleteIfExists(written) }
-            log.severe("Cannot save $file (${it.message}); places are shown as '?' to viewers who may not see coordinates until it can be written.")
+            log.severe(
+                "Cannot save $file (${it.message}); places are shown as '?' to viewers who may not see coordinates " +
+                    "until it can be written.",
+            )
         }
     }
 
@@ -143,8 +149,7 @@ object Places {
      * [encode] for text a player reads: a position outside the packed ranges (never logged) gets a placeholder,
      * not a crash. The placeholder is no valid token, so it can never decode to some real place.
      */
-    fun text(world: UUID, x: Int, y: Int, z: Int): String =
-        runCatching { encode(world, x, y, z) }.getOrDefault(UNKNOWN_PLACE)
+    fun text(world: UUID, x: Int, y: Int, z: Int): String = runCatching { encode(world, x, y, z) }.getOrDefault(UNKNOWN_PLACE)
 
     /**
      * What a command the plugin builds carries for a place. A click lands in the chat log whatever the clicker may

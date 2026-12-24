@@ -36,7 +36,9 @@ enum class RegistryNamespace(val id: Int, val maxId: Int = TWO_BYTES) {
 
     internal val usesUuid: Boolean get() = this == WORLD || this == PLAYER
 
-    companion object { val byId = idIndex(entries) { it.id } }
+    companion object {
+        val byId = idIndex(entries) { it.id }
+    }
 }
 
 // Numbers are never reused, so a namespace only fills and must be widened before it does; this is the

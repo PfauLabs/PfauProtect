@@ -27,28 +27,36 @@ enum class Cause(val id: Int) {
     TOTEM_CONSUME(0x93),
     INVENTORY_LOAD(0x94),
     ITEM_VANISHED(0x95),
+
     // What a rollback put back, in either plane: a block returned to the state a row says it had, a
     // slot refilled or emptied, an item taken back from whoever carried it off. The actor is whoever
     // ran the rollback.
     ROLLBACK(0x96),
+
     // The entity plane's agents where no block cause fits: a mob, a pet or a stand killed, a frame, a
     // painting, a boat or a cart broken, by a hit, an arrow, fire or a command.
     ENTITY_KILLED(0x97),
     ENTITY_BROKEN(0x98),
+
     // A young animal two parents had because a player fed them.
     MOB_BRED(0x99),
+
     // A player changed an entity by hand — named, sheared, dyed, turned a frame — or led it away on a
     // lead, a saddle or a boat.
     ENTITY_CHANGED(0x9A),
     ENTITY_LED(0x9B),
+
     // A player killed by another, directly or by what the other set going.
     PLAYER_KILLED(0x9C),
+
     // A liquid a player let out running on into air: where his water or lava went. A rollback walks past
     // it — the liquid goes by itself once its source is taken back — and a lookup shows the spread.
     BLK_LIQUID_FLOW(0x9D),
+
     // What a purge left of the rows it deleted: each holder's balance of an item at the cutoff, from or
     // into the void, so every balance after it still adds up.
     PURGE_OPENING(0x9E),
+
     // A block another plugin changed and reported through the API, on whoever it named.
     BLK_PLUGIN(0x9F),
 
@@ -77,8 +85,10 @@ enum class Cause(val id: Int) {
     CAMPFIRE_COOK_DROP(0xA5),
     BEEHIVE_HARVEST(0xA6),
     BRUSHABLE_REVEAL(0xA7),
+
     // A container item given the name its contents are filed under.
     CONTAINER_NAMED(0xA8),
+
     // A player died with no player behind it: a fall, lava, a mob, `/kill`.
     PLAYER_DIED(0xA9),
 
@@ -123,13 +133,17 @@ enum class Cause(val id: Int) {
     CREATIVE_CLONE(0xB0),
     CREATIVE_PICK(0xB1),
     DIRECT_NEW_ITEM(0xB2),
+
     // A page of a book and quill written or rewritten: the text is part of what the item is.
     BOOK_EDIT(0xB3),
+
     // The recipe book laying a recipe's ingredients into the grid out of the inventory.
     RECIPE_BOOK_FILL(0xB4),
+
     // Q or Ctrl+Q over a slot of a block's or another entity's container in its window: thrown straight out of
     // the container, a withdrawal that never passed through the player's hands.
     CONTAINER_THROW(0xB5),
+
     // More of CoreProtect's: a sign's text, a player's deposit and withdrawal (the container against the
     // void, the player only as the actor), and a kill, which comes with no NBT and so is never brought back.
     BLK_CP_SIGN(0xB6),
@@ -193,6 +207,7 @@ enum class Cause(val id: Int) {
     ITEM_INTO_SINGLE_BLOCK(0x58),
     PLACE_ENTITY_ITEM(0x59),
     EYE_INTO_FRAME(0x5A),
+
     // Spent on a block or an entity by a path that has no cause of its own: a fire charge, a trial key.
     ITEM_USED(0x5B),
     BOTTLE_FILL(0x5C),
@@ -240,6 +255,7 @@ enum class Cause(val id: Int) {
     // A player's blow somebody else's pet or a named mob lived through: the mob as it was before, so a
     // rollback heals it back.
     ENTITY_HURT(0x86),
+
     // A mob let go from a fence by a player: untied, or its knot or the fence broken. The mob as it stood
     // tied, so a rollback leads it back and ties it up again.
     ENTITY_UNTIED(0x87),
@@ -285,21 +301,28 @@ enum class Cause(val id: Int) {
     // start of whatever the redstone behind it does next. Outside the block plane's range, which is
     // full, like BLK_SIGN_EDIT.
     BLK_PLAYER_SWITCH(0xCE),
+
     // The same, set off by an entity. The payload names the entity, and the distance of the player
     // named when that player was only near.
     BLK_ENTITY_SWITCH(0xCF),
+
     // A block a player changed by hand without placing or breaking anything: a door opened, a log
     // stripped, a path dug, a repeater set, a cake eaten.
     BLK_PLAYER_USE(0xCD),
+
     // A liquid or powder snow a player's bucket put down or took up.
     BLK_BUCKET(0xCC),
+
     // Water, waterlogging and water plants a sponge drank, and the sponge turning wet.
     BLK_SPONGE(0xCB),
+
     // A block a command wrote: /setblock, /fill, /clone, /place. The actor is the player who ran it.
     BLK_COMMAND(0xCA),
+
     // What a neighbour's change made of a block beside it, which the server rewrites with no event: the
     // sides bars or a fence join, a stair's corner, a wall's height. On whoever changed the neighbour.
     BLK_SHAPE(0xBF),
+
     // The fire a fireball lit where it struck: a fire charge out of a dispenser, a blaze's or a ghast's
     // shot. Kept apart from fire spreading, so a lookup tells a shot from fire walking over from next door.
     BLK_FIREBALL(0xBE),
@@ -328,7 +351,9 @@ enum class Cause(val id: Int) {
     UNKNOWN(0xFF),
     ;
 
-    companion object { val byId = idIndex(entries) { it.id } }
+    companion object {
+        val byId = idIndex(entries) { it.id }
+    }
 }
 
 // The block plane's whole range, so a filter can name it without listing every cause: 0xCA..0xEF, and

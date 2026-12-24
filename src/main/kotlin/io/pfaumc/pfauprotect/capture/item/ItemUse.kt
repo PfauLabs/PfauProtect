@@ -1,13 +1,15 @@
 package io.pfaumc.pfauprotect.capture.item
-import io.pfaumc.pfauprotect.storage.nmsView
 import io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent
 import io.papermc.paper.event.player.PlayerPickItemEvent
 import io.papermc.paper.event.player.PlayerSwapWithEquipmentSlotEvent
 import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.core.component.DataComponents
+import net.minecraft.tags.BlockTags
+import net.minecraft.tags.ItemTags
 import net.minecraft.world.item.ArmorStandItem
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.BoatItem
@@ -15,6 +17,8 @@ import net.minecraft.world.item.BoneMealItem
 import net.minecraft.world.item.BottleItem
 import net.minecraft.world.item.BucketItem
 import net.minecraft.world.item.BundleItem
+import net.minecraft.world.item.CompassItem
+import net.minecraft.world.item.CushionItem
 import net.minecraft.world.item.DyeItem
 import net.minecraft.world.item.EmptyMapItem
 import net.minecraft.world.item.EndCrystalItem
@@ -28,17 +32,20 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.item.LeadItem
 import net.minecraft.world.item.MinecartItem
 import net.minecraft.world.item.MobBucketItem
-import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.item.NameTagItem
+import net.minecraft.world.item.PotionItem
 import net.minecraft.world.item.ProjectileItem
 import net.minecraft.world.item.SpawnEggItem
 import net.minecraft.world.item.WritableBookItem
+import net.minecraft.world.level.material.Fluids
 import org.bukkit.GameMode
 import org.bukkit.Material
+import org.bukkit.craftbukkit.block.CraftBlock
 import org.bukkit.craftbukkit.util.CraftMagicNumbers
 import org.bukkit.entity.Allay
 import org.bukkit.entity.Animals
 import org.bukkit.entity.ArmorStand
+import org.bukkit.entity.Axolotl
 import org.bukkit.entity.Cat
 import org.bukkit.entity.ItemFrame
 import org.bukkit.entity.MushroomCow
@@ -58,13 +65,6 @@ import org.bukkit.event.player.PlayerBucketFillEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.EquipmentSlot
-import net.minecraft.world.item.CushionItem
-import net.minecraft.world.item.PotionItem
-import net.minecraft.world.item.CompassItem
-import net.minecraft.tags.ItemTags
-import net.minecraft.tags.BlockTags
-import org.bukkit.craftbukkit.block.CraftBlock
-import org.bukkit.entity.Axolotl
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -131,7 +131,7 @@ internal fun placesBlock(type: Material) = CraftMagicNumbers.getItem(type) is Bl
 
 private fun spentElsewhere(item: NmsItemStack): Boolean {
     val kind = item.item
-    return kind is BlockItem ||item.isDamageableItem || item.has(DataComponents.CONSUMABLE) ||
+    return kind is BlockItem || item.isDamageableItem || item.has(DataComponents.CONSUMABLE) ||
         item.has(DataComponents.EQUIPPABLE) || kind is BucketItem || kind is MobBucketItem ||
         (kind is ProjectileItem && kind !is FireChargeItem) || kind is EnderpearlItem ||
         kind is BottleItem || kind is BundleItem || kind is WritableBookItem ||
@@ -179,7 +179,9 @@ class ItemUseListener(
         // lodestone compass, in the slot or beside it.
         if (live.item is PotionItem && block != null &&
             (block as CraftBlock).blockState.`is`(BlockTags.CONVERTIBLE_TO_MUD)
-        ) return capture.intend(player, mutation(Cause.BOTTLE_EMPTY))
+        ) {
+            return capture.intend(player, mutation(Cause.BOTTLE_EMPTY))
+        }
         if (live.item is CompassItem && target == Material.LODESTONE) return capture.intend(player, mutation(Cause.ITEM_USED))
         // A block that keeps what is put into it has its own reckoning, slot by slot.
         if (target != null && keepsItems(target)) return

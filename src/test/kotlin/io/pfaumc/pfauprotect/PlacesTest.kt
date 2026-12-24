@@ -49,7 +49,13 @@ class PlacesTest {
 
     @Test
     fun `coordinates out of the packed ranges are refused`() {
-        for ((x, y, z) in listOf(Triple(1 shl 25, 0, 0), Triple(-(1 shl 25) - 1, 0, 0), Triple(0, 2048, 0), Triple(0, -2049, 0), Triple(0, 0, 1 shl 25))) {
+        for ((x, y, z) in listOf(
+            Triple(1 shl 25, 0, 0),
+            Triple(-(1 shl 25) - 1, 0, 0),
+            Triple(0, 2048, 0),
+            Triple(0, -2049, 0),
+            Triple(0, 0, 1 shl 25),
+        )) {
             assertThrows(IllegalArgumentException::class.java) { Places.encode(overworld, x, y, z) }
         }
     }
@@ -111,8 +117,10 @@ class PlacesTest {
 
     @Test
     fun `only a player without the permission is hidden, and only while the setting is on`() {
-        fun player(permitted: Boolean): Player =
-            stub(Player::class.java, mapOf("hasPermission" to { args: Array<out Any?> -> permitted && args[0] == "pfauprotect.coordinates" }))
+        fun player(permitted: Boolean): Player = stub(
+            Player::class.java,
+            mapOf("hasPermission" to { args: Array<out Any?> -> permitted && args[0] == "pfauprotect.coordinates" }),
+        )
         assertFalse(Places.hidden(player(false)))
         Settings.hideCoordinates = true
         assertTrue(Places.hidden(player(false)))

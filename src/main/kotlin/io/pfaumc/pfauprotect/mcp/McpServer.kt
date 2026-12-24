@@ -41,6 +41,7 @@ internal class McpServer(
 ) : AutoCloseable {
     private val secretBytes = secret.toByteArray(Charsets.UTF_8)
     private val audit: BufferedWriter = Files.newBufferedWriter(auditFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+
     // Bound after the log is open, and a port already taken closes the log again: neither is left behind.
     private val server: HttpServer = try {
         HttpServer.create(InetSocketAddress(address, port), 0)
@@ -97,7 +98,11 @@ internal class McpServer(
         if (body.size > MAX_BODY) return send(exchange, 413, null)
         val message = runCatching { JsonParser.parseString(body.toString(Charsets.UTF_8)) }.getOrNull()
         if (message == null || !message.isJsonObject) {
-            return send(exchange, 400, error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"))
+            return send(
+                exchange,
+                400,
+                error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"),
+            )
         }
         val request = message.asJsonObject
         val method = request.get("method")?.takeIf { it.isJsonPrimitive }?.asString
@@ -121,10 +126,13 @@ internal class McpServer(
     }
 
     private fun gatewayCaller(exchange: HttpExchange): Auth {
-        val player = exchange.requestHeaders.getFirst("X-PfauProtect-Player")?.let { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
+        val player = exchange.requestHeaders.getFirst("X-PfauProtect-Player")
+            ?.let { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
             ?: return Rejected(400)
         // Present but empty is no permission at all: the gateway knows the player and found none.
-        val granted = exchange.requestHeaders.getFirst("X-PfauProtect-Permissions")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+        val granted = exchange.requestHeaders.getFirst("X-PfauProtect-Permissions")?.split(',')?.map {
+            it.trim()
+        }?.filter { it.isNotEmpty() }?.toSet()
         return Caller(Access(player, granted), "gateway")
     }
 
@@ -200,7 +208,14 @@ internal class McpServer(
             // A caller's arguments are as long as it likes; past the cap they are kept as cut text.
             arguments?.let {
                 val text = GSON.toJson(it)
-                if (text.length <= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
+                if (text.length <= MAX_AUDIT_ARGUMENTS) {
+                    add(
+                        "arguments",
+                        it,
+                    )
+                } else {
+                    addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
+                }
             }
             requestId?.let { addProperty("request_id", it.take(MAX_AUDIT_FIELD)) }
             addProperty("outcome", outcome)
@@ -219,11 +234,13 @@ internal class McpServer(
         val now = System.currentTimeMillis()
         val last = turnedAwayAt.get()
         if (now - last < REJECTED_EVERY_MILLIS || !turnedAwayAt.compareAndSet(last, now)) return
-        write(JsonObject().apply {
-            addProperty("time", Instant.now().toString())
-            addProperty("outcome", if (status == 401) "unauthorized" else "bad_request")
-            addProperty("rejected", turnedAway.getAndSet(0))
-        })
+        write(
+            JsonObject().apply {
+                addProperty("time", Instant.now().toString())
+                addProperty("outcome", if (status == 401) "unauthorized" else "bad_request")
+                addProperty("rejected", turnedAway.getAndSet(0))
+            },
+        )
     }
 
     private fun write(line: JsonObject) {

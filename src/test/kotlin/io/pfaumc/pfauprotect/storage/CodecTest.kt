@@ -218,7 +218,10 @@ class CodecTest {
         val value = EntryCodec.value(withSpot, registries)
         assertEquals(EntryCodec.SPOT_VERSION, value[0].toInt() and 0x07)
         assertEquals(withSpot, EntryCodec.decodeOrNull(key, value, registries))
-        assertEquals(withSpot.copy(damage = null), EntryCodec.decodeOrNull(key, EntryCodec.value(withSpot.copy(damage = null), registries), registries))
+        assertEquals(
+            withSpot.copy(damage = null),
+            EntryCodec.decodeOrNull(key, EntryCodec.value(withSpot.copy(damage = null), registries), registries),
+        )
     }
 
     @Test
@@ -327,12 +330,11 @@ class CodecTest {
             0x00, 0x00, 0x01, 0x8B.toByte(), 0xCF.toByte(), 0xE5.toByte(), 0x68, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07,
         )
-        fun entry(holder: Holder, counterparty: Holder, qty: Int) =
-            LedgerEntry(
-                holder = holder, timestamp = T0, txId = 7L, ordinal = 2, kind = Kind.TRANSFER,
-                cause = Cause.CONTAINER_ADD, confidence = Confidence.FACT, counterparty = counterparty,
-                itemFormId = 1L, qty = qty, damage = null, actor = null,
-            )
+        fun entry(holder: Holder, counterparty: Holder, qty: Int) = LedgerEntry(
+            holder = holder, timestamp = T0, txId = 7L, ordinal = 2, kind = Kind.TRANSFER,
+            cause = Cause.CONTAINER_ADD, confidence = Confidence.FACT, counterparty = counterparty,
+            itemFormId = 1L, qty = qty, damage = null, actor = null,
+        )
         fun assertPinned(entry: LedgerEntry, value: ByteArray) {
             assertArrayEquals(value, EntryCodec.value(entry, registries))
             val key = EntryCodec.key(entry.holder, entry.timestamp, entry.txId, entry.ordinal, registries)

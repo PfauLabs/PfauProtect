@@ -16,10 +16,10 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.stub
 import org.bukkit.plugin.Plugin
-import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.PrintStream
@@ -57,6 +57,7 @@ private const val PLAYERS = 5000
 private const val HOMES = 3
 private const val SEED = 42L
 private const val SPAN_MILLIS = 365L * 24 * 3600 * 1000
+
 // How far the writers may fall behind before the generator waits: an unbounded queue would hold the
 // whole billion in memory.
 private const val BACKLOG = 50_000L
@@ -74,7 +75,10 @@ private fun name(n: Int) = "p$n"
 private class Zipf(n: Int) {
     private val cdf = DoubleArray(n).also { c ->
         var sum = 0.0
-        for (k in 0 until n) { sum += 1.0 / (k + 1); c[k] = sum }
+        for (k in 0 until n) {
+            sum += 1.0 / (k + 1)
+            c[k] = sum
+        }
         for (k in 0 until n) c[k] /= sum
     }
 
@@ -119,13 +123,27 @@ private fun generate(dir: Path, events: Long) {
                         val placed = random.nextBoolean()
                         log.submit(
                             BlockChange(
-                                x, y, z, if (placed) "minecraft:air" else state, if (placed) state else "minecraft:air",
-                                if (placed) Cause.BLK_PLAYER_PLACE else Cause.BLK_PLAYER_BREAK, ts, actor = who,
-                            )
+                                x,
+                                y,
+                                z,
+                                if (placed) "minecraft:air" else state,
+                                if (placed) state else "minecraft:air",
+                                if (placed) Cause.BLK_PLAYER_PLACE else Cause.BLK_PLAYER_BREAK,
+                                ts,
+                                actor = who,
+                            ),
                         )
                     }
                     roll < 65 -> log.submit(
-                        BlockChange(x, y, z, "minecraft:water", "minecraft:air", if (roll < 58) Cause.BLK_LIQUID_FLOW else Cause.BLK_LEAF_DECAY, ts)
+                        BlockChange(
+                            x,
+                            y,
+                            z,
+                            "minecraft:water",
+                            "minecraft:air",
+                            if (roll < 58) Cause.BLK_LIQUID_FLOW else Cause.BLK_LEAF_DECAY,
+                            ts,
+                        ),
                     )
                     roll < 95 -> {
                         val chest = Container(WORLD, x, y, z, random.nextInt(27))
@@ -133,21 +151,27 @@ private fun generate(dir: Path, events: Long) {
                         val form = FORMS[random.nextInt(FORMS.size)]
                         val qty = 1 + random.nextInt(64)
                         shared.submit(
-                            if (roll < 80) Transfer(Cause.CONTAINER_ADD, slot, chest, form, null, qty, ts)
-                            else Transfer(Cause.CONTAINER_REMOVE, chest, slot, form, null, qty, ts)
+                            if (roll < 80) {
+                                Transfer(Cause.CONTAINER_ADD, slot, chest, form, null, qty, ts)
+                            } else {
+                                Transfer(Cause.CONTAINER_REMOVE, chest, slot, form, null, qty, ts)
+                            },
                         )
                     }
                     else -> log.submit(
                         EntityChange(
                             x, y, z, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cow", UUID(random.nextLong(), random.nextLong()),
                             ts, actor = who, before = PAYLOADS[random.nextInt(PAYLOADS.size)],
-                        )
+                        ),
                     )
                 }
                 // Reservoir: every event has the same chance of being a place the benchmark asks about.
                 val line = "$p $x $y $z"
-                if (sample.size < SAMPLED) sample += line
-                else random.nextLong(i + 1).let { if (it < SAMPLED) sample[it.toInt()] = line }
+                if (sample.size < SAMPLED) {
+                    sample += line
+                } else {
+                    random.nextLong(i + 1).let { if (it < SAMPLED) sample[it.toInt()] = line }
+                }
                 if (i % 4096 == 0L) {
                     while (log.backlog > BACKLOG || shared.backlog > BACKLOG) Thread.sleep(1)
                 }
@@ -181,13 +205,22 @@ private fun measure(dir: Path, samples: Int, only: String? = null) {
             out.println("opened in %.0f s".format((System.nanoTime() - opening) / 1e9))
             settle(shared, logs.get(WORLD)!!)
             val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
-            val lookups = Lookups(stub(Plugin::class.java), shared, logs, codec, { it.removePrefix("p").toIntOrNull()?.let(::player) }, { "p${it.leastSignificantBits}" })
+            val lookups =
+                Lookups(stub(Plugin::class.java), shared, logs, codec, {
+                    it.removePrefix("p").toIntOrNull()?.let(::player)
+                }, { "p${it.leastSignificantBits}" })
             // Each kind of question as a moderator types it, and where they stand when they do.
             val kinds = listOf<Pair<String, () -> Pair<LookupTarget, String>>>(
                 "position" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "" } },
-                "radius:10" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:10" } },
-                "radius:50" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:50" } },
-                "radius:100" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:100" } },
+                "radius:10" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:10" }
+                },
+                "radius:50" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:50" }
+                },
+                "radius:100" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:100" }
+                },
                 "user: active" to { origin() to "user:${name(zipf.next(random))}" },
                 "user: any" to { origin() to "user:${name(random.nextInt(PLAYERS))}" },
                 "user: page 2-5" to { origin() to "user:${name(zipf.next(random))} page:${2 + random.nextInt(4)}" },
@@ -224,7 +257,15 @@ private fun measure(dir: Path, samples: Int, only: String? = null) {
 // What one point read costs, the same reads twice: the second time everything they touch is in the cache.
 private fun probe(dir: Path) {
     RocksItemLog(dir.resolve("items")).use { shared ->
-        val entries = (0 until 200).flatMap { shared.holderPage(PlayerInv(player(it), 0), 0, Long.MAX_VALUE, reverse = true, limit = 10).entries }
+        val entries = (0 until 200).flatMap {
+            shared.holderPage(
+                PlayerInv(player(it), 0),
+                0,
+                Long.MAX_VALUE,
+                reverse = true,
+                limit = 10,
+            ).entries
+        }
         repeat(3) { round ->
             val began = System.nanoTime()
             for (entry in entries) shared.transactionEntries(entry, 64)

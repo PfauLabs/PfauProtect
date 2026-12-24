@@ -1,31 +1,24 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.bukkit.event.vehicle.VehicleCreateEvent
+import io.papermc.paper.event.entity.EntityDamageItemEvent
+import io.pfaumc.pfauprotect.capture.block.SPAWN_REACH
+import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.capture.block.firedBy
+import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
-import io.pfaumc.pfauprotect.capture.block.SPAWN_REACH
-import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
-import io.pfaumc.pfauprotect.capture.block.TickCoalescer
-import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.capture.block.spotOf
-import io.pfaumc.pfauprotect.capture.block.firedBy
-import io.papermc.paper.event.entity.EntityDamageItemEvent
-import org.bukkit.block.Block
-import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
-import org.bukkit.event.entity.CreatureSpawnEvent
-import org.bukkit.event.entity.EntitySpawnEvent
-import org.bukkit.inventory.InventoryHolder
+import org.bukkit.block.Block
 import org.bukkit.craftbukkit.CraftEquipmentSlot
-import org.bukkit.inventory.ItemStack as BukkitItemStack
-import org.bukkit.event.player.PlayerInteractEntityEvent
-import org.bukkit.event.player.PlayerBucketEntityEvent
+import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.AbstractArrow
 import org.bukkit.entity.AbstractHorse
 import org.bukkit.entity.Allay
@@ -50,24 +43,31 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockDispenseLootEvent
 import org.bukkit.event.block.BlockShearEntityEvent
+import org.bukkit.event.entity.CreatureSpawnEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDeathEvent
 import org.bukkit.event.entity.EntityDropItemEvent
 import org.bukkit.event.entity.EntityRemoveEvent
+import org.bukkit.event.entity.EntitySpawnEvent
 import org.bukkit.event.entity.EntityTransformEvent
 import org.bukkit.event.entity.EntityUnleashEvent
 import org.bukkit.event.entity.PiglinBarterEvent
 import org.bukkit.event.hanging.HangingBreakByEntityEvent
 import org.bukkit.event.hanging.HangingBreakEvent
+import org.bukkit.event.player.PlayerBucketEntityEvent
 import org.bukkit.event.player.PlayerFishEvent
 import org.bukkit.event.player.PlayerHarvestBlockEvent
+import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerShearEntityEvent
+import org.bukkit.event.vehicle.VehicleCreateEvent
+import org.bukkit.inventory.InventoryHolder
 import org.bukkit.persistence.PersistentDataType
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.entity.EquipmentSlot as NmsEquipmentSlot
 import org.bukkit.inventory.EquipmentSlot as BukkitEquipmentSlot
-import java.util.concurrent.ConcurrentHashMap
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 // A mob's drops scatter around where it died, and a big one is wider than a block.
 private const val DEATH_REACH = 3.0
@@ -137,8 +137,7 @@ internal fun wornThrough(item: BukkitItemStack, damage: Int): Boolean {
     return stack.isDamageableItem && stack.damageValue + damage >= stack.maxDamage
 }
 
-internal fun heldSlotOf(held: Map<Int, ByteArray>, form: ByteArray): Int? =
-    held.entries.firstOrNull { it.value.contentEquals(form) }?.key
+internal fun heldSlotOf(held: Map<Int, ByteArray>, form: ByteArray): Int? = held.entries.firstOrNull { it.value.contentEquals(form) }?.key
 
 /**
  * Whether a dying mob's drop of a booked form is what the slot held. Its own loot can be that form too
@@ -424,6 +423,7 @@ class MobItemListener(
         val drops = event.drops.map { codec.encodeOrNull(it) }
         // The game clears a dying mob's equipment only after this event, so the slots still hold it.
         val holding = held.mapNotNull { (slot, form) -> codec.holding(mob, slot, form)?.let { slot to it } }.toMap()
+
         // Takes what a drop still needs out of each slot that fits, as far as what is left in it goes,
         // and answers what none of them covered.
         fun spend(need: Int, key: ItemKey, left: IntArray, fits: (Int) -> Boolean, from: (Int) -> Holder): Int {
@@ -510,7 +510,8 @@ class MobItemListener(
     // Saved with the chunk, or already written by the death or the drop that ended it.
     private fun writtenElsewhere(cause: EntityRemoveEvent.Cause, living: Boolean) = when (cause) {
         EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT, EntityRemoveEvent.Cause.DROP,
-        EntityRemoveEvent.Cause.TRANSFORMATION, EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE -> true
+        EntityRemoveEvent.Cause.TRANSFORMATION, EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE,
+        -> true
         EntityRemoveEvent.Cause.DEATH -> living
         else -> false
     }

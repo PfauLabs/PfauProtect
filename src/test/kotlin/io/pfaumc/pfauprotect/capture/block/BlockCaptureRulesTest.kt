@@ -1,9 +1,8 @@
 package io.pfaumc.pfauprotect.capture.block
-import io.pfaumc.pfauprotect.SOURCE_WATER
 import io.pfaumc.pfauprotect.AIR
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.SOURCE_WATER
 import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.stub
 import net.minecraft.core.BlockPos
@@ -11,14 +10,12 @@ import net.minecraft.core.Direction
 import net.minecraft.core.RegistryAccess
 import net.minecraft.core.registries.Registries
 import net.minecraft.network.chat.Component
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.enchantment.Enchantments
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.SignBlockEntity
 import net.minecraft.world.level.block.entity.SignTextSlot
-import net.minecraft.world.item.ItemStack as NmsItemStack
-import net.minecraft.world.item.Items
-import net.minecraft.world.item.enchantment.Enchantments
-import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 import net.minecraft.world.level.block.state.properties.BedPart
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
@@ -30,15 +27,18 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
-
+import org.junit.jupiter.api.extension.ExtendWith
+import net.minecraft.world.item.ItemStack as NmsItemStack
+import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 @ExtendWith(Vanilla::class)
 class BlockCaptureRulesTest {
     private val registries: RegistryAccess = ServerRegistries.access
     private val signState = Blocks.OAK_SIGN.defaultBlockState()
 
-    private fun sign(at: BlockPos, line: String): SignBlockEntity =
-        SignBlockEntity(at, signState).apply { setText(getText(SignTextSlot.FRONT).asMutable().setLine(0, Component.literal(line)).asImmutable(), SignTextSlot.FRONT) }
+    private fun sign(at: BlockPos, line: String): SignBlockEntity = SignBlockEntity(at, signState).apply {
+        setText(getText(SignTextSlot.FRONT).asMutable().setLine(0, Component.literal(line)).asImmutable(), SignTextSlot.FRONT)
+    }
 
     private fun partnerOf(state: NmsBlockState) = partnerFace(state.asBlockData())
 

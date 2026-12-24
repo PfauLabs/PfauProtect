@@ -30,7 +30,10 @@ class ItemFormsTest {
     // one order whatever was done to them.
     @Test
     fun `the order of keys inside a component does not reach the form bytes`() {
-        fun pair(first: String, second: String) = CompoundTag().apply { putInt(first, first[0].code); putInt(second, second[0].code) }
+        fun pair(first: String, second: String) = CompoundTag().apply {
+            putInt(first, first[0].code)
+            putInt(second, second[0].code)
+        }
         fun withData(first: String, second: String) = ItemStack(Items.DIAMOND).apply {
             val list = ListTag().apply { add(pair(first, second)) }
             set(DataComponents.CUSTOM_DATA, CustomData.of(pair(first, second).apply { put("list", list) }))

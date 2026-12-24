@@ -1,11 +1,11 @@
 package io.pfaumc.pfauprotect
 
-import org.junit.jupiter.api.extension.ExtendWith
 import net.kyori.adventure.text.TextComponent
 import net.kyori.adventure.text.TranslatableComponent
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 
 @ExtendWith(Vanilla::class)
 class TextsTest {

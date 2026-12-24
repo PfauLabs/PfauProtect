@@ -1,5 +1,4 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.model.Cause
 import net.minecraft.world.item.DyeColor
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
 // Which reason a use leaves, and that a reason is left only where no other event already speaks for
@@ -24,8 +24,14 @@ class ItemUseTest {
     @Test
     fun `an item that plants or lays a block under another name puts a block down`() {
         val down = listOf(
-            Material.CARROT, Material.WHEAT_SEEDS, Material.REDSTONE, Material.STRING,
-            Material.SWEET_BERRIES, Material.COCOA_BEANS, Material.OAK_SIGN, Material.POWDER_SNOW_BUCKET,
+            Material.CARROT,
+            Material.WHEAT_SEEDS,
+            Material.REDSTONE,
+            Material.STRING,
+            Material.SWEET_BERRIES,
+            Material.COCOA_BEANS,
+            Material.OAK_SIGN,
+            Material.POWDER_SNOW_BUCKET,
         )
         for (type in down) assertTrue(placesBlock(type), "$type")
         for (type in listOf(Material.HONEYCOMB, Material.ENDER_EYE, Material.FLINT_AND_STEEL, Material.WATER_BUCKET)) {
@@ -57,7 +63,12 @@ class ItemUseTest {
         assertEquals(Cause.PROJ_HIT_VOID, projectileEnd(EntityRemoveEvent.Cause.HIT))
         assertEquals(Cause.PROJ_HIT_VOID, projectileEnd(EntityRemoveEvent.Cause.OUT_OF_WORLD))
         assertEquals(
-            setOf(EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.DROP, EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT),
+            setOf(
+                EntityRemoveEvent.Cause.PICKUP,
+                EntityRemoveEvent.Cause.DROP,
+                EntityRemoveEvent.Cause.UNLOAD,
+                EntityRemoveEvent.Cause.PLAYER_QUIT,
+            ),
             EntityRemoveEvent.Cause.entries.filter { projectileEnd(it) == null }.toSet(),
         )
     }

@@ -2,10 +2,8 @@ package io.pfaumc.pfauprotect.capture.block
 import io.papermc.paper.event.player.PlayerLecternPageChangeEvent
 import io.papermc.paper.event.player.PlayerLecternPageChangeEvent.PageChangeDirection
 import io.pfaumc.pfauprotect.AIR
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
-import io.pfaumc.pfauprotect.worldStub
 import io.pfaumc.pfauprotect.BothPlanes
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
@@ -13,18 +11,18 @@ import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.rollback.pageOf
 import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.server.network.Filterable
-import net.minecraft.world.item.component.WritableBookContent
-import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.WritableBookContent
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import org.bukkit.block.Block
@@ -39,10 +37,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import java.util.UUID
-
+import net.minecraft.world.item.ItemStack as NmsItemStack
 
 @ExtendWith(Vanilla::class)
 class BlockCaptureTest : BothPlanes() {
@@ -107,7 +106,10 @@ class BlockCaptureTest : BothPlanes() {
     fun `a placement is filed under what the item in hand does`(item: String, cause: Cause) {
         val at = BlockPos(9, 70, 9)
 
-        BlockCaptureListener(logs, attribution).onPlace(placement(at, canBuild = true, inHand = Items::class.java.getField(item).get(null) as Item))
+        BlockCaptureListener(
+            logs,
+            attribution,
+        ).onPlace(placement(at, canBuild = true, inHand = Items::class.java.getField(item).get(null) as Item))
         log.drain()
 
         assertEquals(listOf(Triple(cause, bob, Confidence.FACT)), rowsAt(at).map { Triple(it.cause, it.actor, it.confidence) })
@@ -120,7 +122,10 @@ class BlockCaptureTest : BothPlanes() {
         val at = BlockPos(9, 70, 9)
         val touches = HandTouches()
         touches.touch(WorldBlock(world, at.x, at.y, at.z))
-        touches.filed(world, listOf(BlockChange(at.x, at.y, at.z, AIR, "minecraft:farmland[moisture=0]", Cause.BLK_PLAYER_USE, now, actor = bob)))
+        touches.filed(
+            world,
+            listOf(BlockChange(at.x, at.y, at.z, AIR, "minecraft:farmland[moisture=0]", Cause.BLK_PLAYER_USE, now, actor = bob)),
+        )
 
         BlockCaptureListener(logs, attribution, touches).onPlace(placement(at, canBuild = true, inHand = Items.WOODEN_HOE))
         log.drain()

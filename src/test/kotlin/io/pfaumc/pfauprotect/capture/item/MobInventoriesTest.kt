@@ -1,7 +1,4 @@
 package io.pfaumc.pfauprotect.capture.item
-import io.pfaumc.pfauprotect.world
-
-import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.capture.block.SlotChange
 import io.pfaumc.pfauprotect.key
@@ -11,6 +8,7 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.world
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ComposterBlock
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -18,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 
 @ExtendWith(Vanilla::class)
@@ -30,11 +29,9 @@ class MobInventoriesTest {
 
     private fun <T> bag(items: List<T>) = items.groupingBy { it }.eachCount()
 
-    private fun signed(changes: List<SlotChange>) =
-        changes.map { Triple(it.slot, String(it.key.form), if (it.gain) it.qty else -it.qty) }
+    private fun signed(changes: List<SlotChange>) = changes.map { Triple(it.slot, String(it.key.form), if (it.gain) it.qty else -it.qty) }
 
-    private fun moved(shifts: List<Pair<Pocket, Pocket>>) =
-        shifts.map { (was, now) -> Triple(String(was.key.form), was.slot, now.slot) }
+    private fun moved(shifts: List<Pair<Pocket, Pocket>>) = shifts.map { (was, now) -> Triple(String(was.key.form), was.slot, now.slot) }
 
     private fun changes(before: List<Pocket>, after: List<Pocket>) = bag(signed(pocketChanges(before, after)))
 
@@ -70,8 +67,7 @@ class MobInventoriesTest {
     // back with the rest moved down and the food gone.
     @Test
     fun `a pocket packed by loading is the same stacks in other slots and what changed besides`() {
-        fun moves(before: List<Pocket>, after: List<Pocket>) =
-            bag(moved(pocketShifts(before, after).first))
+        fun moves(before: List<Pocket>, after: List<Pocket>) = bag(moved(pocketShifts(before, after).first))
         val before = listOf(Pocket(0, wheat, 2), Pocket(2, bread, 5), Pocket(3, hoe, 1))
         val after = listOf(Pocket(0, wheat, 2), Pocket(1, bread, 5), Pocket(2, hoe, 1))
 
@@ -134,8 +130,14 @@ class MobInventoriesTest {
             listOf(Cause.CRAFT_CONSUME, Cause.CRAFT_RESULT, Cause.CONSUME_FOOD),
             guess(SlotChange(0, wheat, 3, false), SlotChange(1, bread, 1, true), SlotChange(2, carrot, 10, false)),
         )
-        assertEquals(listOf(Cause.INVENTORY_LOAD, Cause.INVENTORY_LOAD), guess(SlotChange(0, wheat, 2, false), SlotChange(1, bread, 1, true)))
-        assertEquals(listOf(Cause.INVENTORY_LOAD, Cause.INVENTORY_LOAD), guess(SlotChange(0, carrot, 4, false), SlotChange(1, hoe, 1, true)))
+        assertEquals(
+            listOf(Cause.INVENTORY_LOAD, Cause.INVENTORY_LOAD),
+            guess(SlotChange(0, wheat, 2, false), SlotChange(1, bread, 1, true)),
+        )
+        assertEquals(
+            listOf(Cause.INVENTORY_LOAD, Cause.INVENTORY_LOAD),
+            guess(SlotChange(0, carrot, 4, false), SlotChange(1, hoe, 1, true)),
+        )
     }
 
     // A farmer replants the carrot it picks up within one reading, and the pocket shows nothing; a
@@ -146,9 +148,10 @@ class MobInventoriesTest {
         val item = ItemEntityRef(UUID.randomUUID())
         val block = WorldBlock(UUID.randomUUID(), 0, -60, 0)
         fun pickup() = PocketLabel(carrot.form, true, item, Cause.ITEM_PICKUP_BY_MOB_INV, 1, hand = 0)
-        fun read(before: List<Pocket>, after: List<Pocket>, vararg labels: PocketLabel, held: Boolean = false) =
-            bag(explainPocket(before, after, labels.toList()) { held }
-                .map { (change, label) -> Triple(change.slot, if (change.gain) change.qty else -change.qty, label?.cause) })
+        fun read(before: List<Pocket>, after: List<Pocket>, vararg labels: PocketLabel, held: Boolean = false) = bag(
+            explainPocket(before, after, labels.toList()) { held }
+                .map { (change, label) -> Triple(change.slot, if (change.gain) change.qty else -change.qty, label?.cause) },
+        )
 
         val five = listOf(Pocket(2, carrot, 5))
         assertEquals(

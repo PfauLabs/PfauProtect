@@ -290,8 +290,10 @@ class StoredNumbersTest {
             EntityKind.entries.associate { it.name to it.id },
         )
         assertEquals(
-            mapOf("CHAT" to 0, "COMMAND" to 1, "JOIN" to 2, "QUIT" to 3, "HIT" to 4, "TOTEM" to 5, "BOOK" to 6, "CHAT_LOCAL" to 7, "CHAT_GLOBAL" to 8,
-                "CP_CHAT" to 9, "CP_COMMAND" to 10, "CP_JOIN" to 11, "CP_QUIT" to 12),
+            mapOf(
+                "CHAT" to 0, "COMMAND" to 1, "JOIN" to 2, "QUIT" to 3, "HIT" to 4, "TOTEM" to 5, "BOOK" to 6, "CHAT_LOCAL" to 7,
+                "CHAT_GLOBAL" to 8, "CP_CHAT" to 9, "CP_COMMAND" to 10, "CP_JOIN" to 11, "CP_QUIT" to 12,
+            ),
             ChatKind.entries.associate { it.name to it.id },
         )
         assertEquals(

@@ -1,18 +1,18 @@
 package io.pfaumc.pfauprotect.attribution
 import io.pfaumc.pfauprotect.AIR
+import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.STONE
+import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bob
-import io.pfaumc.pfauprotect.BothPlanes
-import io.pfaumc.pfauprotect.T0
-import io.pfaumc.pfauprotect.Vanilla
-import io.pfaumc.pfauprotect.playerStub
-import io.pfaumc.pfauprotect.stub
-import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.playerStub
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.stub
 import net.minecraft.world.item.Items
 import org.bukkit.Location
 import org.bukkit.World
@@ -442,10 +442,16 @@ class AttributionTest : BothPlanes() {
     @Test
     fun `a dispensed shot carries who set it off past a restart`() {
         val data = HashMap<Any?, Any?>()
-        val container = stub(PersistentDataContainer::class.java, mapOf(
-            "set" to { a: Array<out Any?> -> data[a[0]] = a[2]; null },
-            "get" to { a: Array<out Any?> -> data[a[0]] },
-        ))
+        val container = stub(
+            PersistentDataContainer::class.java,
+            mapOf(
+                "set" to { a: Array<out Any?> ->
+                    data[a[0]] = a[2]
+                    null
+                },
+                "get" to { a: Array<out Any?> -> data[a[0]] },
+            ),
+        )
         val shot = stub(SmallFireball::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getPersistentDataContainer" to container))
         carryOrigin(shot, Attributed(alice, Confidence.NEARBY))
 
@@ -456,18 +462,32 @@ class AttributionTest : BothPlanes() {
         data.replaceAll { _, _ -> "not an origin" }
         assertNull(EntityOrigins().summonerOf(shot))
         // A value of another type under the key makes the container throw rather than answer.
-        val retyped = stub(PersistentDataContainer::class.java, mapOf("get" to { _: Array<out Any?> -> throw IllegalArgumentException("not a string") }))
-        assertNull(EntityOrigins().summonerOf(stub(SmallFireball::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getPersistentDataContainer" to retyped))))
+        val retyped =
+            stub(
+                PersistentDataContainer::class.java,
+                mapOf("get" to { _: Array<out Any?> -> throw IllegalArgumentException("not a string") }),
+            )
+        assertNull(
+            EntityOrigins().summonerOf(
+                stub(SmallFireball::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getPersistentDataContainer" to retyped)),
+            ),
+        )
     }
 
     @Test
     fun `a spawn egg names its player on the one mob that comes out of it`() {
         val listener = EntityOriginListener(attribution, origins)
-        val ground = stub(World::class.java, mapOf(
-            "getUID" to world,
-            "getBlockAt" to { _: Array<out Any?> -> blockAt(world, 3, 64, 3) },
-        ))
-        fun cow() = stub(Cow::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) }))
+        val ground = stub(
+            World::class.java,
+            mapOf(
+                "getUID" to world,
+                "getBlockAt" to { _: Array<out Any?> -> blockAt(world, 3, 64, 3) },
+            ),
+        )
+        fun cow() = stub(
+            Cow::class.java,
+            mapOf("getUniqueId" to UUID.randomUUID(), "getLocation" to { _: Array<out Any?> -> Location(ground, 3.5, 64.0, 3.5) }),
+        )
         val egg = CraftItemStack.asBukkitCopy(NmsItemStack(Items.COW_SPAWN_EGG))
         listener.onInteract(PlayerInteractEvent(playerStub(alice), Action.RIGHT_CLICK_BLOCK, egg, null, BlockFace.UP))
 

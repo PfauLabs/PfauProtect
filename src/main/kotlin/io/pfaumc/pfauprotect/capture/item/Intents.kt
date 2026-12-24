@@ -2,12 +2,12 @@ package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.ItemKey
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -76,8 +76,7 @@ class Intent(
     // A recorded movement that names neither end is still not a label: read as one it would emit the
     // very row it was left to suppress. Anything else has to name the far end to have something to
     // say about a loss or a gain at all.
-    internal fun aims(loss: Boolean) =
-        recorded && from == null && to == null || (if (loss) to else from) != null
+    internal fun aims(loss: Boolean) = recorded && from == null && to == null || (if (loss) to else from) != null
 
     internal fun matches(form: ByteArray) = this.form == null || this.form.contentEquals(form)
 }

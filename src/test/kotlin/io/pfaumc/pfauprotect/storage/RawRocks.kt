@@ -14,11 +14,7 @@ import java.util.HexFormat
 // The only way to a row the code under test would never write. Whoever owns the base has to have shut
 // it first: RocksDB takes one writer per directory. `families` opens (creating if missing) a base with
 // exactly those families, as an older build would have left it; by default the ones already on disk.
-internal fun rawEdit(
-    at: Path,
-    families: List<String>? = null,
-    body: (raw: RocksDB, family: (String) -> ColumnFamilyHandle) -> Unit,
-) {
+internal fun rawEdit(at: Path, families: List<String>? = null, body: (raw: RocksDB, family: (String) -> ColumnFamilyHandle) -> Unit) {
     RocksDB.loadLibrary()
     val path = at.toAbsolutePath().toString()
     val names = families?.map { it.toByteArray() } ?: Options().use { RocksDB.listColumnFamilies(it, path) }

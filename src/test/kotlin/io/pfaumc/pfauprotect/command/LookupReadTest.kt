@@ -1,65 +1,64 @@
 package io.pfaumc.pfauprotect.command
 import io.pfaumc.pfauprotect.AIR
-import io.pfaumc.pfauprotect.STONE
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.BothPlanes
+import io.pfaumc.pfauprotect.STONE
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.bob
-import io.pfaumc.pfauprotect.ledgerEntry
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.api.LookupRow
-import io.pfaumc.pfauprotect.storage.EntityChange
-import io.pfaumc.pfauprotect.model.EntityKind
-import io.pfaumc.pfauprotect.model.Confidence
-import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.attribution.Attributed
+import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.block.moved
+import io.pfaumc.pfauprotect.capture.block.payloadOf
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.ledgerEntry
+import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.rollback.refusalOf
-import org.junit.jupiter.api.Assertions.assertNotNull
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
-import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.capture.block.payloadOf
-import io.pfaumc.pfauprotect.capture.entity.bytesOf
-import io.pfaumc.pfauprotect.capture.block.moved
-import net.minecraft.nbt.CompoundTag
+import io.pfaumc.pfauprotect.rollback.refusalOf
+import io.pfaumc.pfauprotect.senderInto
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.EntityChange
+import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import net.kyori.adventure.text.TextComponent
+import net.kyori.adventure.text.TranslatableComponent
+import net.kyori.adventure.text.event.ClickEvent
+import net.kyori.adventure.text.format.TextDecoration
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.SignBlockEntity
 import net.minecraft.world.level.block.entity.SignTextSlot
-import io.pfaumc.pfauprotect.lookupsOf
-import io.pfaumc.pfauprotect.senderInto
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
-import net.kyori.adventure.text.Component as AdventureComponent
-import net.kyori.adventure.text.TextComponent
-import net.kyori.adventure.text.TranslatableComponent
-import net.kyori.adventure.text.event.ClickEvent
-import net.kyori.adventure.text.format.TextDecoration
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
+import net.kyori.adventure.text.Component as AdventureComponent
 import net.minecraft.world.item.ItemStack as NmsItemStack
-
 
 // Both planes are read through the one command a moderator has. A block plane nothing can read is a
 // block plane nobody can check.
@@ -93,7 +92,11 @@ class LookupReadTest : BothPlanes() {
                 else -> {}
             }
             c.children().forEach(::walk)
-            (c.hoverEvent()?.value() as? AdventureComponent)?.let { append("{"); walk(it); append("}") }
+            (c.hoverEvent()?.value() as? AdventureComponent)?.let {
+                append("{")
+                walk(it)
+                append("}")
+            }
         }
         walk(component)
     }
@@ -101,7 +104,9 @@ class LookupReadTest : BothPlanes() {
     // [flat], then what each click runs and each strike, which [flat] leaves out.
     private fun marked(component: AdventureComponent): String = flat(component) + buildString {
         fun walk(c: AdventureComponent) {
-            c.clickEvent()?.takeIf { it.action() == ClickEvent.Action.RUN_COMMAND }?.let { append(" [run:${(it.payload() as ClickEvent.Payload.Text).value()}]") }
+            c.clickEvent()?.takeIf {
+                it.action() == ClickEvent.Action.RUN_COMMAND
+            }?.let { append(" [run:${(it.payload() as ClickEvent.Payload.Text).value()}]") }
             if (c.decoration(TextDecoration.STRIKETHROUGH) == TextDecoration.State.TRUE) append(" [strike]")
             c.children().forEach(::walk)
         }
@@ -256,12 +261,25 @@ class LookupReadTest : BothPlanes() {
         val cobblestone = byteArrayOf(4)
         val diamond = byteArrayOf(5)
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
-        shared.submit(listOf(
-            Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 30, actor = alice),
-            Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), cobblestone, null, 1, T0 + 30, actor = alice),
-        ))
+        shared.submit(
+            listOf(
+                Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 30, actor = alice),
+                Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), cobblestone, null, 1, T0 + 30, actor = alice),
+            ),
+        )
         // What a container held spills in a transaction of its own and is what gets looked for: it stays a line.
-        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 10, 64, -3, 0), ItemEntityRef(UUID.randomUUID()), diamond, null, 3, T0 + 30, actor = alice))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_BREAK_DROP,
+                Container(world, 10, 64, -3, 0),
+                ItemEntityRef(UUID.randomUUID()),
+                diamond,
+                null,
+                3,
+                T0 + 30,
+                actor = alice,
+            ),
+        )
         shared.drain()
         log.drain()
 
@@ -284,10 +302,12 @@ class LookupReadTest : BothPlanes() {
     fun `a drop a rollback did not give back stays a line beside the block it put back`() {
         val at = WorldBlock(world, 10, 64, -3)
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
-        shared.submit(listOf(
-            Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 30, actor = alice),
-            Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0 + 30, actor = alice),
-        ))
+        shared.submit(
+            listOf(
+                Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 30, actor = alice),
+                Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0 + 30, actor = alice),
+            ),
+        )
         log.submit(listOf(BlockChange(10, 64, -3, AIR, STONE, Cause.ROLLBACK, T0 + 5000)))
         shared.drain()
         log.drain()
@@ -295,7 +315,10 @@ class LookupReadTest : BothPlanes() {
         val lines = said().filter { "\n" in it }
         assertTrue(lines.single { it.contains("\nblk_player_break}") }.let { "rolled back" in it && "items:" !in it }, "$lines")
         assertTrue(lines.any { it.contains("on the ground") && "rolled back" !in it }, "$lines")
-        assertTrue(lines.none { it.contains("on the ground") && it.contains("block.minecraft.stone") }, "the block's own form stays folded: $lines")
+        assertTrue(
+            lines.none { it.contains("on the ground") && it.contains("block.minecraft.stone") },
+            "the block's own form stays folded: $lines",
+        )
     }
 
     // A placement's item leaves the hand in the recompute pass after its row, so a break right after it is nearer in
@@ -320,11 +343,13 @@ class LookupReadTest : BothPlanes() {
     @Test
     fun `a drop of a transaction over many places stays a line`() {
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_TNT, T0), BlockChange(11, 64, -3, STONE, AIR, Cause.BLK_TNT, T0)))
-        shared.submit(listOf(
-            Transfer(Cause.BLK_TNT, WorldBlock(world, 10, 64, -3), Void, stone, null, 1, T0),
-            Transfer(Cause.BLK_TNT, WorldBlock(world, 11, 64, -3), Void, stone, null, 1, T0),
-            Transfer(Cause.BLK_TNT, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0),
-        ))
+        shared.submit(
+            listOf(
+                Transfer(Cause.BLK_TNT, WorldBlock(world, 10, 64, -3), Void, stone, null, 1, T0),
+                Transfer(Cause.BLK_TNT, WorldBlock(world, 11, 64, -3), Void, stone, null, 1, T0),
+                Transfer(Cause.BLK_TNT, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0),
+            ),
+        )
         shared.drain()
         log.drain()
 
@@ -389,12 +414,23 @@ class LookupReadTest : BothPlanes() {
     fun `paging through a player's lookup shows every line once`() {
         val by = Attributed(alice, Confidence.FACT)
         // Two long runs, one in each plane, each longer than a first page reads of it.
-        repeat(100) { shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), Container(world, 50, 64, 0, 0), stone, null, 1, T0 + 200_000 + it)) }
+        repeat(100) {
+            shared.submit(
+                Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), Container(world, 50, 64, 0, 0), stone, null, 1, T0 + 200_000 + it),
+            )
+        }
         repeat(30) { log.submit(listOf(BlockChange(it, 70, 0, STONE, AIR, Cause.BLK_FIRE_BURN, T0 + 100_000 + it, actor = alice))) }
         // And a blast of one millisecond in both planes, which only `#all` pages through row by row.
         repeat(10) {
             log.submit(listOf(BlockChange(it, 80, 0, STONE, AIR, Cause.BLK_TNT, T0 + 300_000, actor = alice)))
-            log.submit(listOf(EntityChange(it, 80, 1, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cat", UUID.randomUUID(), T0 + 300_000, actor = alice)))
+            log.submit(
+                listOf(
+                    EntityChange(
+                        it, 80, 1, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cat", UUID.randomUUID(), T0 + 300_000,
+                        actor = alice,
+                    ),
+                ),
+            )
         }
         repeat(12) {
             val ts = T0 + it * 1000L
@@ -473,8 +509,33 @@ class LookupReadTest : BothPlanes() {
     // shows the row as put back: a wither's leaves read as never rolled back.
     @Test
     fun `a row a rollback put back after the window is marked, a leaf by the state it was given`() {
-        log.submit(listOf(BlockChange(10, 64, -3, "minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]", AIR, Cause.BLK_WITHER, T0, actor = alice)))
-        log.submit(listOf(BlockChange(10, 64, -3, AIR, "minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]", Cause.ROLLBACK, T0 + 60_000)))
+        log.submit(
+            listOf(
+                BlockChange(
+                    10,
+                    64,
+                    -3,
+                    "minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]",
+                    AIR,
+                    Cause.BLK_WITHER,
+                    T0,
+                    actor = alice,
+                ),
+            ),
+        )
+        log.submit(
+            listOf(
+                BlockChange(
+                    10,
+                    64,
+                    -3,
+                    AIR,
+                    "minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]",
+                    Cause.ROLLBACK,
+                    T0 + 60_000,
+                ),
+            ),
+        )
         log.drain()
         val window = LookupQuery(fromMillis = T0 - 1000, untilMillis = T0 + 1000)
 
@@ -500,7 +561,7 @@ class LookupReadTest : BothPlanes() {
             listOf(
                 Transfer(Cause.ANVIL_COMBINE, anvil, Void, worn, null, 1, T0, kind = Kind.MUTATE),
                 Transfer(Cause.ANVIL_COMBINE, Void, anvil, repaired, null, 1, T0, kind = Kind.MUTATE),
-            )
+            ),
         )
         shared.drain()
 
@@ -519,8 +580,8 @@ class LookupReadTest : BothPlanes() {
                 EntityChange(
                     10, 64, -3, EntityKind.REMOVED, Cause.BLK_TNT, "minecraft:cow",
                     UUID.randomUUID(), T0, actor = alice, before = byteArrayOf(10, 0, 0, 0),
-                )
-            )
+                ),
+            ),
         )
         log.drain()
 
@@ -546,7 +607,9 @@ class LookupReadTest : BothPlanes() {
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
         log.drain()
         val chest = Container(world, 11, 64, -3, 0)
-        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), codec.encode(NmsItemStack(Items.DIAMOND)).form, null, 1, T0))
+        shared.submit(
+            Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), codec.encode(NmsItemStack(Items.DIAMOND)).form, null, 1, T0),
+        )
         shared.drain()
         val broken = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 10, reverse = false).single()
         val taken = shared.holderEntries(chest, 0, Long.MAX_VALUE).single()
@@ -576,8 +639,10 @@ class LookupReadTest : BothPlanes() {
         shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 2), Nested(UUID.randomUUID(), 0), diamond, null, 1, T0 + 8))
         shared.drain()
         fun filter(words: String, isPlayer: (UUID) -> Boolean = { false }) = RowFilter(shared, parseLookupQuery(words), isPlayer = isPlayer)
+
         // A slot-0 read covers every slot, so one move can answer with both its halves.
-        fun RowFilter.on(ts: Long, holder: Holder) = shared.holderEntries(holder, 0, Long.MAX_VALUE).filter { it.timestamp == ts }.any(::keeps)
+        fun RowFilter.on(ts: Long, holder: Holder) =
+            shared.holderEntries(holder, 0, Long.MAX_VALUE).filter { it.timestamp == ts }.any(::keeps)
 
         // The deposit, from the player's side and from the container's.
         assertTrue(filter("a:-inventory").on(T0, PlayerInv(alice, 0)))
@@ -634,8 +699,10 @@ class LookupReadTest : BothPlanes() {
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
         log.drain()
         val broken = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 10, reverse = false).single()
-        val kill = EntityRow(1, 64, 1, T0, 2, 0, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, Confidence.FACT, alice)
-        val blown = EntityRow(1, 64, 1, T0, 3, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.FACT)
+        val kill =
+            EntityRow(1, 64, 1, T0, 2, 0, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, Confidence.FACT, alice)
+        val blown =
+            EntityRow(1, 64, 1, T0, 3, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.FACT)
         fun filter(words: String, vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery(words), users.toList())
 
         assertTrue(filter("i:stone&air").keeps(broken))
@@ -688,7 +755,9 @@ class LookupReadTest : BothPlanes() {
         log.submit(listOf(BlockChange(11, 64, -3, AIR, "minecraft:chest", Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
         log.submit(listOf(BlockChange(12, 64, -3, AIR, "minecraft:chest", Cause.BLK_PLAYER_PLACE, T0, actor = bob)))
         log.drain()
-        for (x in 11..13) shared.submit(Transfer(Cause.CONTAINER_REMOVE, Container(world, x, 64, -3, 0), PlayerInv(alice, 0), stone, null, 1, T0 + 10))
+        for (x in 11..13) shared.submit(
+            Transfer(Cause.CONTAINER_REMOVE, Container(world, x, 64, -3, 0), PlayerInv(alice, 0), stone, null, 1, T0 + 10),
+        )
         shared.drain()
 
         val lines = said(parseLookupQuery("action:steal radius:3"))
@@ -705,8 +774,29 @@ class LookupReadTest : BothPlanes() {
         log.drain()
         val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
         val spot = WorldBlock(world, 12, 64, -3)
-        shared.submit(Transfer(Cause.CONTAINER_THROW, Container(world, 12, 64, -3, 1), ItemEntityRef(UUID.randomUUID()), diamond, null, 5, T0 + 10, actor = alice, spot = spot))
-        shared.submit(Transfer(Cause.DROP_FROM_MENU, PlayerInv(alice, 0), ItemEntityRef(UUID.randomUUID()), diamond, null, 7, T0 + 20, actor = alice, spot = spot))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_THROW,
+                Container(
+                    world,
+                    12,
+                    64,
+                    -3,
+                    1,
+                ),
+                ItemEntityRef(UUID.randomUUID()), diamond, null, 5, T0 + 10, actor = alice, spot = spot,
+            ),
+        )
+        shared.submit(
+            Transfer(
+                Cause.DROP_FROM_MENU,
+                PlayerInv(
+                    alice,
+                    0,
+                ),
+                ItemEntityRef(UUID.randomUUID()), diamond, null, 7, T0 + 20, actor = alice, spot = spot,
+            ),
+        )
         shared.drain()
 
         for (asked in listOf("action:steal", "action:-container", "action:container")) {
@@ -730,8 +820,10 @@ class LookupReadTest : BothPlanes() {
         shared.drain()
 
         for ((asked, put, taken) in listOf(
-            Triple("action:+container", true, false), Triple("action:-container", false, true),
-            Triple("action:steal", false, true), Triple("action:container", true, true),
+            Triple("action:+container", true, false),
+            Triple("action:-container", false, true),
+            Triple("action:steal", false, true),
+            Triple("action:container", true, true),
         )) {
             val lines = said(parseLookupQuery("$asked radius:3"))
             assertEquals(put, lines.any { "×3" in it }, "$asked: $lines")
@@ -811,7 +903,20 @@ class LookupReadTest : BothPlanes() {
         log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice)))
         // More rows of Bob's in the box than a walk of it may step over: an entry and its row are two steps each.
         (0 until 130_000).chunked(10_000).forEach { part ->
-            log.submit(part.map { BlockChange(10 + it % 30, 64 + it / 30 % 20, -3 + it / 600 % 30, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 1 + it, actor = bob) })
+            log.submit(
+                part.map {
+                    BlockChange(
+                        10 + it % 30,
+                        64 + it / 30 % 20,
+                        -3 + it / 600 % 30,
+                        AIR,
+                        STONE,
+                        Cause.BLK_PLAYER_PLACE,
+                        T0 + 1 + it,
+                        actor = bob,
+                    )
+                },
+            )
         }
         log.drain()
         // Rows of Alice's outside the box are no part of the answer.
@@ -819,21 +924,36 @@ class LookupReadTest : BothPlanes() {
         log.drain()
         // An item row naming her only as its actor is in no index of hers; the walk of the box, newest first, met it.
         val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
-        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 12, 64, -3, 0), ItemEntityRef(UUID.randomUUID()), diamond, null, 2, T0 + 200_000, actor = alice))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_BREAK_DROP,
+                Container(world, 12, 64, -3, 0),
+                ItemEntityRef(UUID.randomUUID()),
+                diamond,
+                null,
+                2,
+                T0 + 200_000,
+                actor = alice,
+            ),
+        )
         // A recent break the walk met with what fell out of it. The index reaches a drop only through the place's newest
         // rows, and Bob's bury it.
         log.submit(listOf(BlockChange(11, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 300_000, actor = alice)))
         log.drain()
         val at = WorldBlock(world, 11, 64, -3)
-        shared.submit(listOf(
-            Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 300_030, actor = alice),
-            Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0 + 300_030, actor = alice),
-        ))
+        shared.submit(
+            listOf(
+                Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 300_030, actor = alice),
+                Transfer(Cause.BLOCK_DROP, Void, ItemEntityRef(UUID.randomUUID()), byteArrayOf(4), null, 1, T0 + 300_030, actor = alice),
+            ),
+        )
         repeat(40) { shared.submit(Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 300_100 + it, actor = bob)) }
         // A placement both reads meet, each by its own end: the place's posting and the one in her slots.
         log.submit(listOf(BlockChange(13, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 400_000, actor = alice)))
         log.drain()
-        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 1), WorldBlock(world, 13, 64, -3), stone, null, 1, T0 + 400_010, actor = alice))
+        shared.submit(
+            Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 1), WorldBlock(world, 13, 64, -3), stone, null, 1, T0 + 400_010, actor = alice),
+        )
         shared.drain()
 
         val lines = said(LookupQuery(users = listOf("Alice"), radius = 40, all = true), players = mapOf("Alice" to alice, "Bob" to bob))
@@ -852,14 +972,42 @@ class LookupReadTest : BothPlanes() {
     @Test
     fun `a placement both reads meet by its two ends is told once`() {
         (0 until 130_000).chunked(10_000).forEach { part ->
-            log.submit(part.map { BlockChange(10 + it % 30, 64 + it / 30 % 20, -3 + it / 600 % 30, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 1 + it, actor = bob) })
+            log.submit(
+                part.map {
+                    BlockChange(
+                        10 + it % 30,
+                        64 + it / 30 % 20,
+                        -3 + it / 600 % 30,
+                        AIR,
+                        STONE,
+                        Cause.BLK_PLAYER_PLACE,
+                        T0 + 1 + it,
+                        actor = bob,
+                    )
+                },
+            )
         }
         log.submit(listOf(BlockChange(13, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 200_000, actor = alice)))
         log.drain()
-        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 1), WorldBlock(world, 13, 64, -3), stone, null, 1, T0 + 200_010, actor = alice))
+        shared.submit(
+            Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 1), WorldBlock(world, 13, 64, -3), stone, null, 1, T0 + 200_010, actor = alice),
+        )
         shared.drain()
         (0 until 260_000).chunked(10_000).forEach { part ->
-            log.submit(part.map { BlockChange(500 + it % 100, 64, 500 + it / 100 % 100, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 300_000 + it, actor = alice) })
+            log.submit(
+                part.map {
+                    BlockChange(
+                        500 + it % 100,
+                        64,
+                        500 + it / 100 % 100,
+                        AIR,
+                        STONE,
+                        Cause.BLK_PLAYER_PLACE,
+                        T0 + 300_000 + it,
+                        actor = alice,
+                    )
+                },
+            )
         }
         log.drain()
 
@@ -875,7 +1023,19 @@ class LookupReadTest : BothPlanes() {
     @Test
     fun `a player's lookup without a radius finds their throw out of a chest`() {
         val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
-        shared.submit(Transfer(Cause.CONTAINER_THROW, Container(world, 12, 64, -3, 1), ItemEntityRef(UUID.randomUUID()), diamond, null, 5, T0, actor = alice, spot = WorldBlock(world, 12, 64, -3)))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_THROW,
+                Container(
+                    world,
+                    12,
+                    64,
+                    -3,
+                    1,
+                ),
+                ItemEntityRef(UUID.randomUUID()), diamond, null, 5, T0, actor = alice, spot = WorldBlock(world, 12, 64, -3),
+            ),
+        )
         shared.drain()
         val players = mapOf("Alice" to alice, "Bob" to bob)
 
@@ -890,10 +1050,16 @@ class LookupReadTest : BothPlanes() {
     fun `a player's lookup for one item finds it behind many newer rows of others`() {
         val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
         shared.submit(Transfer(Cause.CONTAINER_REMOVE, Container(world, 11, 64, -3, 0), PlayerInv(alice, 0), diamond, null, 3, T0))
-        repeat(200) { shared.submit(Transfer(Cause.PICKUP, ItemEntityRef(UUID.randomUUID()), PlayerInv(alice, 1), stone, null, 1, T0 + 10 + it)) }
+        repeat(
+            200,
+        ) { shared.submit(Transfer(Cause.PICKUP, ItemEntityRef(UUID.randomUUID()), PlayerInv(alice, 1), stone, null, 1, T0 + 10 + it)) }
         shared.drain()
 
-        val lines = said(LookupQuery(users = listOf("Alice"), radius = -1, included = listOf("diamond"), rows = 1, all = true), players = mapOf("Alice" to alice))
+        val lines =
+            said(
+                LookupQuery(users = listOf("Alice"), radius = -1, included = listOf("diamond"), rows = 1, all = true),
+                players = mapOf("Alice" to alice),
+            )
 
         assertTrue(lines.any { "item.minecraft.diamond" in it && "×3" in it }, "$lines")
     }
@@ -939,16 +1105,25 @@ class LookupReadTest : BothPlanes() {
 
         val lines = said(LookupQuery(radius = 2, causes = setOf(Cause.DROP_FROM_HAND)))
         assertEquals(1, lines.count { it.contains("11 64 -4") }, "$lines")
-        assertTrue(said(LookupQuery(radius = 2, causes = setOf(Cause.DROP_FROM_HAND), page = 1), target = LookupTarget(world, 100, 64, 100, "far")).none { it.contains("11 64 -4") })
+        assertTrue(
+            said(
+                LookupQuery(radius = 2, causes = setOf(Cause.DROP_FROM_HAND), page = 1),
+                target = LookupTarget(world, 100, 64, 100, "far"),
+            ).none {
+                it.contains("11 64 -4")
+            },
+        )
     }
 
     @Test
     fun `a transaction far too big for one position is not pulled in behind it`() {
         val here = WorldBlock(world, 10, 64, -3)
         val crater = (1..12).map { WorldBlock(world, 10 + it, 64, -3) }
-        shared.submit((listOf(here) + crater).map {
-            Transfer(Cause.BLK_TNT, it, Void, stone, null, 1, T0)
-        })
+        shared.submit(
+            (listOf(here) + crater).map {
+                Transfer(Cause.BLK_TNT, it, Void, stone, null, 1, T0)
+            },
+        )
         shared.drain()
 
         val byPosition = shared.holderEntries(here, 0, Long.MAX_VALUE)
@@ -1061,8 +1236,8 @@ class LookupReadTest : BothPlanes() {
                 EntityChange(
                     10, 64, -3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cat",
                     cat, T0, before = byteArrayOf(10, 0, 0, 0),
-                )
-            )
+                ),
+            ),
         )
         log.submit(listOf(BlockChange(10, 65, -3, STONE, AIR, Cause.BLK_FIRE_BURN, T0)))
         log.submit(
@@ -1070,8 +1245,8 @@ class LookupReadTest : BothPlanes() {
                 EntityChange(
                     10, 64, -3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:cat",
                     cat, T0 + 1000, after = byteArrayOf(10, 0, 0, 0),
-                )
-            )
+                ),
+            ),
         )
         log.submit(listOf(BlockChange(10, 65, -3, AIR, STONE, Cause.ROLLBACK, T0 + 1000)))
         log.drain()
@@ -1080,7 +1255,9 @@ class LookupReadTest : BothPlanes() {
         assertTrue(kills.any { it.contains("entity.minecraft.cat") && it.contains("rolled back") }, "$kills")
         val burns = said(LookupQuery(radius = 2, causes = Action.FIRE.causes))
         assertTrue(burns.any { it.contains("minecraft:stone") && it.contains("rolled back") }, "$burns")
-        assertTrue(said(LookupQuery(radius = 2, causes = Action.KILL.causes, rolledBack = false)).none { it.contains("entity.minecraft.cat") })
+        assertTrue(
+            said(LookupQuery(radius = 2, causes = Action.KILL.causes, rolledBack = false)).none { it.contains("entity.minecraft.cat") },
+        )
     }
 
     // A theft a rollback gave back reads as rolled back; the rollback's own posting does not.
@@ -1097,7 +1274,10 @@ class LookupReadTest : BothPlanes() {
         assertTrue(lines.single { it.contains("\ncontainer_remove}") }.contains("rolled back"), "$lines")
         // Out of the chest into her hands reads as taken out, and the chest the lookup is about is not repeated on
         // the line, by its ends or its place: the heading has it.
-        assertTrue(lines.single { it.contains("\ncontainer_remove}") }.let { "took out" in it && "→" !in it && "10 64 -3" !in it }, "$lines")
+        assertTrue(
+            lines.single { it.contains("\ncontainer_remove}") }.let { "took out" in it && "→" !in it && "10 64 -3" !in it },
+            "$lines",
+        )
         assertTrue(lines.first().contains("(10 64 -3 "), "$lines")
         // A page alone is the last one, and says so.
         assertTrue(lines.last().let { it.startsWith("-----") && "page 1, the last" in it }, "$lines")
@@ -1158,7 +1338,9 @@ class LookupReadTest : BothPlanes() {
     // a hopper fed from a chest elsewhere still says where the chest stands.
     @Test
     fun `a line of a lookup of one place gives only the other end's place`() {
-        shared.submit(Transfer(Cause.HOPPER_PULL_CONTAINER, Container(world, 10, 65, -3, 0), Container(world, 10, 64, -3, 0), stone, null, 1, T0))
+        shared.submit(
+            Transfer(Cause.HOPPER_PULL_CONTAINER, Container(world, 10, 65, -3, 0), Container(world, 10, 64, -3, 0), stone, null, 1, T0),
+        )
         shared.drain()
 
         // radius:0 reads the one place too.
@@ -1229,8 +1411,8 @@ class LookupReadTest : BothPlanes() {
                 BlockChange(
                     10, 64, -3, sign, sign, Cause.BLK_PLAYER_PLACE, T0 + 1000,
                     payloadBefore = sign("здесь был Боб"), payloadAfter = sign("здесь была Алиса"),
-                )
-            )
+                ),
+            ),
         )
         log.submit(listOf(BlockChange(10, 64, -2, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 2000, payloadAfter = byteArrayOf(1, 2, 3))))
         log.drain()
@@ -1262,7 +1444,7 @@ class LookupReadTest : BothPlanes() {
     fun `a world with no open base answers without the block plane rather than failing`() {
         val other = UUID.randomUUID()
         shared.submit(
-            Transfer(Cause.BLOCK_PLACE, Void, WorldBlock(other, 1, 64, 1), stone, null, 1, T0)
+            Transfer(Cause.BLOCK_PLACE, Void, WorldBlock(other, 1, 64, 1), stone, null, 1, T0),
         )
         shared.drain()
 

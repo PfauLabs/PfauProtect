@@ -20,10 +20,10 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
-import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.UUID
 
 class ConfiscationTest : OneLedger() {
     private val world = UUID.fromString("00000000-0000-4000-8000-000000000007")
@@ -37,8 +37,7 @@ class ConfiscationTest : OneLedger() {
     }
 
     // Summed, so a debt split over several entries counts all of them rather than whichever came last.
-    private fun owed(tally: Tally): Map<Taker, Int> =
-        owedFor(log, tally).groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
+    private fun owed(tally: Tally): Map<Taker, Int> = owedFor(log, tally).groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
 
     private fun reader(vararg named: UUID, inward: Boolean = true, outward: Boolean = true) =
         HandReader(log, 0..Long.MAX_VALUE, named.toSet(), inward, outward) {
@@ -103,7 +102,7 @@ class ConfiscationTest : OneLedger() {
             listOf(
                 Transfer(Cause.BLOCK_DROP, WorldBlock(world, 20, 64, 20), Void, box, null, 1, T0 + 100, actor = bob),
                 Transfer(Cause.BLOCK_DROP, Void, pile, box, null, 1, T0 + 100, actor = bob),
-            )
+            ),
         )
         log.submit(Transfer(Cause.CONTAINER_BREAK_PACK, stood, Nested(owner, 0), diamond, null, 16, T0 + 140))
         log.drain()
@@ -128,8 +127,10 @@ class ConfiscationTest : OneLedger() {
         val block = byteArrayOf(57)
         val table = Container(world, 9, 64, 9, 0)
         log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 9, T0))
-        log.submit((1..9).map { Transfer(Cause.CRAFT_CONSUME, table.copy(slot = it), Void, diamond, null, 1, T0 + 1) } +
-            Transfer(Cause.CRAFT_RESULT, Void, PlayerInv(bob, 5), block, null, 1, T0 + 1))
+        log.submit(
+            (1..9).map { Transfer(Cause.CRAFT_CONSUME, table.copy(slot = it), Void, diamond, null, 1, T0 + 1) } +
+                Transfer(Cause.CRAFT_RESULT, Void, PlayerInv(bob, 5), block, null, 1, T0 + 1),
+        )
         log.drain()
 
         val tally = returned(PlayerInv(bob, 4), 9).apply { since = T0 }
@@ -161,7 +162,10 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(bob, 4), elsewhere, diamond, null, 1, T0 + 2))
         log.drain()
 
-        val tally = returned(PlayerInv(bob, 4), 7).apply { since = T0; undone += steps }
+        val tally = returned(PlayerInv(bob, 4), 7).apply {
+            since = T0
+            undone += steps
+        }
         assertEquals(mapOf(Carrier(bob) to 6), owed(tally))
         tally.undone += elsewhere
         tally.traces.clear()
@@ -277,8 +281,10 @@ class ConfiscationTest : OneLedger() {
         assertTrue(out.all { it.back })
         assertEquals(
             mapOf(
-                (Carrier(bob) to id(diamond)) to 2, (Vanished(burned.uuid) to id(diamond)) to 2,
-                (Stored(chest) to id(stone)) to 2, (Vanished(alice) to id(bread)) to 1,
+                (Carrier(bob) to id(diamond)) to 2,
+                (Vanished(burned.uuid) to id(diamond)) to 2,
+                (Stored(chest) to id(stone)) to 2,
+                (Vanished(alice) to id(bread)) to 1,
             ),
             owedByForm(out),
         )
@@ -550,7 +556,7 @@ class ConfiscationTest : OneLedger() {
                 Transfer(Cause.BLOCK_DROP, here, Void, stone, null, 1, T0, actor = bob),
                 Transfer(Cause.BLOCK_DROP, there, Void, stone, null, 1, T0, actor = bob),
                 Transfer(Cause.BLOCK_DROP, Void, drop, stone, null, 2, T0, actor = bob),
-            )
+            ),
         )
         log.submit(Transfer(Cause.PICKUP, drop, PlayerInv(bob, 1), stone, null, 2, T0 + 1))
         log.drain()
@@ -578,7 +584,7 @@ class ConfiscationTest : OneLedger() {
                 Owed(Carrier(bob), 1, 4, Trail(stashes = listOf(chest, other))),
                 Owed(Carrier(bob), 2, 5),
                 Owed(Carrier(alice), 1, 6),
-            )
+            ),
         ).associateBy { it.taker to it.formId }
 
         val sums = mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6)

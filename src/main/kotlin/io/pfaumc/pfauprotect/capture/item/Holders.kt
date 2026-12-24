@@ -1,23 +1,23 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.bukkit.craftbukkit.block.CraftBlock
-import net.minecraft.world.level.block.ShelfBlock
 import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
 import io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent
 import io.papermc.paper.event.player.PlayerInsertLecternBookEvent
 import io.papermc.paper.event.player.PlayerItemFrameChangeEvent
+import io.pfaumc.pfauprotect.capture.block.SlotChange
+import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.capture.block.SlotChange
-import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.capture.block.spotOf
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import net.minecraft.world.level.block.ShelfBlock
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.Block
 import org.bukkit.block.Campfire
+import org.bukkit.craftbukkit.block.CraftBlock
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
 import org.bukkit.event.Event
@@ -178,14 +178,20 @@ class HolderListener(
         val player = event.player
         val slot = slotIndex(event.slot)
         codec.encodeOrNull(event.armorStandItem)?.let { taken ->
-            capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, from = takeFrom(stand, slot, taken.form), form = taken.form, qty = taken.count))
+            capture.intend(
+                player,
+                Intent(Cause.ARMOR_STAND_SWAP, from = takeFrom(stand, slot, taken.form), form = taken.form, qty = taken.count),
+            )
         }
         // Creative dresses the stand in a copy and takes nothing from the player.
         if (player.gameMode == GameMode.CREATIVE) return
         codec.encodeOrNull(event.playerItem)?.let { given ->
             bookHeld(stand, slot, given.form)
             val to = EntitySlot(stand.uniqueId, slot)
-            capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)))
+            capture.intend(
+                player,
+                Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)),
+            )
         }
     }
 
@@ -208,7 +214,10 @@ class HolderListener(
         val form = codec.encodeOrNull(stack)?.form ?: return
         bookHeld(entity, slot, form)
         val to = EntitySlot(entity.uniqueId, slot)
-        capture.intend(player, Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }))
+        capture.intend(
+            player,
+            Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }),
+        )
     }
 
     // Taking the item back out drops it as an entity, and the drop is where it comes out of the frame.
@@ -245,7 +254,10 @@ class HolderListener(
                 bookHeld(mob, index, put.form)
                 val cause = if (takesHandedItem(mob)) Cause.GIVE_ITEM_TO_MOB else Cause.EQUIP_MOB
                 val hand = capture.handSlot(click.player, click.hand)
-                capture.intend(click.player, Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand))
+                capture.intend(
+                    click.player,
+                    Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand),
+                )
             } else if (put == null && removed != null && click.form == null) {
                 val from = takeFrom(mob, index, removed.form)
                 capture.intend(click.player, Intent(Cause.CONTAINER_REMOVE, from = from, form = removed.form, qty = removed.count))
@@ -263,7 +275,15 @@ class HolderListener(
         val actor = (event.attacker as? Player)?.uniqueId
         for ((slot, stack) in contents.withIndex()) {
             val encoded = codec.encodeOrNull(stack) ?: continue
-            origins.expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)
+            origins.expect(
+                EntitySlot(vehicle.uniqueId, slot),
+                Cause.CONTAINER_BREAK_DROP,
+                encoded.key,
+                spot,
+                encoded.count,
+                actor,
+                tag = vehicle.uniqueId,
+            )
         }
     }
 

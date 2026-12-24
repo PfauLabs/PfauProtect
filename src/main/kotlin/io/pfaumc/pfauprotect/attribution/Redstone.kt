@@ -1,11 +1,11 @@
 package io.pfaumc.pfauprotect.attribution
 import io.papermc.paper.entity.Leashable
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.capture.item.positionOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.capture.item.positionOf
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.BlockLogs
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.Tag
@@ -192,8 +192,7 @@ internal fun powered(data: BlockData, current: Int): BlockData = data.clone().al
 }
 
 // What a player presses, steps on or pulls, rather than what their hand merely touches.
-private fun isSwitch(type: Material) =
-    Tag.BUTTONS.isTagged(type) || Tag.PRESSURE_PLATES.isTagged(type) || type == Material.LEVER
+private fun isSwitch(type: Material) = Tag.BUTTONS.isTagged(type) || Tag.PRESSURE_PLATES.isTagged(type) || type == Material.LEVER
 
 // What lays a trap: a hand, or a command a player ran.
 private val TRAP_CAUSES = PLACING_CAUSES + Cause.BLK_COMMAND
@@ -221,8 +220,7 @@ internal class Blast(val at: Set<WorldBlock>, val cause: Cause, val behind: Behi
 }
 
 // A step taken is worked out, whatever was seen at the start of it.
-internal fun Attributed.inferred(): Attributed =
-    if (confidence == Confidence.FACT) copy(confidence = Confidence.INFERRED) else this
+internal fun Attributed.inferred(): Attributed = if (confidence == Confidence.FACT) copy(confidence = Confidence.INFERRED) else this
 
 /**
  * The last player who moved an entity that goes on moving by itself: a knock, a wind charge, a
@@ -426,7 +424,7 @@ class RedstoneListener(
                 Behind(by),
                 if (swung) null else typeOf(source),
                 nanos(),
-            )
+            ),
         )
         if (by == null) return
         energy.note(positionOf(event.location.block), by)
@@ -527,7 +525,7 @@ class RedstoneListener(
                 confidence = by?.confidence ?: Confidence.FACT,
                 actor = by?.actor,
                 payloadAfter = type?.let { (it + distance).toByteArray(Charsets.UTF_8) },
-            )
+            ),
         )
     }
 }
