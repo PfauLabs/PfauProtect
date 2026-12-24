@@ -6,6 +6,8 @@ import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
+import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
+import io.pfaumc.pfauprotect.capture.block.movedTo
 import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -304,7 +306,7 @@ private class Collected(val asked: WorldRead) {
         this.unreadable += unreadable
         for (entry in entries) when {
             entry.holder is Container -> slots += entry
-            entry.commandBorn -> births += entry
+            entry.commanded -> births += entry
             entry.qty < 0 -> losses += entry
         }
     }
@@ -385,7 +387,7 @@ class RollbackReader(
         val page = ledger.boxPage(asked.world, box, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, steps) {
             // A player's drop or pickup comes with the box too, through its spot; filtered here so it neither
             // counts against the row cap nor the walk budget.
-            (it.holder is Container || it.holder is WorldBlock || it.commandBorn) && read.keeps(it)
+            (it.holder is Container || it.holder is WorldBlock || it.commanded) && read.keeps(it)
         }
         Debug.log {
             "  item plane: kept ${page.entries.size} postings, unreadable ${page.unreadable}; complete ${page.complete}, " +
@@ -396,7 +398,10 @@ class RollbackReader(
         return null
     }
 
-    /** What a rollback would undo at these positions of one world, read position by position. */
+    /**
+     * What a rollback would undo at these positions of one world, read position by position, and what the players made on its
+     * ground by commands.
+     */
     internal fun at(world: UUID, positions: Set<WorldBlock>, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
         val log = blocks.get(world) ?: return closed()
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
@@ -429,7 +434,7 @@ class RollbackReader(
         val asked = read.asked
         for (player in asked.keeps.players) {
             val page = ledger.actorPage(player, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, {
-                it.commandBorn && it.spot?.world == asked.world && read.keeps(it)
+                it.commanded && it.spot?.world == asked.world && read.keeps(it)
             })
             if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of what $player made by command")
             read.addItems(page.entries, page.unreadable)
@@ -524,6 +529,13 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
         return walkBack({ asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, it, reverse = true) }, ::puts).orEmpty()
     }
 
+    /** Where a command put another chest over one nobody had opened, and no rollback has given its loot back since. */
+    fun wiped(): Set<WorldBlock> = read.rows.groupBy { it.spot }.values.map { it.minWith(ROW_ORDER) }.filter { row ->
+        row.cause == Cause.BLK_COMMAND && lootWaitsIn(row.payloadBefore?.let(ledger::payload)) &&
+            asked.log.at(row.x, row.y, row.z, row.timestamp + 1, Long.MAX_VALUE, WALKS.last(), reverse = true)
+                .none { it.cause == Cause.ROLLBACK }
+    }.mapTo(HashSet()) { WorldBlock(asked.world, it.x, it.y, it.z) }
+
     // Whose a block is that a rollback put back: whoever had put it there before.
     private fun putBy(row: BlockRow, rows: List<BlockRow>): BlockRow? = if (row.cause != Cause.ROLLBACK) {
         row
@@ -604,12 +616,12 @@ private class Planner(
         val stories = Stories(ledger, read)
         val entities = stories.plans()
         val positions = steps.keys + refills.keys + entities.keys
-        val firsts = places.origins().mapNotNull { (at, row) ->
-            state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) }
-        }.toMap()
-        val missing = unnamed + stories.unnamed
+        val firsts = places.origins()
+            .mapNotNull { (at, row) -> state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) } }.toMap()
+        val wiped = places.wiped()
+        val halves = Carried(ledger, ::payload).otherEnds(rows, entries.keys).filterNotTo(HashSet()) { it in positions }
         val refusal = stories.refused ?: when {
-            missing > 0 -> unreadable(missing)
+            unnamed + stories.unnamed > 0 -> unreadable(unnamed + stories.unnamed)
             positions.size > Settings.maxRollbackPositions -> tooMany(positions.size)
             else -> null
         }
@@ -619,13 +631,14 @@ private class Planner(
                 rows.filterNot { row -> under(at) { row.timestamp < it.timestamp } || unmatched[at]?.settled(row.timestamp) == true }
             }
         val breaks = losses.groupBy { it.holder as WorldBlock }
-        // Out of a block a command broke, it is that block's drop. A command that put the same block there again wrote no row.
-        val changed = (read.rows + read.foreign).mapTo(HashSet()) { WorldBlock(world, it.x, it.y, it.z) }
+        // Out of a block a command broke, it is that block's drop, also where the rows of blocks are not asked for. Where a
+        // command put the same block there again nothing comes back to answer for it: it wrote no row, or one of the tag alone.
+        val changed = (read.rows + read.foreign).filter { it.cause == Cause.BLK_COMMAND && it.stateBefore != it.stateAfter }
+            .mapTo(HashSet()) { WorldBlock(world, it.x, it.y, it.z) to it.actor }
         val (fell, made) = read.births.filter(::ofEvent).filter(standing)
-            .partition { it.cause in BREAKING && it.standsAt in changed }
+            .partition { it.cause in BREAKING && it.standsAt to it.actor in changed }
         val spilled = fell.groupBy { it.standsAt }
-        val given = ledger.compensated(made.map { it.ref })
-        val births = made.filter { it.ref !in given }
+        val births = ledger.compensated(made.map { it.ref }).let { given -> made.filter { it.ref !in given } }
         val plants = plantsOf(mine)
         val chunks = positions
             .map {
@@ -639,7 +652,7 @@ private class Planner(
                     unmatched[it]?.rollback?.takeIf { undoing },
                 )
                 val here = steps[it].orEmpty()
-                val around = Around(firsts[it], retaken = others[it]?.last == true)
+                val around = Around(firsts[it], retaken = others[it]?.last == true, wiped = it in wiped)
                 PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, around)
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
@@ -649,7 +662,7 @@ private class Planner(
             "  planned: ${positions.size} positions in ${chunks.size} chunks, ${rows.size} block and ${read.entityRows.size} " +
                 "entity rows, ${entries.size} slot postings, ${losses.size} losses, ${births.size} births, ${deaths.size} deaths"
         }
-        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, deaths, births)
+        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, Aside(deaths, births), halves)
     }
 
     private fun ofEvent(entry: LedgerEntry) = spots == null || entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots
@@ -742,6 +755,16 @@ private class Planner(
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }
 
+/** Where the other ends are of what a `/clone … move` carried to or from a place. */
+private class Carried(private val ledger: RocksItemLog, private val payload: (Long?) -> ByteArray?) {
+    fun otherEnds(rows: List<BlockRow>, entries: Collection<LedgerEntry>): List<WorldBlock> {
+        val emptied = rows.filter { it.cause == Cause.BLK_COMMAND && stateName(ledger, it.stateAfter) == "minecraft:air" }
+        // A clone that copies brings what it writes out of nowhere.
+        val items = entries.filter { it.cause == Cause.CMD_CLONE_CONTAINER }.mapNotNull { (it.counterparty as? Container)?.block }
+        return emptied.mapNotNull { movedTo(payload(it.payloadAfter)) } + items
+    }
+}
+
 // What the entity rows of one read come to: one plan for each entity that changed, unless the read is refused.
 private class Stories(private val ledger: RocksItemLog, private val read: Collected) {
     private val asked = read.asked
@@ -810,8 +833,9 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
     private fun commandedIn(story: List<EntityRow>): Set<String> {
         val rewritten = story.filter { it.cause == Cause.ENTITY_COMMAND || it.cause == Cause.ROLLBACK }
         return rewritten.flatMapTo(HashSet()) { row ->
-            val before = row.payloadBefore?.let(ledger::payload)
-            val after = row.payloadAfter?.let(ledger::payload)
+            val (before, after) = listOf(row.payloadBefore, row.payloadAfter).map { id ->
+                id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
+            }
             if (before == null || after == null) emptyList() else commandedKeys(nbtOf(before), nbtOf(after))
         }
     }

@@ -19,6 +19,7 @@ import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtOps
@@ -190,9 +191,10 @@ class Beginning(val state: String, val tag: ByteArray? = null)
 
 /**
  * What the rows around the undone ones say of a position: how it was before the players' work, and `retaken`, whether
- * somebody else put the block here after the last of the steps. It is theirs then, also where it is the same one.
+ * somebody else put the block here after the last of the steps. It is theirs then, also where it is the same one. `wiped`: a
+ * command put another chest over one nobody had opened, whose loot went nowhere.
  */
-class Around(val first: Beginning? = null, val retaken: Boolean = false)
+class Around(val first: Beginning? = null, val retaken: Boolean = false, val wiped: Boolean = false)
 
 /**
  * What a position gave up: the item plane's side of the breaks, whose transactions also say what fell out of it,
@@ -221,6 +223,7 @@ class PositionPlan(
     val origin: String? = around.first?.state
     val originTag: ByteArray? = around.first?.tag
     val retaken: Boolean = around.retaken
+    val wiped: Boolean = around.wiped
 
     /**
      * The very block stood here all along: what it holds now is what its postings speak of. Not so where a row itself
@@ -231,6 +234,20 @@ class PositionPlan(
 
     // Told by one row at a time: a table gone between two of them was rolled by whoever opened the chest.
     private fun tookTable(step: Step) = step.payloadAfter != null && lootWaitsIn(step.payloadBefore) && !lootWaitsIn(step.payloadAfter)
+
+    /**
+     * Whether the block goes back to waiting for its loot, holding [contents] now: its [tag] says so, nobody rolled it since,
+     * and nothing in it is left by the postings for somebody else.
+     */
+    internal fun unrolls(tag: ByteArray?, contents: List<Pair<ItemKey, Int>?>?): Boolean {
+        if (stayed || !lootWaitsIn(tag)) return false
+        val left = HashMap<ItemKey, Int>()
+        for (refill in refills) left.merge(ItemKey(refill.form, null), refill.qty, Int::plus)
+        // More went out than came in: that is what fell out of the first one.
+        left.replaceAll { _, qty -> minOf(qty, 0) }
+        for ((key, count) in contents.orEmpty().filterNotNull()) left.merge(ItemKey(key.form, null), count, Int::plus)
+        return left.values.none { it > 0 }
+    }
 
     /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
     internal fun originFor(payload: ByteArray?): String? {
@@ -249,16 +266,62 @@ class Refused(val phrase: Phrase, val positions: Int? = null) : Reading {
     val reason get() = phrase.en
 }
 
+/** What a rollback undoes past the places. */
+class Aside(
+    val deaths: List<EntityRow> = emptyList(),
+    // What commands did to piles, but for what fell out of a block: nothing stands there to go back with it.
+    val births: List<LedgerEntry> = emptyList(),
+)
+
 class Planned(
     val world: UUID,
     val chunks: List<ChunkPlan>,
     val rows: Int,
     val postings: Int,
-    val deaths: List<EntityRow>,
-    // What commands made on the ground that came out of no block: nothing stands there to go back with it.
-    val births: List<LedgerEntry> = emptyList(),
+    private val aside: Aside = Aside(),
+    // Where the other ends are of what a `/clone … move` carried to or from here, but for those planned already.
+    val halves: Set<WorldBlock> = emptySet(),
 ) : Reading {
     val positions: Int get() = chunks.sumOf { it.positions.size }
+    val deaths get() = aside.deaths
+    val births get() = aside.births
+
+    /** The places alone, with nothing of what is undone past them. */
+    internal fun places() = Planned(world, chunks, rows, postings, halves = halves)
+
+    /** With what [other] undoes in the same world, chunk by chunk. */
+    internal fun with(other: Planned) = Planned(
+        world,
+        (chunks + other.chunks).groupBy { it.chunkX to it.chunkZ }
+            .map { (at, plans) -> ChunkPlan(at.first, at.second, plans.flatMap { it.positions }) },
+        rows + other.rows,
+        postings + other.postings,
+        aside,
+        halves + other.halves,
+    )
+}
+
+/**
+ * The readings with the other half of every chest a `/clone … move` carried, read by [at]: undone alone, a half gives back
+ * what is still in the other, or loses it. A half whose world is not open is left out.
+ */
+// ponytail: one event of a clone is asked for by its number, which the other half does not have: that goes back alone.
+internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
+    fun joined(first: List<Reading>): List<Reading> {
+        val plans = first.filterIsInstance<Planned>().associateByTo(LinkedHashMap()) { it.world }
+        val known = plans.values.flatMapTo(HashSet()) { plan -> plan.chunks.flatMap { it.positions }.map { it.at } }
+        var fresh = plans.values.flatMap { it.halves }.filter(known::add)
+        while (fresh.isNotEmpty()) {
+            val found = fresh.groupBy { it.world }.mapNotNull { (world, spots) -> at(world, spots.toSet()) }
+            // One refused refuses the whole: half of it would be done otherwise.
+            found.firstOrNull { it is Refused }?.let { return listOf(it) }
+            // Whom the players killed there and what they made in that world was not asked for.
+            val more = found.filterIsInstance<Planned>().map(Planned::places)
+            for (plan in more) plans.merge(plan.world, plan, Planned::with)
+            fresh = more.flatMap { it.halves }.filter(known::add)
+        }
+        return first.filter { it !is Planned } + plans.values
+    }
 }
 
 /**

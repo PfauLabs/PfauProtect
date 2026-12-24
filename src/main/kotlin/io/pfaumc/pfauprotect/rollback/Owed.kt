@@ -279,11 +279,11 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
     private val laid by lazy { ledger.laidSince(since) }
 
     /**
-     * As much as [need] of what an earlier rollback had taken off the ground by [out], as the piles the undoing of that put
-     * down for it.
+     * As much as [need] of what an earlier rollback, or a command, had taken off the ground by [out], as the piles the undoing
+     * of that put down for it.
      */
     fun laidAgain(out: LedgerEntry, need: Int): List<Pair<Holder, Int>> {
-        if (out.cause != Cause.ROLLBACK || out.holder !is ItemEntityRef) return emptyList()
+        if (out.cause != Cause.ROLLBACK && !out.commandTaken || out.holder !is ItemEntityRef) return emptyList()
         var left = need
         return laid[out.ref].orEmpty().map { again -> again.party.who to minOf(left, -again.share.qty).also { left -= it } }
             .filter { (_, n) -> n > 0 }
@@ -435,7 +435,9 @@ internal class Tracer(
                 for ((pile, some) in again) addAll(trace(pile, load.of(some), Leaving(at = out.timestamp), hops + 1))
                 val rest = n - again.sumOf { it.second }
                 val last = (from as? ItemEntityRef)?.uuid ?: (from as? EntitySlot)?.uuid ?: NOBODY
-                if (rest > 0) add(Owed(Vanished(last), load.formId, rest))
+                // What a command took can come back: whoever answers for it says so along the way it went.
+                val lost = if (out.commandTaken) load.of(rest).through(out.ref, -out.qty) else null
+                if (rest > 0) add(if (lost != null) found(Vanished(last), lost) else Owed(Vanished(last), load.formId, rest))
             } else {
                 val leaving = Leaving(from, out.txId, out.timestamp)
                 addAll(trace(out.counterparty, load.of(n).through(out.ref, -out.qty), leaving, hops + 1))
@@ -502,6 +504,8 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
     private val tracer = Tracer(Histories(ledger, tally.since), spent, undoneHops(takenBack))
     private val trails = Trails(ledger, tracer)
     private val undone = tally.undone.toHashSet()
+    private val emptied = undone - tally.kept
+    private val commanded = Commanded(tally.births).also { it.even(spent) }
 
     // From when they got it: what they gave away before that was not this.
     fun all(): List<Owed> = (settled() + slots() + piles() + drops() + made()).map {
@@ -539,15 +543,15 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
         tracer.trace(drop.holder, Load(drop.itemFormId, drop.qty)).map { it.came(shares.take(it.qty)) }
     }
 
-    // A pile it was put on may be somebody's: only as much as the command made.
-    private fun made(): List<Owed> = tally.births.flatMap { birth ->
-        tracer.trace(birth.holder, Load(birth.itemFormId, birth.qty)).map { it.at(birth.holder) }
+    // A pile it was put on may be somebody's: only as much as the command made, and of nobody who had theirs before that.
+    private fun made(): List<Owed> = commanded.made.flatMap { (birth, qty) ->
+        tracer.trace(birth.holder, Load(birth.itemFormId, qty), Leaving(txId = birth.txId)).map { it.at(birth.holder) }
     }
 
     // What nobody has any more cannot be taken back from anybody, nor what went with a container this same rollback
     // took away. What a carrier set as blocks it takes away is back already.
     fun standing(item: Owed): Owed? {
-        val gone = item.taker is Vanished || (item.taker as? Stored)?.at?.block in undone
+        val gone = item.taker is Vanished || (item.taker as? Stored)?.at?.block in emptied
         val carrier = (item.taker as? Carrier)?.player
         return if (item.qty <= 0 || gone) null else if (carrier == null) item else heldBy(carrier, item)
     }
@@ -635,7 +639,10 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
         if (since <= 0) return emptyList()
         // First what is left of it by those looked for before, as if none of them had any in hand; then whatever there is, for
         // where one of them did. The ways of both are the same, and nothing is claimed along them twice.
-        val passed = listOf(tracer.beside, tracer.aside()).flatMap { merged(it.letGo(player, load, since)) }
+        val found = listOf(tracer.beside, tracer.aside()).map { merged(it.letGo(player, load, since)) }
+        // What a command took off the pile they let go of is theirs to answer for: undone, it does not come back a second time.
+        found.first().filter { it.taker is Vanished }.forEach { it.claim(it.qty) }
+        val passed = found.flatten()
             .filter { it.taker != Carrier(player) && it.taker !is Vanished && (it.taker as? Stored)?.at !in places }
         return passed.groupBy { it.taker }.values.map { both ->
             val it = merged(both).single().of(both.maxOf { one -> one.qty })

@@ -41,7 +41,7 @@ class Settlement(
 
 /**
  * That a rollback gave [player] back what they had lost, or took away what had come to them, which no row at a place
- * tells; or took what a command had made, [hands] then being the pile it was made as. [spot] is where it happened, [mark] a
+ * tells; or undid what a command had made or taken, [hands] then being the pile it was done to. [spot] is where it happened, [mark] a
  * posting given back by it for as long as it stands.
  */
 class HandNote(

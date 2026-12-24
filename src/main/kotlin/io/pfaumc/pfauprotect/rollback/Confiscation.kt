@@ -147,7 +147,9 @@ class Confiscations(
     private fun amounts(owed: List<Owed>) =
         owed.groupBy { it.formId }.entries.joinToString(", ") { (form, all) -> "${all.sumOf { it.qty }} ${name(form)}" }
 
-    internal fun take(owed: List<Owed>, order: Order) = Pursuit(tools, giving, order).take(owed)
+    internal fun take(owed: List<Owed>, order: Order) {
+        if (owed.isNotEmpty()) Pursuit(tools, giving, order).take(owed)
+    }
 
     /** What was owed by a player while they were offline, taken on their join. */
     @EventHandler(priority = EventPriority.MONITOR)
@@ -243,8 +245,12 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), Party(who, order.run))))
     }
 
-    /** Marks what commands made as taken back: a second rollback asks nobody for it, and undoing this one finds it. */
-    fun unmake(births: List<LedgerEntry>, order: Order) {
+    /**
+     * Marks what commands did to piles as undone, and puts down what they took off them: a second rollback asks nobody for
+     * it, and undoing this one finds it.
+     */
+    fun unmake(births: List<LedgerEntry>, laid: List<Laid>, order: Order) {
+        for (one in laid) giving.layDown(one, order)
         for (birth in births) {
             val note = HandNote(order.run, birth.holder, back = false, birth.spot, birth.ref)
             ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
@@ -324,6 +330,17 @@ class Captures(internal val slots: ContainerCaptureListener, internal val items:
  * rollback began, under which it is all kept on record; 0 for a preview, and for a debt from before there were records.
  */
 internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0, val missing: Missing = Missing()) {
+    /**
+     * The debts taken away from the joins that would settle them, for an undoing to. Once it settles them itself they are not
+     * its to let go of: a join may have taken one again since.
+     */
+    val holding = ArrayList<OwedItem>()
+
+    fun letGo(ledger: RocksItemLog) {
+        ledger.release(holding)
+        holding.clear()
+    }
+
     /** What a debt for [item] answers for, once its taker is not there to pay. */
     fun answer(item: Owed): Answer? = answers(item, item.qty)?.let { Answer(run, item.formId, it) }
 
@@ -488,11 +505,16 @@ internal class Giving(private val tools: Tools) {
     /** Puts items down where they lay when they were taken: nobody is there to hand them to. */
     fun layDown(laid: Laid, order: Order) = tools.offThread {
         val gift = laid.gift
+        val lost = { why: Throwable? ->
+            val where = "${laid.at.x} ${laid.at.y} ${laid.at.z}"
+            tools.plugin.logger.log(Level.SEVERE, "${gift.qty} ${tools.name(gift.formId)} could not be put down at $where", why)
+        }
         val made = madeOwed(OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))) {}
         val world = Bukkit.getWorld(laid.at.world)
-        if (made == null || world == null) return@offThread
+        if (made == null || world == null) return@offThread lost(null)
         val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
-        world.getChunkAtAsync(at).thenRun {
+        world.getChunkAtAsync(at).whenComplete { _, failure ->
+            if (failure != null) return@whenComplete lost(failure)
             Bukkit.getRegionScheduler().execute(tools.plugin, at) { drop(at, laid, made, order) }
         }
     }

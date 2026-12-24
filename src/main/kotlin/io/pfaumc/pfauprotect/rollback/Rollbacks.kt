@@ -331,7 +331,11 @@ class Rollbacks(
         Debug.log { "  users $users, window ${span.from}..${span.to}, radius ${span.radius} around ${span.at.label}" }
         val keeps = lookups.rowFilter(query, rollback = true)
         val read = journal.read {
-            Read(handsOf(query, span, users, keeps), undoneHands(query, span, keeps), readingsOf(query, span, users, keeps))
+            val (undone, partly) = undoneHands(query, span, keeps)
+            val halves = Halves { world, spots ->
+                if (world in journal.blocks.worlds) reader.at(world, spots, span.from, span.to, keeps) else null
+            }
+            Read(handsOf(query, span, users, keeps), undone, partly, halves.joined(readingsOf(query, span, users, keeps)))
         }
         val refusal = if (read == null) Refusal(unfiled()) else refusalIn(read, query, span.radius)
         Debug.log { "  read in ${(System.nanoTime() - began) / NANOS_PER_MILLI} ms" }
@@ -339,12 +343,12 @@ class Rollbacks(
         return read?.takeIf { refusal == null }?.let {
             val plans = it.readings.filterIsInstance<Planned>()
             val leftBefore = if (ask.apply || users.isEmpty()) 0 else reader.leftByThemBefore(plans, users, span.from)
-            Found(span.where, span.from, plans, Crossed(it.hands.filterNotNull().flatten(), it.undone), leftBefore, began)
+            Found(span.where, span.from, plans, Crossed(it.hands.filterNotNull().flatten(), it.undone, it.partly), leftBefore, began)
         }
     }
 
     // What came of one reading: a null among the hands is a player who did more than one rollback reads.
-    private class Read(val hands: List<List<HandMove>?>, val undone: List<HandNote>, val readings: List<Reading>)
+    private class Read(val hands: List<List<HandMove>?>, val undone: List<HandNote>, val partly: Int, val readings: List<Reading>)
 
     private fun refusalIn(read: Read, query: LookupQuery, radius: Int?): Refusal? {
         val hands = read.hands
@@ -384,16 +388,23 @@ class Rollbacks(
     }
 
     // What the earlier rollbacks asked for gave back to players or took from them, by where that happened: no row at a place
-    // says so. An item named narrows a rollback to rows of it, which these have none of.
-    private fun undoneHands(query: LookupQuery, span: Span, keeps: RowFilter): List<HandNote> {
-        val narrowed = query.crosses || query.event != null || query.included.isNotEmpty() || query.excluded.isNotEmpty()
-        if (narrowed || !keeps.keepsRollbacks) return emptyList()
-        val notes = ledger.runs().filter(span::saw)
-            .filter { !keeps.namesUsers || it.actor?.let(keeps::names) == true }
-            .flatMap { ledger.handsOf(it.start) }
+    // says so. Each is undone whole: how many are not, for moving what is not asked for as well, is told beside them.
+    private fun undoneHands(query: LookupQuery, span: Span, keeps: RowFilter): Pair<List<HandNote>, Int> {
+        if (query.crosses || query.event != null || !keeps.keepsRollbacks) return emptyList<HandNote>() to 0
+        val runs = ledger.runs().filter(span::saw).filter { !keeps.namesUsers || it.actor?.let(keeps::names) == true }
         val box = span.radius?.takeIf { !query.global }?.let(span.at::box)?.let { if (keeps.namesUsers) it.column() else it }
-        val inside = { at: WorldBlock? -> box == null || at?.world == span.at.world && box.holds(at.x, at.y, at.z) }
-        return notes.filter { inside(it.spot) }
+        // What lay in a world that is not open now cannot be put down there: that waits till it is.
+        val open = journal.blocks.worlds
+        val inside = { at: WorldBlock? ->
+            if (box == null) at == null || at.world in open else at?.world == span.at.world && box.holds(at.x, at.y, at.z)
+        }
+        val notes = runs.flatMap { run -> ledger.handsOf(run.start).filter { inside(it.spot) }.map { it to run.actor } }
+        if (query.included.isEmpty() && query.excluded.isEmpty()) return notes.map { it.first } to 0
+        val forms = formsMoved(ledger, notes.map { it.first })
+        val kept = notes.map { (note, actor) -> note to keeps.keepsMoved(actor, forms.getValue(note)) }
+        // One undone already is not left as it is: nothing of it stands.
+        val partly = kept.filter { it.second == null }.map { it.first.mark }
+        return kept.filter { it.second == true }.map { it.first } to partly.count(ledger.compensated(partly)::containsKey)
     }
 
     private fun readingsOf(query: LookupQuery, span: Span, users: Set<UUID>, keeps: RowFilter): List<Reading> {

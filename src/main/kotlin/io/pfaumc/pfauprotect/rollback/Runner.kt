@@ -23,7 +23,6 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.tr
@@ -219,8 +218,11 @@ internal class Ask(
     }
 }
 
-/** What crossed the hands a rollback names, and what earlier rollbacks it undoes moved through players' hands. */
-internal class Crossed(val moves: List<HandMove>, val undone: List<HandNote>) {
+/**
+ * What crossed the hands a rollback names, and what earlier rollbacks it undoes moved through players' hands; [partly], how many
+ * of those are left as they are, for only some of what they moved is asked for.
+ */
+internal class Crossed(val moves: List<HandMove>, val undone: List<HandNote>, val partly: Int = 0) {
     val empty: Boolean get() = moves.isEmpty() && undone.isEmpty()
 }
 
@@ -244,7 +246,7 @@ internal class Found(
     fun withoutHands() = Found(
         where,
         since,
-        plans.map { Planned(it.world, it.chunks, it.rows, it.postings, emptyList()) },
+        plans.map(Planned::places),
         Crossed(emptyList(), emptyList()),
         leftBefore,
         began,
@@ -272,6 +274,7 @@ class Runner(
         if (work.isEmpty() && found.handless) {
             val nothing = Phrase("Nothing to roll back: ${found.where.en}.", "Откатывать нечего: ${found.where.ru}.")
             ask.sender.say(nothing.text)
+            Handover(ask.sender, apply = false, confiscations).partly(found.hands.partly)
             ask.done(PreviewResult("ready", nothing.en, PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
             ask.release()
             return
@@ -423,7 +426,7 @@ class Runner(
                     if (apply && stopped()) say.stopped(hands = left !== found && !found.handless, places = total.skipped)
                 } finally {
                     try {
-                        debts.letGo()
+                        order.letGo(ledger)
                         if (!finished) ask.done(PreviewResult("refused", Texts.ROLLBACK_FAILED_EN))
                     } finally {
                         letGo()
@@ -454,7 +457,6 @@ class Runner(
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
             val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
-            debts.hold(undoing)
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
@@ -465,34 +467,37 @@ class Runner(
             val paid = { item: Owed, share: Share, from: Holder -> if (apply) confiscations.notePaid(item, share, from, order) }
             val owed = merged(owedFor(ledger, total, spent, paid) + undoing.owed)
             if (!ask.wanted()) return ask.done(DROPPED)
-            Report(ask, found, total).tell()
             carryOut(undoing)
-            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
             // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
             val given = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
-            debts.hold(given)
             total.hands += given.moves
+            total.slots += given.moves.count { it.back && !it.unread }
+            Report(ask, found, total).tell()
+            say.undoing(undoing)
+            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
+            say.partly(found.hands.partly)
             if (reached(owed + fallen.flatMap { it.second } + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
+                say.undoing(given)
                 carryOut(given)
                 undoHands()
             } else {
-                debts.letGo()
+                order.letGo(ledger)
             }
+            // Once it is known who has what commands made, and what of what they took goes back with a block. Whatever could be
+            // got to: what they made is taken below all the same, and is not to be asked for again.
+            val laid = Commanded(births).laid(spent, order.run)
+            say.layingBack(laid)
+            if (apply) confiscations.hands.unmake(births, laid, order)
             total.buckets.forEach(::swapBack)
-            if (apply) confiscations.hands.unmake(births, order)
-            if (owed.isEmpty()) return
             say.takingBack(owed)
             if (apply) confiscations.take(owed, order)
         }
 
         private fun carryOut(undoing: Undoing) {
-            say.undoing(undoing)
-            debts.settled()
+            order.holding.clear()
             if (apply) confiscations.carryOut(undoing, order)
         }
-
-        private val debts = HeldDebts(ledger, apply)
 
         // What cannot be got to is not given back: it would be given out of nothing while it still lies there.
         private fun reached(owed: List<Owed>): Boolean {
@@ -551,33 +556,12 @@ class Runner(
     }
 }
 
-/**
- * The debts an undoing has taken away from the joins that would settle them. Once it settles them itself they are not its to
- * let go of: a join may have taken one again since.
- */
-private class HeldDebts(private val ledger: RocksItemLog, private val apply: Boolean) {
-    private var held: List<OwedItem> = emptyList()
-
-    fun hold(undoing: Undoing) {
-        if (apply) held = undoing.claimed
-    }
-
-    fun settled() {
-        held = emptyList()
-    }
-
-    fun letGo() {
-        ledger.release(held)
-        settled()
-    }
-}
-
 /** What a rollback says of who gives up and who gets what, to whoever asked for it. */
 private class Handover(private val sender: CommandSender, private val apply: Boolean, private val confiscations: Confiscations) {
     fun undoing(undoing: Undoing) {
         val hide = Places.hidden(sender)
         val back = undoing.owing.map { (player, debt) -> Owed(Carrier(player), debt.formId, abs(debt.qty)) } +
-            undoing.laid.map { Owed(Lying(UUID.randomUUID()), it.gift.formId, it.gift.qty) }
+            undoing.laid.map(::lying)
         if (back.isNotEmpty()) {
             val what = confiscations.describe(back, hide)
             sender.sayNamed(
@@ -600,6 +584,32 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
                 ),
             )
         }
+    }
+
+    /** What of an earlier rollback the words of this one part. */
+    fun partly(left: Int) {
+        if (left == 0) return
+        sender.say(
+            tr(
+                "  $left hand-overs of the undone rollback are left as they are: they moved other items as well.",
+                "  передач отменяемого отката оставлено как есть: $left – вместе с названным в них были и другие предметы.",
+            ),
+        )
+    }
+
+    private fun lying(laid: Laid) = Owed(Lying(UUID.randomUUID()), laid.gift.formId, laid.gift.qty)
+
+    /** What commands had taken off piles. */
+    fun layingBack(laid: List<Laid>) {
+        if (laid.isEmpty()) return
+        val what = confiscations.describe(laid.map(::lying), Places.hidden(sender))
+        sender.sayNamed(
+            if (apply) {
+                tr("  putting back on the ground what a command took: $what", "  возвращаю на землю убранное командой: $what")
+            } else {
+                tr("  would put back on the ground what a command took: $what", "  на землю будет возвращено убранное командой: $what")
+            },
+        )
     }
 
     /** What a /pp cancel came to, past the [places] it left, which the report tells of: [hands] says it left those as well. */
@@ -641,6 +651,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
     }
 
     fun takingBack(owed: List<Owed>) {
+        if (owed.isEmpty()) return
         val whom = confiscations.describe(owed, Places.hidden(sender))
         sender.sayNamed(
             if (apply) {

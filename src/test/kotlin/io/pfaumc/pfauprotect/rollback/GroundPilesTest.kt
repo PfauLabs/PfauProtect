@@ -1,0 +1,191 @@
+package io.pfaumc.pfauprotect.rollback
+
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
+import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.NestedItems
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.worldStub
+import net.minecraft.core.component.DataComponents
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.ItemContainerContents
+import org.bukkit.Location
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import java.util.UUID
+import java.util.function.Consumer
+import kotlin.math.abs
+import org.bukkit.inventory.ItemStack as BukkitItemStack
+
+/** What a rollback takes off the ground: piles as they lie, and what commands made of them. */
+class GroundPilesTest : TracedLoot() {
+    private fun lying(id: UUID, vararg stack: Pair<String, Any?>): org.bukkit.entity.Item {
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val scheduler = stub(
+            EntityScheduler::class.java,
+            mapOf("run" to { a: Array<out Any?> -> (a[1] as Consumer<Any?>).accept(null).let { stub(ScheduledTask::class.java) } }),
+        )
+        val about = mapOf(
+            "getUniqueId" to id,
+            "getScheduler" to scheduler,
+            "isValid" to true,
+            "getLocation" to Location(worldStub(world), 1.5, 64.0, 1.5),
+            "getWorld" to worldStub(world),
+        )
+        return stub(org.bukkit.entity.Item::class.java, about + stack)
+    }
+
+    // Bob threw the box he stole on the ground. The chest gets it back full, as its rows say: with those written off as the one
+    // lying there goes, the next rollback would give it back empty.
+    @Test
+    fun `a box taken off the ground keeps what it holds on record`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val box = ItemStack(Items.SHULKER_BOX)
+        box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(listOf(ItemStack(Items.DIAMOND, 5))))
+        val inside = Nested(NestedItems.own(box), 0)
+        val form = codec.encode(box).form
+        val thrown = pile()
+        log.submit(Transfer(Cause.CONTAINER_NAMED, Void, inside, codec.encode(ItemStack(Items.DIAMOND)).form, null, 5, T0))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), thrown, form, null, 1, T0))
+        log.drain()
+        val pile = lying(thrown.uuid, "getItemStack" to CraftItemStack.asBukkitCopy(box))
+        val tools = toolsOf(codec, entities = mapOf(thrown.uuid to pile))
+        Pursuit(tools, Giving(tools), Order(alice, sender = null)).take(listOf(Owed(Lying(thrown.uuid), log.forms.lookup(form)!!, 1)))
+        log.drain()
+
+        assertEquals(0, log.holderEntries(thrown, 0, Long.MAX_VALUE).sumOf { it.qty })
+        assertEquals(5, log.holderEntries(inside, 0, Long.MAX_VALUE).sumOf { it.qty })
+    }
+
+    // Between the read that found Bob's pile and the taking of it, it went into Alice's beside it: what is taken is taken out of
+    // that one, and hers stays.
+    @Test
+    fun `a pile that merged into another before it was taken is taken out of that one`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val form = codec.encode(ItemStack(Items.DIAMOND)).form
+        val gone = pile()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), gone, form, null, 3, T0))
+        log.drain()
+        var lies = 10
+        val into = UUID.randomUUID()
+        val pile = lying(
+            into,
+            "getItemStack" to { _: Array<out Any?> -> stackOf(Items.DIAMOND, lies) },
+            "setItemStack" to { a: Array<out Any?> -> null.also { lies = (a[0] as BukkitItemStack).amount } },
+        )
+        val tools = toolsOf(codec, entities = mapOf(into to pile))
+        tools.items.mergedInto.put(gone.uuid, into)
+        val missing = ArrayList<Int>()
+        val taken = ArrayList<Int>()
+        Pursuit(tools, Giving(tools), Order(alice, sender = null), { _, n -> missing += n }) { _, n -> taken += n }
+            .take(listOf(Owed(Lying(gone.uuid), log.forms.lookup(form)!!, 3)))
+        log.drain()
+
+        assertEquals(Triple(7, listOf(3), emptyList<Int>()), Triple(lies, taken, missing))
+        assertEquals(listOf(-3), log.holderEntries(ItemEntityRef(into), 0, Long.MAX_VALUE).map { it.qty })
+    }
+
+    // `/data` made Bob's three on the ground ten, and Alice picked four of them up: only what the command made is asked for.
+    @Test
+    fun `of a pile a command added to only what it added is taken`() {
+        val some = pile()
+        val at = WorldBlock(world, 1, 64, 1)
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), some, diamond, null, 3, T0))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, Void, some, diamond, null, 7, T0 + 1, actor = charlie, spot = at))
+        log.submit(Transfer(Cause.PICKUP, some, PlayerInv(alice, 0), diamond, null, 4, T0 + 2))
+        log.drain()
+        val birth = log.holderEntries(some, T0 + 1, T0 + 1).single()
+
+        val owed = owedFor(log, Tally().apply { births += birth })
+        assertEquals(mapOf<Taker, Int>(Lying(some.uuid) to 6, Carrier(alice) to 1), summed(owed))
+        assertEquals(setOf<Holder>(some), owed.flatMap { it.shares.rest }.mapTo(HashSet()) { it.place })
+    }
+
+    // Alice had eight of Bob's ten before `/data` made the two left five, which Dave then took: three of his are the command's.
+    @Test
+    fun `what a command added is not asked of who had theirs before it`() {
+        val some = pile()
+        val dave = UUID(0, 77)
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), some, diamond, null, 10, T0))
+        log.submit(Transfer(Cause.PICKUP, some, PlayerInv(alice, 0), diamond, null, 8, T0 + 1))
+        log.submit(commanded(some, diamond, 3, T0 + 2))
+        log.submit(Transfer(Cause.PICKUP, some, PlayerInv(dave, 0), diamond, null, 5, T0 + 3))
+        log.drain()
+        assertEquals(mapOf<Taker, Int>(Carrier(dave) to 3), summed(owedFor(log, Tally().apply { births += commandedOn(some) })))
+    }
+
+    // A command made five and another left three of them, which Alice picked up: all three are the commands'.
+    @Test
+    fun `what one command made and another took is asked of nobody`() {
+        val some = pile()
+        log.submit(commanded(some, diamond, 5, T0))
+        log.submit(commanded(some, diamond, -2, T0 + 1))
+        log.submit(Transfer(Cause.PICKUP, some, PlayerInv(alice, 0), diamond, null, 3, T0 + 2))
+        log.drain()
+        assertEquals(mapOf<Taker, Int>(Carrier(alice) to 3), summed(owedFor(log, Tally().apply { births += commandedOn(some) })))
+    }
+
+    // Bob took ten out of the chest and threw them down, and `/data` left four. The chest has its ten back and Bob owes them: the
+    // six are not laid down beside that.
+    @Test
+    fun `what a command took off a pile the thief had thrown is not given back twice`() {
+        val some = pile()
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 10, T0))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), some, diamond, null, 10, T0 + 1))
+        log.submit(commanded(some, diamond, -6, T0 + 2))
+        log.drain()
+        val spent = Spent()
+        val tally = returned(PlayerInv(bob, 4), 10).apply {
+            since = T0
+            births += commandedOn(some)
+        }
+        val owed = owedFor(log, tally, spent).single()
+        assertEquals(mapOf<Taker, Int>(Lying(some.uuid) to 4), summed(owed.trail.passed))
+        assertEquals(emptyList<Laid>(), Commanded(tally.births).laid(spent, 7))
+    }
+
+    // `/data` turned Bob's diamonds into dirt, or took some of them and put some back.
+    @Test
+    fun `what a command took off a pile lies there again with the rollback`() {
+        val dirt = byteArrayOf(42)
+        fun undone(vararg edits: Pair<ByteArray, Int>, blocks: Boolean = false): Pair<Map<Taker, Int>, List<Int>> {
+            val some = pile()
+            log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), some, diamond, null, 10, T0))
+            edits.forEachIndexed { i, (form, qty) -> log.submit(commanded(some, form, qty, T0 + 1 + i)) }
+            log.drain()
+            val spent = Spent()
+            val tally = Tally().apply { births += commandedOn(some) }
+            // The ten fell out of a block that goes back with them.
+            if (blocks) tally.piles += Fell(some.uuid, WorldBlock(world, 1, 64, 1))
+            val owed = owedFor(log, tally, spent)
+            return summed(owed).mapKeys { (taker, _) -> taker } to Commanded(tally.births).laid(spent, 7).map { it.gift.qty }
+        }
+        val (taken, laid) = undone(diamond to -10, dirt to 10)
+        assertEquals(listOf(10) to listOf(10), taken.values.toList() to laid)
+        assertEquals(listOf(6), undone(diamond to -6).second)
+        assertEquals(emptyMap<Taker, Int>() to emptyList<Int>(), undone(diamond to -6, diamond to 6), "it comes to nothing")
+        assertEquals(emptyList<Int>(), undone(diamond to -6, blocks = true).second, "back with the block already")
+        assertEquals(emptyList<Int>(), undone(diamond to -6, diamond to 2, blocks = true).second, "all but what was put back")
+    }
+
+    private fun commanded(pile: ItemEntityRef, form: ByteArray, qty: Int, at: Long): Transfer {
+        val (from, to) = if (qty > 0) Void to pile else pile to Void
+        return Transfer(Cause.CMD_DATA_MERGE, from, to, form, null, abs(qty), at, actor = charlie, spot = WorldBlock(world, 1, 64, 1))
+    }
+
+    private fun commandedOn(pile: ItemEntityRef) = log.holderEntries(pile, 0, Long.MAX_VALUE).filter { it.commanded }
+}

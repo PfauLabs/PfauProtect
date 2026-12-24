@@ -285,6 +285,49 @@ class UndoingTest : TracedLoot() {
         assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), summed(redone.owed))
     }
 
+    // Undone under `include:`, a giving back goes whole or not at all: what else it gave is not asked for.
+    @Test
+    fun `what a rollback moved is asked for by the items it moved`() {
+        val dirt = byteArrayOf(42)
+        for ((form, at) in listOf(dirt to T0, diamond to T0 - 1)) log.submit(Transfer(Cause.INVENTORY_LOAD, Void, inBob, form, null, 1, at))
+        log.drain()
+        val other = log.forms.lookup(dirt)!!
+        fun note(slot: Int) = HandNote(first, PlayerInv(bob, slot), back = true, spot, posting(inBob, T0))
+        val (one, both, owes) = listOf(note(0), note(1), note(2))
+        filed(
+            first,
+            paid(first, 5, Party(Void), one.hands),
+            paid(first, 5, Party(Void), both.hands),
+            Settlement(first, other, Share(both.hands, 1), Party(Void)),
+        )
+        log.owe(bob, Debt(other, 2, alice, T0, answer = Answer(first, other, listOf(Share(owes.hands, 2)))))
+
+        val forms = formsMoved(log, listOf(one, both, owes))
+        assertEquals(listOf(setOf(id), setOf(id, other), setOf(other)), listOf(one, both, owes).map(forms::getValue))
+    }
+
+    // `/summon item` made five and `/data` added three to them: each has a mark of its own on the one pile.
+    @Test
+    fun `two commands on one pile are both undone`() {
+        val made = pile()
+        val births = listOf(5, 3).mapIndexed { i, n ->
+            log.submit(Transfer(Cause.CMD_DATA_MERGE, Void, made, diamond, null, n, T0 + i, actor = bob, spot = spot))
+            log.drain()
+            posting(made, T0 + i)
+        }
+        for (birth in births) {
+            val note = HandNote(first, made, back = false, spot, birth)
+            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, first + 60, reverts = listOf(birth), notes = listOf(note)))
+        }
+        filed(first, paid(first, 8, Party(made, at = first, source = spot), place = made))
+
+        val undoing = Undoing(log, emptyList(), log.handsOf(first), Order(alice, sender = null, second), Spent())
+        assertEquals(listOf(8), undoing.laid.map { it.gift.qty })
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, second + 60, reverts = undoing.marks))
+        log.drain()
+        assertTrue(log.compensated(births).isEmpty(), "a new rollback asks for both")
+    }
+
     // Far from the chest nobody holds its chunk, and unloaded it would read as gone.
     @Test
     fun `a pile put down again is found where it lies`() {

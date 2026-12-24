@@ -108,6 +108,25 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(leaf, settle(AIR, position.steps, position.origin).back?.before)
     }
 
+    // An unopened chest a command put another over lost its loot to nobody. A hand's break drops it, and a rollback since has
+    // given the table back: somebody may have had the loot of it.
+    @Test
+    fun `a chest is taken for wiped only by a command and only once`() {
+        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+        val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
+        val none = bytesOf(TagParser.parseCompoundFully("{}"))
+        fun over(x: Int, cause: Cause, at: Long) =
+            log.submit(listOf(BlockChange(x, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = table, payloadAfter = none)))
+        over(1, Cause.BLK_COMMAND, T0)
+        over(2, Cause.BLK_PLAYER_BREAK, T0)
+        over(3, Cause.BLK_COMMAND, T0)
+        log.submit(listOf(BlockChange(3, 64, 1, chest, chest, Cause.ROLLBACK, T0 + 500, payloadBefore = none, payloadAfter = table)))
+        log.drain()
+
+        val wiped = positions(around(rollbackFilter(alice), to = T0 + 100)).associate { it.at.x to it.wiped }
+        assertEquals(mapOf(1 to true, 2 to false, 3 to false), wiped)
+    }
+
     // A rewritten text leaves the state as it was, so the walk goes by the text. The window takes in what comes from
     // 50 to 150.
     @Test

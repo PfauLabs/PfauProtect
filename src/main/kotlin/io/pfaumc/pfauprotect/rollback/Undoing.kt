@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
@@ -38,6 +39,42 @@ internal class Laid(val at: WorldBlock, val gift: Gift, val out: PostingRef? = n
     /** The one row of a [pile] put down there. It says where, for its chunk to be held once the pile is looked for. */
     fun row(pile: ItemEntityRef, form: ByteArray, n: Int, order: Order, notes: List<Settlement>) =
         Transfer(Cause.ROLLBACK, Void, pile, form, null, n, System.currentTimeMillis(), actor = order.actor, spot = at, notes = notes)
+}
+
+/** What commands did to piles, each form of a pile by itself: what one took off it and another put back comes to nothing. */
+internal class Commanded(rows: List<LedgerEntry>) {
+    private val piles = rows.groupBy { it.holder to it.itemFormId }.values
+
+    /** What is there through them, as so much from the first of them on. */
+    val made: List<Pair<LedgerEntry, Int>> = piles.mapNotNull { all ->
+        val sum = all.sumOf { it.qty }
+        if (sum > 0) all.filter { it.qty > 0 }.minBy { it.txId } to sum else null
+    }
+
+    /** What was put back as it was taken out is nobody's to look for: spent, ahead of whatever else went through the pile. */
+    fun even(spent: Spent) = piles.forEach { all -> spent.share(all.filter { it.qty < 0 }, all.sumOf { maxOf(0, it.qty) }) { _, _ -> } }
+
+    /** What is not there any more, to be put down where it lay: but for what [spent] says goes back with a block it fell out of. */
+    fun laid(spent: Spent, run: Long): List<Laid> = piles.flatMap { all ->
+        var left = maxOf(0, -all.sumOf { it.qty })
+        all.filter { it.qty < 0 }.mapNotNull { out ->
+            val n = spent.take(out.ref, -out.qty, left)
+            left -= n
+            val answer = Answer(run, out.itemFormId, listOf(Share(out.holder, -n))).takeIf { run != 0L }
+            if (n == 0) null else Laid(checkNotNull(out.spot), Gift(out.itemFormId, n, asOf = out.timestamp, answer = answer), out.ref)
+        }
+    }
+}
+
+/** Of what items each of the [notes] of earlier rollbacks tells, by what was settled for it and what is still owed. */
+internal fun formsMoved(ledger: RocksItemLog, notes: List<HandNote>): Map<HandNote, Set<Long>> {
+    val owed = HashMap<Pair<Long, Holder>, HashSet<Long>>()
+    for (answer in ledger.allOwed().mapNotNull { it.debt.answer }) {
+        for (share in answer.shares) owed.getOrPut(answer.run to share.place) { HashSet() } += answer.formId
+    }
+    return notes.associateWith { note ->
+        ledger.settled(note.run, note.hands).mapTo(HashSet()) { it.formId } + owed[note.run to note.hands].orEmpty()
+    }
 }
 
 /** Where an earlier rollback put something back, and which rollbacks may have. */
@@ -125,6 +162,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
                 if (System.currentTimeMillis() > until || !ledger.stands(item)) return@filter false
                 Thread.sleep(JOIN_POLL_MILLIS)
             }
+            order.holding += item
             true
         }.mapTo(HashSet()) { it.number }
         ledger.drain()
@@ -186,7 +224,7 @@ internal class Undoing(
     private val hands: Boolean = false,
 ) {
     private val earlier = Earlier(ledger, undid, order)
-    private val notes = noted.mapNotNull(earlier::standing).distinctBy { it.run to it.hands }
+    private val notes = noted.mapNotNull(earlier::standing).distinctBy { Triple(it.run, it.hands, it.mark) }
 
     // What a command made is a place of its own, and is undone with the places.
     private val mine = notes.filter { (it.hands is ItemEntityRef) != hands }
@@ -215,7 +253,7 @@ internal class Undoing(
     /** What was put back into a place and is taken out of it [again] at once: those postings still stand as they were. */
     val again = ArrayList<PostingRef>()
 
-    /** That what commands had made is there again, or once more is not, for undoing this in its turn. */
+    /** That what commands had made or taken is as they left it again, or once more is not, for undoing this in its turn. */
     val unmade = ArrayList<HandNote>()
 
     /** Whether a rollback from before these records were kept is among those undone: what it took does not go back. */
@@ -249,9 +287,6 @@ internal class Undoing(
 
     /** The rollbacks something of is undone, for the record of this one. */
     val undoes: List<Long> get() = (earlier.ran + notes.map { it.run }).distinct()
-
-    /** The debts no join settles before [exchange]: to be let go of where that is not to be. */
-    val claimed: List<OwedItem> get() = pending.map { it.item }
 
     val empty: Boolean get() = mine.isEmpty() && (hands || undid.isEmpty())
 

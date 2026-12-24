@@ -202,13 +202,22 @@ internal class RowFilter(
         (users.isEmpty() || users.any { group -> group.all { seen.names(it, group) } }) &&
             (actions == null || rollback && shape || actions.any { group -> group.all(seen.acts) }) &&
             (included.isEmpty() || included.any { group -> group.all { it in seen.items } }) &&
-            excluded.none { group -> leavesOut(group, seen) }
+            excluded.none { group ->
+                val players = group.mapNotNull { it.player }
+                group.all { word ->
+                    word.player?.let { seen.names(it, players) } == true || word.item in seen.items || word.action?.let(seen.acts) == true
+                }
+            }
 
-    private fun leavesOut(group: List<Word>, seen: Seen): Boolean {
-        val players = group.mapNotNull { it.player }
-        return group.all { word ->
-            word.player?.let { seen.names(it, players) } == true || word.item in seen.items || word.action?.let(seen.acts) == true
+    /** Whether what a rollback run [by] somebody moved, items of these [forms], is asked for; null where only some of it is. */
+    internal fun keepsMoved(by: UUID?, forms: Set<Long>): Boolean? {
+        val theirs = { word: Word -> by != null && word.player == by }
+        if (forms.isEmpty()) return included.isEmpty() && excluded.none { it.all(theirs) }
+        val kept = forms.map { itemKey(ledger, it) }.count { item ->
+            (included.isEmpty() || included.any { group -> group.all { it == item } }) &&
+                excluded.none { group -> group.all { it.item == item || theirs(it) } }
         }
+        return if (kept == 0) false else true.takeIf { kept == forms.size }
     }
 
     // A neighbour's shape goes back with what went back beside it, so a narrowed rollback takes the shape rows too; undoing a

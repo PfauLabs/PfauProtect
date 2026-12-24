@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.pagePayload
+import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.core.BlockPos
 import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
@@ -148,15 +149,13 @@ internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = Ch
     .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
 
 /**
- * What a block with slots the rollback changes is left with before its postings are given back, null for what its tag says and
- * nothing else. One that [PositionPlan.stayed] keeps all it holds, though that be nothing: its loot was rolled then. Another
- * put in its place is emptied where postings refill it, as they rebuild it whole; without any, an earlier rollback gave them
- * back already (a chest half paired otherwise), and what is in it stays. Loot not rolled yet is no item to keep.
+ * What a block with slots keeps through its tag being loaded, before its postings are given back: all it holds, as what is
+ * nobody's the postings speak of is somebody else's. Null where it has a table to roll its loot from, or is to have it back:
+ * one that [PositionPlan.stayed] had its loot already, and in another put in its place somebody else may keep things.
  */
-internal fun leftIn(entity: BlockEntity, plan: PositionPlan): List<NmsItemStack>? {
+internal fun leftIn(entity: BlockEntity, tag: ByteArray?, plan: PositionPlan, contents: List<Pair<ItemKey, Int>?>?): List<NmsItemStack>? {
     val slots = slotsOf(entity)?.takeUnless { lootWaits(entity) } ?: return null
-    val held = List(slots.size) { slots.get(it).copy() }
-    return held.takeIf { plan.stayed || plan.refills.isEmpty() && held.any { stack -> !stack.isEmpty } }
+    return if (plan.unrolls(tag, contents)) null else List(slots.size) { slots.get(it).copy() }
 }
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.

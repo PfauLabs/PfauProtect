@@ -24,7 +24,6 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
-import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.Nested
@@ -123,41 +122,6 @@ class RollbackTest : PlannedRollbacks() {
         val again = Tally()
         assertFalse(again.count(plan, decide("minecraft:potted_poppy", null, { false }, plan)))
         assertTrue(again.traces.isEmpty())
-    }
-
-    // Alice ran `/setblock … destroy` over a stone, `/loot spawn` and `/setblock … destroy` with what stood there already. The
-    // stone's drop goes with the stone, the rest answers for itself, once; Bob's loot is not hers. Without a radius it is all
-    // found by who ran the command.
-    @Test
-    fun `what commands made on the ground is undone with them`() {
-        fun made(x: Int, cause: Cause, by: UUID) = ItemEntityRef(UUID.randomUUID()).also {
-            shared.submit(Transfer(cause, Void, it, byteArrayOf(7), null, 1, T0 + 1, actor = by, spot = WorldBlock(world, x, 64, 1)))
-        }
-        log.submit(listOf(BlockChange(1, 64, 1, STONE, AIR, Cause.BLK_COMMAND, T0, actor = alice)))
-        log.drain()
-        val dropped = made(1, Cause.CMD_SETBLOCK_FILL_FILL, alice)
-        val loot = made(3, Cause.CMD_LOOT, alice)
-        val same = made(5, Cause.CMD_SETBLOCK_FILL_FILL, alice)
-        made(7, Cause.CMD_LOOT, bob)
-        shared.drain()
-
-        fun read(causes: Set<Cause>? = null) = around(rollbackFilter(alice, causes = causes))
-        for (planned in listOf(read(), read(Action.COMMAND.causes))) {
-            assertEquals(listOf(dropped.uuid), positions(planned).single().gone.dropped)
-        }
-        assertEquals(setOf<Holder>(loot, same), read().births.mapTo(HashSet()) { it.holder })
-        assertTrue(read(Action.COMMAND.causes).births.isEmpty())
-
-        val reader = RollbackReader(shared, logs)
-        val spots = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!.getValue(world)
-        val everywhere = reader.at(world, spots, 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
-        assertEquals(listOf(dropped.uuid), positions(everywhere).single().gone.dropped)
-        assertEquals(setOf<Holder>(loot, same), everywhere.births.mapTo(HashSet()) { it.holder })
-
-        val given = read().births.map { it.ref }
-        shared.submit(Transfer(Cause.ROLLBACK, Void, Void, byteArrayOf(7), null, 1, T0 + 2, reverts = given))
-        shared.drain()
-        assertTrue(read().births.isEmpty(), "asked for once")
     }
 
     // The grass under the griefer's block went to dirt a while after he put it down: taking his block away

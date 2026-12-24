@@ -7,7 +7,6 @@ import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.carriesInventory
 import io.pfaumc.pfauprotect.capture.item.containerHolders
-import io.pfaumc.pfauprotect.capture.item.namedContents
 import io.pfaumc.pfauprotect.capture.item.pocketSlot
 import io.pfaumc.pfauprotect.capture.item.slotIndex
 import io.pfaumc.pfauprotect.capture.item.unbookHeld
@@ -112,7 +111,7 @@ internal class Pursuit(
             }
             val haul = Haul(tools.codec, form, item.qty, order.actor, now)
             haul.outOf(player)
-            direct += haul.rows
+            direct += haul.rows + haul.shifts
             if (haul.seen > 0) {
                 tools.capture.intend(player, Intent(Cause.ROLLBACK, to = Void, form = form, qty = haul.seen, actor = order.actor))
             }
@@ -254,8 +253,8 @@ internal class Pursuit(
         val party = Party(ItemEntityRef(pile.uniqueId), at = now - 1, source = lay)
         val rows = ArrayList(order.answered(owed, listOf(row(ItemEntityRef(pile.uniqueId), encoded, n)), party))
         if (n == stack.amount) {
-            // The removal is written here, contents and all, and the capture of item ends stands aside.
-            for ((inside, child) in namedContents(CraftItemStack.asNMSCopy(stack), tools.codec)) rows += row(inside, child, child.count)
+            // The removal is written here, and the capture of item ends stands aside. What a box holds stays on record under its
+            // name, as where it is taken out of a chest or a hand: it is given back with those very rows.
             tools.items.forgetEnd(pile.uniqueId)
             pile.remove()
         } else {
@@ -359,7 +358,7 @@ private class Stashes(private val tools: Tools, private val order: Order, privat
     private fun settle(item: Owed, haul: Haul, at: Location, source: Holder? = null, message: (got: String, place: String) -> String) {
         if (haul.got == 0) return
         val who = (item.taker as? Carrier)?.let { PlayerInv(it.player, 0) } ?: source ?: Void
-        tools.sink(order.answered(item, haul.rows, Party(who, item.since, haul.now - 1, source)))
+        tools.sink(order.answered(item, haul.rows, Party(who, item.since, haul.now - 1, source)) + haul.shifts)
         taken(item.formId, haul.got)
         val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(order.sender))
         order.sender?.sayNamed(message("${haul.got} ${tools.name(item.formId)}", place))
@@ -432,6 +431,9 @@ internal class Haul(
     val now: Long = System.currentTimeMillis(),
 ) {
     val rows = ArrayList<Transfer>()
+
+    /** What moved to another place of a bundle something was taken out of: no part of what was taken. */
+    val shifts = ArrayList<Transfer>()
     var got = 0
         private set
     var seen = 0
@@ -459,10 +461,9 @@ internal class Haul(
         // The pass reads an ender chest only while it is open; shut, nothing would write this.
         val enderOpen = player.openInventory.topInventory.type == InventoryType.ENDER_CHEST
         val ender = pocketOf(player.enderChest, if (enderOpen) null else { slot -> PlayerEnder(player.uniqueId, slot) })
-        outOf(carried)
-        if (stash == null) outOf(cursor)
-        outOf(ender)
-        outOfBoxesIn(listOf(carried, ender))
+        val all = listOfNotNull(carried, cursor.takeIf { stash == null }, ender)
+        for (pocket in all) outOf(pocket)
+        outOfBoxesIn(all)
         if (stash != null) rewriteStash(player, stash)
     }
 
@@ -474,7 +475,9 @@ internal class Haul(
     }
 
     private fun outOfBoxesIn(pockets: List<Pocket>) {
-        for (pocket in pockets) for (slot in 0 until pocket.size) outOfBox(pocket.get(slot)) { pocket.put(slot, it) }
+        for (pocket in pockets) {
+            for (slot in 0 until pocket.size) outOfBox(pocket.get(slot), pocket.filedUnder == null) { pocket.put(slot, it) }
+        }
     }
 
     private fun outOf(pocket: Pocket) {
@@ -510,9 +513,9 @@ internal class Haul(
 
     /**
      * Out of a shulker box or a bundle as an item, which is handed to `put` without what was taken. Its contents are
-     * filed under its own name, not the slot, and its form leaves them out, so the pass sees no change there.
+     * filed under its own name, not the slot: written here, unless it lies where the player's pass is `watching`.
      */
-    fun outOfBox(stack: ItemStack?, put: (ItemStack) -> Unit) {
+    fun outOfBox(stack: ItemStack?, watching: Boolean = false, put: (ItemStack) -> Unit) {
         if (left == 0 || stack == null) return
         val box = CraftItemStack.asNMSCopy(stack)
         val owner = NestedItems.ownerOf(box) ?: return
@@ -524,18 +527,25 @@ internal class Haul(
             if (encoded != null) {
                 val n = minOf(left, child.count)
                 child.shrink(n)
-                took(n, Nested(owner, index), encoded.damage)
+                took(n, Nested(owner, index).takeUnless { watching }, encoded.damage)
             }
         }
         if (got == before) return
         if (box.has(DataComponents.BUNDLE_CONTENTS)) {
-            val kept = items.map { it.second }.filterNot { it.isEmpty }
-            box.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(kept))
+            val kept = items.filterNot { it.second.isEmpty }
+            if (!watching) shifts += closedUp(owner, kept)
+            box.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(kept.map { it.second }))
         } else {
             val slots = MutableList(items.last().first + 1) { NmsItemStack.EMPTY }
             for ((index, child) in items) slots[index] = child
             box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(slots))
         }
         put(CraftItemStack.asBukkitCopy(box))
+    }
+
+    // A bundle has no empty places: what lay behind the taken moves down, written as the pass writes such a move.
+    private fun closedUp(owner: UUID, kept: List<Pair<Int, NmsItemStack>>) = kept.mapIndexedNotNull { place, (index, stack) ->
+        if (place == index) return@mapIndexedNotNull null
+        Transfer(Cause.BUNDLE_INSERT, Nested(owner, index), Nested(owner, place), codec.encode(stack).key, stack.count, now)
     }
 }

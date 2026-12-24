@@ -246,7 +246,9 @@ internal class UndoBook(
             is HandNote -> {
                 val value = ByteWriter(NOTE_SIZE).byte(if (note.back) 1 else 0).longBE(note.mark.txId).byte(note.mark.ordinal)
                 note.spot?.let { value.holder(it, registries) }
-                batch.put(cf, runKey(HANDS, note.run).holder(note.hands, registries).toByteArray(), value.toByteArray())
+                // By its mark as well: two commands may have added to one pile.
+                val key = runKey(HANDS, note.run).holder(note.hands, registries).longBE(note.mark.txId).byte(note.mark.ordinal)
+                batch.put(cf, key.toByteArray(), value.toByteArray())
             }
         }
     }

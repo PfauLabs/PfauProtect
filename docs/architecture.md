@@ -44,7 +44,7 @@ the damage; rows without a spot stay version 0). The player's own posting also g
 layout under `HolderType.SPOT_TAG` (0xF0), whose value is that posting's `entries` key, so `boxPage` finds it by radius;
 the item entity's half is not indexed, which keeps one movement from showing twice. What a command makes or takes on
 the ground or on an entity (`/loot spawn`, `/summon item`, `/data`) carries a spot too: its other end is the void, so its
-one posting is the one indexed, and by whoever ran the command in `by_actor`. Schema 8; rows written before it
+one posting is the one indexed. What it did to a pile (`commanded`) is found by whoever ran it, in `by_actor`. Schema 8; rows written before it
 have no spot and stay unindexed.
 
 `by_actor` (schema 9) leads from a player to rows that name them only as the actor, with none of their slots at either
@@ -81,6 +81,9 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   answer it gives (`Told`) ends the bracket. What the server refuses at once (a chunk not loaded, too many blocks, an
   overlapping copy) is left to the command itself, so its answer and `execute store` are the same as without the plugin.
   Command blocks run nothing on Canvas, plugin or not.
+- What `/clone … move` carries off is filed as a movement from slot to slot, and the air an unopened chest leaves names in its
+  tag where that chest went (`CloneMoves.kt`). A rollback that takes one end of such a chest reads the other as well
+  (`Halves`), past its radius and into another open world; an unopened one is found from where it stood, not from where it went.
 - An entity `/data merge|modify|remove entity` or `/loot replace entity` writes to goes through the same bracket, read on
   its own scheduler (`CommandEdits`). The row is `ENTITY_COMMAND`, the slot postings are under the command's cause, and
   the notes the captures keep on the entity (held slots, pocket) are brought along. A rollback gives back every key the
@@ -193,7 +196,8 @@ Undoing a rollback (`action:rollback`, `Undoing.kt`) goes by those records: what
 whoever paid for it, debts not paid yet are struck off, and undoing the undoing asks for it all again. Its limits:
 - blocks a thief had set out of the loot, which the rollback took away, do not come back when only part of it is undone;
 - what was taken as something made of the loot goes back only whole;
-- with `include:` or `exclude:` what was given into players' hands is left there;
+- what went through players' hands, or off a command's pile, is undone whole: with `include:` or `exclude:` only where all of
+  it is asked for (`keepsMoved`), and the chat says how much was left;
 - a rollback made before the records existed is undone without giving anything back, and the chat says so.
 
 A theft and the rollback of it, both named by one rollback, cancel out: nothing moves, and both are marked.
@@ -295,7 +299,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
 - `steal` is a withdrawal from a container the player did not place: another's, or the world's own, which has no
   placement row in a journal read to its end. Whose it is comes from that row, so nobody is
   called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
-  finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it).
+  finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it), unless
+  its loot was made in it by then (`generated`): that one is the world's.
 - A click filed as itself (`QUICK_MOVE`, `HOTBAR_SWAP`, `COLLECT_ALL` and the other `BOXED` causes) between a
   player's hands and a container is a deposit or a withdrawal by which end is the container (`boxedInto`), for the
   filters (`container`, `+container`, `-container`, `steal`) as for how its line is drawn: a shift-click into a chest is

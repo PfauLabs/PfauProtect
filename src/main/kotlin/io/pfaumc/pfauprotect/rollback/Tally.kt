@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.attribution.backAsAir
 import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
+import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
@@ -80,11 +81,14 @@ class Tally {
     // Every position whose block the rollback changes: a block a thief set there from what they owe goes
     // with it, and is not owed again.
     val undone = ArrayList<WorldBlock>()
+
+    // Those of them that go on holding what they hold: a chest put back over another in its place.
+    val kept = HashSet<WorldBlock>()
     val traces = ArrayList<Trace>()
     val piles = ArrayList<Fell>()
     val breaks = ArrayList<LedgerEntry>()
 
-    // What commands made on the ground out of no block that goes back; set on the total.
+    // What commands did to piles, but for what fell out of a block that goes back; set on the total.
     val births = ArrayList<LedgerEntry>()
     val jobs = ArrayList<EntityJob>()
 
@@ -122,6 +126,7 @@ class Tally {
         entitiesStopped += other.entitiesStopped
         restored += other.restored
         undone += other.undone
+        kept += other.kept
         traces += other.traces
         piles += other.piles
         breaks += other.breaks
@@ -168,6 +173,12 @@ private fun settled(standing: String, payload: ByteArray?, written: Settled?, pl
     else -> written ?: settle(standing, plan.steps, plan.originFor(payload))
 }
 
+// Nor is a table its loot is still to be rolled from in any posting.
+private fun retags(back: Step?, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Boolean {
+    if (back?.payloadBefore?.contentEquals(payload) != false) return false
+    return !hasSlots() || plan.wiped && !plan.stayed && back === plan.steps.last() && !lootWaitsIn(payload)
+}
+
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
@@ -178,8 +189,7 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     // A container standing where it stood keeps what it holds: its contents are the slot
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
     val page = pageBack(standing, target, settled.back, byWriting = written != null)
-    val retagged = !reshaped &&
-        if (page != null) page != pageOf(payload) else settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
+    val retagged = !reshaped && if (page != null) page != pageOf(payload) else retags(settled.back, payload, hasSlots, plan)
     // Air is nobody's: what the players broke goes back whoever emptied the place after them. Where nothing would change,
     // an earlier rollback has put the block back already, and nobody is in the way.
     if (plan.retaken && settled.back != null && blockOf(standing) != "minecraft:air") {

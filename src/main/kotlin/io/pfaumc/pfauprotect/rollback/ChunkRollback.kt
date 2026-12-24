@@ -2,11 +2,13 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.contentsOf
 import io.pfaumc.pfauprotect.capture.block.lootWaits
-import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.ranFrom
+import io.pfaumc.pfauprotect.capture.block.refit
 import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
 import io.pfaumc.pfauprotect.capture.block.standingAt
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -25,7 +27,6 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.Clearable
-import net.minecraft.world.RandomizableContainer
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
@@ -138,6 +139,16 @@ class ChunkRollback(
 
         abstract fun run()
 
+        /** Counts the position, and says whether the rollback changes anything there. */
+        protected fun changes(i: Int): Boolean {
+            val (plan, decision) = positions[i] to decisions[i]
+            if (!tally.count(plan, decision)) return false
+            val held = before[i].contents
+            val same = decision.state?.let(::blockOf) == blockOf(states[i])
+            if (same && held != null && !plan.unrolls(decision.settled.back?.payloadBefore, held)) tally.kept += plan.at
+            return true
+        }
+
         protected fun restored(plan: PositionPlan) {
             tally.restored += plan.at
             tally.breaks += plan.gone.breaks
@@ -166,7 +177,7 @@ class ChunkRollback(
         override fun run() {
             positions.forEachIndexed { i, plan ->
                 val state = decisions[i].state
-                if (!tally.count(plan, decisions[i]) || state == null) return@forEachIndexed
+                if (!changes(i) || state == null) return@forEachIndexed
                 if (!emptied(state)) restored(plan)
                 tally.ghosts += Ghost(plan.at.copy(world = world), Bukkit.createBlockData(state))
             }
@@ -196,8 +207,8 @@ class ChunkRollback(
 
         /**
          * What a container will hold once the rollback is through, for the preview: what it holds now, or nothing
-         * where the block goes back anew or with its tag (`put` empties those), and then the slot postings given
-         * back, on a copy that no world knows. [shown] is the block the preview draws there, a chest's half paired.
+         * where the block goes back anew, and then the slot postings given back, on a copy that no world knows. [shown] is the
+         * block the preview draws there, a chest's half paired.
          */
         private fun contentsAfter(pos: BlockPos, plan: PositionPlan, decision: Decision, shown: BlockState?): Contents? {
             val target = decision.state
@@ -207,10 +218,12 @@ class ChunkRollback(
             // Loot nobody has rolled yet stays so: a preview changes nothing.
             val now = slotsOf(level.getBlockEntity(pos)?.takeUnless(::lootWaits))
             val tag = decision.settled.back?.payloadBefore
-            val kept = target == null || (tag == null || plan.stayed) && standing.block == state.block
-            if (now != null && kept) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
-            // A chest that goes back with its loot not rolled yet has nothing in it, and what came and went since is not given back.
-            val unrolled = !kept && lootWaitsIn(tag)
+            val kept = standing.block == state.block
+            // A chest that goes back with its loot not rolled yet has nothing in it, and what came and went since is not
+            // given back.
+            val changed = decision.reshaped || decision.retagged
+            val unrolled = changed && plan.unrolls(tag, if (kept) contentsOf(level.getBlockEntity(pos), codec) else null)
+            if (now != null && kept && !unrolled) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
             if (!unrolled) for (refill in plan.refills) move(refill, copy)
             return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
         }
@@ -232,7 +245,7 @@ class ChunkRollback(
             // own still pushes them apart.
             val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
             tally.stamp = stamp
-            positions.forEachIndexed { i, plan -> if (tally.count(plan, decisions[i])) change(i, plan, stamp) }
+            positions.forEachIndexed { i, plan -> if (changes(i)) change(i, plan, stamp) }
             val put = spots.filterIndexed { i, _ -> touched[i] }
             val paired = pairHalves(put)
             reshapeAround(level, put)
@@ -284,13 +297,42 @@ class ChunkRollback(
             // A block back where one stands again is what lets the drops of its break be taken back.
             val returnsBlock = state != null && !emptied(state)
             try {
-                put(level, spots[i], state, back?.payloadBefore, plan)
+                put(i, state, back?.payloadBefore, plan)
                 touched[i] = true
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
                 if (returnsBlock) restored(plan)
             } catch (failure: Exception) {
                 tally.failed++
                 plugin.logger.log(Level.WARNING, "a rollback could not put back the block at ${spots[i]}", failure)
+            }
+        }
+
+        private fun put(i: Int, state: String?, payload: ByteArray?, plan: PositionPlan) {
+            val pos = spots[i]
+            val next = state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state }
+            val held = level.getBlockEntity(pos)
+                ?.takeIf { next == null || level.getBlockState(pos).block == next.block }
+                ?.let { leftIn(it, payload, plan, before[i].contents) }
+            if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
+            val entity = level.getBlockEntity(pos) ?: return
+            val tag = payload?.let(::nbtOf)
+            if (tag != null && loads(entity, tag, replaced = next != null)) {
+                entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
+                // The tag still holds what the block held when the row was written, and the slot postings give
+                // that back; loading it as well would hand everything out twice. With its loot not rolled yet it held nothing,
+                // and clearing a pot would roll it and throw it away.
+                if (!lootWaits(entity)) (entity as? Clearable)?.clearContent()
+                if (held != null) refit(entity, held, rolls = plan.wiped && !plan.stayed)
+                entity.setChanged()
+                level.chunkSource.blockChanged(pos)
+            }
+            // A shelf's logged state shows the books it held, but only the slot postings put books back, each
+            // marking its own slot. A slot no posting refills would show a book that is not there, can't be taken
+            // and drops nothing, and taking from an empty slot never clears the mark.
+            if (entity is ChiseledBookShelfBlockEntity) {
+                val shown = level.getBlockState(pos)
+                val filled = shelfState(shown, entity)
+                if (filled != shown) level.setBlock(pos, filled, PLACE_FLAGS)
             }
         }
 
@@ -469,35 +511,5 @@ private fun quietObservers(level: ServerLevel, put: List<BlockPos>) {
         if (state.block is ObserverBlock && at.relative(state.getValue(ObserverBlock.FACING)) == spot) {
             level.blockTicks.clearArea(BoundingBox(at))
         }
-    }
-}
-
-private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: ByteArray?, plan: PositionPlan) {
-    val next = state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state }
-    val held = level.getBlockEntity(pos)
-        ?.takeIf { next == null || level.getBlockState(pos).block == next.block }
-        ?.let { leftIn(it, plan) }
-    if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
-    val entity = level.getBlockEntity(pos) ?: return
-    val tag = payload?.let(::nbtOf)
-    if (tag != null && loads(entity, tag, replaced = next != null)) {
-        entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
-        // The tag still holds what the block held when the row was written, and the slot postings give
-        // that back; loading it as well would hand everything out twice. With its loot not rolled yet it held nothing, and
-        // clearing a pot would roll it and throw it away.
-        if (!lootWaits(entity)) (entity as? Clearable)?.clearContent()
-        // Rolled into what is kept already: the first of it put back would roll it anew beside.
-        if (held != null) (entity as? RandomizableContainer)?.lootTable = null
-        slotsOf(entity)?.let { slots -> held?.forEachIndexed { i, stack -> if (!stack.isEmpty) slots.set(i, stack) } }
-        entity.setChanged()
-        level.chunkSource.blockChanged(pos)
-    }
-    // A shelf's logged state shows the books it held, but only the slot postings put books back, each
-    // marking its own slot. A slot no posting refills would show a book that is not there, can't be taken
-    // and drops nothing, and taking from an empty slot never clears the mark.
-    if (entity is ChiseledBookShelfBlockEntity) {
-        val shown = level.getBlockState(pos)
-        val filled = shelfState(shown, entity)
-        if (filled != shown) level.setBlock(pos, filled, PLACE_FLAGS)
     }
 }

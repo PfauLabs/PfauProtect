@@ -7,6 +7,9 @@ import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.block.contentsOf
+import io.pfaumc.pfauprotect.capture.block.lootIsFiled
+import io.pfaumc.pfauprotect.capture.block.refit
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.NestedItems
@@ -23,6 +26,8 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.server.network.Filterable
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.component.WritableBookContent
@@ -124,8 +129,6 @@ class RepairRulesTest {
         assertFalse(decide(sign, text, { false }, blank).let { it.retagged || it.settled.conflict }, "back already")
     }
 
-    // A stolen stack goes back into the slot it left; when somebody has filled that slot since, it goes
-    // wherever else in the same chest it fits, and what fits nowhere is said rather than lost quietly.
     // Out of the chest, back in with less in it and out again, all within the window.
     @Test
     fun `a box given back twice fills its rows once`() {
@@ -169,6 +172,36 @@ class RepairRulesTest {
         }
     }
 
+    // A bundle has no empty places: the dirt behind the diamonds moves to theirs, and the rows have to say so.
+    @Test
+    fun `what lay behind the loot in a bundle is filed under its new place`() {
+        val codec = testCodec()
+        fun taken(item: Item, watching: Boolean): Pair<UUID, Haul> {
+            // A bundle empties the stacks it is made of.
+            val held = listOf(NmsItemStack(Items.DIAMOND, 5), NmsItemStack(Items.DIRT, 2))
+            val box = NmsItemStack(item)
+            if (item == Items.BUNDLE) {
+                box.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(held))
+            } else {
+                box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(held))
+            }
+            val owner = NestedItems.own(box)
+            val haul = Haul(codec, codec.encode(NmsItemStack(Items.DIAMOND)).form, 5, bob)
+            haul.outOfBox(CraftItemStack.asBukkitCopy(box), watching) {}
+            return owner to haul
+        }
+
+        val (owner, haul) = taken(Items.BUNDLE, watching = false)
+        assertEquals(listOf(Nested(owner, 0) to 5), haul.rows.map { it.from to it.qty })
+        assertEquals(listOf(Triple(Nested(owner, 1), Nested(owner, 0), 2)), haul.shifts.map { Triple(it.from, it.to, it.qty) })
+        assertTrue(taken(Items.SHULKER_BOX, watching = false).second.shifts.isEmpty(), "a shulker box keeps its places")
+
+        // In the player's own slots their pass finds both by itself, and is only told why.
+        val seen = taken(Items.BUNDLE, watching = true).second
+        assertEquals(listOf(5, 5), listOf(seen.got, seen.seen))
+        assertTrue(seen.rows.isEmpty() && seen.shifts.isEmpty())
+    }
+
     @Test
     fun `a page turned goes back, unless somebody turned it since`() {
         val state = lectern(book = true)
@@ -205,30 +238,81 @@ class RepairRulesTest {
         assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
     }
 
-    // A command that only named a full chest must not empty it, and a griefer's chest on the spot of the owner's is no chest
-    // of the owner's.
-    @Test
-    fun `a chest that stood all along keeps what it holds, another in its place does not`() {
-        val at = WorldBlock(world, 1, 64, 1)
-        val state = "minecraft:chest[facing=north,type=single,waterlogged=false]"
-        val taken = Refill(ledgerEntry(Container(world, 1, 64, 1, 0), PlayerInv(alice, 0)).copy(qty = -1), diamond)
-        val chest = ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState())
-        fun kept(stayed: Boolean, vararg refills: Refill): Int? {
-            val steps = if (stayed) listOf(step(state, state)) else listOf(step(AIR, state), step(state, AIR))
-            return leftIn(chest, PositionPlan(at, steps, refills.toList()))?.sumOf { it.count }
+    private val chestState = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+    private val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
+    private val noTable = bytesOf(CompoundTag())
+
+    // One that would roll whatever table it is left with, and says who files the loot.
+    private class Chest(val rolls: ArrayList<Boolean> = ArrayList()) :
+        ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState()) {
+        override fun unpackLootTable(player: Player?) {
+            if (lootTable == null) return
+            lootTable = null
+            rolls += lootIsFiled()
+            setItem(26, NmsItemStack(Items.BONE))
         }
-        assertEquals(listOf(0, 0, null, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
-        val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
-        val none = bytesOf(CompoundTag())
-        val rolledSince = PositionPlan(at, listOf(Step(state, state, table, payloadAfter = table)))
-        assertEquals(0, leftIn(chest, rolledSince)?.sumOf { it.count }, "opened after the row, its loot was had already")
-        assertNull(leftIn(chest, PositionPlan(at, listOf(Step(state, state, table, payloadAfter = none)))), "the row took the table")
-        val between = listOf(Step(state, state, none, payloadAfter = none), Step(state, state, table, payloadAfter = table))
-        assertEquals(0, leftIn(chest, PositionPlan(at, between))?.sumOf { it.count }, "opened between two rows")
-        chest.setItem(4, NmsItemStack(Items.DIAMOND, 5))
-        assertEquals(listOf(5, 5, 5, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
+    }
+
+    private fun held(chest: ChestBlockEntity) = (0 until chest.containerSize).map(chest::getItem).filterNot { it.isEmpty }
+        .joinToString { "${it.count} ${it.item}" }
+
+    // Whatever the postings do not speak of is somebody else's, in the owner's chest and in one the griefer put in its place:
+    // Bob's five diamonds stay, and so they do where Alice only took out what she had put in.
+    @Test
+    fun `a chest keeps what nobody's postings take out of it`() {
+        val at = WorldBlock(world, 1, 64, 1)
+        val chest = Chest().apply { setItem(4, NmsItemStack(Items.DIAMOND, 5)) }
+        val contents = contentsOf(chest, testCodec())
+        val form = contents!![4]!!.first.form
+        fun posting(qty: Int) = Refill(ledgerEntry(Container(world, 1, 64, 1, 4), PlayerInv(alice, 0)).copy(qty = -qty), form)
+        val same = listOf(Step(chestState, chestState, table, payloadAfter = table))
+        val another = listOf(step(AIR, chestState), Step(chestState, AIR, table))
+        fun kept(steps: List<Step>, tag: ByteArray?, vararg postings: Refill) =
+            leftIn(chest, tag, PositionPlan(at, steps, postings.toList()), contents)?.sumOf { it.count }
+
+        assertEquals(5, kept(same, table), "opened after the row, its loot was had already")
+        assertEquals(5, kept(another, noTable, posting(-5)), "the postings take it out themselves")
+        assertEquals(5, kept(another, table))
+        assertEquals(5, kept(another, table, posting(-3)), "two are somebody else's")
+        assertEquals(5, kept(another, table, posting(-5), posting(5)), "hers went in and out again")
+        assertEquals(5, kept(another, table, posting(3)), "what fell out of the first one")
+        assertNull(kept(another, table, posting(-5)), "all hers: it goes back to waiting for its loot")
+        assertNull(kept(listOf(Step(chestState, chestState, table, payloadAfter = noTable)), table, posting(-5)), "the row took the table")
+        val between = listOf(
+            Step(chestState, chestState, noTable, payloadAfter = noTable),
+            Step(chestState, chestState, table, payloadAfter = table),
+        )
+        assertEquals(5, kept(between, table, posting(-5)), "opened between two rows")
         chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
-        assertNull(kept(true), "loot nobody has rolled yet is no item")
+        assertNull(kept(same, table), "loot nobody has rolled yet is no item")
+    }
+
+    // Put back beside somebody's things, its loot comes out of the postings, or where a command wiped it out of the table.
+    @Test
+    fun `a table that comes back beside somebody's things is rolled only where its loot went nowhere`() {
+        val theirs = Chest().apply { setItem(4, NmsItemStack(Items.DIAMOND, 5)) }.let { chest -> List(27) { chest.getItem(it).copy() } }
+        fun refitted(rolls: Boolean) = Chest().apply {
+            setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
+            refit(this, theirs, rolls)
+        }
+        assertEquals("5 minecraft:diamond", held(refitted(rolls = false)))
+        assertEquals("5 minecraft:diamond, 1 minecraft:bone", held(refitted(rolls = true)))
+        assertEquals(listOf(true), refitted(rolls = true).rolls, "and filed by the rollback")
+        assertFalse(lootIsFiled())
+    }
+
+    @Test
+    fun `a chest a command wiped gets its table back where it stands`() {
+        fun decided(wiped: Boolean, standing: ByteArray, vararg steps: Step): Boolean {
+            val plan = PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), around = Around(wiped = wiped))
+            return decide(chestState, standing, { true }, plan).retagged
+        }
+        val over = Step(chestState, chestState, table, payloadAfter = noTable)
+        assertTrue(decided(true, noTable, over))
+        assertTrue(decided(true, noTable, step(AIR, chestState), Step(chestState, AIR, table)))
+        assertFalse(decided(false, noTable, over), "a rollback has been here, or its loot fell out")
+        assertFalse(decided(true, table, over), "it waits for its loot still")
+        assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
     }
 
     @Test
