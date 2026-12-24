@@ -268,6 +268,7 @@ class Runner(
 
     // The liquid left running, every chunk on its own region, once all of them are put back.
     private fun drainAll(work: Work, then: () -> Unit) {
+        if (work.isEmpty()) return then()
         val left = AtomicInteger(work.size)
         for ((level, chunk) in work) {
             level.`canvas$loadOrRunAtChunksAsync`(chunk.chunkX, chunk.chunkX, chunk.chunkZ, chunk.chunkZ, Priority.NORMAL) {
@@ -314,10 +315,12 @@ class Runner(
             val left = AtomicInteger(work.size)
             val progress = Progress((sender as? Player)?.takeIf { apply }, work.size)
             val settled = { entityJobs(total, ::finishing) }
+            // A chunk a /pp cancel kept the rollback from is left as it was, its water too.
+            val begun = ConcurrentLinkedQueue<Pair<ServerLevel, ChunkPlan>>()
             val done = {
                 val n = left.decrementAndGet()
                 progress.step(work.size - n)
-                if (n == 0) if (apply) drainAll(work, settled) else settled()
+                if (n == 0) if (apply) drainAll(begun.toList(), settled) else settled()
             }
             // A few chunks at a time, each starting the next as it ends: a /pp cancel then reaches the chunks not
             // begun yet, and a big rollback does not land on every region in the same tick.
@@ -331,6 +334,7 @@ class Runner(
                     task = queue.poll()
                 }
                 val (level, chunk) = task ?: return
+                begun += task
                 // Loaded by the hold, so this runs on the chunk's region rather than waiting for a load.
                 level.`canvas$loadOrRunAtChunksAsync`(
                     chunk.chunkX - 1,

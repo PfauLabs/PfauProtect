@@ -40,6 +40,7 @@ import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
+import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.entity.SignBlockEntity
@@ -325,6 +326,39 @@ class RollbackRulesTest {
         assertFalse(undone.reshaped || undone.settled.conflict)
         assertTrue(undone.retagged)
         assertSame(old, undone.settled.back?.payloadBefore)
+    }
+
+    // A trench of running water along x, in stone; the flow is left to the game where a source may feed it.
+    @Test
+    fun `a flow is dry only where it was walked to its end and met no source`() {
+        val runs = Blocks.WATER.defaultBlockState().setValue(LiquidBlock.LEVEL, 3)
+        fun flow(length: Int, end: BlockState?, seen: MutableSet<BlockPos> = HashSet(), from: Int = 0) =
+            flowFrom(BlockPos(from, 64, 0), seen) { pos ->
+                when {
+                    pos.y != 64 || pos.z != 0 || pos.x < 0 -> Blocks.STONE.defaultBlockState()
+                    pos.x < length -> runs
+                    pos.x == length -> end
+                    else -> Blocks.STONE.defaultBlockState()
+                }
+            }
+
+        val dry = flow(5, Blocks.STONE.defaultBlockState())
+        assertEquals(5 to false, dry.blocks.size to dry.fed)
+        assertTrue(flow(5, Blocks.WATER.defaultBlockState()).fed, "a source")
+        assertTrue(flow(5, null).fed, "another region")
+        assertFalse(flow(5, Blocks.LAVA.defaultBlockState()).fed, "the other liquid")
+        val seen = HashSet<BlockPos>()
+        assertTrue(flow(10_000, Blocks.STONE.defaultBlockState(), seen).fed, "a river")
+        val rest = generateSequence(0) { it + 1 }.first { BlockPos(it, 64, 0) !in seen }
+        assertTrue(flow(10_000, Blocks.STONE.defaultBlockState(), seen, rest).fed, "the rest of that river")
+    }
+
+    @Test
+    fun `fire that burns on by itself is left and the rest put out`() {
+        val fire = Blocks.FIRE.defaultBlockState()
+        assertTrue(strayFire(fire, Blocks.OAK_PLANKS.defaultBlockState()))
+        assertFalse(strayFire(fire, Blocks.NETHERRACK.defaultBlockState()))
+        assertFalse(strayFire(Blocks.SOUL_FIRE.defaultBlockState(), Blocks.SOUL_SAND.defaultBlockState()))
     }
 
     @Test

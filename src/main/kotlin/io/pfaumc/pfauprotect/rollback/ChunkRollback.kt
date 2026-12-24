@@ -25,10 +25,10 @@ import net.minecraft.tags.BlockTags
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.Clearable
 import net.minecraft.world.level.ChunkPos
-import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.EntityBlock
+import net.minecraft.world.level.block.FireBlock
 import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
@@ -110,7 +110,7 @@ class ChunkRollback(
             for (y in low..high) {
                 val pos = BlockPos(x, y, z)
                 if (pos in seen || !running(level.getBlockState(pos))) continue
-                val flow = flowFrom(pos, level, seen)
+                val flow = flowFrom(pos, seen) { if (owned(level, it)) level.getBlockState(it) else null }
                 if (!flow.fed) orphaned.putAll(flow.blocks)
             }
         }
@@ -355,31 +355,35 @@ private fun owned(level: ServerLevel, pos: BlockPos) =
 private fun running(state: BlockState) = state.block is LiquidBlock && !state.fluidState.isSource
 
 // Running liquid that is joined together, and whether a source of it touches any of it.
-private class Flow(val blocks: Map<BlockPos, BlockState>, val fed: Boolean)
+internal class Flow(val blocks: Map<BlockPos, BlockState>, val fed: Boolean)
 
-// One too big to walk is taken as fed.
-private fun flowFrom(start: BlockPos, level: ServerLevel, seen: MutableSet<BlockPos>): Flow {
-    val fluid = level.getBlockState(start).fluidState.type
-    val flow = LinkedHashMap<BlockPos, BlockState>()
+/**
+ * The running liquid joined to [start], with [stateAt] null where another region holds the block: a source may stand
+ * there. That is taken as fed, and so is a flow too big to walk, and one reaching what an earlier walk left in [seen]:
+ * a walk that went to its end left nothing of its flow to meet again.
+ */
+internal fun flowFrom(start: BlockPos, seen: MutableSet<BlockPos>, stateAt: (BlockPos) -> BlockState?): Flow {
+    val first = checkNotNull(stateAt(start))
+    val flow = linkedMapOf(start to first)
     val queue = ArrayDeque(listOf(start))
     seen += start
     var fed = false
     while (queue.isNotEmpty() && flow.size <= FLOW_LIMIT) {
         val at = queue.removeFirst()
-        flow[at] = level.getBlockState(at)
-        for (direction in Direction.entries) {
-            val near = at.relative(direction)
-            // Another region's block cannot be read here, and a source may stand there: left as fed.
-            if (!owned(level, near)) return Flow(flow, fed = true)
-            val state = level.getBlockState(near)
-            when {
-                !state.fluidState.`is`(fluid) -> Unit
-                state.fluidState.isSource -> fed = true
-                state.block is LiquidBlock && seen.add(near) -> queue += near
+        for (near in Direction.entries.map(at::relative)) {
+            val state = stateAt(near) ?: return Flow(flow, fed = true)
+            if (near in flow || !first.fluidState.type.isSame(state.fluidState.type)) continue
+            if (!running(state)) {
+                fed = fed || state.fluidState.isSource
+            } else if (seen.add(near)) {
+                flow[near] = state
+                queue += near
+            } else {
+                fed = true
             }
         }
     }
-    return Flow(flow, fed || flow.size > FLOW_LIMIT)
+    return Flow(flow, fed || queue.isNotEmpty())
 }
 
 /**
@@ -390,7 +394,7 @@ private fun douse(level: ServerLevel, back: List<BlockPos>, codec: ItemFormCodec
     val out = LinkedHashMap<BlockPos, Standing>()
     val reach = Vec3i(DOUSE_REACH, DOUSE_REACH, DOUSE_REACH)
     for (spot in back) for (pos in BlockPos.betweenClosed(spot.subtract(reach), spot.offset(reach))) {
-        if (pos in out || !owned(level, pos) || !strayFire(level, pos)) continue
+        if (pos in out || !owned(level, pos) || !strayFire(level.getBlockState(pos), level.getBlockState(pos.below()))) continue
         val at = pos.immutable()
         out[at] = standingAt(level, at, codec)
         level.setBlock(at, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
@@ -400,12 +404,8 @@ private fun douse(level: ServerLevel, back: List<BlockPos>, codec: ItemFormCodec
 
 private val HEARTHS = listOf(BlockTags.INFINIBURN_OVERWORLD, BlockTags.INFINIBURN_NETHER, BlockTags.INFINIBURN_END)
 
-// Fire on an infiniburn block is somebody's hearth and stays.
-private fun strayFire(level: ServerLevel, pos: BlockPos): Boolean {
-    if (level.getBlockState(pos).block !is BaseFireBlock) return false
-    val below = level.getBlockState(pos.below())
-    return HEARTHS.none(below::`is`)
-}
+// Fire on an infiniburn block is somebody's hearth and stays, and so does soul fire, which never spreads.
+internal fun strayFire(state: BlockState, below: BlockState): Boolean = state.block is FireBlock && HEARTHS.none(below::`is`)
 
 /**
  * The neighbours outside the plan told of what came back beside them, the way the game tells them of any
