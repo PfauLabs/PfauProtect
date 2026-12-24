@@ -33,11 +33,16 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
 @ExtendWith(Vanilla::class)
@@ -102,6 +107,35 @@ class McpServerTest : BothPlanes() {
             assertEquals("s".repeat(32), loaded("s".repeat(32)))
         } finally {
             Settings.mcpGatewaySecret = ""
+        }
+    }
+
+    // Four callers with half a request each, with no key asked of them yet, once held every thread there was.
+    @Test
+    fun `callers who never finish their request do not stop the others`() {
+        val head = "POST /mcp HTTP/1.1\r\nHost: x\r\n"
+        val key = "Authorization: Bearer $SECRET\r\nX-PfauProtect-Player: $alice\r\n"
+        val halves = listOf(head, "${head}Content-Length: 100\r\n\r\n", "$head${key}Content-Length: 100\r\n\r\n")
+        val stuck = List(6) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(halves[it % 3].toByteArray()) } }
+        try {
+            // They were here first, and are taken up first.
+            repeat(3) {
+                val answered = CompletableFuture.supplyAsync { post("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", *gateway()) }
+                assertEquals(200, answered.get(5, TimeUnit.SECONDS).statusCode())
+            }
+        } finally {
+            stuck.forEach(Socket::close)
+        }
+    }
+
+    @Test
+    fun `a request that takes too long is given up`() {
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().factory()).use { threads ->
+            val given = CompletableFuture<Boolean>()
+            timed(threads, Duration.ofMillis(50)).execute {
+                given.complete(runCatching { Thread.sleep(60_000) }.exceptionOrNull() is InterruptedException)
+            }
+            assertTrue(given.get(5, TimeUnit.SECONDS))
         }
     }
 

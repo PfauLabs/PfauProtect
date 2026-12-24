@@ -13,14 +13,38 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
+
+// Longer than a tool is waited for.
+private val REQUEST_LIMIT = Duration.ofSeconds(30)
+
+/**
+ * Runs each request on a thread of its own, the reading of it included, and gives it up once [limit] is over: a caller who
+ * never sends the rest of a request, with no key asked of them yet, would otherwise keep a thread from everybody else.
+ */
+internal fun timed(threads: ExecutorService, limit: Duration) = Executor { request ->
+    threads.execute {
+        val worker = Thread.currentThread()
+        val watch = threads.submit {
+            Thread.sleep(limit)
+            worker.interrupt()
+        }
+        try {
+            request.run()
+        } finally {
+            watch.cancel(true)
+        }
+    }
+}
 
 /**
  * The MCP add-on: Streamable HTTP at `/mcp`, every message a POST answered by one JSON body, with no sessions and
@@ -49,7 +73,7 @@ internal class McpServer(
         audit.close()
         throw failure
     }
-    private val threads: ExecutorService = Executors.newFixedThreadPool(THREADS) { Thread(it, "pfauprotect-mcp").apply { isDaemon = true } }
+    private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
 
     init {
         server.createContext("/mcp") { exchange ->
@@ -62,7 +86,7 @@ internal class McpServer(
                 exchange.close()
             }
         }
-        server.executor = threads
+        server.executor = timed(threads, REQUEST_LIMIT)
         server.start()
     }
 
@@ -292,7 +316,6 @@ private const val INSTRUCTIONS =
 // The newest first: what an unknown version is answered with.
 private val PROTOCOL_VERSIONS = listOf("2025-06-18", "2025-03-26")
 
-private const val THREADS = 4
 private const val MAX_BODY = 1 shl 20
 private const val MAX_AUDIT_FIELD = 128
 private const val MAX_AUDIT_ARGUMENTS = 4096
