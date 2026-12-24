@@ -172,7 +172,7 @@ class ChunkRollback(
             val shown = pairGhosts()
             positions.forEachIndexed { i, plan ->
                 tally.slots += plan.refills.size
-                plan.refills.mapTo(tally.traces) { Trace(it.lead, it.formId, it.qty) }
+                plan.refills.mapTo(tally.traces) { Trace(it, it.qty) }
                 if (plan.refills.isNotEmpty()) {
                     contentsAfter(spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }
                 }

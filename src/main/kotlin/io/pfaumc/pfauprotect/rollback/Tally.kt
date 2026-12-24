@@ -3,16 +3,13 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
-import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLog
-import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.LOGGER
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import org.bukkit.entity.Entity
@@ -24,9 +21,11 @@ import kotlin.math.abs
 /**
  * Something a rollback gave back, and where it had gone: `qty` above zero was put back and is followed
  * from `lead` to whoever holds it now; below zero it was taken back out of what `lead` had put in, which
- * is that much of the lead's debt already settled.
+ * is that much of the lead's debt already settled. `at` is where the posting stood, and `txId` its transaction.
  */
-class Trace(val lead: Holder, val formId: Long, val qty: Int)
+class Trace(val lead: Holder, val formId: Long, val qty: Int, val at: Holder? = null, val txId: Long = 0) {
+    internal constructor(refill: Refill, qty: Int) : this(refill.lead, refill.formId, qty, refill.at, refill.posting.txId)
+}
 
 /** Work on a live entity, done on its own thread once every chunk has had its turn. */
 class EntityJob(val entity: Entity, val run: (Tally) -> Unit)
@@ -66,9 +65,6 @@ class Tally {
     val breaks = ArrayList<LedgerEntry>()
     val jobs = ArrayList<EntityJob>()
 
-    // Players killed by those the filter names, whose drops go back to them.
-    val deaths = ArrayList<EntityRow>()
-
     // What crossed the hands of the players `action:inventory` or `action:item` names.
     internal val hands = ArrayList<HandMove>()
 
@@ -102,7 +98,6 @@ class Tally {
         piles += other.piles
         breaks += other.breaks
         jobs += other.jobs
-        deaths += other.deaths
         buckets += other.buckets
         ghosts += other.ghosts
         contents += other.contents
@@ -184,15 +179,11 @@ internal class GivenBack {
 internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Boolean, given: GivenBack, move: (Slots) -> Int) {
     // What arrived in a container this rollback took away went with it, and the reading
     // below writes it off: that is this posting given back, not one that found nothing.
-    // What left it went somewhere whose own posting is undone there: a hopper the
-    // griefer set under a chest is a stop on the way, and both ends of the stop are done.
+    // What left it is followed like any other: a hopper the griefer set under a chest is a stop on the
+    // way, and where the far end is undone as well the two make up one hop that nobody owes.
     if (container == null && removedHere) {
         given.add(refill)
-        // What a player or a pile carried out of it is in their hands, not at another stop: the
-        // griefer who emptied his own hopper kept the owner's diamonds.
-        if (refill.qty < 0 || refill.lead is PlayerHolder || refill.lead is ItemEntityRef) {
-            traces += Trace(refill.lead, refill.formId, refill.qty)
-        }
+        traces += Trace(refill, refill.qty)
         return
     }
     val moved = if (container == null) 0 else move(container)
@@ -201,7 +192,7 @@ internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Bool
         // What went in and came out again leaves the container as it was: nothing moves to carry
         // the mark on.
         given.add(refill)
-        traces += Trace(refill.lead, refill.formId, if (refill.qty > 0) moved else -moved)
+        traces += Trace(refill, if (refill.qty > 0) moved else -moved)
     }
 }
 

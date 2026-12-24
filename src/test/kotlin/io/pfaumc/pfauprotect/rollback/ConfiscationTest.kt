@@ -14,6 +14,7 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.MenuSlot
 import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
@@ -23,7 +24,10 @@ import io.pfaumc.pfauprotect.storage.EntityRow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import java.util.UUID
+
+private val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
 
 class ConfiscationTest : OneLedger() {
     private val world = UUID.fromString("00000000-0000-4000-8000-000000000007")
@@ -31,13 +35,23 @@ class ConfiscationTest : OneLedger() {
     private val stone = byteArrayOf(3)
     private val chest = Container(world, 1, 64, 1, 0)
 
-    private fun returned(lead: Holder, qty: Int): Tally {
+    // A chest of the thief's own, far away.
+    private val his = Container(world, 500, 64, 500, 3)
+    private val older = Container(world, 600, 64, 600, 0)
+
+    private fun returned(lead: Holder, qty: Int) = returned(lead to qty)
+
+    private fun returned(vararg leads: Pair<Holder, Int>): Tally {
         val id = log.forms.lookup(diamond)!!
-        return Tally().apply { traces += Trace(lead, id, qty) }
+        return Tally().apply { leads.mapTo(traces) { (lead, qty) -> Trace(lead, id, qty) } }
     }
 
     // Summed, so a debt split over several entries counts all of them rather than whichever came last.
-    private fun owed(tally: Tally): Map<Taker, Int> = owedFor(log, tally).groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
+    private fun summed(owed: List<Owed>): Map<Taker, Int> = owed.groupingBy { it.taker }.fold(0) { sum, item -> sum + item.qty }
+
+    private fun owed(tally: Tally): Map<Taker, Int> = summed(owedFor(log, tally))
+
+    private fun pile() = ItemEntityRef(UUID.randomUUID())
 
     private fun reader(vararg named: UUID, inward: Boolean = true, outward: Boolean = true) =
         HandReader(log, 0..Long.MAX_VALUE, named.toSet(), inward, outward) {
@@ -60,8 +74,6 @@ class ConfiscationTest : OneLedger() {
     // newest first, and a chest he only took from is no stash.
     @Test
     fun `the chests a carrier put the loot into are where the rest is looked for`() {
-        val his = Container(world, 500, 64, 500, 3)
-        val older = Container(world, 600, 64, 600, 0)
         log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), older, diamond, null, 2, T0 + 1))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), his, diamond, null, 5, T0 + 2))
@@ -78,7 +90,6 @@ class ConfiscationTest : OneLedger() {
     // A debt with no window behind it has nothing to follow, and the loot bob hid would stay his.
     @Test
     fun `an offline carrier's debt is followed on join from when its window opened`() {
-        val his = Container(world, 500, 64, 500, 3)
         log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), his, diamond, null, 7, T0 + 2))
         log.drain()
@@ -109,7 +120,7 @@ class ConfiscationTest : OneLedger() {
         val tally = returned(PlayerInv(bob, 4), 16).apply { since = T0 }
 
         val lying = owedFor(log, tally).single()
-        assertEquals(listOf(pile.uuid), lying.trail.boxes)
+        assertEquals(listOf(Lying(pile.uuid)), lying.trail.boxes)
 
         val far = Container(world, 900, 64, 900, 5)
         log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 7), box, null, 1, T0 + 200))
@@ -375,11 +386,11 @@ class ConfiscationTest : OneLedger() {
         assertEquals(4, owed)
     }
 
-    // Alice put 3 diamonds into a chest and Bob took 2 out: Bob owes 2, the chest 1. Her dropped stone a hopper
-    // swallowed is beyond reach, not given again out of nothing. Bob's pile merged into hers and she picked the
+    // Alice put 3 diamonds into a chest and Bob took 2 out: Bob owes 2, the chest 1. Her dropped stone is in the
+    // hopper that swallowed it. Bob's pile merged into hers and she picked the
     // four up: `+inventory` takes Bob's two, not her own.
     @Test
-    fun `a hands rollback follows the chest, leaves the hopper and splits a merged pickup`() {
+    fun `a hands rollback follows the chest and the hopper, and splits a merged pickup`() {
         val bread = byteArrayOf(5)
         val hopper = Container(world, 3, 64, 3, 0)
         val dropped = ItemEntityRef(UUID.randomUUID())
@@ -395,7 +406,7 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.PICKUP, hers, PlayerInv(alice, 2), bread, null, 4, T0 + 7))
         log.drain()
 
-        assertEquals(mapOf(Carrier(bob) to 2, Stored(chest) to 1), owedBy(moves(inward = false, outward = true)))
+        assertEquals(mapOf(Carrier(bob) to 2, Stored(chest) to 1, Stored(hopper) to 1), owedBy(moves(inward = false, outward = true)))
         assertEquals(mapOf(Carrier(alice) to 2), owedBy(moves(inward = true, outward = false)))
     }
 
@@ -403,7 +414,6 @@ class ConfiscationTest : OneLedger() {
     // two diamonds merged into Bob's pile, which merged into a third: of the eight she picked up, two were hers.
     @Test
     fun `a returned withdrawal and a chain of merges are followed through`() {
-        val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, diamond, null, 1, T0))
         log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), diamond, null, 1, T0 + 1))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chest, diamond, null, 1, T0 + 2))
@@ -450,7 +460,6 @@ class ConfiscationTest : OneLedger() {
     // mob's pile before her own merged into it is not hers.
     @Test
     fun `deposits share a withdrawal, a carrier's drop is followed, a later merge is not counted back`() {
-        val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, diamond, null, 1, T0))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, diamond, null, 1, T0 + 1))
         log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), diamond, null, 1, T0 + 2))
@@ -519,15 +528,204 @@ class ConfiscationTest : OneLedger() {
         assertEquals(1, Fallen(log, pop(T0 + 1000)).restitution().size)
     }
 
-    // A hopper took it into some other chest: past where a rollback follows, and owed by nobody.
+    // The griefer's hopper under the broken chest swallowed what fell and passed two of the five down into his chest,
+    // out of which he took one. Each part is owed where it is.
     @Test
-    fun `a pile a hopper took is beyond reach`() {
-        val fell = ItemEntityRef(UUID.randomUUID())
-        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, fell, diamond, null, 3, T0))
-        log.submit(Transfer(Cause.HOPPER_PULL_GROUND, fell, Container(world, 9, 60, 9, 0), diamond, null, 3, T0 + 1))
+    fun `what a hopper took off the ground is owed by the hopper and by what it fed`() {
+        val fell = pile()
+        val hopper = Container(world, 1, 63, 1, 2)
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, fell, diamond, null, 5, T0))
+        log.submit(Transfer(Cause.HOPPER_PULL_GROUND, fell, hopper, diamond, null, 5, T0 + 1))
+        log.submit(Transfer(Cause.HOPPER_PUSH, hopper, his, diamond, null, 1, T0 + 2))
+        log.submit(Transfer(Cause.HOPPER_PUSH, hopper, his, diamond, null, 1, T0 + 3))
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, his, PlayerInv(bob, 0), diamond, null, 1, T0 + 4))
         log.drain()
 
-        assertTrue(owed(returned(fell, 3)).isEmpty())
+        val parts = mapOf(Stored(hopper.copy(slot = 0)) to 3, Stored(his.copy(slot = 0)) to 1, Carrier(bob) to 1)
+        assertEquals(parts, owed(returned(fell, 5)))
+    }
+
+    // The same rollback undoes the hopper's own posting as well: what it took out there is back, and is not owed again.
+    @Test
+    fun `a hop the rollback undoes at both ends is owed by nobody`() {
+        val fell = pile()
+        val hopper = Container(world, 1, 63, 1, 2)
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, fell, diamond, null, 5, T0))
+        log.submit(Transfer(Cause.HOPPER_PULL_GROUND, fell, hopper, diamond, null, 5, T0 + 1))
+        log.submit(Transfer(Cause.HOPPER_PUSH, chest.copy(slot = 7), hopper, diamond, null, 2, T0 + 2))
+        log.drain()
+        val id = log.forms.lookup(diamond)!!
+        val pulled = log.holderEntries(hopper, 0, Long.MAX_VALUE).first()
+
+        val tally = returned(fell, 5).apply { traces += Trace(fell, id, -5, hopper, pulled.txId) }
+        assertEquals(emptyMap<Taker, Int>(), owed(tally))
+        // Drained straight out of the chest, with the hopper outside the radius: two of the seven in it.
+        tally.traces += Trace(hopper, id, 2, chest.copy(slot = 7), pulled.txId + 1)
+        assertEquals(mapOf(Stored(hopper.copy(slot = 0)) to 2), owed(tally))
+        tally.traces += Trace(chest.copy(slot = 7), id, -2, hopper, pulled.txId + 1)
+        assertEquals(emptyMap<Taker, Int>(), owed(tally))
+    }
+
+    @Test
+    fun `a pile a mob picked up is owed by the mob`() {
+        val fell = pile()
+        val hand = EntitySlot(UUID.randomUUID(), 1)
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, fell, diamond, null, 1, T0))
+        log.submit(Transfer(Cause.ITEM_PICKUP_BY_MOB, fell, hand, diamond, null, 1, T0 + 1))
+        log.drain()
+
+        assertEquals(mapOf(Stored(hand.copy(slot = 0)) to 1), owed(returned(fell, 1)))
+    }
+
+    // Put away with the cursor, with F over the slot, and into a chest cart or a donkey: a stash each.
+    @Test
+    fun `loot put away with the mouse, out of the off hand or into an entity is looked for there too`() {
+        val cart = EntitySlot(UUID.randomUUID(), 4)
+        val hands = listOf(PlayerCursor(bob) to his, PlayerEquip(bob, 40) to older, PlayerInv(bob, 0) to cart)
+        for ((n, put) in hands.withIndex()) {
+            val (hand, stash) = put
+            log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, hand, diamond, null, 7, T0 + n))
+            log.submit(Transfer(Cause.CONTAINER_ADD, hand, stash, diamond, null, 7, T0 + 10 + n))
+        }
+        // The crafting grid is the player's own, not a place to put things away.
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerCursor(bob), EntitySlot(bob, 1), diamond, null, 1, T0 + 20))
+        log.drain()
+
+        val tally = returned(PlayerInv(bob, 0), 7).apply { since = T0 }
+        assertEquals(listOf(cart.copy(slot = 0), older, his.copy(slot = 0)), owedFor(log, tally).single().trail.stashes)
+    }
+
+    // Bob threw the loot to Charlie, and put some into a chest Charlie emptied: once Bob has none, Charlie has it.
+    @Test
+    fun `what a thief let go of is looked for with who has it now`() {
+        val thrown = pile()
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), thrown, diamond, null, 4, T0 + 1))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 3, T0 + 2))
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), his, diamond, null, 3, T0 + 3))
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, his, PlayerInv(charlie, 1), diamond, null, 3, T0 + 4))
+        log.drain()
+
+        val owed = owedFor(log, returned(PlayerInv(bob, 4), 7).apply { since = T0 }).single()
+        assertEquals(Carrier(bob) to 7, owed.taker to owed.qty)
+        assertEquals(mapOf(Carrier(charlie) to 6, Lying(thrown.uuid) to 1), summed(owed.trail.passed))
+    }
+
+    // Bob packed the loot into a shulker box, broke it and put the box into a chest: the box is looked into there.
+    @Test
+    fun `a box of loot put away as an item is looked for where it was put`() {
+        val box = byteArrayOf(41)
+        val stood = Container(world, 20, 64, 20, 0)
+        val fell = pile()
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), stood, diamond, null, 16, T0 + 1))
+        log.submit(
+            listOf(
+                Transfer(Cause.BLOCK_DROP, WorldBlock(world, 20, 64, 20), Void, box, null, 1, T0 + 100, actor = bob),
+                Transfer(Cause.BLOCK_DROP, Void, fell, box, null, 1, T0 + 100, actor = bob),
+            ),
+        )
+        log.submit(Transfer(Cause.CONTAINER_BREAK_PACK, stood, Nested(UUID.randomUUID(), 0), diamond, null, 16, T0 + 140))
+        log.submit(Transfer(Cause.PICKUP, fell, PlayerInv(bob, 7), box, null, 1, T0 + 200))
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 7), his, box, null, 1, T0 + 300))
+        log.drain()
+
+        val owed = owedFor(log, returned(PlayerInv(bob, 4), 16).apply { since = T0 }).single()
+        assertEquals(listOf(stood, his.copy(slot = 0)), owed.trail.stashes)
+    }
+
+    // Three from each slot fell, the piles merged, Bob picked three up and three still lie there: six between the two
+    // losses, not six each. The same for what fell out of a killed player.
+    @Test
+    fun `two losses merged into one pile are owed once between them`() {
+        val first = pile()
+        val second = pile()
+        for ((pile, slot) in listOf(first to 0, second to 1)) {
+            log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, slot), pile, diamond, null, 3, T0))
+        }
+        log.submit(Transfer(Cause.ITEM_MERGE, second, first, diamond, null, 3, T0 + 1))
+        log.submit(Transfer(Cause.PICKUP, first, PlayerInv(bob, 0), diamond, null, 3, T0 + 2))
+        log.drain()
+
+        val once = mapOf(Lying(first.uuid) to 3, Carrier(bob) to 3)
+        assertEquals(once, owed(returned(first to 3, second to 3)))
+        assertEquals(once, summed(Fallen(log, deathOf(first, second)).restitution()))
+    }
+
+    // Bob, who killed her, put one pile into his chest and threw the other to Charlie.
+    @Test
+    fun `what a killer put away or threw on is followed there`() {
+        val kept = pile()
+        val passed = pile()
+        val thrown = pile()
+        for (pile in listOf(kept, passed)) {
+            log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 0), pile, if (pile == kept) diamond else stone, null, 2, T0))
+            log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 1), if (pile == kept) diamond else stone, null, 2, T0 + 1))
+        }
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 1), his, diamond, null, 2, T0 + 2))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 1), thrown, stone, null, 2, T0 + 2))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), stone, null, 2, T0 + 3))
+        log.drain()
+
+        val back = Fallen(log, deathOf(kept, passed)).restitution().associateBy { it.formId }
+        val hidden = back.getValue(log.forms.lookup(diamond)!!)
+        assertEquals(Carrier(bob) to 2, hidden.taker to hidden.qty)
+        assertEquals(listOf(his.copy(slot = 0)), hidden.trail.stashes)
+        // Kept with the debt of a killer who is offline, whose join looks into the chest by it.
+        assertTrue(hidden.since > 0)
+        val given = back.getValue(log.forms.lookup(stone)!!)
+        assertEquals(Carrier(charlie) to 2, given.taker to given.qty)
+    }
+
+    // A pile with more rows than are read may have gone anywhere: nothing of the death is given back out of nothing.
+    @Test
+    fun `a death whose piles did more than is read gives nothing back`() {
+        val fell = pile()
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 0), fell, diamond, null, 2, T0))
+        for (n in 1..ENTITY_ROWS) log.submit(Transfer(Cause.ITEM_MERGE, pile(), fell, diamond, null, 1, T0 + n))
+        log.drain()
+
+        val fallen = Fallen(log, deathOf(fell))
+        assertTrue(fallen.restitution().isEmpty())
+        assertTrue(fallen.cut)
+    }
+
+    // Bob carried the pile off and dropped it far away, where it still lies: that chunk is the one to load.
+    @Test
+    fun `a pile dropped on is known by where it lies`() {
+        val near = WorldBlock(world, 0, 64, 0)
+        val far = WorldBlock(world, 4000, 64, 4000)
+        val hers = pile()
+        val thrown = pile()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(alice, 0), hers, diamond, null, 2, T0, spot = near))
+        log.submit(Transfer(Cause.PICKUP, hers, PlayerInv(bob, 0), diamond, null, 2, T0 + 1, spot = near))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), thrown, diamond, null, 2, T0 + 2, spot = far))
+        log.drain()
+
+        val lying = moves(inward = false, outward = true).single().owed.single().taker as Lying
+        assertEquals(Lying(thrown.uuid), lying)
+        assertEquals(far, lying.spot)
+    }
+
+    // The second debt fails: the first is forgiven and never settled again, the second and what follows it stay.
+    @Test
+    fun `debts settled before one that fails are forgiven`() {
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0))
+        log.drain()
+        val id = log.forms.lookup(diamond)!!
+        for (qty in 1..3) log.owe(bob, id, qty, alice)
+        val settled = ArrayList<Int>()
+
+        assertThrows<IllegalStateException> {
+            settleEach(log.owedBy(bob), log::forgive) {
+                check(it.qty != 2) { "the region is gone" }
+                settled += it.qty
+            }
+        }
+        assertEquals(listOf(1), settled)
+        assertEquals(listOf(2, 3), log.owedBy(bob).map { it.qty })
+        // One whose item the ledger cannot name is not settled at all.
+        log.owe(bob, id + 1000, -1, alice)
+        assertEquals(listOf(-1), unnamed(log, log.owedBy(bob)).map { it.qty })
     }
 
     // The chest's diamonds were dropped and Bob picked them up: the slot posting leads to the pile and the

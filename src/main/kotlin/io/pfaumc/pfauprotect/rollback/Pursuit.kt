@@ -3,13 +3,20 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.capture.item.Intent
+import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
+import io.pfaumc.pfauprotect.capture.item.carriesInventory
+import io.pfaumc.pfauprotect.capture.item.containerHolders
 import io.pfaumc.pfauprotect.capture.item.namedContents
+import io.pfaumc.pfauprotect.capture.item.pocketSlot
+import io.pfaumc.pfauprotect.capture.item.slotIndex
+import io.pfaumc.pfauprotect.capture.item.unbookHeld
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.hasStash
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.CreativeStash
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Nested
@@ -23,29 +30,33 @@ import io.pfaumc.pfauprotect.storage.EncodedItem
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.core.BlockPos
-import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
+import net.minecraft.world.item.component.BundleContents
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Entity
 import org.bukkit.entity.Item
+import org.bukkit.entity.ItemFrame
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
 import org.bukkit.event.inventory.InventoryType
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryHolder
 import org.bukkit.inventory.ItemStack
 import java.util.UUID
-import kotlin.jvm.optionals.getOrNull
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
 /**
- * Takes what is owed from wherever it is: a player's hands first, then the containers they put it into, the
- * shulker boxes they left lying, and last what they made of it.
+ * Takes what is owed from wherever it is: a player's hands first, then the containers and the entities they put it into,
+ * the shulker boxes they left lying, what they made of it, and last whoever has what they let go of.
  *
  * [taken] hears of every amount actually taken, or owed by a player who will hand it over on joining; [gone], of
  * what was there at the read and could not be taken: a pile gone since, or what a player no longer holds and put
- * nowhere it could be followed.
+ * nowhere it could be followed. Not of what a container no longer has: somebody moved it on, and it still exists.
  */
 internal class Pursuit(
     private val tools: Tools,
@@ -105,29 +116,47 @@ internal class Pursuit(
         if (direct.isNotEmpty()) tools.sink(direct)
     }
 
-    // Out of the containers a carrier put it into since, newest first, each on its own region's thread.
+    // Out of the places a carrier put it into since, newest first, each on its own thread.
     private fun fromStashes(item: Owed, need: Int) {
         val form = ledger.form(item.formId) ?: return gone(item.formId, need)
         val stashes = item.trail.stashes.toMutableList()
         fun next(left: Int) {
             if (left <= 0) return
-            val stash = stashes.removeFirstOrNull() ?: return fromBoxes(item, left)
-            val world = Bukkit.getWorld(stash.world) ?: return next(left)
-            val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
-            Bukkit.getRegionScheduler().execute(plugin, at) {
-                val level = (world as CraftWorld).handle
-                val haul = Haul(tools.codec, form, left, order.actor)
-                slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
-                settle(item.formId, haul, at) { got, place ->
-                    tr(
-                        "  took back $got from the container at $place it was put into.",
-                        "  изъято $got из контейнера $place, куда их положили.",
-                    )
-                }
-                next(haul.left)
+            val haul = Haul(tools.codec, form, left, order.actor)
+            when (val stash = stashes.removeFirstOrNull()) {
+                null -> fromBoxes(item, left)
+                is Container -> fromContainer(stash, item.formId, haul) { next(haul.left) }
+                is EntitySlot -> fromEntity(stash.uuid, item.formId, haul) { next(haul.left) }
+                else -> next(left)
             }
         }
         next(need)
+    }
+
+    private fun fromContainer(stash: Container, formId: Long, haul: Haul, then: () -> Unit) {
+        val world = Bukkit.getWorld(stash.world) ?: return then()
+        val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
+        Bukkit.getRegionScheduler().execute(plugin, at) {
+            val level = (world as CraftWorld).handle
+            slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
+            settle(formId, haul, at) { got, place ->
+                tr(
+                    "  took back $got from the container at $place it was put into.",
+                    "  изъято $got из контейнера $place, куда их положили.",
+                )
+            }
+            then()
+        }
+    }
+
+    private fun fromEntity(entity: UUID, formId: Long, haul: Haul, then: () -> Unit) = onEntity<Entity>(entity, then) { holder ->
+        // A player's crafting grid is a slot of theirs, and empties into their hands by itself.
+        if (holder !is Player) haul.outOf(holder, tools.captures.pockets)
+        settle(formId, haul, holder.location) { got, place ->
+            val kind = holder.type.key.key
+            tr("  took back $got from the $kind at $place that had it.", "  изъято $got у $kind на $place.")
+        }
+        then()
     }
 
     // Out of the shulker boxes a carrier packed it into and left lying, each on the thread of the region it lies
@@ -138,7 +167,7 @@ internal class Pursuit(
         fun next(left: Int) {
             if (left <= 0) return
             val box = boxes.removeFirstOrNull() ?: return fromConversions(item, left)
-            onPile(box, { next(left) }) { pile ->
+            onEntity<Item>(box.entity, { next(left) }) { pile ->
                 val haul = Haul(tools.codec, form, left, order.actor)
                 haul.outOfBox(pile.itemStack) { pile.itemStack = it }
                 settle(item.formId, haul, pile.location) { got, place ->
@@ -166,12 +195,7 @@ internal class Pursuit(
     private fun fromConversions(item: Owed, need: Int) {
         val player = (item.taker as? Carrier)?.player?.let(Bukkit::getPlayer)
         val conversion = item.trail.conversions.firstOrNull()
-        if (player == null || conversion == null) {
-            val name = tools.name(item.formId)
-            order.sender?.sayNamed(tr("  $need $name are beyond reach.", "  $need $name недосягаемы."))
-            gone(item.formId, need)
-            return
-        }
+        if (player == null || conversion == null) return fromPassed(item, need)
         val results = Math.ceilDiv(need, conversion.inputsEach)
         // A carrier who leaves first keeps what they made: a debt names only the item, and their next join would take
         // whatever of it they hold then instead of the result. Gone, which a restitution gives out of nothing.
@@ -185,10 +209,27 @@ internal class Pursuit(
             if (covered > 0) taken(item.formId, minOf(covered, need))
             val rest = need - covered
             if (rest > 0) {
-                val others = Trail(conversions = item.trail.conversions.drop(1))
+                val others = Trail(conversions = item.trail.conversions.drop(1), passed = item.trail.passed)
                 fromConversions(Owed(item.taker, item.formId, rest, others, item.since), rest)
             }
         }
+    }
+
+    // From whoever has what the carrier let go of, in the order they did.
+    // ponytail: shared out by the ledger; what one of them turns out not to have is not asked of the next.
+    private fun fromPassed(item: Owed, need: Int) {
+        var left = need
+        val next = item.trail.passed.mapNotNull { one ->
+            val n = minOf(one.qty, left)
+            left -= n
+            if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since) else null
+        }
+        if (left > 0) {
+            val name = tools.name(item.formId)
+            order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы."))
+            if (item.taker !is Stored) gone(item.formId, left)
+        }
+        take(next)
     }
 
     private fun fromLying(entity: UUID, all: List<Owed>) {
@@ -197,7 +238,7 @@ internal class Pursuit(
             goneSince(all.sumOf { it.qty }, all.first().formId)
             missing()
         }
-        onPile(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
+        onEntity<Item>(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
     }
 
     // On the thread of the region the pile lies in.
@@ -236,13 +277,18 @@ internal class Pursuit(
         )
     }
 
-    // `missing` when the pile goes before its own thread gets to it, `absent` when it was not there to begin with.
-    // Looking an entity up by its uuid is a tick thread's business, and the pile may lie in any
-    // region; the global one may ask, and the pile's own scheduler does the rest.
-    private fun onPile(entity: UUID, missing: () -> Unit, absent: () -> Unit = missing, action: (Item) -> Unit) {
+    // `missing` when it goes before its own thread gets to it, `absent` when it was not there to begin with.
+    // Looking an entity up by its uuid is a tick thread's business, and it may be in any
+    // region; the global one may ask, and the entity's own scheduler does the rest.
+    private inline fun <reified T : Entity> onEntity(
+        entity: UUID,
+        noinline missing: () -> Unit,
+        noinline absent: () -> Unit = missing,
+        crossinline action: (T) -> Unit,
+    ) {
         Bukkit.getGlobalRegionScheduler().execute(plugin) {
-            val pile = Bukkit.getEntity(entity) as? Item ?: return@execute absent()
-            pile.scheduler.run(plugin, { action(pile) }, missing) ?: missing()
+            val found = Bukkit.getEntity(entity) as? T
+            if (found == null) absent() else found.scheduler.run(plugin, { action(found) }, missing) ?: missing()
         }
     }
 }
@@ -272,6 +318,34 @@ private class Pocket(
 
 private fun pocketOf(inventory: Inventory, filedUnder: ((Int) -> Holder)? = null) =
     Pocket(inventory.size, inventory::getItem, inventory::setItem, filedUnder)
+
+// Every slot of an entity the ledger knows, under the names the captures give them: its pack or its pocket, what it wears
+// or holds, a frame's item. What is taken is written here, so the notes the captures keep on the entity go with it.
+private fun pocketsOf(entity: Entity, form: ByteArray, pockets: MobInventories): List<Pocket> {
+    val inventory = (entity as? InventoryHolder)?.inventory
+    val pack = when {
+        inventory == null -> null
+        carriesInventory(entity) -> pocketOf(inventory) { slot -> pockets.thrown(entity, form) ?: pocketSlot(entity, slot) }
+        else -> containerHolders(inventory)?.let { pocketOf(inventory, it) }
+    }
+    val worn = (entity as? LivingEntity)?.let(::wornBy)
+    val framed = (entity as? ItemFrame)?.let { frame ->
+        Pocket(1, { frame.item }, { slot, stack ->
+            frame.setItem(stack, false)
+            if (stack == null) unbookHeld(frame, slot)
+        }) { EntitySlot(frame.uniqueId, it) }
+    }
+    return listOfNotNull(pack, worn, framed)
+}
+
+private fun wornBy(entity: LivingEntity): Pocket? {
+    val gear = entity.equipment ?: return null
+    val slots = EquipmentSlot.entries.filter(entity::canUseEquipmentSlot)
+    return Pocket(slots.size, { gear.getItem(slots[it]) }, { i, stack ->
+        gear.setItem(slots[i], stack, true)
+        if (stack == null) unbookHeld(entity, slotIndex(slots[i]))
+    }) { EntitySlot(entity.uniqueId, slotIndex(slots[it])) }
+}
 
 /**
  * Up to `want` of one form taken out of slot after slot. `rows` are what the taking has to write itself, `seen`
@@ -315,10 +389,19 @@ internal class Haul(
         outOf(carried)
         if (stash == null) outOf(cursor)
         outOf(ender)
-        for (pocket in listOf(carried, ender)) {
-            for (slot in 0 until pocket.size) outOfBox(pocket.get(slot)) { pocket.put(slot, it) }
-        }
+        outOfBoxesIn(listOf(carried, ender))
         if (stash != null) rewriteStash(player, stash)
+    }
+
+    /** Out of an entity's own slots, then out of the shulker boxes in them. On the entity's own thread. */
+    fun outOf(entity: Entity, pockets: MobInventories) {
+        val all = pocketsOf(entity, form, pockets)
+        for (pocket in all) outOf(pocket)
+        outOfBoxesIn(all)
+    }
+
+    private fun outOfBoxesIn(pockets: List<Pocket>) {
+        for (pocket in pockets) for (slot in 0 until pocket.size) outOfBox(pocket.get(slot)) { pocket.put(slot, it) }
     }
 
     private fun outOf(pocket: Pocket) {
@@ -346,23 +429,23 @@ internal class Haul(
                 took(n, at.copy(slot = slot), encoded.damage)
             }
         }
+        for (slot in 0 until slots.size) {
+            outOfBox(CraftItemStack.asBukkitCopy(slots.get(slot))) { slots.set(slot, CraftItemStack.asNMSCopy(it)) }
+        }
         if (got > 0) slots.changed()
     }
 
     /**
-     * Out of a shulker box as an item, which is handed to `put` without what was taken. Its contents are filed
-     * under the box's own name, not the slot, and its form leaves them out, so the pass sees no change there.
+     * Out of a shulker box or a bundle as an item, which is handed to `put` without what was taken. Its contents are
+     * filed under its own name, not the slot, and its form leaves them out, so the pass sees no change there.
      */
     fun outOfBox(stack: ItemStack?, put: (ItemStack) -> Unit) {
         if (left == 0 || stack == null) return
         val box = CraftItemStack.asNMSCopy(stack)
-        val owner = NestedItems.ownerOf(box)
-        val contents = box.get(DataComponents.CONTAINER)
-        if (owner == null || contents == null) return
-        val items = NonNullList.withSize(contents.items.size, NmsItemStack.EMPTY)
-        for ((index, slot) in contents.items.withIndex()) slot.getOrNull()?.let { items[index] = it.create() }
+        val owner = NestedItems.ownerOf(box) ?: return
+        val items = NestedItems.contents(box)
         val before = got
-        for ((index, child) in items.withIndex()) {
+        for ((index, child) in items) {
             if (left == 0) break
             val encoded = if (child.isEmpty) null else matching(CraftItemStack.asBukkitCopy(child))
             if (encoded != null) {
@@ -372,7 +455,14 @@ internal class Haul(
             }
         }
         if (got == before) return
-        box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
+        if (box.has(DataComponents.BUNDLE_CONTENTS)) {
+            val kept = items.map { it.second }.filterNot { it.isEmpty }
+            box.set(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY.copyWithContents(kept.stream()))
+        } else {
+            val slots = MutableList(items.last().first + 1) { NmsItemStack.EMPTY }
+            for ((index, child) in items) slots[index] = child
+            box.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(slots))
+        }
         put(CraftItemStack.asBukkitCopy(box))
     }
 }

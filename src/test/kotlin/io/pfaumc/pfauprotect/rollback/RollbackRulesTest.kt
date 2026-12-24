@@ -584,11 +584,11 @@ class RollbackRulesTest {
         assertTrue(given.marker.contentEquals(diamond))
         assertEquals(0, tally.missed)
         assertEquals(
-            listOf(player to 2, arrived.lead to -4),
+            listOf(hopper.lead to 3, player to 2, arrived.lead to -4),
             tally.traces.map {
                 it.lead to it.qty
             },
-            "a stop on the way is undone there, not followed",
+            "where the far end of a hop is undone too, the two cancel out when the debts are read",
         )
 
         val left = Tally()

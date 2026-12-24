@@ -24,7 +24,7 @@ import kotlin.math.abs
  * One crossing of a player's hands to undo. `back`: what left them goes back to them, taken from wherever
  * it is now, and what went into nothing (eaten, burnt, thrown, despawned) out of nothing, as CoreProtect
  * gives it. Otherwise what came into them is taken away. `marks` are what a second rollback finds already
- * given back; `piles`, where the piles it takes from fell, whose chunks are held while they are taken.
+ * given back.
  */
 internal class HandMove(
     val player: UUID,
@@ -32,7 +32,6 @@ internal class HandMove(
     val owed: List<Owed>,
     val marks: List<PostingRef>,
     val origin: Origin = Origin(),
-    val piles: List<WorldBlock> = emptyList(),
 )
 
 /** The slots a player lost each form from, and when: it goes back there, as it was then. */
@@ -72,7 +71,7 @@ internal class HandReader(
 
     /** Null when the window holds more than one rollback reads. Off the region thread. */
     fun movesOf(player: UUID): List<HandMove>? {
-        val histories = Histories(ledger)
+        val histories = Histories(ledger, window.first)
         val undoable = (handRows(player) ?: return null).filter { undoable(it, player) }
         // A mark covers the whole posting while a rollback gave back only what was left of it after pairing, so the
         // pairing keeps the postings already given back: dropped from it, their paired half would be undone again.
@@ -93,7 +92,7 @@ internal class HandReader(
                 if (take > 0) taken.getOrPut(entry.itemFormId) { ArrayList() } += entry to take
             }
         }
-        val trails = Trails(ledger, histories.pileRows)
+        val trails = Trails(ledger, Tracer(histories, spent))
         for ((form, entries) in taken) {
             val owed = trails.follow(player, form, entries.sumOf { it.second }, window.first)
             moves += HandMove(player, back = false, listOf(owed), entries.map { marks.getValue(it.first) })
@@ -128,15 +127,10 @@ internal class HandReader(
     private fun giveBack(player: UUID, entry: LedgerEntry, owed: List<Owed>, mark: PostingRef): HandMove? {
         if (owed.isEmpty()) return null
         val slot = (entry.holder as? PlayerInv ?: entry.holder as? PlayerEquip)?.slot
-        // Where the player stood: a pile they dropped, and one that fell out of an entity they put it in, lie
-        // within the chunk around it that the hold keeps loaded, merges included.
-        val pile = if (owed.any { it.taker is Lying }) entry.spot else null
         val origin = Origin(slot?.let { mapOf(entry.itemFormId to listOf(it)) }.orEmpty(), entry.timestamp)
-        return HandMove(player, back = true, owed, listOf(mark), origin, listOfNotNull(pile))
+        return HandMove(player, back = true, owed, listOf(mark), origin)
     }
 }
-
-private fun Holder.isOf(player: UUID) = this is PlayerHolder && uuid == player || this is EntitySlot && uuid == player
 
 private fun placeOf(holder: Holder): Any? = when (holder) {
     is Container -> holder.copy(slot = 0)
@@ -166,22 +160,6 @@ private fun unpaired(rows: List<LedgerEntry>): Map<LedgerEntry, Int> {
         if (rest > 0) open.getOrPut(Triple(place, entry.itemFormId, out)) { ArrayDeque() }.addLast(entry)
     }
     return left
-}
-
-// What the piles, entities and containers one player's items went through did, each read once. A history cut
-// short refuses the whole read: a plan over part of it gives back what is still somewhere, out of nothing.
-private class Histories(private val ledger: RocksItemLog) {
-    private val read = HashMap<Holder, List<LedgerEntry>>()
-    var cut = false
-        private set
-
-    val pileRows: PileRows = ::rowsOf
-
-    fun rowsOf(holder: Holder): List<LedgerEntry> = read.getOrPut(holder) {
-        val page = ledger.holderPage(holder, 0, Long.MAX_VALUE, limit = ENTITY_ROWS)
-        if (!page.complete || page.unreadable > 0) cut = true
-        page.entries
-    }
 }
 
 /**
@@ -234,98 +212,63 @@ private class Losses(
     private val histories: Histories,
     private val spent: Spent,
 ) {
-    private val trails = Trails(ledger, histories.pileRows)
+    private val tracer = Tracer(histories, spent)
+    private val trails = Trails(ledger, tracer)
 
     fun whereNow(entry: LedgerEntry, n: Int): List<Owed> {
-        val form = entry.itemFormId
+        val load = Load(entry.itemFormId, n)
         val owed = when (val to = entry.counterparty) {
-            // A pile taken by a hopper or a mob, or past the hops followed, still exists somewhere: beyond
-            // reach, as a death's is, rather than given again out of nothing.
-            is ItemEntityRef -> outOfPile(to, form, n)
+            is ItemEntityRef -> tracer.trace(to, load)
             // What still sits in an entity stays there.
-            is EntitySlot -> buildList { outOf(to, form, n, entry.timestamp, this) }
-            is Container -> outOfContainer(to, n, entry)
-            is PlayerHolder -> listOf(Owed(Carrier(to.uuid), form, n))
-            Void -> listOf(Owed(Vanished(player), form, n))
+            is EntitySlot -> outOf(to, load, entry).filter { it.taker != Stored(wholeOf(to)) }
+            is Container -> outOf(to, load, entry)
+            is PlayerHolder -> listOf(Owed(Carrier(to.uuid), load.formId, n))
+            Void -> listOf(Owed(Vanished(player), load.formId, n))
             else -> emptyList()
         }
-        return owed.flatMap { onward(it, entry.timestamp) }
+        return onward(owed, entry.timestamp, entry.spot)
     }
 
-    private fun outOfPile(pile: ItemEntityRef, form: Long, qty: Int) =
-        trace(pile, form, qty, histories.pileRows, spent).filter { it.taker != Carrier(player) }
+    /** Who has what fell in one pile when the player died at [since], at [spot]. */
+    fun pileNow(pile: UUID, since: Long, spot: WorldBlock?): List<Owed> = onward(tracer.wholePile(pile), since, spot)
 
-    // What left into an entity's or a container's slots, followed out of them as a pile is. Each posting out
-    // of it is spent once, however many of the player's go in before it. Into a hopper or a mob is beyond reach.
-    // How many of them left, found or not.
-    private fun outOf(at: Holder, form: Long, qty: Int, since: Long, into: MutableList<Owed>): Int {
-        // What they took back themselves the pairing already settled.
-        val outs = histories.rowsOf(at)
-            .filter { it.itemFormId == form && it.qty < 0 && it.timestamp >= since && !it.counterparty.isOf(player) }
-            .sortedBy { it.txId }
-        return spent.share(outs, qty) { out, n ->
-            when (val to = out.counterparty) {
-                Void -> into += Owed(Vanished((at as? EntitySlot)?.uuid ?: player), form, n)
-                is PlayerHolder -> into += Owed(Carrier(to.uuid), form, n)
-                is ItemEntityRef -> into += outOfPile(to, form, n)
-                else -> Unit
+    // Put into a container or an entity: what it lost since is followed, newest deposits first out. What they took back
+    // themselves the pairing already settled.
+    private fun outOf(to: Holder, load: Load, entry: LedgerEntry): List<Owed> {
+        val at = wholeOf(to)
+        return tracer.outOfStore(at, load, histories.wholeStore(at, load.formId)) {
+            it.txId > entry.txId && !it.counterparty.isOf(player)
+        }
+    }
+
+    // What the player has again is not lost. A pile whose rows name no place fell where the loss was.
+    private fun onward(owed: List<Owed>, since: Long, spot: WorldBlock?): List<Owed> =
+        owed.filter { it.taker != Carrier(player) }.flatMap { item ->
+            val lying = item.taker as? Lying
+            when {
+                item.taker is Carrier -> passedOn(item.taker, item, maxOf(since, item.since))
+                lying != null && lying.spot == null -> listOf(Owed(Lying(lying.entity, spot), item.formId, item.qty))
+                else -> listOf(item)
             }
         }
-    }
-
-    // Put into a container: what the container lost of it since is followed to whoever took it, newest
-    // deposits first out (what others put in after counts against it), and the rest is taken out of it.
-    private fun outOfContainer(at: Container, qty: Int, entry: LedgerEntry): List<Owed> {
-        val box = at.copy(slot = 0)
-        val form = entry.itemFormId
-        val after = histories.rowsOf(box).filter { it.itemFormId == form && it.txId > entry.txId && !it.counterparty.isOf(player) }
-        settleReturns(box, form)
-        val taken = minOf(qty, maxOf(0, -after.sumOf { it.qty }))
-        return buildList {
-            // What another deposit's share of the losses already took is still in there for this one.
-            val left = qty - outOf(box, form, taken, entry.timestamp, this)
-            if (left > 0) add(Owed(Stored(box), form, left))
-        }
-    }
-
-    // A player who took some out and put it back later took nothing: their withdrawal is settled by the
-    // return, once per container, so a later taker is the one followed.
-    private fun settleReturns(box: Container, form: Long) {
-        if (!spent.first(box to form)) return
-        val outs = HashMap<UUID, ArrayDeque<LedgerEntry>>()
-        for (row in histories.rowsOf(box).filter { it.itemFormId == form }.sortedBy { it.txId }) {
-            val who = (row.counterparty as? PlayerHolder)?.uuid ?: continue
-            val earlier = outs.getOrPut(who) { ArrayDeque() }
-            if (row.qty < 0) earlier.addLast(row)
-            var back = row.qty
-            while (back > 0 && earlier.isNotEmpty()) {
-                val out = earlier.last()
-                back -= spent.take(out.ref, -out.qty, back)
-                if (spent.of(out.ref) >= -out.qty) earlier.removeLast()
-            }
-        }
-    }
 
     // A carrier is followed into what they put it in since, offline too, as a thief is, and first into
     // the piles they dropped of it: who picked those up has it, not nobody.
-    private fun onward(item: Owed, since: Long): List<Owed> {
-        val carrier = item.taker as? Carrier ?: return listOf(item)
-        val drops = droppedBy(carrier.player, item.formId, item.qty, since)
+    private fun passedOn(carrier: Carrier, item: Owed, since: Long): List<Owed> {
         // What they picked up again they still owe; what the player picked up they have.
-        val passed = drops.filter { it.taker != carrier }
+        val passed = droppedBy(carrier.player, item, since).filter { it.taker != carrier }
         val rest = item.qty - passed.sumOf { it.qty }
-        val still = trails.follow(carrier.player, item.formId, rest, since).takeIf { rest > 0 }
+        val still = if (rest > 0) trails.pursue(carrier.player, item.formId, rest, since) else null
         return passed.filter { it.taker != Carrier(player) } + listOfNotNull(still)
     }
 
-    // Up to `qty` of a form a carrier dropped since, traced from each pile; each drop is spent once.
-    private fun droppedBy(carrier: UUID, form: Long, qty: Int, since: Long): List<Owed> {
-        if (carrier == player) return emptyList()
+    // Up to as much of a form as the carrier owes that they dropped since, traced from each pile; each drop is spent once.
+    private fun droppedBy(carrier: UUID, item: Owed, since: Long): List<Owed> {
         val drops = ownRows(ledger, since, PlayerInv(carrier, 0), PlayerEquip(carrier, 0), PlayerCursor(carrier))
-            .filter { it.itemFormId == form && it.qty < 0 && it.counterparty is ItemEntityRef }
+            .filter { it.itemFormId == item.formId && it.qty < 0 && it.counterparty is ItemEntityRef }
             .sortedBy { it.txId }
         return buildList {
-            spent.share(drops, qty) { drop, n -> addAll(trace(drop.counterparty, form, n, histories.pileRows, spent)) }
+            spent.share(drops, item.qty) { drop, n -> addAll(tracer.trace(drop.counterparty, Load(item.formId, n))) }
         }
     }
 }
@@ -339,12 +282,24 @@ private const val CLOCK_SLACK_MILLIS = 250L
 
 /**
  * The piles that fell out of a killed player, each read from the ledger once, or the totem that took the
- * death in their place. Off the region thread.
+ * death in their place. `spent` is the whole rollback's: two victims' piles may have merged into one. Off the
+ * region thread.
  */
-internal class Fallen(private val ledger: RocksItemLog, private val death: EntityRow) {
-    private val fromLedger = pileRows(ledger)
-    private val read = death.drops.distinct().associateWith { fromLedger(ItemEntityRef(it)) }
-    private val rowsOf = { pile: ItemEntityRef -> read[pile.uuid] ?: fromLedger(pile) }
+internal class Fallen(
+    private val ledger: RocksItemLog,
+    private val death: EntityRow,
+    // Where it happened; the row does not say which world.
+    private val world: UUID? = null,
+    spent: Spent = Spent(),
+) {
+    private val histories = Histories(ledger, death.timestamp)
+    private val losses = Losses(ledger, death.uuid, histories, spent)
+    private val read = death.drops.distinct().associateWith { histories.rowsOf(ItemEntityRef(it)) }
+
+    val player: UUID get() = death.uuid
+
+    /** Whether more happened to what fell than one rollback reads: then nothing of it can be given back. */
+    val cut: Boolean get() = histories.cut
 
     // The pass writes the spent totem a tick or so after the event that wrote the row, from a slot of either
     // hand. The first one written from the row on is this pop's: a second pop needs a second lethal blow,
@@ -366,8 +321,9 @@ internal class Fallen(private val ledger: RocksItemLog, private val death: Entit
 
     /**
      * Where everything that fell out of the victim is now: who picked it up, what still lies there, what is
-     * gone for good. The victim's own hands are left out: what they picked up again they have. A totem is
-     * gone for good the moment it is spent, and comes back out of nothing.
+     * gone for good. What the killer put away or threw on is followed there. The victim's own hands are left out:
+     * what they picked up again they have. A totem is gone for good the moment it is spent, and comes back out of
+     * nothing.
      */
     fun restitution(): List<Owed> {
         if (death.kind == EntityKind.TOTEM_POPPED) {
@@ -376,8 +332,9 @@ internal class Fallen(private val ledger: RocksItemLog, private val death: Entit
             return listOf(Owed(Vanished(death.uuid), spent.itemFormId, -spent.qty))
         }
         val gone = restituted()
-        return merged(death.drops.filter { it !in gone }.flatMap { wholePile(it, rowsOf) })
-            .filter { it.qty > 0 && it.taker != Carrier(death.uuid) }
+        val fell = world?.let { WorldBlock(it, death.x, death.y, death.z) }
+        val back = merged(read.keys.filter { it !in gone }.flatMap { losses.pileNow(it, death.timestamp, fell) })
+        return if (histories.cut) emptyList() else back
     }
 
     /** The whole of `back` returned to the victim, every birth of a pile marked by it. */

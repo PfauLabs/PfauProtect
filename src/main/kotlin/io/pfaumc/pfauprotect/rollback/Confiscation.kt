@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.item.Made
+import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.withContents
@@ -11,6 +12,7 @@ import io.pfaumc.pfauprotect.command.itemKey
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.hasStash
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
@@ -48,14 +50,16 @@ private const val JOIN_DELAY_TICKS = 2L
  */
 class Confiscations(
     private val plugin: Plugin,
-    private val ledger: RocksItemLog,
+    journal: Journal,
     codec: ItemFormCodec,
-    private val capture: ContainerCaptureListener,
-    items: WorldItemListener,
+    captures: Captures,
     private val sink: (List<Transfer>) -> Unit,
 ) : Listener {
-    private val tools = Tools(plugin, ledger, codec, capture, items, sink)
+    private val ledger = journal.ledger
+    private val capture = captures.slots
+    private val tools = Tools(plugin, ledger, codec, captures, sink)
     private val giving = Giving(tools)
+    internal val reach = Reach(plugin, journal.blocks)
 
     // Players one by one; piles together, since there can be dozens of them and none has a name.
     fun describe(owed: List<Owed>, hide: Boolean = false): String {
@@ -64,9 +68,17 @@ class Confiscations(
             val who = nameOrId(taker.player) + if (Bukkit.getPlayer(taker.player) == null) offline else ""
             "$who: ${amounts(all)}"
         }
-        val stored = owed.filter { it.taker is Stored }.groupBy { (it.taker as Stored).at }.map { (at, all) ->
-            val place = placeText(at.world, at.x, at.y, at.z, hide)
+        val (chests, carried) = owed.filter { it.taker is Stored }.groupBy { (it.taker as Stored).at }.toList()
+            .partition { (at, _) -> at is Container }
+        val stored = chests.map { (at, all) ->
+            val place = (at as Container).let { placeText(it.world, it.x, it.y, it.z, hide) }
             tr("container at $place: ${amounts(all)}", "контейнер в $place: ${amounts(all)}")
+        }
+        val held = if (carried.isEmpty()) {
+            emptyList()
+        } else {
+            val all = amounts(carried.flatMap { it.second })
+            listOf(tr("${carried.size} entities carrying it: $all", "сущности, у которых это лежит (${carried.size}): $all"))
         }
         val piles = owed.filter { it.taker is Lying }
         val gone = owed.filter { it.taker is Vanished }
@@ -81,7 +93,7 @@ class Confiscations(
         } else {
             listOf(tr("gone for good: ${amounts(gone)}", "пропало насовсем: ${amounts(gone)}"))
         }
-        return (players + stored + lying + vanished).joinToString("; ")
+        return (players + stored + held + lying + vanished).joinToString("; ")
     }
 
     /** Takes away what came into a player's hands, its postings marked as given back. */
@@ -139,24 +151,32 @@ class Confiscations(
             if (owedItems.isEmpty()) return@runNow
             // Read here, off the player's thread.
             val trails = trailsOf(ledger, player.uniqueId, owedItems)
-            // A debt whose contents could not be read stays owed for the next join rather than given empty.
-            val failed = HashSet<OwedItem>()
-            val madeFor = owedItems.filter { it.qty < 0 }.associateWith { item -> giving.madeOwed(item) { failed += item } }
+            val hold = reach.hold(trails.values.toList())
+            if (hold == null) {
+                plugin.logger.warning("what ${player.name} owes a rollback stays owed: the chunks it lies in did not load")
+                return@runNow
+            }
+            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
+            // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
+            val failed = unnamed(ledger, owedItems).toHashSet()
+            for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
+            val madeFor = owedItems.filter { it.qty < 0 && it !in failed }
+                .associateWith { item -> giving.madeOwed(item) { failed += item } }
             // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
             // booked against the slots as they stood before them.
             player.scheduler.runDelayed(plugin, {
                 capture.afterJoinRead(player) {
+                    val forgive = { done: List<OwedItem> -> tools.offThread { ledger.forgive(done) } }
                     try {
-                        for ((actor, group) in owedItems.groupBy(OwedItem::actor)) {
-                            val (taking, given) = group.partition { it.qty > 0 }
-                            val order = Order(actor, sender = null)
-                            Pursuit(tools, giving, order).fromPlayer(player, taking.map { trails.getValue(it) })
-                            for (item in given) {
-                                val made = madeFor[item] ?: continue
+                        settleEach((owedItems - failed).sortedBy { it.qty < 0 }, forgive) { item ->
+                            val order = Order(item.actor, sender = null)
+                            val made = madeFor[item]
+                            if (made == null) {
+                                Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
+                            } else {
                                 giving.toPlayer(player, Gift(item.formId, -item.qty, item.slots, item.since), made, order)
                             }
                         }
-                        Bukkit.getAsyncScheduler().runNow(plugin) { ledger.forgive(owedItems - failed) }
                     } catch (failure: Exception) {
                         plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
                     }
@@ -168,6 +188,25 @@ class Confiscations(
     fun name(formId: Long): String = tools.name(formId)
 }
 
+/** The debts whose item this ledger has no form for: nothing can be found or made by them. */
+internal fun unnamed(ledger: RocksItemLog, owed: List<OwedItem>): List<OwedItem> = owed.filter { ledger.form(it.formId) == null }
+
+/** Settles debt after debt, and forgives those settled also where a later one fails: kept, they would be settled again. */
+internal fun settleEach(owed: List<OwedItem>, forgive: (List<OwedItem>) -> Unit, settle: (OwedItem) -> Unit) {
+    val settled = ArrayList<OwedItem>()
+    try {
+        for (item in owed) {
+            settle(item)
+            settled += item
+        }
+    } finally {
+        if (settled.isNotEmpty()) forgive(settled)
+    }
+}
+
+/** The captures a taking back goes past: each is told of what it writes itself. */
+class Captures(internal val slots: ContainerCaptureListener, internal val items: WorldItemListener, internal val pockets: MobInventories)
+
 /** Whose word a take or a give goes by, and who hears of it: nobody, on the join of a player who owed it. */
 internal class Order(val actor: UUID?, val sender: CommandSender?)
 
@@ -176,10 +215,12 @@ internal class Tools(
     val plugin: Plugin,
     val ledger: RocksItemLog,
     val codec: ItemFormCodec,
-    val capture: ContainerCaptureListener,
-    val items: WorldItemListener,
+    val captures: Captures,
     val sink: (List<Transfer>) -> Unit,
 ) {
+    val capture get() = captures.slots
+    val items get() = captures.items
+
     fun name(formId: Long): String = itemKey(ledger, formId) ?: "item form $formId"
 
     fun offThread(action: () -> Unit) {
@@ -236,9 +277,8 @@ internal class Giving(private val tools: Tools) {
 
     /** What a debt to a player is given as; null, and `failed` told, when its contents could not be read. Off the region threads. */
     fun madeOwed(item: OwedItem, failed: () -> Unit): Made? = readHeld(item.formId, "still owed", failed) {
-        ledger.form(item.formId)?.let { form ->
-            if (item.since > 0) withContents(ledger, codec, form, 1, null, item.since) else Made(codec.decode(form, 1, null))
-        }
+        val form = checkNotNull(ledger.form(item.formId)) { "no item form ${item.formId}" }
+        if (item.since > 0) withContents(ledger, codec, form, 1, null, item.since) else Made(codec.decode(form, 1, null))
     }
 
     // Whatever the read fails with, the item stays owed rather than being lost or given empty.

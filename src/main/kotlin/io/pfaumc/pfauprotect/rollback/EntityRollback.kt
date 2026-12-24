@@ -246,7 +246,7 @@ class EntityRollback(
             val moves = plan.slots.mapNotNull { posting ->
                 val form = formOf(posting.itemFormId) ?: return@mapNotNull null
                 val qty = -posting.qty
-                synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty) }
+                synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty, posting.holder, posting.txId) }
                 Transfer(
                     Cause.ROLLBACK, if (qty > 0) Void else posting.holder, if (qty > 0) posting.holder else Void,
                     form, posting.damage, abs(qty), now, actor = actor, reverts = listOf(posting.ref),

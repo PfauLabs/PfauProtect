@@ -83,6 +83,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.rollback.Captures
 import io.pfaumc.pfauprotect.rollback.ChunkRollback
 import io.pfaumc.pfauprotect.rollback.Confiscations
 import io.pfaumc.pfauprotect.rollback.EntityRollback
@@ -421,7 +422,10 @@ class PfauProtectPlugin : JavaPlugin() {
             offThread = { task -> server.asyncScheduler.runNow(this) { task() } },
             hits = chat::submit,
         )
-        val confiscations = Confiscations(this, ledger, codec, capture, worldItems, uncovered::submit)
+        val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
+        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
+        val captures = Captures(capture, worldItems, inventories)
+        val confiscations = Confiscations(this, journal, codec, captures, uncovered::submit)
         val chunkRollback = ChunkRollback(
             this,
             codec,
@@ -430,7 +434,6 @@ class PfauProtectPlugin : JavaPlugin() {
             uncovered::submit,
             EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
         )
-        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
         val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, blocks, chunkRollback, confiscations), codec)
         val checks = Passes(
             ledger,
@@ -464,7 +467,6 @@ class PfauProtectPlugin : JavaPlugin() {
             ItemUseListener(capture, codec),
             ProjectileListener(capture, codec, mechanisms, origins),
         )
-        val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
         val warnUnknownCreative = { entry: String ->
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
