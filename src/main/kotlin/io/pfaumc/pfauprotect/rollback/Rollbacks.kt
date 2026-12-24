@@ -235,16 +235,17 @@ class Rollbacks(
         // Once: a failure after the counts were told must not take them back.
         val told = AtomicBoolean()
         val answer = { result: PreviewResult ->
-            if (told.compareAndSet(false, true)) {
-                if (result.blocks == null) {
-                    slot.failed(key, asked)
-                    done(result)
-                } else {
-                    done(result.copy(expiresAt = (slot.ready(key, asked) ?: asked.at) + PENDING_MILLIS))
-                }
-            }
+            if (told.compareAndSet(false, true)) done(settled(key, asked, result))
         }
-        run(Ask(sender, target, query, apply = false, release = {}, answer))
+        run(Ask(sender, target, query, apply = false, Ends(done = answer) { slot.waits(key, asked) }))
+    }
+
+    private fun settled(key: String, asked: Asked, result: PreviewResult): PreviewResult {
+        if (result.blocks == null) {
+            slot.failed(key, asked)
+            return result
+        }
+        return slot.ready(key, asked)?.let { result.copy(expiresAt = it + PENDING_MILLIS) } ?: DROPPED
     }
 
     /** When the preview of [player] waiting for apply was asked, or null when none waits. */
@@ -271,10 +272,14 @@ class Rollbacks(
                 ),
             )
             is Taking.Started -> {
-                hide(sender)
+                val tellReal = (sender as? Player)?.let(ghosts::takeDown)
                 // The permission may have been taken away since the preview: the place and filters stay, the heading is drawn again.
                 val (query, target) = previewAsk(sender, taken.asked.target, taken.asked.query)
-                run(Ask(sender, target, query, apply = true, release = { slot.release(taken.at) }, done = {}))
+                val release: () -> Unit = {
+                    slot.release(taken.at)
+                    tellReal?.invoke()
+                }
+                run(Ask(sender, target, query, apply = true, Ends(release)))
             }
         }
     }

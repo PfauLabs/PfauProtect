@@ -198,9 +198,9 @@ data class ChatEntry(
 
 data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean)
 
-data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int)
+data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
 
-data class PreviewEntities(val back: Int, val taken: Int, val reverted: Int, val already: Int)
+data class PreviewEntities(val back: Int, val taken: Int, val reverted: Int, val already: Int, val stopped: Int = 0)
 
 /**
  * A preview's state: none, running, ready or refused. Ready carries what applying it would do and when the

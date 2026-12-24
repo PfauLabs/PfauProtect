@@ -40,6 +40,9 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
         return asked
     }
 
+    /** Whether [asked] was neither dropped nor replaced so far. */
+    fun waits(key: String, asked: Asked): Boolean = pending[key] === asked
+
     /**
      * [asked] is read and shown now: its time for apply starts here, not when it was asked, as a long read
      * would use it up. Null when it was dropped or replaced while it read.

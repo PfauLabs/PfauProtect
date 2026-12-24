@@ -117,13 +117,24 @@ class Ghosts(private val plugin: Plugin) : Listener {
                 ),
             )
         }
-        Bukkit.getAsyncScheduler().runDelayed(plugin, {
+        plugin.server.asyncScheduler.runDelayed(plugin, {
             if (shown.remove(player.uniqueId, mine)) restore(player, mine)
         }, PENDING_MILLIS, TimeUnit.MILLISECONDS)
     }
 
-    fun hide(player: Player) {
-        shown.remove(player.uniqueId)?.let { restore(player, it) }
+    fun hide(player: Player) = takeDown(player)()
+
+    /**
+     * Ends the preview and hands back the telling of what really stands there, for once the rollback is through.
+     * Told before it, the blocks are read as they were and may reach the client after the ones put back.
+     */
+    fun takeDown(player: Player): () -> Unit {
+        val old = shown.remove(player.uniqueId) ?: return {}
+        return {
+            // A preview shown meanwhile keeps its own ghosts.
+            val anew = shown[player.uniqueId]?.byChunk?.values.orEmpty().flatten().mapTo(HashSet()) { it.at }
+            restore(player, old, except = anew)
+        }
     }
 
     @EventHandler
@@ -215,11 +226,11 @@ class Ghosts(private val plugin: Plugin) : Listener {
     private fun restore(player: Player, mine: Shown, except: Set<WorldBlock> = emptySet()) {
         for ((key, all) in mine.byChunk) {
             val group = all.map { it.at }.filter { it !in except }
-            val world = Bukkit.getWorld(key.first)
+            val world = plugin.server.getWorld(key.first)
             if (group.isEmpty() || world == null) continue
             val chunkX = blockToSectionCoord(group.first().x)
             val chunkZ = blockToSectionCoord(group.first().z)
-            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ) {
+            plugin.server.regionScheduler.execute(plugin, world, chunkX, chunkZ) {
                 if (!world.isChunkLoaded(chunkX, chunkZ)) return@execute
                 val real = group.associate { Position.block(it.x, it.y, it.z) to world.getBlockData(it.x, it.y, it.z) }
                 player.scheduler.run(plugin, {

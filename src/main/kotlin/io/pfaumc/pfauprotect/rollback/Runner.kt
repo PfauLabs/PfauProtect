@@ -184,16 +184,31 @@ internal class Reach(private val plugin: Plugin, private val blocks: BlockLogs) 
     }
 }
 
+/** What a preview dropped or replaced while it was read comes to. */
+internal val DROPPED = PreviewResult("refused", "The preview was cancelled or replaced by a newer one while it was being read.")
+
+/**
+ * What waits for a preview or an apply: [release] lets the next rollback run, called once, however this one ends. [wanted]
+ * says whether anybody still waits: a preview dropped or replaced while it is read is not shown.
+ */
+internal class Ends(
+    val release: () -> Unit = {},
+    val done: (PreviewResult) -> Unit = {},
+    val wanted: () -> Boolean = { true },
+)
+
 /** One preview or apply on its way: who asked, for what, and who hears how it went. */
 internal class Ask(
     val sender: CommandSender,
     val target: LookupTarget,
     val query: LookupQuery,
     val apply: Boolean,
-    // Lets the next rollback run; called once, however this one ends.
-    val release: () -> Unit,
-    val done: (PreviewResult) -> Unit,
+    ends: Ends,
 ) {
+    val release = ends.release
+    val done = ends.done
+    val wanted = ends.wanted
+
     /** The end of it, with nothing touched: `hint` is one line more for the chat alone. */
     fun refuse(why: Phrase, hint: String? = null) {
         sender.say(why.text)
@@ -236,6 +251,11 @@ class Runner(
 
     /** `stopped` is asked before each chunk of an apply; what is not begun by then stays as it is. */
     internal fun start(ask: Ask, found: Found, stopped: () -> Boolean) {
+        if (!ask.wanted()) {
+            ask.done(DROPPED)
+            ask.release()
+            return
+        }
         val work = found.plans.mapNotNull { plan -> levelOf(plan.world)?.let { it to plan } }
             .flatMap { (level, plan) -> plan.chunks.map { level to it } }
         if (work.isEmpty() && found.handless) {
@@ -424,6 +444,7 @@ class Runner(
             }.map { it to it.restitution() }
             val paid = { item: Owed, share: Share, from: Holder -> if (apply) confiscations.notePaid(item, share, from, order) }
             val owed = merged(owedFor(ledger, total, spent, paid) + undoing.owed)
+            if (!ask.wanted()) return ask.done(DROPPED)
             Report(ask, found, total).tell()
             say.undoing(undoing)
             if (apply) confiscations.carryOut(undoing, order)
@@ -606,6 +627,14 @@ internal class Report(private val ask: Ask, private val found: Found, private va
                 .append(Ui.text(found.where.text, Ui.MUTED)).build(),
         )
         tellCounts()
+        if (total.failed > 0) {
+            sender.say(
+                tr(
+                    "  ${total.failed} positions failed; the server log has the details.",
+                    "  позиций с ошибкой: ${total.failed}; подробности в логе сервера.",
+                ),
+            )
+        }
         if (apply) tellApplied() else tellPreview()
     }
 
@@ -636,9 +665,15 @@ internal class Report(private val ask: Ask, private val found: Found, private va
             PreviewResult(
                 "ready",
                 null,
-                PreviewBlocks(total.changed, total.unchanged, total.conflicts),
+                PreviewBlocks(total.changed, total.unchanged, total.conflicts, total.failed),
                 total.slots,
-                PreviewEntities(total.entitiesBack, total.entitiesTaken, total.entitiesReverted, total.entitiesAlready),
+                PreviewEntities(
+                    total.entitiesBack,
+                    total.entitiesTaken,
+                    total.entitiesReverted,
+                    total.entitiesAlready,
+                    total.entitiesStopped,
+                ),
             ),
         )
         val blockRows = found.plans.sumOf { it.rows }
@@ -701,14 +736,6 @@ internal class Report(private val ask: Ask, private val found: Found, private va
                 tr(
                     "  ${total.missed} slot postings found no room or nothing left to take out.",
                     "  слотов без места или без того, что можно забрать: ${total.missed}.",
-                ),
-            )
-        }
-        if (total.failed > 0) {
-            sender.say(
-                tr(
-                    "  ${total.failed} positions failed; the server log has the details.",
-                    "  позиций с ошибкой: ${total.failed}; подробности в логе сервера.",
                 ),
             )
         }

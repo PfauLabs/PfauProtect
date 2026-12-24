@@ -151,7 +151,7 @@
     "name": "preview_status",
     "title": "Preview status",
     "annotations": {"readOnlyHint": true, "openWorldHint": false},
-    "description": "The newest preview started for the moderator you act for: none (none started, or it was applied, cancelled, replaced or lapsed), running, ready with its counts and expires_at, or refused with the reason.",
+    "description": "The newest preview started for the moderator you act for: none (none started, or it was applied, cancelled, replaced or lapsed), running, ready with its counts and expires_at, or refused with the reason (cancelled or replaced while it was still being read among them).",
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
   }
 ]
