@@ -17,6 +17,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.LecternInventory
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -62,11 +63,14 @@ class LecternCaptureListener(private val logs: BlockLogs) : Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onClose(event: InventoryCloseEvent) {
-        val lectern = event.inventory.holder as? Lectern ?: return
-        jumped(lectern.block, lectern.page)
-        opened.computeIfPresent(positionOf(lectern.block)) { _, book ->
-            book.readers -= event.player.uniqueId
-            book.takeIf { it.readers.isNotEmpty() }
+        if (event.inventory !is LecternInventory) return
+        // Broken under its reader, it is no lectern any more by the time their book is shut: they read none of them now.
+        (event.inventory.holder as? Lectern)?.let { jumped(it.block, it.page) }
+        for (at in opened.keys) {
+            opened.computeIfPresent(at) { _, book ->
+                book.readers -= event.player.uniqueId
+                book.takeIf { it.readers.isNotEmpty() }
+            }
         }
     }
 

@@ -44,13 +44,19 @@ class LecternCaptureTest : BothPlanes() {
     // Where the book on the lectern stands open.
     private var page = 0
 
+    // Air where it stood: a book still open then is shut with nothing to hold it.
+    private var broken = false
+
     private val lectern by lazy {
         val state = Blocks.LECTERN.defaultBlockState().setValue(BlockStateProperties.HAS_BOOK, true).asBlockData()
         val at = mapOf("getWorld" to worldStub(world), "getX" to 9, "getY" to 70, "getZ" to 9, "getBlockData" to state)
         val pageNow = { _: Array<out Any?> -> page }
         stub(Lectern::class.java, mapOf("getBlock" to stub(Block::class.java, at), "getPage" to pageNow))
     }
-    private val inventory by lazy { stub(LecternInventory::class.java, mapOf("getHolder" to lectern)) }
+    private val inventory by lazy {
+        val holder = { _: Array<out Any?> -> lectern.takeUnless { broken } }
+        stub(LecternInventory::class.java, mapOf("getHolder" to holder))
+    }
 
     private fun view(reader: UUID) =
         stub(InventoryView::class.java, mapOf("getTopInventory" to inventory, "getPlayer" to playerStub(reader)))
@@ -120,5 +126,19 @@ class LecternCaptureTest : BothPlanes() {
         listener.onOpen(InventoryOpenEvent(view(bob)))
         listener.onClose(InventoryCloseEvent(view(bob)))
         assertEquals(listOf(Triple(null, 0, 1), Triple(alice, 1, 2)), told())
+    }
+
+    // Another lectern put there since opens at a page of its own, and nobody turned it.
+    @Test
+    fun `a lectern broken under its reader leaves nothing for the next one there`() {
+        listener.onOpen(InventoryOpenEvent(view(bob)))
+        turn(bob, 1)
+        broken = true
+        listener.onClose(InventoryCloseEvent(view(bob)))
+        broken = false
+        page = 0
+        listener.onOpen(InventoryOpenEvent(view(alice)))
+        listener.onClose(InventoryCloseEvent(view(alice)))
+        assertEquals(listOf(Triple(bob, 0, 1)), told())
     }
 }
