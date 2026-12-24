@@ -181,6 +181,21 @@ internal class GivenBack {
     }
 }
 
+/**
+ * What the rows of the boxes given back still need, each box once: given, taken and given again within one rollback it
+ * holds what the last giving made, and taken for good it needs nothing.
+ */
+internal class Restocks {
+    private val boxes = LinkedHashMap<ItemKey, List<Restock>>()
+
+    fun moved(refill: Refill) {
+        val box = ItemKey(refill.form, null)
+        if (refill.qty > 0) boxes[box] = refill.made?.restock.orEmpty() else boxes.remove(box)
+    }
+
+    fun rows(timestamp: Long, actor: UUID?): List<Transfer> = boxes.values.flatten().map { it.row(timestamp, actor) }
+}
+
 /** Gives one slot posting back into `container`, through `move`, or writes it off with the container gone. */
 internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Boolean, given: GivenBack, move: (Slots) -> Int) {
     // What arrived in a container this rollback took away went with it, and the reading

@@ -8,7 +8,6 @@ import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
 import io.pfaumc.pfauprotect.capture.block.standingAt
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
-import io.pfaumc.pfauprotect.capture.item.Restock
 import io.pfaumc.pfauprotect.check.emptied
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -215,8 +214,7 @@ class ChunkRollback(
         private val touched = BooleanArray(positions.size)
         private val givenBack = GivenBack()
 
-        // ponytail: a box given back twice in one run (out, in and out again) restocks its name twice.
-        private val restock = ArrayList<Restock>()
+        private val restocks = Restocks()
 
         /** Each step stands on the one before it: what is put back, told to its neighbours or filed too early sets off the rest. */
         override fun run() {
@@ -239,7 +237,7 @@ class ChunkRollback(
             // After the blocks, so a frame comes back to a wall that is there again.
             undoEntities(apply = true)
             val difference = differenceOf(stamp, paired, doused)
-            val moves = listOf(givenBackRows(difference, givenBack, actor), restock.map { it.row(stamp, actor) })
+            val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
             file(difference, moves, logs.get(world), placed, sink)
             // A crater is all air: asked for here, its notes held up the region thread for a tick or two.
             if (difference.overAir.isNotEmpty() && plugin.isEnabled) {
@@ -318,7 +316,7 @@ class ChunkRollback(
                 tally.slots++
                 val container = slotsOf(level.getBlockEntity(BlockPos(refill.at.x, refill.at.y, refill.at.z)))
                 tally.giveBack(refill, container, removedHere = touched[i], givenBack) { slots ->
-                    move(refill, slots).also { if (it > 0) restock += refill.made?.restock.orEmpty() }
+                    move(refill, slots).also { if (it > 0) restocks.moved(refill) }
                 }
             }
         }

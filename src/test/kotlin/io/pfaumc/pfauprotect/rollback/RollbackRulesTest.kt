@@ -431,6 +431,21 @@ class RollbackRulesTest {
 
     // A stolen stack goes back into the slot it left; when somebody has filled that slot since, it goes
     // wherever else in the same chest it fits, and what fits nowhere is said rather than lost quietly.
+    // Out of the chest, back in with less in it and out again, all within the window.
+    @Test
+    fun `a box given back twice fills its rows once`() {
+        val chest = Container(world, 1, 64, 1, 0)
+        val inside = Nested(UUID.randomUUID(), 0)
+        fun refill(qty: Int, held: Int) = Refill(
+            ledgerEntry(chest, PlayerInv(alice, 0)).copy(qty = -qty), diamond,
+            Made(NmsItemStack(Items.SHULKER_BOX), listOf(Restock(inside, diamond, null, held))),
+        )
+        val (last, back, first) = Triple(refill(1, 3), refill(-1, 0), refill(1, 5))
+        fun rows(vararg given: Refill) = Restocks().apply { given.forEach(::moved) }.rows(0, alice).map { it.to to it.qty }
+        assertEquals(listOf(inside to 5), rows(last, back, first))
+        assertEquals(emptyList<Any>(), rows(last, back))
+    }
+
     @Test
     fun `a slot posting goes back into its own slot first and then wherever it fits`() {
         val chest = ContainerSlots(SimpleContainer(3))
