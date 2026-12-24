@@ -161,7 +161,7 @@ class Confiscations(
             // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
             val failed = unnamed(ledger, owedItems).toHashSet()
             for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
-            val madeFor = owedItems.filter { it.qty < 0 && it !in failed }
+            val madeFor = owedItems.filter { debt -> debt.qty < 0 && debt !in failed }
                 .associateWith { debt -> giving.madeOwed(debt) { failed += debt } }
             // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
             // booked against the slots as they stood before them.

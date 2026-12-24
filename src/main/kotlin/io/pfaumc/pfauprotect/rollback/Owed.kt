@@ -110,6 +110,9 @@ internal class Spent {
         amounts.merge(key, qty, Int::plus)
     }
 
+    /** As it stands, to try something out on. */
+    fun copy() = Spent().also { it.amounts += amounts }
+
     /** Whether `key` was never heard of; it is from now on. */
     fun first(key: Any): Boolean = amounts.putIfAbsent(key, 0) == null
 
@@ -167,10 +170,21 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
         page.entries
     }
 
-    /** What a container or an entity did with one form since; null where that is more than one rollback reads. */
-    fun storeRows(at: Holder, formId: Long): List<LedgerEntry>? = stores.getOrPut(at to formId) {
+    private fun pageOf(at: Holder, formId: Long): EntryPage = stores.getOrPut(at to formId) {
         ledger.holderPage(at, since, Long.MAX_VALUE, limit = STORE_ROWS, keep = { it.itemFormId == formId }, steps = STORE_STEPS)
-    }.takeIf { it.complete && it.unreadable == 0 }?.entries
+    }
+
+    /** What a container or an entity did with one form since; null where that is more than one rollback reads. */
+    fun storeRows(at: Holder, formId: Long): List<LedgerEntry>? =
+        pageOf(at, formId).takeIf { it.complete && it.unreadable == 0 }?.entries
+
+    /** What went through a player's hands of one form from `from` on, the cursor and the ender chest among them, oldest first. */
+    fun handRows(player: UUID, formId: Long, from: Long): List<LedgerEntry> =
+        listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0)).flatMap { hand ->
+            val page = pageOf(hand, formId)
+            if (!page.complete || page.unreadable > 0) cut = true
+            page.entries
+        }.filter { it.timestamp >= from }.sortedBy { it.txId }
 
     /** The same, of a place somebody's loss is counted from. */
     fun wholeStore(at: Holder, formId: Long): List<LedgerEntry> = storeRows(at, formId) ?: emptyList<LedgerEntry>().also { cut = true }
@@ -182,7 +196,7 @@ internal class Load(val formId: Long, val qty: Int) {
 }
 
 /** How they left the last place: which one, where that is known, in what transaction and when. */
-internal class Leaving(val from: Holder? = null, val txId: Long = 0, val at: Long = 0)
+class Leaving(val from: Holder? = null, val txId: Long = 0, val at: Long = 0)
 
 /** One form gone from one place to another. */
 internal data class Hop(val from: Holder, val to: Holder, val formId: Long)
@@ -194,6 +208,9 @@ internal data class Hop(val from: Holder, val to: Holder, val formId: Long)
  */
 internal class Tracer(val histories: Histories, val spent: Spent = Spent(), private val back: Map<Hop, Int> = emptyMap()) {
 
+    /** One that finds nothing this one has found already, and takes nothing from what this one is still to find. */
+    fun aside() = Tracer(histories, spent.copy())
+
     fun trace(lead: Holder, load: Load, leaving: Leaving = Leaving(), hops: Int = 0): List<Owed> {
         val to = wholeOf(lead)
         val left = load.of(load.qty - undoneThere(leaving.from, to, load))
@@ -201,7 +218,7 @@ internal class Tracer(val histories: Histories, val spent: Spent = Spent(), priv
             // From slot to slot of one place it went nowhere.
             left.qty <= 0 || leaving.from == to -> emptyList()
             lead is PlayerHolder -> listOf(Owed(Carrier(lead.uuid), left.formId, left.qty, since = leaving.at))
-            lead is ItemEntityRef -> if (hops < MAX_HOPS) outOfPile(lead, left, hops) else emptyList()
+            lead is ItemEntityRef -> if (hops < MAX_HOPS) outOfPile(lead, left, leaving, hops) else emptyList()
             lead is Container || lead is EntitySlot -> intoStore(to, left, leaving, hops)
             else -> emptyList()
         }
@@ -219,14 +236,15 @@ internal class Tracer(val histories: Histories, val spent: Spent = Spent(), priv
         return spent.take(hop, back[hop] ?: 0, load.qty)
     }
 
-    private fun outOfPile(pile: ItemEntityRef, load: Load, hops: Int): List<Owed> {
+    private fun outOfPile(pile: ItemEntityRef, load: Load, leaving: Leaving, hops: Int): List<Owed> {
         val all = histories.rowsOf(pile)
         val rows = all.filter { it.itemFormId == load.formId }
         val lying = spent.take(pile.uuid, rows.sumOf { it.qty }, load.qty)
         return buildList {
             val spot = all.firstNotNullOfOrNull { it.spot ?: it.counterparty.block }
             if (lying > 0) add(Owed(Lying(pile.uuid, spot), load.formId, lying))
-            outsOf(pile, load.of(load.qty - lying), rows, hops, this)
+            // Not what was picked up before it merged in here.
+            outsOf(pile, load.of(load.qty - lying), rows.filter { it.txId >= leaving.txId }, hops, this)
         }
     }
 
@@ -310,9 +328,9 @@ internal fun owedFor(ledger: RocksItemLog, tally: Tally, spent: Spent = Spent())
     // already back, and taking it from their hands as well would take their own.
     for (one in takenBack) (one.lead as? PlayerHolder)?.let { owed += Owed(Carrier(it.uuid), one.formId, one.qty) }
     // A hopper moves one at a time: a hundred postings along one hop are one load.
-    for ((hop, all) in given.groupBy { Triple(it.at?.let(::wholeOf), wholeOf(it.lead), it.formId) }) {
+    for ((hop, all) in given.groupBy { Triple(it.left.from?.let(::wholeOf), wholeOf(it.lead), it.formId) }) {
         val (from, to, formId) = hop
-        owed += tracer.trace(to, Load(formId, all.sumOf { it.qty }), Leaving(from, all.minOf { it.txId }))
+        owed += tracer.trace(to, Load(formId, all.sumOf { it.qty }), Leaving(from, all.minOf { it.left.txId }, all.minOf { it.left.at }))
     }
     // What fell out of what came back, as a whole pile each: what it was born with is what it owes. A pile
     // a slot posting already leads to is followed there and not twice.
@@ -323,10 +341,15 @@ internal fun owedFor(ledger: RocksItemLog, tally: Tally, spent: Spent = Spent())
     // took away. What a carrier set as blocks it takes away is back already.
     val undone = tally.undone.toHashSet()
     val trails = Trails(ledger, tracer)
-    return merged(owed).filter { it.qty > 0 && it.taker !is Vanished && (it.taker as? Stored)?.at?.block !in undone }.mapNotNull { item ->
+    // From when they got it: what they gave away before that was not this.
+    val dated = owed.map {
+        val undated = it.taker is Carrier && it.qty > 0 && it.since <= 0
+        if (undated) Owed(it.taker, it.formId, it.qty, it.trail, tally.since) else it
+    }
+    return merged(dated).filter { it.qty > 0 && it.taker !is Vanished && (it.taker as? Stored)?.at?.block !in undone }.mapNotNull { item ->
         val carrier = item.taker as? Carrier ?: return@mapNotNull item
         val qty = item.qty - trails.placedInto(carrier.player, item.formId, tally.since, undone)
-        if (qty <= 0) null else trails.pursue(carrier.player, item.formId, qty, tally.since)
+        if (qty <= 0) null else trails.pursue(carrier.player, item.formId, qty, item.since)
     }
 }
 
@@ -341,7 +364,7 @@ private fun dropsOf(ledger: RocksItemLog, tally: Tally): List<LedgerEntry> {
 // What the rollback took out again at the far end of a hop: it is back, and is not looked for past there.
 private fun undoneHops(takenBack: List<Trace>): Map<Hop, Int> {
     val hops = HashMap<Hop, Int>()
-    for (one in takenBack) if (one.at != null) hops.merge(Hop(wholeOf(one.lead), wholeOf(one.at), one.formId), -one.qty, Int::plus)
+    for (one in takenBack) one.left.from?.let { at -> hops.merge(Hop(wholeOf(one.lead), wholeOf(at), one.formId), -one.qty, Int::plus) }
     return hops
 }
 
@@ -354,9 +377,6 @@ internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>):
     val trails = Trails(ledger, Tracer(Histories(ledger, debts.minOfOrNull { it.since } ?: 0)))
     return debts.associateWith { trails.follow(player, it.formId, it.qty, it.since) }
 }
-
-internal fun ownRows(ledger: RocksItemLog, since: Long, holders: List<Holder>, reverse: Boolean = false): List<LedgerEntry> =
-    holders.flatMap { ledger.holderPage(it, since, Long.MAX_VALUE, reverse = reverse, limit = STASH_ROWS).entries }
 
 /** Finds where an item a player took went from their hands. Off the region thread: it reads the ledger. */
 internal class Trails(private val ledger: RocksItemLog, private val tracer: Tracer) {
@@ -371,32 +391,32 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
         val stashes = stashesOf(player, load.formId, since)
         val (setDown, boxes) = boxesOf(stashes, load.formId, since)
         val places = (stashes + setDown).distinct()
-        val passed = if (passOn) passedBy(player, load, since).filterNot { (it.taker as? Stored)?.at in places } else emptyList()
+        val passed = if (passOn) passedBy(player, load, since, places) else emptyList()
         return Owed(Carrier(player), load.formId, load.qty, Trail(places, conversionsOf(player, load.formId, since), boxes, passed), since)
     }
 
-    // Every one of them, more than is owed: how much of it their hands and stashes still have is known when it is taken.
-    private fun passedBy(player: UUID, load: Load, since: Long): List<Owed> {
+    // As much as is owed, though their hands and the `places` they put it into are asked first: so nothing of it is
+    // spent, or another's loss would find it taken where nobody took it.
+    private fun passedBy(player: UUID, load: Load, since: Long, places: List<Holder>): List<Owed> {
         if (since <= 0) return emptyList()
-        val outs = ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0)))
-            .filter { it.itemFormId == load.formId && it.qty < 0 }
-            .filter { it.counterparty is ItemEntityRef || keptIn(it.counterparty, player) }
-            .sortedBy { it.txId }
-        val passed = buildList {
-            tracer.spent.share(outs, Int.MAX_VALUE) { out, n ->
-                addAll(tracer.trace(out.counterparty, load.of(n), Leaving(txId = out.txId, at = out.timestamp)))
+        val aside = tracer.aside()
+        val passed = ArrayList<Owed>()
+        for (out in tracer.histories.handRows(player, load.formId, since)) {
+            val left = load.qty - passed.sumOf { it.qty }
+            if (out.qty > 0 || out.counterparty !is ItemEntityRef && !keptIn(out.counterparty, player)) continue
+            val n = aside.spent.take(out.ref, -out.qty, left)
+            if (n > 0) {
+                passed += aside.trace(out.counterparty, load.of(n), Leaving(txId = out.txId, at = out.timestamp))
+                    .filter { it.taker != Carrier(player) && it.taker !is Vanished && (it.taker as? Stored)?.at !in places }
             }
         }
-        return merged(passed.filter { it.taker != Carrier(player) && it.taker !is Vanished })
-            .map { (it.taker as? Carrier)?.let { next -> follow(next.player, it.formId, it.qty, it.since) } ?: it }
+        return merged(passed).map { (it.taker as? Carrier)?.let { next -> follow(next.player, it.formId, it.qty, it.since) } ?: it }
     }
 
     /** How many of the item a player set as blocks since then, at positions among `undone`. */
     fun placedInto(player: UUID, formId: Long, since: Long, undone: Set<WorldBlock>): Int {
         if (since <= 0 || undone.isEmpty()) return 0
-        return ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0)))
-            .filter { it.itemFormId == formId && it.qty < 0 && it.counterparty in undone }
-            .sumOf { -it.qty }
+        return tracer.histories.handRows(player, formId, since).filter { it.qty < 0 && it.counterparty in undone }.sumOf { -it.qty }
     }
 
     // What a player made of this item since then: each result that reached their hands, with how many of the
@@ -404,7 +424,8 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // stands for nine of them.
     private fun conversionsOf(player: UUID, formId: Long, since: Long): List<Conversion> {
         if (since <= 0) return emptyList()
-        val gains = ownRows(ledger, since, listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player))).filter { it.qty > 0 }
+        val gains = listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player))
+            .flatMap { ledger.holderEntries(it, since, Long.MAX_VALUE, limit = STASH_ROWS) }.filter { it.qty > 0 }
         val made = gains.flatMap { gain ->
             when {
                 gain.cause in MAKING -> listOf(gain)
@@ -427,10 +448,8 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // donkey's pack.
     private fun stashesOf(player: UUID, formId: Long, since: Long): List<Holder> {
         if (since <= 0) return emptyList()
-        val hands = listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
-        return ownRows(ledger, since, hands, reverse = true)
-            .filter { it.itemFormId == formId && it.qty < 0 && keptIn(it.counterparty, player) }
-            .sortedByDescending { it.timestamp }
+        return tracer.histories.handRows(player, formId, since).asReversed()
+            .filter { it.qty < 0 && keptIn(it.counterparty, player) }
             .map { wholeOf(it.counterparty) }
             .distinct()
     }

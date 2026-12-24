@@ -343,7 +343,10 @@ class RollbackEntityTest : PlannedRollbacks() {
         fun tag(n: Int) = bytesOf(CompoundTag().apply { putFloat("Health", n.toFloat()) })
         fun entity(z: Int, type: String, cause: Cause, before: ByteArray, after: ByteArray?) =
             EntityChange(z, 64, z, EntityKind.CHANGED, cause, type, UUID.randomUUID(), T0, actor = alice, before = before, after = after)
-        log.submit(listOf(BlockChange(1, 64, 1, sign, sign, Cause.BLK_PLAYER_USE, T0, actor = alice, payloadBefore = tag(1), payloadAfter = tag(2))))
+        val written = BlockChange(
+            1, 64, 1, sign, sign, Cause.BLK_PLAYER_USE, T0, actor = alice, payloadBefore = tag(1), payloadAfter = tag(2),
+        )
+        log.submit(written)
         log.submit(listOf(entity(2, "minecraft:item_frame", Cause.ENTITY_CHANGED, tag(1), tag(3))))
         log.submit(listOf(entity(3, "minecraft:wolf", Cause.ENTITY_HURT, tag(4), null)))
         drainBoth()

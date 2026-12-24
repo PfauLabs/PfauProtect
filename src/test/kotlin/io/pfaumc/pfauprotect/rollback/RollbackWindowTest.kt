@@ -19,6 +19,7 @@ import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.storage.BlockChange
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -124,6 +125,19 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals("a", rewritten("x>a alice 0", "a>b alice 100", "b>x ROLLBACK 120", of = rollbackFilter()))
     }
 
+    // Bob hung the door inside the window and she opened it: what she did to it since is hers to undo.
+    @Test
+    fun `a block somebody put before the players changed it is not taken for a later one`() {
+        fun door(open: Boolean) = "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]"
+        log.submit(BlockChange(1, 64, 1, AIR, door(false), Cause.BLK_PLAYER_PLACE, T0, actor = bob))
+        log.submit(BlockChange(1, 64, 1, door(false), door(true), Cause.BLK_PLAYER_USE, T0 + 100, actor = alice))
+        log.drain()
+
+        val decision = decide(door(true), null, { false }, positions(around(rollbackFilter(alice))).single())
+        assertFalse(decision.settled.conflict)
+        assertEquals(door(false), decision.target)
+    }
+
     // A door she opened and shut all evening, then broke in the window: it goes back as she first found it.
     @Test
     fun `a place touched many times before the window goes back to how it was first found`() {
@@ -159,6 +173,9 @@ class RollbackWindowTest : PlannedRollbacks() {
         rows(5, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, hers))
         rows(7, Triple(AIR, STONE, his), Triple(STONE, AIR, sheBroke), Triple(AIR, DIRT, his), Triple(DIRT, AIR, broke))
         rows(9, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, Cause.ROLLBACK to bob))
+        rows(11, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, his), Triple(STONE, AIR, sheBroke))
+        val (pushed, pulled) = (Cause.BLK_PISTON_EXTEND to bob) to (Cause.BLK_PISTON_RETRACT to bob)
+        rows(13, Triple(AIR, STONE, hers), Triple(STONE, AIR, pushed), Triple(AIR, STONE, pulled))
         log.drain()
 
         fun undone(x: Int, standing: String, to: Long) =
@@ -171,6 +188,8 @@ class RollbackWindowTest : PlannedRollbacks() {
             assertEquals(AIR, undone(9, STONE, to).target, "to $to")
         }
         assertEquals(STONE, undone(7, AIR, Long.MAX_VALUE).target)
+        assertEquals(STONE, undone(11, AIR, Long.MAX_VALUE).target, "his block, not the air under hers")
+        assertEquals(AIR, undone(13, STONE, Long.MAX_VALUE).target, "moved out and back by a piston")
     }
 
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.

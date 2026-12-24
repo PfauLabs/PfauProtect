@@ -63,7 +63,8 @@ class ApiTest : BothPlanes() {
         val names = players.entries.associate { (name, id) -> id to name }
         val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
         val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
-        return Api(stub(Plugin::class.java), lookups, log, PluginChanges(logs, shared, shared::submit), preview, pendingSince, playerOf, ask)
+        val changes = PluginChanges(logs, shared, shared::submit)
+        return Api(stub(Plugin::class.java), lookups, log, changes, preview, pendingSince, playerOf, ask)
     }
 
     // The chat log writes on a thread of its own and has nothing to wait on but its close.

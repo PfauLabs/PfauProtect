@@ -392,12 +392,13 @@ class Runner(
 
         private fun finish() {
             val spent = Spent()
-            val owed = owedFor(ledger, total, spent)
-            Report(ask, found, total).tell()
-            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
+            // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
                 plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent) }
             }.map { it to it.restitution() }
+            val owed = owedFor(ledger, total, spent)
+            Report(ask, found, total).tell()
+            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
             if (reached(owed + fallen.flatMap { it.second } + total.hands.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
                 undoHands()

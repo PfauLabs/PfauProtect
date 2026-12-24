@@ -1,7 +1,6 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.block.Difference
-import io.pfaumc.pfauprotect.capture.item.Restock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
@@ -23,10 +22,11 @@ import kotlin.math.abs
 /**
  * Something a rollback gave back, and where it had gone: `qty` above zero was put back and is followed
  * from `lead` to whoever holds it now; below zero it was taken back out of what `lead` had put in, which
- * is that much of the lead's debt already settled. `at` is where the posting stood, and `txId` its transaction.
+ * is that much of the lead's debt already settled. `left` is how it got there, or for what is taken back where it stood.
  */
-class Trace(val lead: Holder, val formId: Long, val qty: Int, val at: Holder? = null, val txId: Long = 0) {
-    internal constructor(refill: Refill, qty: Int) : this(refill.lead, refill.formId, qty, refill.at, refill.posting.txId)
+class Trace(val lead: Holder, val formId: Long, val qty: Int, val left: Leaving = Leaving()) {
+    internal constructor(refill: Refill, qty: Int) :
+        this(refill.lead, refill.formId, qty, Leaving(refill.at, refill.posting.txId, refill.timestamp))
 }
 
 /** Work on a live entity, done on its own thread once every chunk has had its turn. */
@@ -138,7 +138,7 @@ private fun settled(standing: String, payload: ByteArray?, written: Settled?, pl
     val walked = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> written ?: settle(standing, plan.steps, unlessRewritten(payload, plan))
+        else -> written ?: settle(standing, plan.steps, plan.originFor(payload))
     }
     // Air is nobody's: what the players broke goes back whoever emptied the place after them.
     val theirs = plan.retaken && walked.back != null && blockOf(standing) != "minecraft:air"
@@ -189,17 +189,19 @@ internal class GivenBack {
 
 /**
  * What the rows of the boxes given back still need, each box once: given, taken and given again within one rollback it
- * holds what the last giving made, and taken for good it needs nothing.
+ * holds what the last giving made, and taken for good it needs nothing. The last by time, the newest undone first: the
+ * places are gone through in no such order.
  */
 internal class Restocks {
-    private val boxes = LinkedHashMap<ItemKey, List<Restock>>()
+    private val moved = ArrayList<Refill>()
 
     fun moved(refill: Refill) {
-        val box = ItemKey(refill.form, null)
-        if (refill.qty > 0) boxes[box] = refill.made?.restock.orEmpty() else boxes.remove(box)
+        moved += refill
     }
 
-    fun rows(timestamp: Long, actor: UUID?): List<Transfer> = boxes.values.flatten().map { it.row(timestamp, actor) }
+    fun rows(timestamp: Long, actor: UUID?): List<Transfer> = moved.groupBy { ItemKey(it.form, null) }.values
+        .map { box -> box.minBy { it.posting.txId } }.filter { it.qty > 0 }
+        .flatMap { it.made?.restock.orEmpty() }.map { it.row(timestamp, actor) }
 }
 
 /** Gives one slot posting back into `container`, through `move`, or writes it off with the container gone. */

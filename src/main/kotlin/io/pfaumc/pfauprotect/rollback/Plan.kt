@@ -56,6 +56,7 @@ class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null) {
     val qty: Int = -entry.qty
     val posting: PostingRef = entry.ref
     val lead: Holder = entry.counterparty
+    val timestamp: Long = entry.timestamp
 }
 
 /**
@@ -142,6 +143,12 @@ class PositionPlan(
     val origin: String? = around.first?.state
     val originTag: ByteArray? = around.first?.tag
     val retaken: Boolean = around.retaken
+
+    /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
+    internal fun originFor(payload: ByteArray?): String? {
+        val written = writtenIn(originTag)
+        return origin?.takeIf { written.isEmpty() || writtenIn(payload) == written }
+    }
 }
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
@@ -227,12 +234,6 @@ internal fun remounted(standing: String, steps: List<Step>, origin: String?): Bo
 internal fun readsAsFirst(standing: String, payload: ByteArray?, plan: PositionPlan): Boolean {
     val written = writtenIn(plan.originTag)
     return plan.origin != null && written.isNotEmpty() && quiet(standing) == quiet(plan.origin) && writtenIn(payload) == written
-}
-
-/** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
-internal fun unlessRewritten(payload: ByteArray?, plan: PositionPlan): String? {
-    val written = writtenIn(plan.originTag)
-    return plan.origin?.takeIf { written.isEmpty() || writtenIn(payload) == written }
 }
 
 /**

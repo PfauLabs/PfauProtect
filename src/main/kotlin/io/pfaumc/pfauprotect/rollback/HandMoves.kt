@@ -268,11 +268,12 @@ private class Losses(
 
     // Up to as much of a form as the carrier owes that they dropped since, traced from each pile; each drop is spent once.
     private fun droppedBy(carrier: UUID, item: Owed, since: Long): List<Owed> {
-        val drops = ownRows(ledger, since, listOf(PlayerInv(carrier, 0), PlayerEquip(carrier, 0), PlayerCursor(carrier)))
-            .filter { it.itemFormId == item.formId && it.qty < 0 && it.counterparty is ItemEntityRef }
-            .sortedBy { it.txId }
+        val drops = histories.handRows(carrier, item.formId, since).filter { it.qty < 0 && it.counterparty is ItemEntityRef }
         return buildList {
-            spent.share(drops, item.qty) { drop, n -> addAll(tracer.trace(drop.counterparty, Load(item.formId, n))) }
+            spent.share(drops, item.qty) { drop, n ->
+                val left = Leaving(txId = drop.txId, at = drop.timestamp)
+                addAll(tracer.trace(drop.counterparty, Load(item.formId, n), left))
+            }
         }
     }
 }

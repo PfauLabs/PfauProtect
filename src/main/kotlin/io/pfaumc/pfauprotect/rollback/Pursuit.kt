@@ -31,7 +31,6 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
-import net.minecraft.world.item.component.BundleContents
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -88,7 +87,7 @@ internal class Pursuit(
                 taken(item.formId, item.qty)
             }
         }
-        val player = Bukkit.getPlayer(carrier) ?: return oweAll()
+        val player = Bukkit.getPlayer(carrier) ?: return tools.offThread(oweAll)
         tools.onPlayer(player, { tools.offThread(oweAll) }) { fromPlayer(player, all) }
     }
 
@@ -444,7 +443,7 @@ internal class Haul(
         if (got == before) return
         if (box.has(DataComponents.BUNDLE_CONTENTS)) {
             val kept = items.map { it.second }.filterNot { it.isEmpty }
-            box.set(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY.copyWithContents(kept.stream()))
+            box.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(kept))
         } else {
             val slots = MutableList(items.last().first + 1) { NmsItemStack.EMPTY }
             for ((index, child) in items) slots[index] = child

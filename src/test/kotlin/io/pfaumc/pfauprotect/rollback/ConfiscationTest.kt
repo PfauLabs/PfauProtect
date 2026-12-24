@@ -557,12 +557,12 @@ class ConfiscationTest : OneLedger() {
         val id = log.forms.lookup(diamond)!!
         val pulled = log.holderEntries(hopper, 0, Long.MAX_VALUE).first()
 
-        val tally = returned(fell, 5).apply { traces += Trace(fell, id, -5, hopper, pulled.txId) }
+        val tally = returned(fell, 5).apply { traces += Trace(fell, id, -5, Leaving(hopper, pulled.txId)) }
         assertEquals(emptyMap<Taker, Int>(), owed(tally))
         // Drained straight out of the chest, with the hopper outside the radius: two of the seven in it.
-        tally.traces += Trace(hopper, id, 2, chest.copy(slot = 7), pulled.txId + 1)
+        tally.traces += Trace(hopper, id, 2, Leaving(chest.copy(slot = 7), pulled.txId + 1))
         assertEquals(mapOf(Stored(hopper.copy(slot = 0)) to 2), owed(tally))
-        tally.traces += Trace(chest.copy(slot = 7), id, -2, hopper, pulled.txId + 1)
+        tally.traces += Trace(chest.copy(slot = 7), id, -2, Leaving(hopper, pulled.txId + 1))
         assertEquals(emptyMap<Taker, Int>(), owed(tally))
     }
 
@@ -609,6 +609,48 @@ class ConfiscationTest : OneLedger() {
         val owed = owedFor(log, returned(PlayerInv(bob, 4), 7).apply { since = T0 }).single()
         assertEquals(Carrier(bob) to 7, owed.taker to owed.qty)
         assertEquals(mapOf(Carrier(charlie) to 6, Lying(thrown.uuid) to 1), summed(owed.trail.passed))
+    }
+
+    // Before the theft Bob had thrown Charlie diamonds of his own, and Charlie had taken some from the pile the loot
+    // fell into later.
+    @Test
+    fun `what changed hands before the loot was there is not the loot`() {
+        val (gift, thrown) = pile() to pile()
+        val dave = UUID.randomUUID()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), gift, diamond, null, 7, T0))
+        log.submit(Transfer(Cause.PICKUP, gift, PlayerInv(charlie, 0), diamond, null, 7, T0 + 1))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(alice, 0), thrown, diamond, null, 20, T0 + 2))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 20, T0 + 3))
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0 + 10))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), thrown, diamond, null, 7, T0 + 11))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(dave, 0), diamond, null, 7, T0 + 12))
+        log.drain()
+
+        val stolen = log.holderEntries(chest, T0 + 10, T0 + 10).single()
+        val left = Leaving(chest, stolen.txId, stolen.timestamp)
+        val tally = Tally().apply {
+            since = T0
+            traces += Trace(PlayerInv(bob, 4), stolen.itemFormId, 7, left)
+        }
+        assertEquals(mapOf<Taker, Int>(Carrier(dave) to 7), summed(owedFor(log, tally).single().trail.passed))
+    }
+
+    // Bob owes one from the chest and still has it; the ten Alice lost to him went on to Charlie. Where Bob's one might be
+    // looked for is no reason to find Alice's gone.
+    @Test
+    fun `where a debt may be looked for later is not spent`() {
+        val (fell, thrown) = pile() to pile()
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 1, T0))
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 0), fell, diamond, null, 10, T0 + 1))
+        log.submit(Transfer(Cause.PICKUP, fell, PlayerInv(bob, 5), diamond, null, 10, T0 + 2))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 5), thrown, diamond, null, 10, T0 + 3))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 10, T0 + 4))
+        log.drain()
+
+        val spent = Spent()
+        val owed = owedFor(log, returned(PlayerInv(bob, 4), 1).apply { since = T0 }, spent).single()
+        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 1), summed(owed.trail.passed))
+        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 10), summed(Fallen(log, deathOf(fell), spent = spent).restitution()))
     }
 
     // Bob packed the loot into a shulker box, broke it and put the box into a chest: the box is looked into there.
