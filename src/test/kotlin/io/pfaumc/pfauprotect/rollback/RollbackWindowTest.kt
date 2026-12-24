@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
+import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
@@ -19,6 +20,7 @@ import io.pfaumc.pfauprotect.storage.BlockChange
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
@@ -120,6 +122,38 @@ class RollbackWindowTest : PlannedRollbacks() {
     @Test
     fun `a sign goes back to the window's start with the rollback of a place`() {
         assertEquals("a", rewritten("x>a alice 0", "a>b alice 100", "b>x ROLLBACK 120", of = rollbackFilter()))
+    }
+
+    // Bob broke Alice's stone and put his own there: it stands just as hers did, and is his. So it is where he did it
+    // after the window closed, and where grass took his dirt since. Her own later block, one nature or an earlier
+    // rollback left, and air he left behind are no such thing.
+    @Test
+    fun `the same block somebody else put there since is theirs`() {
+        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) =
+            changes.forEachIndexed { n, (before, after, by) ->
+                log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
+            }
+        val hers = Cause.BLK_PLAYER_PLACE to alice
+        val his = Cause.BLK_PLAYER_PLACE to bob
+        val broke = Cause.BLK_PLAYER_BREAK to bob
+        val sheBroke = Cause.BLK_PLAYER_BREAK to alice
+        rows(1, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, his))
+        rows(3, Triple(AIR, DIRT, hers), Triple(DIRT, AIR, broke), Triple(AIR, DIRT, his), Triple(DIRT, GRASS, Cause.BLK_GROW to null))
+        rows(5, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, hers))
+        rows(7, Triple(AIR, STONE, his), Triple(STONE, AIR, sheBroke), Triple(AIR, DIRT, his), Triple(DIRT, AIR, broke))
+        rows(9, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, Cause.ROLLBACK to bob))
+        log.drain()
+
+        fun undone(x: Int, standing: String, to: Long) =
+            decide(standing, null, { false }, positions(around(rollbackFilter(alice), to = to)).single { it.at.x == x })
+        for (to in listOf(T0 + 50, Long.MAX_VALUE)) {
+            assertTrue(undone(1, STONE, to).settled.conflict, "to $to")
+            assertNull(undone(1, STONE, to).target)
+            assertTrue(undone(3, GRASS, to).settled.conflict, "to $to")
+            assertEquals(AIR, undone(5, STONE, to).target, "to $to")
+            assertEquals(AIR, undone(9, STONE, to).target, "to $to")
+        }
+        assertEquals(STONE, undone(7, AIR, Long.MAX_VALUE).target)
     }
 
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.

@@ -135,6 +135,8 @@ class PositionPlan(
     val gone: GivenUp = GivenUp(),
     first: Beginning? = null,
 ) {
+    // The block here was put by somebody else after the last of the steps: it is theirs, also where it is the same one.
+    val retaken: Boolean = false,
     val origin: String? = first?.state
     val originTag: ByteArray? = first?.tag
 }

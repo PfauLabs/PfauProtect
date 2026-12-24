@@ -62,6 +62,18 @@ private const val ORIGIN_WALK = 64
 
 /**
  * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
+/**
+ * Whether the block a position holds was put there by somebody a rollback does not name, by its rows from the last kept
+ * one on, newest first: nature's are walked past, and one of the players themselves or of an earlier rollback leaves it
+ * to the states to say. The states alone cannot: the same block put anew stands just as the first one did.
+ */
+internal fun retaken(newer: List<BlockRow>, nameOf: (Int) -> String?, theirs: (BlockRow) -> Boolean): Boolean {
+    val put = newer.firstOrNull { row ->
+        (row.cause == Cause.ROLLBACK || !passable(row)) && nameOf(row.stateBefore) != nameOf(row.stateAfter)
+    }
+    return put != null && put.cause != Cause.ROLLBACK && theirs(put)
+}
+
  * than the window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
  * else's row. Null where the rollback undoes rollbacks, which have no such beginning.
  */
@@ -450,7 +462,25 @@ class RollbackReader(
     }
 
     private fun planOf(read: Collected): Reading =
-        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, read).plan(origins(read))
+        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, formOf, read).plan(origins(read), retaken(read))
+
+    // Only where players are named: a rollback of everyone has nobody else. The rows past the window's end are read too.
+    private fun retaken(read: Collected): Set<WorldBlock> {
+        val asked = read.asked
+        if (!asked.keeps.namesUsers) return emptySet()
+        val within = (read.rows + read.foreign + read.nature).groupBy { it.spot }
+        val theirs = { row: BlockRow -> !asked.keeps.keeps(row) && row.actor?.let(asked.keeps::names) != true }
+        val blockOf = { state: Int -> ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, state)?.let(::nameOf) }
+        return read.rows.mapTo(HashSet()) { it.spot }.filter { at ->
+            val (x, y, z) = at
+            val later = if (asked.toTs == Long.MAX_VALUE) {
+                emptyList()
+            } else {
+                asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, ORIGIN_WALK, reverse = true)
+            }
+            retaken(later + within.getValue(at).sortedWith(ROW_ORDER.reversed()), blockOf, theirs)
+        }.mapTo(HashSet()) { (x, y, z) -> WorldBlock(asked.world, x, y, z) }
+    }
 
     // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.
     // A position somebody else changed inside the window does not stand as the players found it, whatever it
@@ -483,7 +513,7 @@ private class Planner(
     // States, forms and payloads this build has no name for.
     private var unnamed = 0
 
-    fun plan(origins: Map<WorldBlock, BlockRow>): Reading {
+    fun plan(origins: Map<WorldBlock, BlockRow>, retaken: Set<WorldBlock>): Reading {
         val rows = read.rows + passedBy(read.rows, read.nature) { stateName(ledger, it.stateBefore) in TURFS }
         val entries = owing(read.slots.filter(::ofEvent))
         val losses = read.losses.filter(::ofEvent)
@@ -505,7 +535,8 @@ private class Planner(
             .map {
                 val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops })
                 val here = steps[it].orEmpty()
-                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, origins[it]?.let { row -> originIn(row, here) })
+                val first = origins[it]?.let { row -> originIn(row, here) }
+                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, first, retaken = it in retaken)
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
             .map { (chunk, plans) -> ChunkPlan(chunk.first, chunk.second, plans) }

@@ -135,11 +135,14 @@ private fun pageBack(standing: String, target: String?, back: Step?, byWriting: 
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
-    val settled = when {
+    val walked = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
         else -> written ?: settle(standing, plan.steps, plan.origin)
     }
+    // Air is nobody's: what the players broke goes back whoever emptied the place after them.
+    val theirs = plan.retaken && walked.back != null && blockOf(standing) != "minecraft:air"
+    val settled = if (theirs) Settled(null, conflict = true) else walked
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
