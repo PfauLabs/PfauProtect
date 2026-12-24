@@ -99,6 +99,7 @@ class BlockDestructionTest : BothPlanes() {
         attribution: Attribution = Attribution(shared.registries, logs),
         sink: (List<Transfer>) -> Unit = {},
         touches: HandTouches = HandTouches { now },
+        readBacks: ReadBacks = ReadBacks { now },
         later: (Location, () -> Unit) -> Unit = { _, _ -> },
     ) = BlockDestructionListener(
         // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
@@ -112,7 +113,7 @@ class BlockDestructionTest : BothPlanes() {
         owners = shared,
         sink = sink,
         touches = touches,
-        readBacks = ReadBacks { now },
+        readBacks = readBacks,
         later = later,
     )
 
@@ -573,6 +574,22 @@ class BlockDestructionTest : BothPlanes() {
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next
     // to it name nobody: the crack's note puts the fade on Bob, and the fade notes the shaken ice on him too. Alice put
     // that ice down a moment ago, which is no crack. With no note, whoever stands on the ice is only present.
+    // Lava lights the air a plank burnt away in this tick left: the burn's own read is on its way and files the plank to
+    // fire. Lit in plain air, the fire is a row of its own.
+    @Test
+    fun `lava lighting the place of a block just burnt leaves the row to the burn`() {
+        val fire = Blocks.FIRE.defaultBlockState().asBlockData().asString
+        val readBacks = ReadBacks { now }
+        val listener = listener(readBacks = readBacks)
+        assertTrue(readBacks.claim(WorldBlock(world, 1, 64, 1)))
+
+        listener.lavaLit(blockStub(world, 1, 64, 1, airData), fire, null)
+        listener.lavaLit(blockStub(world, 3, 64, 1, airData), fire, null)
+        log.drain()
+        assertTrue(rowsAt(1, 64, 1).isEmpty())
+        assertEquals(listOf(Cause.BLK_FIRE_SPREAD), rowsAt(3, 64, 1).map { it.cause })
+    }
+
     @Test
     fun `brittle ice worn through is on whoever cracked it, else on whoever stands on it`() {
         val attribution = Attribution(shared.registries, logs)
