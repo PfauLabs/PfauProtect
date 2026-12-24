@@ -505,6 +505,7 @@ class Runner(
             if (!apply) return true
             beyond = confiscations.reach.hold(owed, hold.work)
             if (beyond != null) return true
+            order.unreached = true
             sender.say(
                 tr(
                     "  some chunks did not load: what players lost is not given back, and what was stolen and lies there is not " +

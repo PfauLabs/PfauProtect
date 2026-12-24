@@ -227,7 +227,7 @@ internal class Pursuit(
             if (into != null) {
                 fromLying(into, all)
             } else {
-                goneSince(tools, order, all.sumOf { it.qty }, all.first().formId)
+                if (!order.unreached) goneSince(tools, order, all.sumOf { it.qty }, all.first().formId)
                 all.forEach { gone(it.formId, it.qty) }
             }
         }

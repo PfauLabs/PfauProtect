@@ -338,6 +338,10 @@ internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long
      */
     val holding = ArrayList<OwedItem>()
 
+    /** Set when the chunks some of it lies in did not load: a pile not found then is not known to be gone. */
+    @Volatile
+    var unreached = false
+
     fun letGo(ledger: RocksItemLog) {
         ledger.release(holding)
         holding.clear()
