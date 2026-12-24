@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
+import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.capture.block.standingAt
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.check.emptied
@@ -742,8 +743,12 @@ class ChunkRollback(
         val dousedAt = doused.mapTo(HashSet()) { it.first }
         val pairedAt = paired.mapTo(HashSet()) { it.first }
         positions.forEachIndexed { i, plan ->
+            val turned = decisions[i].page != null && !decisions[i].reshaped
+            val now = standingAt(level, spots[i], codec)
             difference.add(
-                plan.at.x, plan.at.y, plan.at.z, before[i], standingAt(level, spots[i], codec),
+                plan.at.x, plan.at.y, plan.at.z,
+                if (turned) before[i].byPage() else before[i],
+                if (turned) now.byPage() else now,
                 blockRow = touched[i] || spots[i] in dousedAt || spots[i] in pairedAt,
             )
         }
@@ -1199,6 +1204,9 @@ class ChunkRollback(
         }
     }
 }
+
+// A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
+private fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this
 
 // A turned page's tag names no book: loaded, it would take the one lying there. `openAt` turns the page.
 private fun loads(entity: BlockEntity, tag: CompoundTag, replaced: Boolean): Boolean =

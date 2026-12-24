@@ -134,7 +134,7 @@ internal fun payloadAt(block: Block): ByteArray? {
     return payloadOf(block.level.getBlockEntity(block.position), block.level.registryAccess())
 }
 
-private fun pagePayload(page: Int): ByteArray = bytesOf(CompoundTag().apply { putInt("Page", page) })
+internal fun pagePayload(page: Int): ByteArray = bytesOf(CompoundTag().apply { putInt("Page", page) })
 
 private fun pagesOf(book: ItemStack): Int {
     val item = CraftItemStack.asNMSCopy(book)
