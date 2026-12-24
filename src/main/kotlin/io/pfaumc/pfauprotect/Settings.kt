@@ -136,10 +136,7 @@ object Settings {
         maxRollbackPositions = config.getInt("rollback.max-positions", maxRollbackPositions).coerceIn(1, 1_000_000)
         freshMillis = config.getLong("mobs.fresh-minutes", freshMillis / 60_000).coerceIn(0, 24 * 60) * 60_000
         crowd = config.getInt("mobs.crowd", crowd).coerceIn(2, 1_000)
-        if (config.contains(
-                "chat.hidden-commands",
-            )
-        ) {
+        if (config.contains("chat.hidden-commands")) {
             hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()
         }
         chatKeepDays = config.getInt("chat.keep-days", chatKeepDays).coerceIn(0, 100_000)
@@ -150,7 +147,8 @@ object Settings {
         mcpAddress = config.getString("mcp.address", mcpAddress)!!
         mcpPort = config.getInt("mcp.port", mcpPort).coerceIn(1, 65_535)
         // The environment wins: a secret in a file is one more place for it to leak from.
-        val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()
+        val secret =
+            (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()
         // A short secret is one a caller can guess; one that looks like a token would be read as a token.
         mcpGatewaySecret = if (secret.isEmpty() || secret.length >= MIN_GATEWAY_SECRET && !secret.startsWith("ppt_")) {
             secret

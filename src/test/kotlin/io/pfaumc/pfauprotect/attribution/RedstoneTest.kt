@@ -80,7 +80,8 @@ class RedstoneTest : BothPlanes() {
                 mapOf(
                     "getKey" to key,
                     "isTagged" to { args: Array<out Any?> ->
-                        BuiltInRegistries.BLOCK.getValue(Identifier.parse((args[0] as Material).key.toString())).defaultBlockState().`is`(tag)
+                        BuiltInRegistries.BLOCK.getValue(Identifier.parse((args[0] as Material).key.toString()))
+                            .defaultBlockState().`is`(tag)
                     },
                 ),
             ) as Tag<Material>

@@ -425,7 +425,10 @@ class LookupReadTest : BothPlanes() {
             log.submit(listOf(BlockChange(it, 80, 0, STONE, AIR, Cause.BLK_TNT, T0 + 300_000, actor = alice)))
             log.submit(
                 listOf(
-                    EntityChange(it, 80, 1, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cat", UUID.randomUUID(), T0 + 300_000, actor = alice),
+                    EntityChange(
+                        it, 80, 1, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:cat", UUID.randomUUID(), T0 + 300_000,
+                        actor = alice,
+                    ),
                 ),
             )
         }

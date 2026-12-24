@@ -241,7 +241,8 @@ class Attribution(
 
     /**
      * Who took away the support under a block that has just given way. The six faces are what carries
-     * support and are searched first; a corner neighbour counts as a hit, which is a guess and reads as one. Within either ring the most recent removal is the answer.
+     * support and are searched first; a corner neighbour counts as a hit, which is a guess and reads as one.
+     * Within either ring the most recent removal is the answer.
      */
     fun supportRemoverAt(at: WorldBlock): Attributed? {
         val found = around(removals, at, FACES) ?: around(removals, at, DIAGONALS)
@@ -309,7 +310,8 @@ class Attribution(
     // A row may name a player who was only near the block, or the one a creeper went off at, and the
     // answer stays that and no more.
     private fun journalActorOf(row: BlockRow): Attributed? {
-        val confidence = if (row.confidence == Confidence.NEARBY || row.confidence == Confidence.AGGRO) row.confidence else Confidence.INFERRED
+        val confidence =
+            if (row.confidence == Confidence.NEARBY || row.confidence == Confidence.AGGRO) row.confidence else Confidence.INFERRED
         return row.actor?.let { Attributed(it, confidence) }
     }
 

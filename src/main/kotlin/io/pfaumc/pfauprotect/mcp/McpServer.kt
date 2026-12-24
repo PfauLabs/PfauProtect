@@ -126,7 +126,8 @@ internal class McpServer(
     }
 
     private fun gatewayCaller(exchange: HttpExchange): Auth {
-        val player = exchange.requestHeaders.getFirst("X-PfauProtect-Player")?.let { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
+        val player = exchange.requestHeaders.getFirst("X-PfauProtect-Player")
+            ?.let { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
             ?: return Rejected(400)
         // Present but empty is no permission at all: the gateway knows the player and found none.
         val granted = exchange.requestHeaders.getFirst("X-PfauProtect-Permissions")?.split(',')?.map {

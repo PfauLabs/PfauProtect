@@ -100,9 +100,9 @@ internal fun unpackShulker(
     val owner = named ?: UUID.randomUUID()
     owners.setOwnerAt(block.world.uid, block.x, block.y, block.z, owner)
     // A box nobody named was never filed: what it held comes into the position from nowhere.
-    for ((index, child) in NestedItems.contents(
-        box,
-    )) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)
+    for ((index, child) in NestedItems.contents(box)) {
+        unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)
+    }
 }
 
 // ponytail: one read per container item, oldest rows first; a box or bundle with more rows than this under

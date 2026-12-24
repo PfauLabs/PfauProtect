@@ -30,7 +30,8 @@ class HandlersTest {
             .filter { it.protocol == "file" }
             .flatMap { root -> File(root.toURI()).walk().filter { it.extension == "class" }.map { root to it }.toList() }
             .map { (root, file) ->
-                val name = path.replace('/', '.') + "." + file.relativeTo(File(root.toURI())).path.removeSuffix(".class").replace(File.separatorChar, '.')
+                val name = path.replace('/', '.') + "." +
+                    file.relativeTo(File(root.toURI())).path.removeSuffix(".class").replace(File.separatorChar, '.')
                 Class.forName(name, false, loader)
             }
             .filter { Listener::class.java.isAssignableFrom(it) && !it.name.endsWith("Test") }

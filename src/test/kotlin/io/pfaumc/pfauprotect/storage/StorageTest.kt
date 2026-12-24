@@ -964,9 +964,7 @@ class StorageTest : OneLedger() {
         log.submit(
             Transfer(
                 Cause.DROP_FROM_HAND, aliceInv,
-                ItemEntityRef(
-                    UUID.randomUUID(),
-                ),
+                ItemEntityRef(UUID.randomUUID()),
                 torch, null, 2, T0 + 40, actor = alice, spot = WorldBlock(world, 500, 40_000, 500),
             ),
         )

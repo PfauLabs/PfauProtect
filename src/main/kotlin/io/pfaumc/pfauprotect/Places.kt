@@ -53,7 +53,10 @@ object Places {
                     require(it.size == KEY_BYTES) { "expected $KEY_BYTES bytes, got ${it.size}" }
                 }
             }.onFailure {
-                log.severe("$file is unusable (${it.message}); places are shown as '?' to viewers who may not see coordinates. Delete the file and restart to make a new key (old tokens then stop working).")
+                log.severe(
+                    "$file is unusable (${it.message}); places are shown as '?' to viewers who may not see coordinates. " +
+                        "Delete the file and restart to make a new key (old tokens then stop working).",
+                )
             }.getOrNull()
             return
         }
@@ -69,7 +72,8 @@ object Places {
             key = null
             runCatching { Files.deleteIfExists(written) }
             log.severe(
-                "Cannot save $file (${it.message}); places are shown as '?' to viewers who may not see coordinates until it can be written.",
+                "Cannot save $file (${it.message}); places are shown as '?' to viewers who may not see coordinates " +
+                    "until it can be written.",
             )
         }
     }

@@ -174,7 +174,8 @@ internal class Api(
         } else {
             readChat(chatLog, query) { line ->
                 // `chat` is chat whichever half, or none known.
-                (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) && (request.world == null || near(line.world, line.x, line.y, line.z))
+                (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) &&
+                    (request.world == null || near(line.world, line.x, line.y, line.z))
             }
         }
         // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
@@ -182,7 +183,8 @@ internal class Api(
             query.excluded.isEmpty() && chatActionsOf(query).isEmpty()
         val (found, deathsComplete) = if (wantsDeaths) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
         val deaths = found.filter { (world, row) -> request.world == null || near(Ui.worldName(world), row.x, row.y, row.z) }
-        // Entries (a token each, when hidden) are made after the page is cut, not for every row before it. Stable: equal times keep their order.
+        // Entries (a token each, when hidden) are made after the page is cut, not for every row before it.
+        // Stable: equal times keep their order.
         val merged = (
             read.runs.map { it.first.timestamp to { entryOf(it, query.hide) } } +
                 deaths.map { (world, row) -> row.timestamp to { deathOf(world, row, query.hide) } }

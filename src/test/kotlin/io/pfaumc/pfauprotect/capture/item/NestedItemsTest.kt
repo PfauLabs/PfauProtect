@@ -115,7 +115,10 @@ class NestedItemsTest : OneLedger() {
             mapOf(
                 "getInventory" to stub(
                     Inventory::class.java,
-                    mapOf("getSize" to 27, "getItem" to { args: Array<out Any?> -> slots[args[0] as Int]?.let(CraftItemStack::asBukkitCopy) }),
+                    mapOf(
+                        "getSize" to 27,
+                        "getItem" to { args: Array<out Any?> -> slots[args[0] as Int]?.let(CraftItemStack::asBukkitCopy) },
+                    ),
                 ),
             ),
         )

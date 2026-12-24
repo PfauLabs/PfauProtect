@@ -212,9 +212,15 @@ private fun measure(dir: Path, samples: Int, only: String? = null) {
             // Each kind of question as a moderator types it, and where they stand when they do.
             val kinds = listOf<Pair<String, () -> Pair<LookupTarget, String>>>(
                 "position" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "" } },
-                "radius:10" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:10" } },
-                "radius:50" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:50" } },
-                "radius:100" to { places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:100" } },
+                "radius:10" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:10" }
+                },
+                "radius:50" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:50" }
+                },
+                "radius:100" to {
+                    places[random.nextInt(places.size)].let { (_, x, y, z) -> LookupTarget(WORLD, x, y, z, "") to "radius:100" }
+                },
                 "user: active" to { origin() to "user:${name(zipf.next(random))}" },
                 "user: any" to { origin() to "user:${name(random.nextInt(PLAYERS))}" },
                 "user: page 2-5" to { origin() to "user:${name(zipf.next(random))} page:${2 + random.nextInt(4)}" },

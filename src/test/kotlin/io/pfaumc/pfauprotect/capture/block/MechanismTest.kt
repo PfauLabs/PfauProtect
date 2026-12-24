@@ -69,9 +69,11 @@ class MechanismTest : OneLedger() {
         val refused = mapOf(
             "front unchanged" to placedInFront(spent, shulker, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
             "another block" to placedInFront(spent, air, "minecraft:stone", Material.STONE, Material.SHULKER_BOX),
-            "two changes" to placedInFront(spent + SlotChange(5, box, 1, gain = false), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
+            "two changes" to
+                placedInFront(spent + SlotChange(5, box, 1, gain = false), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
             "a gain" to placedInFront(listOf(SlotChange(4, box, 1, gain = true)), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
-            "two spent" to placedInFront(listOf(SlotChange(4, box, 2, gain = false)), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
+            "two spent" to
+                placedInFront(listOf(SlotChange(4, box, 2, gain = false)), air, shulker, Material.SHULKER_BOX, Material.SHULKER_BOX),
         )
         assertEquals(emptyList<String>(), refused.filterValues { it }.keys.toList())
     }

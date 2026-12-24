@@ -90,12 +90,8 @@ internal class McpTools(private val api: Api, private val version: String, priva
         }
         "actor_actions" -> {
             if (args.list("users").isEmpty()) throw BadArguments("actor_actions needs users")
-            wait(
-                api.actorActionsAs(
-                    LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until")),
-                    access,
-                ),
-            )
+            val request = LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until"))
+            wait(api.actorActionsAs(request, access))
         }
         "chat_pvp_log" -> {
             // A world alone, without a radius, still filters lines to that world.
@@ -113,16 +109,15 @@ internal class McpTools(private val api: Api, private val version: String, priva
         }
         "start_preview" -> {
             val spot = spotOf(args)
-            val request =
-                LookupRequest(
-                    spot?.world,
-                    spot?.x ?: 0,
-                    spot?.y ?: 0,
-                    spot?.z ?: 0,
-                    words(args, PREVIEW_WORDS),
-                    args.moment("since"),
-                    args.moment("until"),
-                )
+            val request = LookupRequest(
+                spot?.world,
+                spot?.x ?: 0,
+                spot?.y ?: 0,
+                spot?.z ?: 0,
+                words(args, PREVIEW_WORDS),
+                args.moment("since"),
+                args.moment("until"),
+            )
             // A big area reads longer than a gateway waits: it is then running, and preview_status tells the rest.
             try {
                 wait(api.previewAs(access, request), PREVIEW_SECONDS)
@@ -130,9 +125,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
                 api.previewStatusAs(access)
             }
         }
-        "preview_status" -> {
-            api.previewStatusAs(access)
-        }
+        "preview_status" -> api.previewStatusAs(access)
         else -> throw BadArguments("unknown tool: $name")
     }
 

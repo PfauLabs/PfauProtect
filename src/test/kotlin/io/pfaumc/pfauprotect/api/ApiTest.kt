@@ -217,7 +217,10 @@ class ApiTest : BothPlanes() {
         )
         log.submit(
             listOf(
-                EntityChange(1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice, via = "minecraft:iron_sword"),
+                EntityChange(
+                    1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4,
+                    actor = alice, via = "minecraft:iron_sword",
+                ),
             ),
         )
         log.drain()

@@ -377,8 +377,9 @@ class RollbackTest : PlannedRollbacks() {
     // one who was only near does not.
     @Test
     fun `entity actions go by what became of the entity, and a creeper's target is rolled back by name`() {
-        val blown =
-            EntityRow(1, 64, 1, T0, 1, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.AGGRO, alice)
+        val blown = EntityRow(
+            1, 64, 1, T0, 1, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.AGGRO, alice,
+        )
         val fell = blown.copy(cause = Cause.ENTITY_BROKEN, confidence = Confidence.INFERRED)
         val placed = blown.copy(kind = EntityKind.CREATED, cause = Cause.PLACE_ENTITY_ITEM, confidence = Confidence.FACT)
         val undone = blown.copy(cause = Cause.ROLLBACK)
@@ -524,12 +525,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice,
-                    before = byteArrayOf(
-                        10,
-                        0,
-                        0,
-                        1,
-                    ),
+                    before = byteArrayOf(10, 0, 0, 1),
                     after = byteArrayOf(10, 0, 0, 2),
                 ),
             ),
@@ -553,9 +549,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:wolf", renamed, T0, actor = alice,
-                    before = at(
-                        30f,
-                    ),
+                    before = at(30f),
                     after = at(30f),
                 ),
             ),
@@ -564,9 +558,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", renamed, T0 + 5, actor = alice,
-                    before = at(
-                        40f,
-                    ),
+                    before = at(40f),
                     after = at(37f),
                 ),
             ),
@@ -575,9 +567,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     4, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", struck, T0, actor = alice,
-                    before = at(
-                        20f,
-                    ),
+                    before = at(20f),
                     after = at(17f),
                 ),
             ),
@@ -589,9 +579,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     5, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:cow", untied, T0, actor = alice,
-                    before = at(
-                        10f,
-                    ),
+                    before = at(10f),
                     after = at(7f),
                 ),
             ),
@@ -600,9 +588,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     5, 64, 3, EntityKind.MOVED, Cause.ENTITY_UNTIED, "minecraft:cow", untied, T0 + 5, actor = alice,
-                    before = at(
-                        7f,
-                    ),
+                    before = at(7f),
                 ),
             ),
         )
@@ -666,9 +652,7 @@ class RollbackTest : PlannedRollbacks() {
         shared.submit(
             Transfer(
                 Cause.CONTAINER_THROW, far,
-                ItemEntityRef(
-                    UUID.randomUUID(),
-                ),
+                ItemEntityRef(UUID.randomUUID()),
                 diamond, null, 3, T0, actor = alice, spot = WorldBlock(world, 5000, 64, -5000),
             ),
         )
@@ -695,10 +679,9 @@ class RollbackTest : PlannedRollbacks() {
         log.submit(
             listOf(
                 EntityChange(
-                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice, before = untouched, after = renamed,
-                    drops = listOf(
-                        cut,
-                    ),
+                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice,
+                    before = untouched, after = renamed,
+                    drops = listOf(cut),
                 ),
             ),
         )
@@ -706,9 +689,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice, before = renamed,
-                    drops = listOf(
-                        pile,
-                    ),
+                    drops = listOf(pile),
                 ),
             ),
         )
@@ -746,12 +727,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     x, 64, 3, EntityKind.REMOVED, Cause.BLK_END_CRYSTAL, type, uuid, T0 + 10, actor = alice,
-                    before = byteArrayOf(
-                        10,
-                        0,
-                        0,
-                        x.toByte(),
-                    ),
+                    before = byteArrayOf(10, 0, 0, x.toByte()),
                 ),
             ),
         )
@@ -783,12 +759,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     6, 64, 3, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:armor_stand", undone, T0 + 20, actor = bob,
-                    before = byteArrayOf(
-                        10,
-                        0,
-                        0,
-                        6,
-                    ),
+                    before = byteArrayOf(10, 0, 0, 6),
                 ),
             ),
         )
@@ -805,12 +776,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice,
-                    before = byteArrayOf(
-                        10,
-                        0,
-                        0,
-                        1,
-                    ),
+                    before = byteArrayOf(10, 0, 0, 1),
                 ),
             ),
         )
@@ -830,12 +796,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 EntityChange(
                     4, 64, 3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:horse", horse, T0 + 20,
-                    after = byteArrayOf(
-                        10,
-                        0,
-                        0,
-                        1,
-                    ),
+                    after = byteArrayOf(10, 0, 0, 1),
                 ),
             ),
         )
