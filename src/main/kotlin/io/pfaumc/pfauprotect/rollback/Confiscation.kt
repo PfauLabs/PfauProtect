@@ -187,8 +187,10 @@ class Confiscations(
                     try {
                         // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
                         val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
+                        val orders = HashMap<Pair<UUID?, Long>, Order>()
                         settleEach(turns, forgive) { item ->
-                            val order = Order(item.actor, sender = null, item.debt.answer?.run ?: 0)
+                            val run = item.debt.answer?.run ?: 0
+                            val order = orders.getOrPut(item.actor to run) { Order(item.actor, sender = null, run) }
                             val made = madeFor[item]
                             if (made == null) {
                                 Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
@@ -308,6 +310,8 @@ class Captures(internal val slots: ContainerCaptureListener, internal val items:
  * rollback began, under which it is all kept on record; 0 for a preview, and for a debt from before there were records.
  */
 internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0) {
+    val missing = Missing()
+
     /** What a debt for [item] answers for, once its taker is not there to pay. */
     fun answer(item: Owed): Answer? = answers(item, item.qty)?.let { Answer(run, item.formId, it) }
 
@@ -520,6 +524,7 @@ internal class Giving(private val tools: Tools) {
             Phrase("  gave back $added $name to ${player.name}.", "  возвращено $added $name игроку ${player.name}.")
         }
         tools.tell(order, message)
+        for (missed in order.missing.claim(player.uniqueId, gift.formId, added)) missed.pursuit.fromPlayer(player, listOf(missed.item))
     }
 
     // Back where it was first, while that slot is empty, the rest wherever it fits. What did not fit.

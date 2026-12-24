@@ -61,16 +61,19 @@ import net.minecraft.world.item.ItemStack as NmsItemStack
  * [taken] hears of every amount actually taken, or owed by a player who will hand it over on joining; [gone], of
  * what was there at the read and could not be taken: a pile gone since, or what a player no longer holds and put
  * nowhere it could be followed. Not of what a container no longer has: somebody moved it on, and it still exists.
+ * Where nobody listens for it, what a player turned out not to have is taken once the same rollback gives it to them.
  */
 internal class Pursuit(
     private val tools: Tools,
     private val giving: Giving,
     private val order: Order,
-    private val gone: (Long, Int) -> Unit = { _, _ -> },
+    gone: ((Long, Int) -> Unit)? = null,
     private val taken: (Long, Int) -> Unit = { _, _ -> },
 ) {
     private val ledger = tools.ledger
     private val stashes = Stashes(tools, order, taken)
+    private val waits = gone == null
+    private val gone: (Long, Int) -> Unit = gone ?: { _, _ -> }
 
     fun take(owed: List<Owed>) {
         for ((taker, all) in owed.groupBy { it.taker }) {
@@ -118,7 +121,12 @@ internal class Pursuit(
             }
             tools.tell(order, tookBack(player.name, item, tools.name(item.formId), haul.got))
             // Nowhere else to look: gone, which a restitution gives out of nothing.
-            if (haul.left > 0) if (item.trail.leads) fromStashes(item, haul.left) else gone(item.formId, haul.left)
+            when {
+                haul.left == 0 -> Unit
+                item.trail.leads -> fromStashes(item, haul.left)
+                waits -> order.missing.add(player.uniqueId, Missed(this, item.of(haul.left)))
+                else -> gone(item.formId, haul.left)
+            }
         }
         if (direct.isNotEmpty()) tools.sink(direct)
     }
@@ -166,7 +174,7 @@ internal class Pursuit(
         tools.onPlayer(player, { gone(item.formId, need) }) {
             // On this thread the read is done when it returns, so what was found is known right after.
             var got = 0
-            Pursuit(tools, giving, order, taken = { _, n -> got = n })
+            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = { _, n -> got = n })
                 .fromPlayer(player, listOf(Owed(item.taker, conversion.made, results)))
             val covered = got * conversion.inputsEach
             if (covered > need) giving.give(player.uniqueId, Gift(item.formId, covered - need), order)
@@ -198,8 +206,15 @@ internal class Pursuit(
             val name = tools.name(item.formId)
             order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы."))
             if (item.taker !is Stored) gone(item.formId, left)
+            if (waits && item.taker is Carrier) givenSince(item.taker.player, item, left)
         }
         take(next)
+    }
+
+    // Their hands were looked into before all the rest was, and may have got some of it back meanwhile.
+    private fun givenSince(carrier: UUID, item: Owed, left: Int) {
+        val player = Bukkit.getPlayer(carrier) ?: return
+        tools.onPlayer(player, {}) { fromPlayer(player, listOf(Owed(item.taker, item.formId, left, Trail(), item.since, item.shares))) }
     }
 
     private fun fromLying(entity: UUID, all: List<Owed>) {
@@ -248,6 +263,36 @@ internal class Pursuit(
         order.sender?.sayNamed(
             tr("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
         )
+    }
+}
+
+/** Some of a form a player did not have when it was to be taken, and what was to take it. */
+internal class Missed(val pursuit: Pursuit, val item: Owed)
+
+/**
+ * What one rollback did not find with players. It gives back and takes on several threads at once, in no order: what it
+ * gives a player whom it has still to take the same from is taken right then, or they would keep it.
+ */
+internal class Missing {
+    private val left = HashMap<Pair<UUID, Long>, ArrayDeque<Missed>>()
+
+    @Synchronized
+    fun add(player: UUID, missed: Missed) {
+        left.getOrPut(player to missed.item.formId, ::ArrayDeque) += missed
+    }
+
+    /** What is to be taken of [n] just given to a player. */
+    @Synchronized
+    fun claim(player: UUID, formId: Long, n: Int): List<Missed> = buildList {
+        val waiting = left[player to formId] ?: return@buildList
+        var rest = n
+        while (rest > 0) {
+            val next = waiting.removeFirstOrNull() ?: break
+            val part = minOf(rest, next.item.qty)
+            rest -= part
+            add(Missed(next.pursuit, next.item.of(part)))
+            if (part < next.item.qty) waiting.addFirst(Missed(next.pursuit, next.item.of(next.item.qty - part)))
+        }
     }
 }
 

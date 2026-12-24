@@ -3,11 +3,13 @@ package io.pfaumc.pfauprotect.rollback
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.OneLedger
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.captureListener
@@ -31,14 +33,25 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.owe
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.Answer
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.Exchange
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.bukkit.Server
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Player
+import org.bukkit.event.inventory.InventoryType
+import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryView
+import org.bukkit.inventory.PlayerInventory
+import org.bukkit.persistence.PersistentDataContainer
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -46,6 +59,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.util.UUID
 import java.util.function.Consumer
+import java.util.logging.Logger
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 internal val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
 
@@ -352,8 +367,16 @@ class ConfiscationTest : TracedLoot() {
             AsyncScheduler::class.java,
             mapOf("runNow" to { a: Array<out Any?> -> null.also { queued += { (a[1] as Consumer<Any?>).accept(null) } } }),
         )
-        val server = stub(Server::class.java, mapOf("getAsyncScheduler" to async))
-        val codec = testCodec()
+        val tools = toolsOf(testCodec(), "getServer" to stub(Server::class.java, mapOf("getAsyncScheduler" to async)))
+        val heard = ArrayList<Int>()
+        Pursuit(tools, Giving(tools), Order(alice, sender = null)) { _, n -> heard += n }.take(listOf(Owed(Carrier(bob), 5, 3)))
+
+        assertEquals(0 to emptyList<Int>(), log.owedBy(bob).size to heard)
+        queued.single()()
+        assertEquals(listOf(3) to listOf(3), log.owedBy(bob).map { it.qty } to heard)
+    }
+
+    private fun toolsOf(codec: ItemFormCodec, vararg plugin: Pair<String, Any?>): Tools {
         val spawns = Spawns()
         val capture = captureListener(codec, spawns.origins)
         val attribution = Attribution(log.registries, BlockLogs(dir.resolve("blocks"), log))
@@ -362,13 +385,62 @@ class ConfiscationTest : TracedLoot() {
             WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, attribution),
             MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> },
         )
-        val tools = Tools(stub(Plugin::class.java, mapOf("getServer" to server)), log, codec, captures) {}
-        val heard = ArrayList<Int>()
-        Pursuit(tools, Giving(tools), Order(alice, sender = null)) { _, n -> heard += n }.take(listOf(Owed(Carrier(bob), 5, 3)))
+        return Tools(stub(Plugin::class.java, plugin.toMap()), log, codec, captures) {}
+    }
 
-        assertEquals(0 to emptyList<Int>(), log.owedBy(bob).size to heard)
-        queued.single()()
-        assertEquals(listOf(3) to listOf(3), log.owedBy(bob).map { it.qty } to heard)
+    // Bob took 32 out of a chest and threw 10 to Alice: he has 22, gets those 10 back, and all 32 are taken. The two run
+    // side by side, and whichever comes first he is to keep none.
+    @Test
+    fun `what a player did not have is taken when the same rollback gives it to them`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val gem = codec.encode(ItemStack(Items.DIAMOND)).form
+        log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 32, T0))
+        log.drain()
+        val id = log.forms.lookup(gem)!!
+        val tools = toolsOf(codec, "getLogger" to Logger.getAnonymousLogger())
+        val giving = Giving(tools)
+        for (givenFirst in listOf(true, false)) {
+            val order = Order(alice, sender = null, T0 + 1_000)
+            val slots = arrayOfNulls<BukkitItemStack>(3)
+            slots[0] = CraftItemStack.asBukkitCopy(ItemStack(Items.DIAMOND, 22))
+            val player = carrying(slots)
+            val taken = ArrayList<Int>()
+            val steps = listOf(
+                { giving.toPlayer(player, Gift(id, 10), Made(ItemStack(Items.DIAMOND)), order) },
+                { Pursuit(tools, giving, order) { _, n -> taken += n }.fromPlayer(player, listOf(Owed(Carrier(bob), id, 32))) },
+            )
+            (if (givenFirst) steps else steps.reversed()).forEach { it() }
+
+            assertEquals(0 to 32, slots.sumOf { it?.amount ?: 0 } to taken.sum(), "given first: $givenFirst")
+        }
+    }
+
+    private fun carrying(slots: Array<BukkitItemStack?>): Player {
+        fun put(all: Array<out Any?>): Any {
+            for (stack in all[0] as Array<*>) slots[slots.indexOf(null)] = stack as BukkitItemStack
+            return HashMap<Int, BukkitItemStack>()
+        }
+        val inventory = stub(
+            PlayerInventory::class.java,
+            mapOf(
+                "getSize" to slots.size,
+                "getItem" to { a: Array<out Any?> -> slots[a[0] as Int] },
+                "setItem" to { a: Array<out Any?> -> null.also { slots[a[0] as Int] = a[1] as BukkitItemStack? } },
+                "addItem" to ::put,
+            ),
+        )
+        val grid = stub(Inventory::class.java, mapOf("getType" to InventoryType.CRAFTING))
+        val shut = stub(InventoryView::class.java, mapOf("getTopInventory" to grid))
+        return playerStub(
+            bob,
+            mapOf(
+                "getName" to "Bob",
+                "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, lenient = true),
+                "getInventory" to inventory,
+                "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
+                "getOpenInventory" to shut,
+            ),
+        )
     }
 
     // Bob and Alice threw ten each on one pile, Charlie picked ten up and the rest despawned: he has ten of the loot, not
