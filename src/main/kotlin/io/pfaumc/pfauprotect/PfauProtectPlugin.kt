@@ -27,6 +27,7 @@ import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.BlockMechanismListener
 import io.pfaumc.pfauprotect.capture.block.CommandBrackets
 import io.pfaumc.pfauprotect.capture.block.HandTouches
+import io.pfaumc.pfauprotect.capture.block.LecternCaptureListener
 import io.pfaumc.pfauprotect.capture.block.MechanismCaptureListener
 import io.pfaumc.pfauprotect.capture.block.PistonCycles
 import io.pfaumc.pfauprotect.capture.block.ReadBacks
@@ -458,6 +459,7 @@ class PfauProtectPlugin : JavaPlugin() {
             // the load handler and after the bases opened by hand. Against the other handlers of equal
             // priority the order is free: nothing it reads is written by any of them.
             BlockCaptureListener(blocks, attribution, touches, ::onBlock, ::restricted),
+            LecternCaptureListener(blocks),
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),
