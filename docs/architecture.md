@@ -251,6 +251,9 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   a slot of a block's or another entity's container throws straight out of it. The click pins that slot to the drop's
   intent (`droppingFrom`, cleared by the next pass), since an intent otherwise explains only the player's own slots.
   Their own ender chest and crafting grid stay `DROP_FROM_MENU`.
+- `steal` is a withdrawal from a container somebody else placed. Whose it is comes from the placement row, so nobody is
+  called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
+  finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it).
 - A click filed as itself (`QUICK_MOVE`, `HOTBAR_SWAP`, `COLLECT_ALL` and the other `BOXED` causes) between a
   player's hands and a container is a deposit or a withdrawal by which end is the container (`boxedInto`), for the
   filters (`container`, `+container`, `-container`, `steal`) as for how its line is drawn: a shift-click into a chest is

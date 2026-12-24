@@ -43,6 +43,9 @@ import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
 import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.text.Component
+import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
+import net.minecraft.world.level.block.EntityBlock
 import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -867,21 +870,25 @@ class Lookups(
     private class Placements(val rows: List<BlockRow>, val complete: Boolean)
 
     // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
-    // A busy position whose placement lies past the read says nothing either way, and its withdrawals are not
-    // counted as theft: the owner's own would be.
+    // A position whose placement may have been missed says nothing either way, and its withdrawals are not counted as
+    // theft, the owner's own would be: one too busy for the read, one of a world whose log is closed, and one whose
+    // oldest row found a container there already, which is how a purge leaves a chest whose placement it took.
     private fun stolen(entry: LedgerEntry, placers: MutableMap<Container, Placements>): Boolean {
         if (!Action.REMOVE.takes(entry)) return false
         val chest = ((entry.holder as? Container) ?: (entry.counterparty as? Container))?.copy(slot = 0) ?: return false
         val read = placers.getOrPut(chest) {
             val log = blocks.get(chest.world)
             val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
-            Placements(rows, rows.size < PLACER_READ)
+            Placements(rows, log != null && rows.size < PLACER_READ && rows.lastOrNull()?.let(::foundContainer) != true)
         }
         val placed = read.rows.firstOrNull { it.timestamp <= entry.timestamp && it.cause in PLACED_BY_PLAYER }
         // A withdrawal names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
         return !(placed == null && !read.complete) && taker != null && taker != placed?.actor
     }
+
+    private fun foundContainer(row: BlockRow): Boolean =
+        BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock
 
     internal fun rowFilter(query: LookupQuery, rollback: Boolean = false): RowFilter {
         val excluded = query.excluded.flatMap(::allOf).mapNotNull { word -> idOf(word)?.let { word.lowercase() to it } }.toMap()
