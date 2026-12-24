@@ -498,6 +498,36 @@ class RollbackRulesTest {
         assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
     }
 
+    // What the book opens at is on no record: by its page the book just put there would look turned by somebody since.
+    @Test
+    fun `a book put on an empty lectern goes with it, its pages turned or not`() {
+        val (empty, full) = lectern(book = false) to lectern(book = true)
+        val put = Step(empty, full, bytesOf(CompoundTag()))
+        val turned = Step(full, full, page(0), payloadAfter = page(2))
+        for ((steps, live) in listOf(listOf(put) to 0, listOf(turned, put) to 2, listOf(put) to 1)) {
+            val decision = decide(full, page(live), { true }, planOf(*steps.toTypedArray()))
+            assertFalse(decision.settled.conflict, "$live")
+            assertEquals(empty, decision.target, "$live")
+        }
+    }
+
+    // Broken and put again by the same player, before the window opened they had touched the place already.
+    @Test
+    fun `a block put anew is as it was only facing as it faced and reading as it read`() {
+        val door = { facing: String -> "minecraft:oak_door[facing=$facing,half=lower,hinge=left,open=false,powered=false]" }
+        val turned = planOf(step(AIR, door("south")), step(door("north"), AIR), origin = door("north"))
+        assertEquals(door("north"), decide(door("south"), null, { false }, turned).target)
+        assertNull(decide(door("north"), null, { false }, turned).target, "back already")
+
+        val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        fun line(text: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:['$text','','',''],color:'black'}}"))
+        val text = line("old")
+        val at = WorldBlock(world, 1, 64, 1)
+        val blank = PositionPlan(at, listOf(step(AIR, sign), Step(sign, AIR, text)), first = Beginning(sign, text))
+        assertTrue(decide(sign, line(""), { false }, blank).retagged)
+        assertFalse(decide(sign, text, { false }, blank).let { it.retagged || it.settled.conflict }, "back already")
+    }
+
     @Test
     fun `a lectern opened at a page keeps its book`() {
         val lectern = LecternBlockEntity(BlockPos(1, 64, 1), Blocks.LECTERN.defaultBlockState())

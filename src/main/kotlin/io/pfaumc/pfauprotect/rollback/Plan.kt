@@ -111,10 +111,7 @@ internal val List<EntityRow>.isStruckOnly get() = all { it.cause == Cause.ENTITY
  */
 class Bucketed(val player: UUID, val withMob: Long, val empty: Long)
 
-/**
- * What a position held before the players first touched it, where the window opens on their work. Its tag then is
- * read only where the block stayed through the steps and what is written on it may tell.
- */
+/** What a position held before the players first touched it, where the window opens on their work. */
 class Beginning(val state: String, val tag: ByteArray? = null)
 
 /**
@@ -177,7 +174,7 @@ fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
     val rewritten = steps.any { it.before == it.after }
     val asBefore = when {
         origin == null -> false
-        replaced -> name == nameOf(origin) && !reshaped(standing, origin)
+        replaced -> name == nameOf(origin) && mountOf(standing) == mountOf(origin) && !reshaped(standing, origin)
         else -> !rewritten && quiet(standing) == quiet(origin)
     }
     return if (asBefore) Settled(null, conflict = false) else settle(standing, steps)
@@ -227,6 +224,12 @@ internal fun readsAsFirst(standing: String, payload: ByteArray?, plan: PositionP
     return plan.origin != null && written.isNotEmpty() && quiet(standing) == quiet(plan.origin) && writtenIn(payload) == written
 }
 
+/** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
+internal fun unlessRewritten(payload: ByteArray?, plan: PositionPlan): String? {
+    val written = writtenIn(plan.originTag)
+    return plan.origin?.takeIf { written.isEmpty() || writtenIn(payload) == written }
+}
+
 /**
  * [settle] for one block through all the steps, a sign or a spawner, by what is written there: what somebody else
  * wrote since stays, and a step with one tag, water poured in, left the writing as it was. Null for anything else, and
@@ -254,8 +257,10 @@ internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>)
 private fun poured(states: Settled, first: Step, standing: String): Boolean =
     !states.conflict && states.back === first && quiet(first.before) != quiet(standing)
 
-// One that changed the tag alone has to have both on record: with one it does not say what was written.
+// One that changed the tag alone has to have both on record: with one it does not say what was written. Nor does a
+// book put on a lectern, whose page then stands open with nothing said of it.
 internal fun tellsWriting(step: Step): Boolean {
+    if (step.payloadAfter == null && "has_book=false" in step.before && "has_book=true" in step.after) return false
     val tags = listOfNotNull(step.payloadBefore, step.payloadAfter).size
     return nameOf(step.before) == nameOf(step.after) && tags >= (if (step.before == step.after) 2 else 1)
 }

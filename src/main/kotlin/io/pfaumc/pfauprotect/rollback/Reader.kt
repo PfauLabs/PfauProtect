@@ -540,9 +540,8 @@ private class Planner(
         val chunks = positions
             .map {
                 val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops }, plants[it].orEmpty())
-                val here = steps[it].orEmpty()
-                val first = origins[it]?.let { row -> originIn(row, here) }
-                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, first, retaken = it in retaken)
+                val first = origins[it]?.let(::originIn)
+                PositionPlan(it, steps[it].orEmpty(), refills[it].orEmpty(), entities[it].orEmpty(), gone, first, retaken = it in retaken)
             }
             .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
             .map { (chunk, plans) -> ChunkPlan(chunk.first, chunk.second, plans) }
@@ -622,9 +621,8 @@ private class Planner(
         return refills
     }
 
-    private fun originIn(row: BlockRow, steps: List<Step>): Beginning? = state(row.stateBefore)?.let { before ->
-        Beginning(before, row.payloadBefore?.takeIf { steps.all(::tellsWriting) }?.let(ledger::payload))
-    }
+    private fun originIn(row: BlockRow): Beginning? =
+        state(row.stateBefore)?.let { before -> Beginning(before, row.payloadBefore?.let(ledger::payload)) }
 
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }

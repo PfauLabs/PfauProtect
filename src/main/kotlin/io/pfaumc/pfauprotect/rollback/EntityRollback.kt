@@ -74,8 +74,14 @@ internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
     if (liked == null) memories.remove(LIKED) else memories.put(LIKED, liked.copy())
 }
 
-/** Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. */
-internal fun refilled(left: ByteArray?, now: ByteArray): Boolean = left != null && nbtOf(left).get("Item") != nbtOf(now).get("Item")
+/**
+ * Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. An empty
+ * one has nothing to lose, whoever emptied it.
+ */
+internal fun refilled(left: ByteArray?, now: ByteArray): Boolean {
+    val held = nbtOf(now).get("Item")
+    return left != null && held != null && held != nbtOf(left).get("Item")
+}
 
 // Only what brought an entity into the world has nothing before it, and a rollback of that takes it away.
 private fun EntityPlan.nbt(): ByteArray = checkNotNull(before) { "$type $uuid has nothing to go back to" }

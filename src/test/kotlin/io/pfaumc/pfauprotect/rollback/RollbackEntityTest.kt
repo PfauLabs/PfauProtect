@@ -82,7 +82,7 @@ class RollbackEntityTest : PlannedRollbacks() {
         val left = planned.chunks.flatMap { it.positions }.flatMap { it.entities }.single().left
         assertFalse(refilled(left, holding("minecraft:emerald")))
         assertTrue(refilled(left, holding("minecraft:diamond")), "another's item")
-        assertTrue(refilled(left, holding(null)), "hers taken out by another")
+        assertFalse(refilled(left, holding(null)), "hers taken out by another, and nothing of theirs there")
         assertFalse(refilled(null, holding("minecraft:diamond")), "no such payload, or no frame")
     }
 

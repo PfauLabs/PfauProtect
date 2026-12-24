@@ -138,7 +138,7 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     val walked = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> written ?: settle(standing, plan.steps, plan.origin)
+        else -> written ?: settle(standing, plan.steps, unlessRewritten(payload, plan))
     }
     // Air is nobody's: what the players broke goes back whoever emptied the place after them.
     val theirs = plan.retaken && walked.back != null && blockOf(standing) != "minecraft:air"
