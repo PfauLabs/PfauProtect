@@ -26,16 +26,24 @@ import org.bukkit.block.Chest
 import org.bukkit.craftbukkit.block.data.CraftBlockData
 import net.kyori.adventure.text.Component
 import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos.blockToSectionCoord
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.state.properties.ChestType
 import io.pfaumc.pfauprotect.tr
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
+import org.bukkit.util.Vector
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private const val GHOST_LIMIT = 50_000
+
+// A chest window is so many slots wide, and at most so many slots in all.
+private const val WINDOW_ROW = 9
+private const val WINDOW_SLOTS = 6 * WINDOW_ROW
+
+private const val BLOCK_CENTRE = 0.5
 
 /** A block as a preview would put it, shown to the player who previews until it is applied or dropped. */
 class Ghost(val at: WorldBlock, val data: BlockData) {
@@ -51,12 +59,13 @@ private class Peek : InventoryHolder {
     override fun getInventory() = window
 }
 
-private fun chunkOf(at: WorldBlock) = at.world to Chunk.getChunkKey(at.x shr 4, at.z shr 4)
+private fun chunkOf(at: WorldBlock) = at.world to Chunk.getChunkKey(blockToSectionCoord(at.x), blockToSectionCoord(at.z))
 
 /** The ghosts a player is shown: the nearest first, those of other worlds after them, [limit] at most. */
-internal fun nearest(ghosts: List<Ghost>, world: UUID, x: Double, y: Double, z: Double, limit: Int): List<Ghost> {
-    fun distance(it: Ghost) = (it.at.x + 0.5 - x).let { d -> d * d } + (it.at.y + 0.5 - y).let { d -> d * d } + (it.at.z + 0.5 - z).let { d -> d * d }
-    return ghosts.sortedWith(compareBy({ it.at.world != world }, ::distance)).take(limit)
+internal fun nearest(ghosts: List<Ghost>, world: UUID, from: Vector, limit: Int): List<Ghost> {
+    fun squared(block: Int, at: Double) = (block + BLOCK_CENTRE - at).let { it * it }
+    fun distance(at: WorldBlock) = squared(at.x, from.x) + squared(at.y, from.y) + squared(at.z, from.z)
+    return ghosts.sortedWith(compareBy({ it.at.world != world }, { distance(it.at) })).take(limit)
 }
 
 /**
@@ -74,13 +83,13 @@ class Ghosts(private val plugin: Plugin) : Listener {
 
     fun show(player: Player, ghosts: List<Ghost>, contents: Map<WorldBlock, Contents> = emptyMap()) {
         val at = player.location
-        val kept = nearest(ghosts, at.world.uid, at.x, at.y, at.z, GHOST_LIMIT)
+        val kept = nearest(ghosts, at.world.uid, at.toVector(), GHOST_LIMIT)
         val mine = Shown(kept.groupBy { it.chunk }, contents)
         // The old preview's blocks are told back as they are, except those the new one shows: a restore that
         // lands after the new send would otherwise put real blocks over its ghosts.
         val empty = kept.isEmpty() && contents.isEmpty()
         val old = if (empty) shown.remove(player.uniqueId) else shown.put(player.uniqueId, mine)
-        old?.let { restore(player, it, except = kept.mapTo(HashSet()) { it.at }) }
+        old?.let { restore(player, it, except = kept.mapTo(HashSet()) { ghost -> ghost.at }) }
         if (empty) return
         if (kept.isNotEmpty()) {
             send(player, kept.filter { it.at.world == at.world.uid })
@@ -158,7 +167,7 @@ class Ghosts(private val plugin: Plugin) : Listener {
             val pos = ChestBlock.getConnectedBlockPos(BlockPos(at.x, at.y, at.z), state)
             val partnerAt = at.copy(x = pos.x, y = pos.y, z = pos.z)
             val other = mine.contents[partnerAt]?.items ?: run {
-                if (!Bukkit.isOwnedByCurrentRegion(clicked.world, pos.x shr 4, pos.z shr 4)) return@run null
+                if (!Bukkit.isOwnedByCurrentRegion(clicked.world, blockToSectionCoord(pos.x), blockToSectionCoord(pos.z))) return@run null
                 val real = clicked.world.getBlockAt(pos.x, pos.y, pos.z)
                 val becomes = mine.byChunk[chunkOf(partnerAt)]?.find { it.at == partnerAt }?.data?.material ?: real.type
                 when {
@@ -171,8 +180,9 @@ class Ghosts(private val plugin: Plugin) : Listener {
         }
         val peek = Peek()
         val title = Component.text(tr("after the rollback · ", "после отката · ")).append(Component.translatable(contents.data.material))
-        peek.window = Bukkit.createInventory(peek, ((items.size + 8) / 9 * 9).coerceIn(9, 54), title)
-        items.take(54).forEachIndexed { i, item -> peek.window.setItem(i, item) }
+        val size = (Math.ceilDiv(items.size, WINDOW_ROW) * WINDOW_ROW).coerceIn(WINDOW_ROW, WINDOW_SLOTS)
+        peek.window = Bukkit.createInventory(peek, size, title)
+        items.take(WINDOW_SLOTS).forEachIndexed { i, item -> peek.window.setItem(i, item) }
         player.openInventory(peek.window)
     }
 
@@ -194,8 +204,8 @@ class Ghosts(private val plugin: Plugin) : Listener {
         // beside the wall instead of in it, to lift them onto it.
         val body = player.boundingBox
         val changes = ghosts.filterNot { ghost ->
-            val (_, x, y, z) = ghost.at
-            body.overlaps(BoundingBox(x.toDouble(), y.toDouble(), z.toDouble(), x + 1.0, y + 1.0, z + 1.0))
+            val at = Vector(ghost.at.x, ghost.at.y, ghost.at.z)
+            body.overlaps(BoundingBox.of(at, at.clone().add(Vector(1, 1, 1))))
         }.associate { Position.block(it.at.x, it.at.y, it.at.z) to it.data }
         if (changes.isNotEmpty()) player.sendMultiBlockChange(changes)
     }
@@ -205,10 +215,10 @@ class Ghosts(private val plugin: Plugin) : Listener {
     private fun restore(player: Player, mine: Shown, except: Set<WorldBlock> = emptySet()) {
         for ((key, all) in mine.byChunk) {
             val group = all.map { it.at }.filter { it !in except }
-            if (group.isEmpty()) continue
-            val world = Bukkit.getWorld(key.first) ?: continue
-            val chunkX = group.first().x shr 4
-            val chunkZ = group.first().z shr 4
+            val world = Bukkit.getWorld(key.first)
+            if (group.isEmpty() || world == null) continue
+            val chunkX = blockToSectionCoord(group.first().x)
+            val chunkZ = blockToSectionCoord(group.first().z)
             Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ) {
                 if (!world.isChunkLoaded(chunkX, chunkZ)) return@execute
                 val real = group.associate { Position.block(it.x, it.y, it.z) to world.getBlockData(it.x, it.y, it.z) }

@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.bukkit.util.Vector
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
@@ -447,9 +448,9 @@ class RollbackRulesTest {
             Ghost(WorldBlock(world, -40, 64, 0), stone),
             Ghost(WorldBlock(world, 0, 70, 0), stone),
         )
-        val shown = nearest(ghosts, world, 0.5, 64.0, 0.5, 4).map { Triple(it.at.world == world, it.at.x, it.at.y) }
+        val shown = nearest(ghosts, world, Vector(0.5, 64.0, 0.5), 4).map { Triple(it.at.world == world, it.at.x, it.at.y) }
         assertEquals(listOf(Triple(true, 3, 64), Triple(true, 0, 70), Triple(true, -40, 64), Triple(true, 150, 64)), shown)
-        assertEquals(nether, nearest(ghosts, world, 0.5, 64.0, 0.5, 5).last().at.world)
+        assertEquals(nether, nearest(ghosts, world, Vector(0.5, 64.0, 0.5), 5).last().at.world)
     }
 
     @Test

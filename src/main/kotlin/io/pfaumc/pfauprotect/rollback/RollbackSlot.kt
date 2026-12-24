@@ -64,8 +64,15 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
         // One still reading is not taken: its player has not seen what it would do.
         var taken: Asked? = null
         pending.computeIfPresent(key) { _, current -> if (current.shown) null.also { taken = current } else current }
-        val asked = taken ?: return if (pending.containsKey(key)) Taking.Reading else Taking.NothingPending
-        if (clock() - asked.at > PENDING_MILLIS) return Taking.NothingPending
+        val asked = taken
+        return when {
+            asked == null -> if (pending.containsKey(key)) Taking.Reading else Taking.NothingPending
+            clock() - asked.at > PENDING_MILLIS -> Taking.NothingPending
+            else -> start(key, asked)
+        }
+    }
+
+    private fun start(key: String, asked: Asked): Taking {
         // Two rollbacks over one place would each read the other's work as not done yet.
         val started = running.get()
         val now = clock()
