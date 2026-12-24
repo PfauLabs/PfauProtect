@@ -1402,11 +1402,11 @@ class Rollbacks(
                     ledger.drain()
                     blocks.drain()
                     if (query.crosses) {
-                        val spent = HashMap<Any, Int>()
                         val crossings = query.actions.flatMap(::allOf).mapNotNull { Action.of(it)?.crossing }
-                        val inward = crossings.any { it.inward }
-                        val outward = crossings.any { it.outward }
-                        val read = users.map { handMoves(ledger, it, from, to, users, spent, inward, outward, keeps::keeps) }
+                        val hand = HandReader(
+                            ledger, from..to, users, crossings.any { it.inward }, crossings.any { it.outward }, keeps::keeps,
+                        )
+                        val read = users.map(hand::movesOf)
                         hands = read.filterNotNull().flatten()
                         if (null in read) listOf(tooManyHands()) else emptyList()
                     } else if (query.global) {
@@ -1714,7 +1714,7 @@ class Rollbacks(
                 if (back.isEmpty()) continue
                 val victim = nameOrId(death.uuid)
                 sender.sayNamed(givingBack(victim, confiscations.describe(back, Places.hidden(sender))))
-                if (apply) confiscations.restore(death.uuid, back, actor, sender, fallen.births().values.flatten(), fallen.slots(), death.timestamp)
+                if (apply) confiscations.restore(fallen.move(back), actor, sender)
             }
             // What crossed a player's hands: one line each way per player, then each crossing on its own.
             for ((player, moves) in total.hands.groupBy { it.player }) {
@@ -1728,7 +1728,7 @@ class Rollbacks(
                     sender.sayNamed(takingBack(whom))
                 }
                 if (!apply) continue
-                for (move in back) confiscations.restore(player, move.owed, actor, sender, move.marks, move.slots, move.at)
+                for (move in back) confiscations.restore(move, actor, sender)
                 for (move in away) confiscations.takeAway(move.owed, move.marks, actor, sender)
             }
             // A mob let out of a bucket is no longer in it: the bucket with the mob for the one it was before.

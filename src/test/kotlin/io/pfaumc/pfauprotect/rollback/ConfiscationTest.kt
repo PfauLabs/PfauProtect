@@ -10,21 +10,20 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
-import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.model.Nested
-import io.pfaumc.pfauprotect.model.PlayerEquip
-import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.MenuSlot
+import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.EntityRow
+import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.util.UUID
 
 class ConfiscationTest : OneLedger() {
     private val world = UUID.fromString("00000000-0000-4000-8000-000000000007")
@@ -41,13 +40,17 @@ class ConfiscationTest : OneLedger() {
     private fun owed(tally: Tally): Map<Taker, Int> =
         owedFor(log, tally).groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
 
-    private fun moves(inward: Boolean, outward: Boolean) =
-        handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!
+    private fun reader(vararg named: UUID, inward: Boolean = true, outward: Boolean = true) =
+        HandReader(log, 0..Long.MAX_VALUE, named.toSet(), inward, outward) {
+            crosses(it, Crossing(inward, outward, containers = true)) { false }
+        }
 
-    private fun owedBy(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, it -> sum + it.qty }
+    private fun moves(inward: Boolean, outward: Boolean) = reader(alice, inward = inward, outward = outward).movesOf(alice)!!
+
+    private fun owedBy(moves: List<HandMove>) = moves.flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
 
     private fun owedByForm(moves: List<HandMove>) =
-        moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, it -> sum + it.qty }
+        moves.flatMap { it.owed }.groupingBy { it.taker to it.formId }.fold(0) { sum, owed -> sum + owed.qty }
 
     private fun deathOf(vararg drops: ItemEntityRef) = EntityRow(
         0, 64, 0, T0, 1, 0, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED,
@@ -68,7 +71,7 @@ class ConfiscationTest : OneLedger() {
 
         val tally = returned(PlayerInv(bob, 4), 7).apply { since = T0 }
         val owed = owedFor(log, tally).single()
-        assertEquals(listOf(his.copy(slot = 0), older), owed.stashes)
+        assertEquals(listOf(his.copy(slot = 0), older), owed.trail.stashes)
         // Written with the debt of an offline player, whose join follows the stashes again from it.
         assertEquals(T0, owed.since)
     }
@@ -82,8 +85,8 @@ class ConfiscationTest : OneLedger() {
         log.drain()
         log.owe(bob, log.forms.lookup(diamond)!!, 7, alice, since = T0)
 
-        val trail = trailsOf(log, bob, log.owedBy(bob)).values.single()
-        assertEquals(listOf(his.copy(slot = 0)), trail.stashes)
+        val owed = trailsOf(log, bob, log.owedBy(bob)).values.single()
+        assertEquals(listOf(his.copy(slot = 0)), owed.trail.stashes)
     }
 
     // Bob packed the loot into a shulker box and broke it. Left lying, the box is the pile the loot is
@@ -107,15 +110,15 @@ class ConfiscationTest : OneLedger() {
         val tally = returned(PlayerInv(bob, 4), 16).apply { since = T0 }
 
         val lying = owedFor(log, tally).single()
-        assertEquals(listOf(pile.uuid), lying.boxes)
+        assertEquals(listOf(pile.uuid), lying.trail.boxes)
 
         val far = Container(world, 900, 64, 900, 5)
         log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 7), box, null, 1, T0 + 200))
         log.submit(Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(owner, 0), far, diamond, null, 16, T0 + 300))
         log.drain()
         val setDown = owedFor(log, tally).single()
-        assertEquals(listOf(stood, far.copy(slot = 0)), setDown.stashes)
-        assertTrue(setDown.boxes.isEmpty())
+        assertEquals(listOf(stood, far.copy(slot = 0)), setDown.trail.stashes)
+        assertTrue(setDown.trail.boxes.isEmpty())
     }
 
     // Bob crafted the loot into a block: the block stands for nine diamonds, and is what is looked for once
@@ -130,7 +133,7 @@ class ConfiscationTest : OneLedger() {
         log.drain()
 
         val tally = returned(PlayerInv(bob, 4), 9).apply { since = T0 }
-        val conversion = owedFor(log, tally).single().conversions.single()
+        val conversion = owedFor(log, tally).single().trail.conversions.single()
         assertEquals(log.forms.lookup(block), conversion.made)
         assertEquals(9, conversion.inputsEach)
     }
@@ -144,7 +147,7 @@ class ConfiscationTest : OneLedger() {
         log.drain()
 
         val tally = returned(PlayerInv(bob, 4), 9).apply { since = T0 }
-        assertTrue(owedFor(log, tally).single().conversions.isEmpty())
+        assertTrue(owedFor(log, tally).single().trail.conversions.isEmpty())
     }
 
     // Bob built steps of the loot that the same rollback takes away: those are back already, and only what he
@@ -177,7 +180,8 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.DEATH_DROP, PlayerEquip(alice, 40), hand, shield, null, 1, T0))
         log.drain()
 
-        assertEquals(mapOf(log.forms.lookup(helmet) to listOf(39), log.forms.lookup(shield) to listOf(40)), Fallen(log, deathOf(head, hand)).slots())
+        val worn = mapOf(log.forms.lookup(helmet) to listOf(39), log.forms.lookup(shield) to listOf(40))
+        assertEquals(worn, Fallen(log, deathOf(head, hand)).slots())
     }
 
     // Bob carried the diamonds to a chest of his own in the same area, and the rollback took them back
@@ -238,7 +242,8 @@ class ConfiscationTest : OneLedger() {
         val back = Fallen(log, death).restitution().associate { it.taker to it.qty }
         assertEquals(mapOf(Carrier(bob) to 2, Vanished(burned.uuid) to 2), back)
 
-        val births = listOf(picked, burned, regained).flatMap { pile -> log.holderEntries(pile, 0, Long.MAX_VALUE).filter { it.cause == Cause.DEATH_DROP }.map { it.ref } }
+        val births = listOf(picked, burned, regained).flatMap { log.holderEntries(it, 0, Long.MAX_VALUE) }
+            .filter { it.cause == Cause.DEATH_DROP }.map { it.ref }
         assertEquals(3, births.size)
         log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, T0 + 2, reverts = births))
         log.drain()
@@ -278,7 +283,7 @@ class ConfiscationTest : OneLedger() {
             owedByForm(out),
         )
         // Back into the slot it fell out of.
-        assertEquals(listOf(7), out.first { it.owed.any { owed -> owed.taker == Carrier(bob) } }.slots[id(diamond)])
+        assertEquals(listOf(7), out.first { it.owed.any { owed -> owed.taker == Carrier(bob) } }.origin.slots[id(diamond)])
 
         log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, T0 + 5, reverts = out.flatMap { it.marks }))
         log.drain()
@@ -318,19 +323,17 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.CMD_CLEAR, PlayerInv(alice, 6), Void, diamond, null, 20, T0 + 10))
         log.submit(Transfer(Cause.CMD_GIVE, Void, PlayerInv(alice, 6), diamond, null, 5, T0 + 11))
         log.drain()
-        val both = Crossing(inward = true, outward = true, containers = true)
-        val keeps = { entry: LedgerEntry -> crosses(entry, both) { false } }
         val id = { form: ByteArray -> log.forms.lookup(form)!! }
 
-        val hers = handMoves(log, alice, 0, Long.MAX_VALUE, setOf(alice, bob), keeps = keeps)!!
+        val hers = reader(alice, bob).movesOf(alice)!!
         assertEquals(
             setOf(Vanished(arrow.uuid) to id(stone), Carrier(bob) to id(sword)),
             hers.flatMap { it.owed }.map { it.taker to it.formId }.toSet(),
         )
         assertTrue(hers.all { it.back })
-        assertTrue(handMoves(log, bob, 0, Long.MAX_VALUE, setOf(alice, bob), keeps = keeps)!!.isEmpty())
+        assertTrue(reader(alice, bob).movesOf(bob)!!.isEmpty())
         // Bob alone: what he picked up is taken from him.
-        assertEquals(listOf(false), handMoves(log, bob, 0, Long.MAX_VALUE, setOf(bob), keeps = keeps)!!.map { it.back })
+        assertEquals(listOf(false), reader(bob).movesOf(bob)!!.map { it.back })
     }
 
     // Two of Alice's piles merged into one, and Bob picked one diamond out of it: three lie there, not four
@@ -345,8 +348,8 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.PICKUP, first, PlayerInv(bob, 0), diamond, null, 1, T0 + 3))
         log.drain()
 
-        val owed = handMoves(log, alice, 0, Long.MAX_VALUE) { crosses(it, Crossing(inward = false, outward = true, containers = true)) { false } }!!
-            .flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, it -> sum + it.qty }
+        val owed = moves(inward = false, outward = true)
+            .flatMap { it.owed }.groupingBy { it.taker }.fold(0) { sum, owed -> sum + owed.qty }
         assertEquals(mapOf(Lying(first.uuid) to 3, Carrier(bob) to 1), owed)
     }
 
@@ -359,10 +362,9 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), his, diamond, null, 2, T0 + 1))
         log.submit(Transfer(Cause.ITEM_MERGE, his, hers, diamond, null, 2, T0 + 2))
         log.drain()
-        val spent = HashMap<Any, Int>()
-        val out = { entry: LedgerEntry -> crosses(entry, Crossing(inward = false, outward = true, containers = true)) { false } }
 
-        val owed = listOf(alice, bob).flatMap { handMoves(log, it, 0, Long.MAX_VALUE, setOf(alice, bob), spent, keeps = out)!! }
+        val both = reader(alice, bob, inward = false)
+        val owed = listOf(alice, bob).flatMap { both.movesOf(it)!! }
             .flatMap { it.owed }.sumOf { it.qty }
         assertEquals(4, owed)
     }
@@ -433,7 +435,7 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.PICKUP, mobs, PlayerInv(alice, 1), stone, null, 4, T0 + 6))
         log.drain()
 
-        val taken = handMoves(log, alice, 0, Long.MAX_VALUE) { crosses(it, Crossing(inward = true, outward = false, containers = true)) { false } }!!
+        val taken = moves(inward = true, outward = false)
         assertEquals(4, taken.flatMap { it.owed }.sumOf { it.qty })
     }
 
@@ -496,7 +498,9 @@ class ConfiscationTest : OneLedger() {
         log.submit(Transfer(Cause.TOTEM_CONSUME, PlayerEquip(alice, 40), Void, plain, null, 1, T0 + 50))
         log.submit(Transfer(Cause.TOTEM_CONSUME, PlayerInv(alice, 0), Void, named, null, 1, T0 + 1050))
         log.drain()
-        fun pop(at: Long) = EntityRow(0, 64, 0, at, 1, 0, EntityKind.TOTEM_POPPED, Cause.TOTEM_CONSUME, "minecraft:player", alice, actor = bob)
+        fun pop(at: Long) = EntityRow(
+            0, 64, 0, at, 1, 0, EntityKind.TOTEM_POPPED, Cause.TOTEM_CONSUME, "minecraft:player", alice, actor = bob,
+        )
         val first = Fallen(log, pop(T0))
         val second = Fallen(log, pop(T0 + 1000))
 
@@ -570,14 +574,15 @@ class ConfiscationTest : OneLedger() {
         val other = Container(world, 2, 64, 1, 0)
         val merged = merged(
             listOf(
-                Owed(Carrier(bob), 1, 3, stashes = listOf(chest)),
-                Owed(Carrier(bob), 1, 4, stashes = listOf(chest, other)),
+                Owed(Carrier(bob), 1, 3, Trail(stashes = listOf(chest))),
+                Owed(Carrier(bob), 1, 4, Trail(stashes = listOf(chest, other))),
                 Owed(Carrier(bob), 2, 5),
                 Owed(Carrier(alice), 1, 6),
             )
         ).associateBy { it.taker to it.formId }
 
-        assertEquals(mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6), merged.mapValues { it.value.qty })
-        assertEquals(listOf(chest, other), merged.getValue(Carrier(bob) to 1L).stashes)
+        val sums = mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6)
+        assertEquals(sums, merged.mapValues { it.value.qty })
+        assertEquals(listOf(chest, other), merged.getValue(Carrier(bob) to 1L).trail.stashes)
     }
 }
