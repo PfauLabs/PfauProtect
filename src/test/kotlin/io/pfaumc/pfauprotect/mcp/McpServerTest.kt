@@ -115,7 +115,8 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `a gateway is answered with the version it asked for, or the newest one`() {
         fun initialize(version: String) = post(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"$version","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":""" +
+                """{"protocolVersion":"$version","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
             *gateway(),
         )
         val known = JsonParser.parseString(initialize("2025-03-26").body()).asJsonObject
@@ -214,7 +215,8 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `an argument the tool does not take is refused`() {
         val response = post(
-            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}""",
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":""" +
+                """{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}""",
             *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
         )
         val error = JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error")
@@ -226,7 +228,8 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `bad arguments are an error of the protocol`() {
         val response = post(
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}""",
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":""" +
+                """{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}""",
             *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
         )
         assertEquals(-32602, JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error").get("code").asInt)
@@ -273,7 +276,8 @@ class McpServerTest : BothPlanes() {
 
             val unknown = JsonParser.parseString(
                 post(
-                    """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}""",
+                    """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":""" +
+                        """{"place":"0000-0000-0000-0000"}}}""",
                     *blind,
                 ).body(),
             ).asJsonObject.getAsJsonObject("error")

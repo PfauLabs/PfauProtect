@@ -161,9 +161,8 @@ internal fun withContents(
     for ((index, forms) in slots) {
         // One item a slot, and only a slot the item has. Two forms left standing in one slot is a gap in the rows:
         // what arrived there last is what it held, and the other is booked out of it below.
-        val held = forms.entries.filter {
-            it.value.then > 0
-        }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index < ItemContainerContents.MAX_SIZE }
+        val held = forms.entries.filter { it.value.then > 0 }.maxByOrNull { it.value.lastIn }?.key
+            ?.takeIf { index < ItemContainerContents.MAX_SIZE }
         for ((formId, booked) in forms) {
             val child = ledger.form(formId) ?: continue
             val kept = formId == held

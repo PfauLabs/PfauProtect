@@ -42,9 +42,7 @@ object Metrics {
 fun bytesUnder(dir: Path): Long {
     if (!Files.exists(dir)) return 0
     return Files.walk(dir).use { paths ->
-        paths.filter {
-            Files.isRegularFile(it)
-        }.mapToLong { runCatching { Files.size(it) }.getOrDefault(0) }.sum()
+        paths.filter { Files.isRegularFile(it) }.mapToLong { runCatching { Files.size(it) }.getOrDefault(0) }.sum()
     }
 }
 
@@ -68,9 +66,8 @@ class MetricsEndpoint(
             .callback { out -> for ((name, base) in bases()) for ((family, n) in base.rows) out.call(n.toDouble(), name, family) }.build(),
         GaugeWithCallback.builder().name("pfauprotect_unwritten").help("What a base's writer has been handed and not written yet")
             .labelNames("base").callback { out -> for ((name, base) in bases()) out.call(base.unwritten.toDouble(), name) }.build(),
-        GaugeWithCallback.builder().name(
-            "pfauprotect_writer_failing",
-        ).help("1 while a base's writer cannot write and holds what it was handed")
+        GaugeWithCallback.builder().name("pfauprotect_writer_failing")
+            .help("1 while a base's writer cannot write and holds what it was handed")
             .labelNames("base").callback { out -> for ((name, base) in bases()) out.call(if (base.failing) 1.0 else 0.0, name) }.build(),
         GaugeWithCallback.builder().name("pfauprotect_compaction_pending_bytes").help("Bytes RocksDB still has to compact in a base")
             .labelNames("base").callback { out -> for ((name, base) in bases()) out.call(base.compactionDebt.toDouble(), name) }.build(),
