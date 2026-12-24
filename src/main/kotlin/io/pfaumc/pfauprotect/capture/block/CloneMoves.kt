@@ -54,7 +54,9 @@ internal class Moving(
 
     private fun carried(x: Int, y: Int, z: Int): Standing? {
         val index = if (source.contains(source.level, x, y, z)) source.indexOf(x, y, z) else return null
-        return stood[index].takeIf { picked[index] && !it.state.isAir }
+        // Past the top of the world nothing is set: what was to go there is gone.
+        val arrives = y - source.minY <= target.maxY - target.minY
+        return stood[index].takeIf { arrives && picked[index] && !it.state.isAir }
     }
 }
 

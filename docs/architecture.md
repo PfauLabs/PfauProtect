@@ -48,7 +48,8 @@ one posting is the one indexed. What it did to a pile (`commanded`) is found by 
 have no spot and stay unindexed.
 
 `by_actor` (schema 9) leads from a player to rows that name them only as the actor, with none of their slots at either
-end, which `u:` without a radius would otherwise never reach: today only `CONTAINER_THROW` (`ACTOR_INDEXED`). Key:
+end, which `u:` without a radius would otherwise never reach: a throw straight out of a container, CoreProtect's
+deposits and withdrawals (`ACTOR_INDEXED`), and what a command did to a pile (`commanded`). Key:
 player number, time, the source posting's `entries` key; `actorPage` reads it newest first. Older rows have no such
 cause, so a widened base needs no rebuild.
 

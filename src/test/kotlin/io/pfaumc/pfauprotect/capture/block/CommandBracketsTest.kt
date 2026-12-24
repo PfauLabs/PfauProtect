@@ -374,6 +374,17 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(WorldBlock(level.uuid, 1, 64, 0), moving.cameFrom(11, 64, 0))
     }
 
+    // The target is cut at the top of the world, and the server sets nothing past it: what a chest there held is lost.
+    @Test
+    fun `what a clone moves past the top of the world goes nowhere`() {
+        val level = bareLevel()
+        val chest = Standing(Blocks.CHEST.defaultBlockState(), null, emptyList())
+        val everything = booleanArrayOf(true, true)
+        val moving = Moving(Area(level, 0, 64, 0, 0, 65, 0), arrayOf(chest, chest), Area(level, 9, 319, 0, 9, 319, 0), everything)
+        assertEquals(listOf(true, false), listOf(moving.carries(0, 64, 0), moving.carries(0, 65, 0)))
+        assertEquals(WorldBlock(level.uuid, 0, 64, 0), moving.cameFrom(9, 319, 0))
+    }
+
     // A level that only says which it is.
     private fun bareLevel(): ServerLevel {
         fun <T> bare(type: Class<T>): T = type.cast(unsafe.allocateInstance(type))
