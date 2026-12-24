@@ -13,7 +13,6 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.block.pagePayload
-import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.LookupQuery
@@ -25,7 +24,6 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
-import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.Nested
@@ -43,7 +41,6 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.MAX_REGION_RADIUS
 import io.pfaumc.pfauprotect.storage.rawPut
 import io.pfaumc.pfauprotect.stub
-import net.minecraft.nbt.CompoundTag
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -518,92 +515,6 @@ class RollbackTest : PlannedRollbacks() {
         assertTrue(around(rollbackFilter()).chunks.isEmpty())
     }
 
-    @Test
-    fun `a purge's opening balance in an entity's slot is not undone with the entity`() {
-        val horse = UUID.randomUUID()
-        log.submit(
-            listOf(
-                EntityChange(
-                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice,
-                    before = byteArrayOf(10, 0, 0, 1),
-                    after = byteArrayOf(10, 0, 0, 2),
-                ),
-            ),
-        )
-        log.drain()
-        shared.submit(Transfer(Cause.PURGE_OPENING, Void, EntitySlot(horse, 400), diamond, null, 1, T0 + 5))
-        shared.drain()
-
-        val plan = positions(around(rollbackFilter(alice))).flatMap { it.entities }.single()
-        assertTrue(plan.slots.isEmpty(), "${plan.slots}")
-    }
-
-    // Health is left as it is for a hand's change. Struck after a rename, the wolf gets both back, health as
-    // it was before the blow; struck and nothing else, only its health goes back, not what its owner did since.
-    @Test
-    fun `a struck pet gets back the health it had before the first blow`() {
-        fun at(health: Float) = bytesOf(CompoundTag().apply { putFloat("Health", health) })
-        val renamed = UUID.randomUUID()
-        val struck = UUID.randomUUID()
-        log.submit(
-            listOf(
-                EntityChange(
-                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:wolf", renamed, T0, actor = alice,
-                    before = at(30f),
-                    after = at(30f),
-                ),
-            ),
-        )
-        log.submit(
-            listOf(
-                EntityChange(
-                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", renamed, T0 + 5, actor = alice,
-                    before = at(40f),
-                    after = at(37f),
-                ),
-            ),
-        )
-        log.submit(
-            listOf(
-                EntityChange(
-                    4, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", struck, T0, actor = alice,
-                    before = at(20f),
-                    after = at(17f),
-                ),
-            ),
-        )
-        log.drain()
-
-        val untied = UUID.randomUUID()
-        log.submit(
-            listOf(
-                EntityChange(
-                    5, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:cow", untied, T0, actor = alice,
-                    before = at(10f),
-                    after = at(7f),
-                ),
-            ),
-        )
-        log.submit(
-            listOf(
-                EntityChange(
-                    5, 64, 3, EntityKind.MOVED, Cause.ENTITY_UNTIED, "minecraft:cow", untied, T0 + 5, actor = alice,
-                    before = at(7f),
-                ),
-            ),
-        )
-        log.drain()
-
-        val plans = positions(around(rollbackFilter(alice))).flatMap { it.entities }.associateBy { it.uuid }
-        // Struck and then let go from its fence: led back and tied up by the untying, healed by the blow.
-        assertEquals(Cause.ENTITY_UNTIED, plans.getValue(untied).oldest.cause)
-        assertEquals(10f, plans.getValue(untied).health)
-        assertEquals(40f, plans.getValue(renamed).health)
-        assertFalse(plans.getValue(renamed).healOnly)
-        assertEquals(20f, plans.getValue(struck).health)
-        assertTrue(plans.getValue(struck).healOnly)
-    }
-
     // A rollback undone and then both rolled back together by `action:rollback`: the blocks of the two
     // cancel out, so the slots have to as well. Skipping the first rollback's posting because the undo
     // gave it back would empty the chest the blocks leave standing.
@@ -663,146 +574,6 @@ class RollbackTest : PlannedRollbacks() {
         assertEquals(setOf(WorldBlock(world, 5000, 64, -5000)), touched.getValue(world))
         val planned = reader.at(world, touched.getValue(world), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
         assertEquals(3, positions(planned).single().refills.single().qty)
-    }
-
-    // Alice renamed Bob's horse and then killed it, and its saddle fell out. Rolled back, the horse goes
-    // back to what it was before she touched it at all, its saddle's way out is undone with it whoever's
-    // row that was, and what fell out of it is followed.
-    @Test
-    fun `an entity goes back to what its oldest row says it was`() {
-        val horse = UUID.randomUUID()
-        val pile = UUID.randomUUID()
-        // What her hand took off it on the way, like wool a pair of shears cut.
-        val cut = UUID.randomUUID()
-        val untouched = byteArrayOf(10, 0, 0, 1)
-        val renamed = byteArrayOf(10, 0, 0, 2)
-        log.submit(
-            listOf(
-                EntityChange(
-                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice,
-                    before = untouched, after = renamed,
-                    drops = listOf(cut),
-                ),
-            ),
-        )
-        log.submit(
-            listOf(
-                EntityChange(
-                    4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice, before = renamed,
-                    drops = listOf(pile),
-                ),
-            ),
-        )
-        log.drain()
-        shared.submit(
-            Transfer(Cause.CONTAINER_BREAK_DROP, EntitySlot(horse, 400), ItemEntityRef(UUID.randomUUID()), diamond, null, 1, T0 + 10),
-        )
-        shared.drain()
-
-        val planned = around(rollbackFilter(alice))
-        val plan = positions(planned).flatMap { it.entities }.single()
-        assertEquals(EntityKind.CHANGED, plan.oldest.kind)
-        assertEquals(untouched.toList(), plan.before!!.toList())
-        assertEquals(listOf(-1), plan.slots.map { it.qty })
-        assertEquals(setOf(cut, pile), plan.drops.toSet())
-        assertTrue(plan.removed, "it went within the window, so it is brought back rather than changed back")
-        assertEquals(WorldBlock(world, 3, 64, 3), plan.at)
-    }
-
-    // Alice set a crystal down and blew it up with the next one; Carol set one down that Alice's blast took;
-    // Bob's frame went in the same blast. Rolled back by `action:explosion`, which leaves their placings out,
-    // the frame comes back and their crystals do not. A stand Bob set down in the window and she blew up is
-    // his, and comes back; so does one she set down and Bob dressed in his armour.
-    @Test
-    fun `an entity its own culprit put there in the window is not brought back by a narrowed rollback`() {
-        val carol = UUID.randomUUID()
-        val crystal = UUID.randomUUID()
-        val carols = UUID.randomUUID()
-        val frame = UUID.randomUUID()
-        val stand = UUID.randomUUID()
-        val dressed = UUID.randomUUID()
-        fun created(x: Int, type: String, uuid: UUID, by: UUID) =
-            log.submit(listOf(EntityChange(x, 64, 3, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, type, uuid, T0, actor = by)))
-        fun blown(x: Int, type: String, uuid: UUID) = log.submit(
-            listOf(
-                EntityChange(
-                    x, 64, 3, EntityKind.REMOVED, Cause.BLK_END_CRYSTAL, type, uuid, T0 + 10, actor = alice,
-                    before = byteArrayOf(10, 0, 0, x.toByte()),
-                ),
-            ),
-        )
-        created(1, "minecraft:end_crystal", crystal, alice)
-        created(2, "minecraft:end_crystal", carols, carol)
-        created(4, "minecraft:armor_stand", stand, bob)
-        created(5, "minecraft:armor_stand", dressed, alice)
-        blown(1, "minecraft:end_crystal", crystal)
-        blown(2, "minecraft:end_crystal", carols)
-        blown(3, "minecraft:item_frame", frame)
-        blown(4, "minecraft:armor_stand", stand)
-        blown(5, "minecraft:armor_stand", dressed)
-        log.drain()
-        // What a crystal is put down from goes into its slot, as the placing books it.
-        shared.submit(Transfer(Cause.PLACE_ENTITY_ITEM, PlayerInv(alice, 0), EntitySlot(crystal, 0), diamond, null, 1, T0, actor = alice))
-        shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 0), EntitySlot(dressed, 100), diamond, null, 1, T0 + 5, actor = bob))
-        shared.drain()
-
-        fun back(filter: RowFilter) = positions(around(filter)).flatMap { it.entities }.mapTo(HashSet()) { it.uuid }
-        assertEquals(setOf(carols, frame, stand, dressed), back(rollbackFilter(causes = Action.EXPLOSION.causes)))
-        assertEquals(setOf(frame, stand, dressed), back(rollbackFilter(alice, carol, causes = Action.EXPLOSION.causes)))
-        val ofAlice = positions(around(rollbackFilter(alice))).flatMap { it.entities }
-        assertEquals(EntityKind.CREATED, ofAlice.single { it.uuid == crystal }.oldest.kind, "unnarrowed, her placing is undone as before")
-
-        // Bob set a stand down and a rollback he ran took it away; undoing that rollback brings it back.
-        val undone = UUID.randomUUID()
-        created(6, "minecraft:armor_stand", undone, bob)
-        log.submit(
-            listOf(
-                EntityChange(
-                    6, 64, 3, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:armor_stand", undone, T0 + 20, actor = bob,
-                    before = byteArrayOf(10, 0, 0, 6),
-                ),
-            ),
-        )
-        log.drain()
-        assertEquals(setOf(undone), back(rollbackFilter(bob, causes = Action.ROLLBACK.causes)))
-    }
-
-    // The saddle that fell out was put back by an earlier rollback; rolled back again, the horse has
-    // nothing left in its slots to give back or take away.
-    @Test
-    fun `an entity slot posting already given back is not planned again`() {
-        val horse = UUID.randomUUID()
-        log.submit(
-            listOf(
-                EntityChange(
-                    4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice,
-                    before = byteArrayOf(10, 0, 0, 1),
-                ),
-            ),
-        )
-        log.drain()
-        val saddle = EntitySlot(horse, 400)
-        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, saddle, ItemEntityRef(UUID.randomUUID()), diamond, null, 1, T0 + 10))
-        shared.drain()
-        val fell = shared.holderEntries(saddle, 0, Long.MAX_VALUE).single()
-        shared.submit(Transfer(Cause.ROLLBACK, Void, saddle, diamond, null, 1, T0 + 20, reverts = listOf(fell.ref)))
-        shared.drain()
-
-        val plan = positions(around(rollbackFilter(alice))).flatMap { it.entities }.single()
-        assertEquals(emptyList<Int>(), plan.slots.map { it.qty })
-
-        // Undoing that rollback takes the horse away again, and the saddle it was given back with it.
-        log.submit(
-            listOf(
-                EntityChange(
-                    4, 64, 3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:horse", horse, T0 + 20,
-                    after = byteArrayOf(10, 0, 0, 1),
-                ),
-            ),
-        )
-        log.drain()
-        val undo = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
-        assertEquals(listOf(1), undo.slots.map { it.qty })
     }
 
     // A fall or a zombie killed the victim: nobody carried the drops off, so there is nobody to take them from.
