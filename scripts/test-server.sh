@@ -26,8 +26,12 @@ start)
     ./gradlew build -q
     mkdir -p run/plugins/PfauProtect
     # Kept under its build number, so a bump of CANVAS_BUILD downloads the new server instead of reusing the old one.
-    [ -f "run/canvas-$CANVAS_BUILD.jar" ] || curl -sSfL -o "run/canvas-$CANVAS_BUILD.jar" \
-        "https://jenkins.canvasmc.io/job/Canvas/$CANVAS_BUILD/artifact/canvas-server/build/libs/canvas-build.$CANVAS_BUILD.jar"
+    # It gets that name only once it is whole: a download cut short would be taken for the server from then on.
+    if [ ! -f "run/canvas-$CANVAS_BUILD.jar" ]; then
+        curl -sSfL -o "run/canvas-$CANVAS_BUILD.jar.part" \
+            "https://jenkins.canvasmc.io/job/Canvas/$CANVAS_BUILD/artifact/canvas-server/build/libs/canvas-build.$CANVAS_BUILD.jar"
+        mv "run/canvas-$CANVAS_BUILD.jar.part" "run/canvas-$CANVAS_BUILD.jar"
+    fi
     cp "run/canvas-$CANVAS_BUILD.jar" run/canvas.jar
     cp build/libs/pfauprotect-*.jar run/plugins/
     # Live checks read what the plugin says in English; a server of players gets Russian by default.

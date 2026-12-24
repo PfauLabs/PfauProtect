@@ -24,7 +24,9 @@ class TextsCoverageTest {
             SAYING.findAll(source).map { file to firstArgument(source, it.range.last + 1) }.toList()
         }
         assertTrue(calls.size >= 60, "only ${calls.size} saying calls found in the sources")
-        val bare = calls.filter { (_, argument) -> argument.startsWith("\"") && LETTER.containsMatchIn(staticText(argument)) }
+        val bare = calls.filter { (_, argument) ->
+            if (argument.startsWith("\"")) LETTER.containsMatchIn(staticText(argument)) else CHOSEN.containsMatchIn(argument)
+        }
             .map { (file, argument) -> "$file: $argument" }
         assertEquals(emptyList<String>(), bare, "wrap each in tr(english, russian) or give it a Texts getter")
     }
@@ -56,9 +58,12 @@ class TextsCoverageTest {
         return LITERAL.findAll(text).joinToString(" ") { it.groupValues[1] }
     }
 
-    // The text of the first argument from `start`, which opens right after the call's parenthesis.
-    private fun firstArgument(source: String, start: Int): String =
-        source.substring(start).trimStart().take(1).let { first -> if (first == "\"") arguments(source, start).first() else first }
+    // The text of the first argument from `start`, which opens right after the call's parenthesis: whole where it is a
+    // sentence, or a choice between some.
+    private fun firstArgument(source: String, start: Int): String {
+        val rest = source.substring(start).trimStart()
+        return if (rest.startsWith("\"") || rest.startsWith("if (")) arguments(source, start).first() else rest.take(1)
+    }
 
     // The top-level arguments of the call whose parenthesis opens just before `start`, as written.
     private fun arguments(source: String, start: Int): List<String> {
@@ -112,6 +117,7 @@ class TextsCoverageTest {
         val SAYING = Regex("""(?<![\w.])(?:say|sayNamed|said|LiteralMessage|Refused)\(|\.(?:say|sayNamed)\(""")
         val TR = Regex("""(?<![\w.])(?:tr|Phrase|report)\(""")
         val BRANCH = Regex("""->\s*"[A-Z][^"]* [^"]*"""")
+        val CHOSEN = Regex("""(?:\)|\belse)\s*"[A-Z][^"]* [^"]*"""")
         val CYRILLIC = Regex("[а-яА-ЯёЁ]")
         val LETTER = Regex("[A-Za-z]")
         val TEMPLATE = Regex("""\$\{[^{}]*}""")

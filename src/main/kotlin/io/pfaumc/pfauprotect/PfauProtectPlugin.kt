@@ -1179,7 +1179,7 @@ class PfauProtectPlugin : JavaPlugin() {
             null -> if (thread.isAlive) Phrase("running", "идёт") else Phrase("ended", "прерван")
             "done" -> Phrase(outcome, "завершён")
             "stopped" -> Phrase(outcome, "остановлен")
-            else -> Phrase(outcome, "не удался, подробности в логе сервера")
+            else -> Phrase(outcome, "не удался ($outcome), подробности в логе сервера")
         }
         sender.say(
             tr(
