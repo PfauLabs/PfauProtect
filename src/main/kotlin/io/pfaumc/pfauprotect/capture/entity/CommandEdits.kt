@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.capture.entity
 
 import io.pfaumc.pfauprotect.attribution.typeOf
 import io.pfaumc.pfauprotect.capture.block.lootWaits
+import io.pfaumc.pfauprotect.capture.block.rollLoot
 import io.pfaumc.pfauprotect.capture.block.slotRow
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.capture.item.MobInventories
@@ -79,6 +80,7 @@ class CommandEdits(
     fun reading(handle: NmsEntity, cause: Cause, actor: UUID?): () -> Unit {
         val entity = handle.bukkitEntity
         touch(entity)
+        if (cause == Cause.CMD_LOOT) rollLoot(handle)
         // What the pocket did unseen up to now is not the command's: written before it is read.
         val pockets = inventories.caughtUp(entity)
         val before = Reading(snapshotOf(handle), slotsOf(entity), pockets, currentTick())

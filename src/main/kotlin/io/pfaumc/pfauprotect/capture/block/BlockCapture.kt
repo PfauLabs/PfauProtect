@@ -133,6 +133,12 @@ internal fun lootWaits(holder: Any?): Boolean = when (holder) {
     else -> false
 }
 
+/** `/loot` writes into slots and so rolls what waits there itself: rolled ahead of it, that loot is not taken for the command's. */
+internal fun rollLoot(holder: Any?) {
+    (holder as? RandomizableContainer)?.unpackLootTable(null)
+    (holder as? ContainerEntity)?.unpackChestVehicleLootTable(null)
+}
+
 internal fun payloadAt(block: Block): ByteArray? {
     // Every block on a running server is the server's own; a test's stub block has no block entity to read.
     if (block !is CraftBlock) return null

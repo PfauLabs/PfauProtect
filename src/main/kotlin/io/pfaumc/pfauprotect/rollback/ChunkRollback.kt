@@ -23,6 +23,8 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.util.ProblemReporter
+import net.minecraft.world.Clearable
+import net.minecraft.world.RandomizableContainer
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
@@ -201,8 +203,11 @@ class ChunkRollback(
             val target = decision.state
             val standing = level.getBlockState(pos)
             val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
-            val copy = slotsOf((state.block as? EntityBlock)?.newBlockEntity(pos, state)) ?: return null
-            val now = slotsOf(level.getBlockEntity(pos))
+            // A chest that goes back with its loot not rolled yet has nothing in it to draw.
+            val unrolled = decision.settled.back?.payloadBefore?.let { nbtOf(it).contains(RandomizableContainer.LOOT_TABLE_TAG) } == true
+            val copy = slotsOf((state.block as? EntityBlock)?.takeUnless { unrolled }?.newBlockEntity(pos, state)) ?: return null
+            // Loot nobody has rolled yet stays so: a preview changes nothing.
+            val now = slotsOf(level.getBlockEntity(pos)?.takeUnless(::lootWaits))
             val kept = target == null || decision.settled.back?.payloadBefore == null && standing.block == state.block
             if (now != null && kept) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
             for (refill in plan.refills) move(refill, copy)
@@ -313,7 +318,9 @@ class ChunkRollback(
             val removed = if (touched[i]) Held(before[i].contents) else null
             for (refill in plan.refills) {
                 tally.slots++
-                val container = slotsOf(level.getBlockEntity(BlockPos(refill.at.x, refill.at.y, refill.at.z)))
+                // Put back with its loot not rolled yet, a chest had nothing else in it: what came and went since is only
+                // taken back from whoever has it.
+                val container = slotsOf(level.getBlockEntity(spots[i])?.takeUnless { touched[i] && lootWaits(it) })
                 tally.giveBack(refill, container, removed, givenBack) { slots ->
                     move(refill, slots).also { if (it > 0) restocks.moved(refill) }
                 }
@@ -470,10 +477,11 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
     // half paired otherwise): its postings were given back then and are not given again (`keep`: nothing
     // left to refill here), so what it holds now stays in it. Cleared with the tag below, the store went
     // empty. Where postings still refill it they rebuild it whole, and keeping it too would double it.
-    // Loot not rolled yet is no item to keep: the tag says what it is rolled from.
+    // Loot not rolled yet is no item to keep, and an empty box keeps nothing: the tag says what it is rolled from.
     val held = (level.getBlockEntity(pos) as? BaseContainerBlockEntity)
         ?.takeIf { keep && (next == null || level.getBlockState(pos).block == next.block) }
         ?.takeUnless(::lootWaits)
+        ?.takeUnless { it.isEmpty }
         ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
     if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
     val entity = level.getBlockEntity(pos) ?: return
@@ -482,7 +490,12 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
         entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
         // The tag still holds what the block held when the row was written, and the slot postings give
         // that back; loading it as well would hand everything out twice.
-        holdOnly(entity, held, rolled = !keep || held != null)
+        (entity as? Clearable)?.clearContent()
+        if (held != null && entity is BaseContainerBlockEntity && entity.containerSize == held.size) {
+            // Rolled into what is kept already: the first of it put back would roll it anew beside.
+            (entity as? RandomizableContainer)?.lootTable = null
+            held.forEachIndexed(entity::setItem)
+        }
         entity.setChanged()
         level.chunkSource.blockChanged(pos)
     }

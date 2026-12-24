@@ -6,12 +6,9 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.util.ProblemReporter
-import net.minecraft.world.Clearable
-import net.minecraft.world.RandomizableContainer
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
-import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
@@ -148,14 +145,6 @@ private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boo
 /** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */
 internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
     .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
-
-// What a block's tag brought gives way to what it held. Its loot [rolled] already, on breaking, is in the postings or in
-// [held]: the first item put back beside the table would roll it anew.
-internal fun holdOnly(entity: BlockEntity, held: List<NmsItemStack>?, rolled: Boolean) {
-    (entity as? Clearable)?.clearContent()
-    if (rolled) (entity as? RandomizableContainer)?.lootTable = null
-    if (held != null && entity is BaseContainerBlockEntity && entity.containerSize == held.size) held.forEachIndexed(entity::setItem)
-}
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
 internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this

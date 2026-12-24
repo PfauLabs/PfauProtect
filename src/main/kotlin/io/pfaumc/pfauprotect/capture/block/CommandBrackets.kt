@@ -365,6 +365,8 @@ class CommandBrackets(
         override fun queue(task: () -> Unit) = area.queue(task)
 
         override fun read(): () -> Unit {
+            // `/loot` names one block.
+            if (by.kind == Writes.LOOT) rollLoot(area.level.getBlockEntity(BlockPos(area.minX, area.minY, area.minZ)))
             val stood = read(area)
             return { settle(Before(area, stood), by) }
         }
