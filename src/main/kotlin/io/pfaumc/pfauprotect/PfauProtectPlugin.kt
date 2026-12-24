@@ -85,7 +85,10 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.rollback.ChunkRollback
 import io.pfaumc.pfauprotect.rollback.Confiscations
+import io.pfaumc.pfauprotect.rollback.EntityRollback
+import io.pfaumc.pfauprotect.rollback.Journal
 import io.pfaumc.pfauprotect.rollback.Rollbacks
+import io.pfaumc.pfauprotect.rollback.Runner
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.BlockLogs
@@ -425,13 +428,10 @@ class PfauProtectPlugin : JavaPlugin() {
             blocks,
             ledger,
             uncovered::submit,
-            formOf = ledger::form,
-            forget = entityCapture::forget,
+            EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
         )
-        val rollbacks = Rollbacks(
-            this, ledger, blocks, lookups, chunkRollback, confiscations, codec,
-            holdStill = { fileHeld(pistons) }, letGo = pistons::resume,
-        )
+        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
+        val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, blocks, chunkRollback, confiscations), codec)
         val checks = Passes(
             ledger,
             PlaneSync(ledger, blocks),

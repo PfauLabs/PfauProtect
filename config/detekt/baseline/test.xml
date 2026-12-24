@@ -8,7 +8,6 @@
     <ID>CyclomaticComplexMethod:DiffTest.kt:DiffTest$@Test fun `every edge and every move is positive and nets each slot to what the snapshots say it gained`</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:Bench.kt:(_, x, y, z)</ID>
     <ID>DestructuringDeclarationWithTooManyEntries:BlockDestructionTest.kt:BlockDestructionTest$val (attribution, listener, written, nextTick) = watched()</ID>
-    <ID>ExplicitItLambdaMultipleParameters:ConfiscationTest.kt:ConfiscationTest${ sum, it -&gt; sum + it.qty }</ID>
     <ID>ForbiddenMethodCall:Bench.kt:println("%,d events in %.0f s".format(events, (System.nanoTime() - began) / 1e9))</ID>
     <ID>ForbiddenMethodCall:Bench.kt:println("%,d events, %.0f s, %,.0f/s".format(i, seconds, i / seconds))</ID>
     <ID>ForbiddenMethodCall:Bench.kt:println("%-16s %8.1f %8.1f %8.1f %8.1f %8d".format(kind, at(0.5), at(0.95), at(0.99), millis.last(), lines / samples))</ID>
@@ -65,13 +64,6 @@
     <ID>MaxLineLength:BlockCaptureTest.kt:BlockCaptureTest$BlockCaptureListener(logs, attribution).onPlace(placement(at, canBuild = true, inHand = Items::class.java.getField(item).get(null) as Item))</ID>
     <ID>MaxLineLength:BlockCaptureTest.kt:BlockCaptureTest$touches.filed(world, listOf(BlockChange(at.x, at.y, at.z, AIR, "minecraft:farmland[moisture=0]", Cause.BLK_PLAYER_USE, now, actor = bob)))</ID>
     <ID>MaxLineLength:CodecTest.kt:CodecTest$assertEquals(withSpot.copy(damage = null), EntryCodec.decodeOrNull(key, EntryCodec.value(withSpot.copy(damage = null), registries), registries))</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$assertEquals(mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6), merged.mapValues { it.value.qty })</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$assertEquals(mapOf(log.forms.lookup(helmet) to listOf(39), log.forms.lookup(shield) to listOf(40)), Fallen(log, deathOf(head, hand)).slots())</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$fun pop</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$handMoves(log, alice, 0, Long.MAX_VALUE, inward = inward, outward = outward) { crosses(it, Crossing(inward, outward, containers = true)) { false } }!!</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$val</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$val births = listOf(picked, burned, regained).flatMap { pile -&gt; log.holderEntries(pile, 0, Long.MAX_VALUE).filter { it.cause == Cause.DEATH_DROP }.map { it.ref } }</ID>
-    <ID>MaxLineLength:ConfiscationTest.kt:ConfiscationTest$val taken = handMoves(log, alice, 0, Long.MAX_VALUE) { crosses(it, Crossing(inward = true, outward = false, containers = true)) { false } }!!</ID>
     <ID>MaxLineLength:DiffTest.kt:DiffTest$assertEquals(expected.filterValues { it != 0 }, net(edges.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }), context)</ID>
     <ID>MaxLineLength:DiffTest.kt:DiffTest$assertEquals(expected.filterValues { it != 0 }, net(moves.map { Triple(it.from, it.to, String(it.key.form) to it.qty) }), "$moves, $context")</ID>
     <ID>MaxLineLength:Fixtures.kt:BothPlanes$rawPut(base, "rows", BlockCodec.key(unknown.first, 64, unknown.second, ts, 999, 0), BlockCodec.value(row) { _, _ -&gt; error("no actor") })</ID>
@@ -139,7 +131,6 @@
     <ID>MaxLineLength:RollbackTest.kt:RollbackTest$shared.submit(Transfer(Cause.CONTAINER_BREAK_PACK, Container(world, 5, 64, 5, 0), Nested(UUID.randomUUID(), 0), diamond, null, 16, T0, actor = bob))</ID>
     <ID>MaxLineLength:RollbackTest.kt:RollbackTest$shared.submit(Transfer(Cause.CONTAINER_THROW, far, ItemEntityRef(UUID.randomUUID()), diamond, null, 3, T0, actor = alice, spot = WorldBlock(world, 5000, 64, -5000)))</ID>
     <ID>MaxLineLength:RollbackTest.kt:RollbackTest$val blown = EntityRow(1, 64, 1, T0, 1, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.AGGRO, alice)</ID>
-    <ID>MaxLineLength:RollbackTest.kt:RollbackTest$val position = positions(around(RowFilter(shared, LookupQuery(), emptyList(), emptyMap(), rollback = true), from = T0 + 50)).single()</ID>
     <ID>MaxLineLength:StorageTest.kt:StorageTest$assertEquals(mapOf(theft.ref to givenBack.ref.txId), log.compensated(listOf(theft.ref)), "named by the transaction that gave it back")</ID>
     <ID>MaxLineLength:StorageTest.kt:StorageTest$log.submit(Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt))</ID>
     <ID>MaxLineLength:StorageTest.kt:StorageTest$log.submit(Transfer(Cause.DROP_FROM_HAND, aliceInv, ItemEntityRef(UUID.randomUUID()), torch, null, 2, T0 + 40, actor = alice, spot = WorldBlock(world, 500, 40_000, 500)))</ID>

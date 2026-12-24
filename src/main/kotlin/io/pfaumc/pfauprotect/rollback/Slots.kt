@@ -1,0 +1,140 @@
+package io.pfaumc.pfauprotect.rollback
+
+import kotlin.math.abs
+import net.minecraft.core.BlockPos
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.ChestBlock
+import net.minecraft.world.level.block.ChiseledBookShelfBlock
+import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.entity.CampfireBlockEntity
+import net.minecraft.world.level.block.entity.LecternBlockEntity
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.ChestType
+import net.minecraft.world.Container as NmsContainer
+import net.minecraft.world.item.ItemStack as NmsItemStack
+
+// How long a campfire cooks what is put back on it: what every vanilla campfire recipe takes.
+private const val CAMPFIRE_COOK_TICKS = 600
+
+/**
+ * A block's item slots, as capture reads them and a rollback puts things into them and takes them out. A
+ * container is its own; a lectern keeps its book behind a container of its own, which sets the book and the
+ * lectern's state together; a campfire keeps its food in a list no container wraps, one item a slot. The
+ * item plane books all of them to the block as `Container` slots.
+ */
+internal interface Slots {
+    val size: Int
+    fun get(slot: Int): NmsItemStack
+    fun set(slot: Int, stack: NmsItemStack)
+    fun canPlace(slot: Int, stack: NmsItemStack): Boolean
+    fun room(stack: NmsItemStack): Int
+    fun changed()
+}
+
+internal class ContainerSlots(private val container: NmsContainer) : Slots {
+    override val size: Int get() = container.containerSize
+    override fun get(slot: Int): NmsItemStack = container.getItem(slot)
+    override fun set(slot: Int, stack: NmsItemStack) = container.setItem(slot, stack)
+    override fun canPlace(slot: Int, stack: NmsItemStack) = container.canPlaceItem(slot, stack)
+    override fun room(stack: NmsItemStack) = minOf(stack.maxStackSize, container.getMaxStackSize(stack))
+    override fun changed() = container.setChanged()
+}
+
+internal class CampfireSlots(private val campfire: CampfireBlockEntity) : Slots {
+    override val size: Int get() = campfire.items.size
+    override fun get(slot: Int): NmsItemStack = campfire.items[slot]
+    override fun set(slot: Int, stack: NmsItemStack) {
+        campfire.items[slot] = stack
+        campfire.cookingProgress[slot] = 0
+        campfire.cookingTime[slot] = CAMPFIRE_COOK_TICKS
+    }
+    override fun canPlace(slot: Int, stack: NmsItemStack) = true
+    override fun room(stack: NmsItemStack) = 1
+    override fun changed() {
+        campfire.setChanged()
+        campfire.level?.sendBlockUpdated(campfire.blockPos, campfire.blockState, campfire.blockState, Block.UPDATE_ALL)
+    }
+}
+
+internal fun slotsOf(entity: BlockEntity?): Slots? = when (entity) {
+    is NmsContainer -> ContainerSlots(entity)
+    is LecternBlockEntity -> ContainerSlots(entity.bookAccess)
+    is CampfireBlockEntity -> CampfireSlots(entity)
+    else -> null
+}
+
+/**
+ * What the chest halves among [put] need to stand as a pair again. Each half is put back from its own rows, and
+ * the plan may hold only one of them: a radius that takes in one half, a filter or a later change that keeps the
+ * other where it stands, left single by the break. Applied, the world reshapes a neighbour outside the plan; a
+ * preview's ghost has nothing to reshape it, and the client drew half a chest beside a single one. A half that
+ * names a partner which is no half of it is drawn so and taken apart at the next update. So a single chest it can
+ * join becomes its other half, and with none it is single itself. Two chests put side by side as singles name no
+ * partner and stay as they are.
+ */
+internal fun pairChests(
+    put: Collection<BlockPos>, stateAt: (BlockPos) -> BlockState, reachable: (BlockPos) -> Boolean,
+): Map<BlockPos, BlockState> {
+    val fixes = LinkedHashMap<BlockPos, BlockState>()
+    for (pos in put) {
+        val state = fixes[pos] ?: stateAt(pos)
+        if (state.block !is ChestBlock || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) continue
+        val at = ChestBlock.getConnectedBlockPos(pos, state)
+        if (reachable(at)) {
+            val partner = fixes[at] ?: stateAt(at)
+            val other = state.getValue(ChestBlock.TYPE).opposite
+            when (joiningTypeOf(state, partner)) {
+                other -> Unit
+                ChestType.SINGLE -> fixes[at] = partner.setValue(ChestBlock.TYPE, other)
+                else -> fixes[pos] = state.setValue(ChestBlock.TYPE, ChestType.SINGLE)
+            }
+        }
+    }
+    return fixes
+}
+
+// Which half [partner] is, or null for no chest [state] can join.
+private fun joiningTypeOf(state: BlockState, partner: BlockState): ChestType? {
+    val joins = partner.block is ChestBlock && (state.block as ChestBlock).chestCanConnectTo(partner) &&
+        partner.getValue(ChestBlock.FACING) == state.getValue(ChestBlock.FACING)
+    return if (joins) partner.getValue(ChestBlock.TYPE) else null
+}
+
+/**
+ * Puts back (`qty` above zero) or takes out (below zero) one slot posting: in its own slot first, then
+ * wherever else in the same block the item fits or is found. Returns how much of it moved; the rest had
+ * no room or was not there.
+ */
+internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, same: (NmsItemStack) -> Boolean): Int {
+    val order = listOf(slot).filter { it < slots.size } + (0 until slots.size).filter { it != slot }
+    var left = abs(qty)
+    for (i in order) {
+        if (left == 0) break
+        left -= if (qty > 0) putIn(slots, i, template, left, own = i == slot) else takeOut(slots, i, left, same)
+    }
+    slots.changed()
+    return abs(qty) - left
+}
+
+private fun putIn(slots: Slots, i: Int, template: NmsItemStack, want: Int, own: Boolean): Int {
+    val here = slots.get(i)
+    // The slot the row names held this item once; any other has to take it.
+    val fits = if (here.isEmpty) own || slots.canPlace(i, template) else NmsItemStack.isSameItemSameComponents(here, template)
+    val n = if (fits) minOf(want, slots.room(template) - here.count) else 0
+    if (n <= 0) return 0
+    slots.set(i, (if (here.isEmpty) template else here).copyWithCount(here.count + n))
+    return n
+}
+
+private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boolean): Int {
+    val here = slots.get(i)
+    if (here.isEmpty || !same(here)) return 0
+    val n = minOf(want, here.count)
+    slots.set(i, if (n == here.count) NmsItemStack.EMPTY else here.copyWithCount(here.count - n))
+    return n
+}
+
+/** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */
+internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState =
+    ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
+        .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }

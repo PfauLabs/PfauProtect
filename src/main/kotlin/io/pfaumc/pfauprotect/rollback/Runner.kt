@@ -1,0 +1,586 @@
+package io.pfaumc.pfauprotect.rollback
+
+import ca.spottedleaf.concurrentutil.util.Priority
+import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager
+import io.pfaumc.pfauprotect.Metrics
+import io.pfaumc.pfauprotect.Phrase
+import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.Texts
+import io.pfaumc.pfauprotect.Ui
+import io.pfaumc.pfauprotect.api.PreviewBlocks
+import io.pfaumc.pfauprotect.api.PreviewEntities
+import io.pfaumc.pfauprotect.api.PreviewResult
+import io.pfaumc.pfauprotect.command.LookupQuery
+import io.pfaumc.pfauprotect.command.LookupTarget
+import io.pfaumc.pfauprotect.command.offThread
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.say
+import io.pfaumc.pfauprotect.sayNamed
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.Parked
+import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.tr
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.logging.Level
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.TextColor
+import net.minecraft.core.SectionPos
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.TicketType
+import org.bukkit.Bukkit
+import org.bukkit.command.CommandSender
+import org.bukkit.craftbukkit.CraftWorld
+import org.bukkit.entity.Player
+import org.bukkit.plugin.Plugin
+
+// How long the chunks a rollback holds get to load before it gives up on them.
+private const val LOAD_MILLIS = 60_000L
+
+// How often it looks whether they have.
+private const val LOAD_POLL_MILLIS = 50L
+
+// How long a rollback waits for the mobs of the chunks it loaded to enter the world, and how often it looks.
+private const val ENTITY_LOAD_MILLIS = 10_000L
+private const val ENTITY_POLL_MILLIS = 50L
+
+// How long a rollback keeps its chunks after it is done, for the taking back queued behind it.
+private const val HOLD_LINGER_TICKS = 200L
+
+private const val CONCURRENT_CHUNKS = 8
+
+private const val NANOS_PER_SECOND = 1e9
+
+// Canvas loads an unloaded chunk for `canvas$loadOrRunAtChunksAsync` and then never calls back when no
+// player keeps it loaded: the rollback waited for good and answered nothing. So a rollback holds its
+// chunks itself, with a ticket of its own, each run under its own identifier so that two runs over the
+// same chunk never take each other's hold away. Neither saved with the world nor timed out.
+private val ROLLBACK_HOLD = TicketType<Long>(0L, TicketType.FLAG_LOADING or TicketType.FLAG_SIMULATION).apply {
+    `moonrise$setIdentifierComparator`(Comparator.naturalOrder())
+}
+private val HOLDS = AtomicLong()
+
+internal typealias Work = List<Pair<ServerLevel, ChunkPlan>>
+
+/**
+ * The chunks one rollback works in, held loaded until it is done: each worked chunk and its neighbours,
+ * which a block on its edge tells it changed. [loose] ones are held too but never waited for: where a mob was
+ * unloaded is only a hint, waited for through the mob itself, and one that does not load stops no repair.
+ */
+private class ChunkHold(
+    private val work: Work,
+    loose: Work = emptyList(),
+) {
+    private val held = work + loose
+    private val id = HOLDS.incrementAndGet()
+    // One step under full at the worked chunk is full one chunk around it.
+    private val level = ChunkHolderManager.FULL_LOADED_TICKET_LEVEL - 1
+
+    /** False when the chunks did not load in time; the hold is released then. */
+    fun take(): Boolean {
+        var ready = false
+        try {
+            for ((world, chunk) in held) {
+                val holders = world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
+                holders.addTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
+                holders.processTicketUpdates(chunk.chunkX, chunk.chunkZ)
+            }
+            val until = System.currentTimeMillis() + LOAD_MILLIS
+            ready = loaded()
+            while (!ready && System.currentTimeMillis() <= until) {
+                Thread.sleep(LOAD_POLL_MILLIS)
+                ready = loaded()
+            }
+        } finally {
+            // Never timed out: a ticket left behind keeps its chunks loaded until the server stops.
+            if (!ready) release()
+        }
+        return ready
+    }
+
+    private fun loaded() = work.all { (world, c) ->
+        world.`moonrise$areChunksLoaded`(c.chunkX - 1, c.chunkZ - 1, c.chunkX + 1, c.chunkZ + 1)
+    }
+
+    fun release() {
+        for ((world, chunk) in held) {
+            world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
+                .removeTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
+        }
+    }
+}
+
+/** One preview or apply on its way: who asked, for what, and who hears how it went. */
+internal class Ask(
+    val sender: CommandSender,
+    val target: LookupTarget,
+    val query: LookupQuery,
+    val apply: Boolean,
+    // Lets the next rollback run; called once, however this one ends.
+    val release: () -> Unit,
+    val done: (PreviewResult) -> Unit,
+) {
+    /** The end of it, with nothing touched: `hint` is one line more for the chat alone. */
+    fun refuse(why: Phrase, hint: String? = null) {
+        sender.say(why.text)
+        done(PreviewResult("refused", why.en))
+        hint?.let(sender::say)
+        release()
+    }
+}
+
+/**
+ * What a rollback read: [where] it works as its heading says it, the plans of the worlds, and what crossed the hands
+ * it names since [since]. [leftBefore] counts the positions that stood as the rolled-back players left them when the
+ * window opened; [began], when the read did, for the time the whole of it took.
+ */
+internal class Found(
+    val where: Phrase,
+    val since: Long,
+    val plans: List<Planned>,
+    val hands: List<HandMove>,
+    val leftBefore: Int,
+    val began: Long,
+)
+
+/** Carries out what a rollback read, or shows it: chunk by chunk, then the live entities, then the taking back. */
+class Runner(
+    private val plugin: Plugin,
+    private val ledger: RocksItemLog,
+    private val blocks: BlockLogs,
+    private val chunks: ChunkRollback,
+    private val confiscations: Confiscations,
+) {
+    val ghosts = Ghosts(plugin)
+
+    /** `stopped` is asked before each chunk of an apply; what is not begun by then stays as it is. */
+    internal fun start(ask: Ask, found: Found, stopped: () -> Boolean) {
+        val work = found.plans.mapNotNull { plan -> levelOf(plan.world)?.let { it to plan } }
+            .flatMap { (level, plan) -> plan.chunks.map { level to it } }
+        if (work.isEmpty() && found.plans.all { it.deaths.isEmpty() } && found.hands.isEmpty()) {
+            val nothing = Phrase("Nothing to roll back: ${found.where.en}.", "Откатывать нечего: ${found.where.ru}.")
+            ask.sender.say(nothing.text)
+            ask.done(PreviewResult("ready", nothing.en, PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
+            ask.release()
+            return
+        }
+        // Where the piles to take back fell, held with the rest: a pile in a chunk nobody is near reads as gone,
+        // and would be given out of nothing while it still lies there.
+        val fell = found.hands.flatMap { it.piles } +
+            found.plans.flatMap { plan -> plan.deaths.map { WorldBlock(plan.world, it.x, it.y, it.z) } }
+        val parked = parkedOf(work)
+        val strays = parked.map { (_, at) ->
+            val (world, chunk) = at
+            WorldBlock(world, SectionPos.sectionToBlockCoord(chunk.chunkX), 0, SectionPos.sectionToBlockCoord(chunk.chunkZ))
+        }
+        val hold = ChunkHold(work + beyond(work, if (ask.apply) fell else emptyList()), beyond(work, strays))
+        if (!hold.take()) {
+            val seconds = TimeUnit.MILLISECONDS.toSeconds(LOAD_MILLIS)
+            ask.refuse(
+                Phrase(
+                    "Rollback refused: the chunks it works in did not load within $seconds s.",
+                    "Откат отклонён: чанки отката не загрузились за $seconds с.",
+                ),
+            )
+            return
+        }
+        var under = false
+        try {
+            awaitEntities(parked.map { it.first })
+            Run(ask, found, hold, stopped).start(work)
+            under = true
+        } finally {
+            if (!under) hold.release()
+        }
+    }
+
+    private fun levelOf(world: UUID): ServerLevel? = (Bukkit.getWorld(world) as? CraftWorld)?.handle
+
+    /**
+     * A chunk read from disk counts as loaded before its entities are in the world, so a parked mob whose chunk the
+     * hold just loaded is waited for, on the global region: looking an entity up by its UUID is a tick thread's
+     * business. One not there by then is taken as gone, as before.
+     */
+    private fun awaitEntities(uuids: List<UUID>) {
+        val until = System.currentTimeMillis() + ENTITY_LOAD_MILLIS
+        while (uuids.isNotEmpty() && System.currentTimeMillis() < until) {
+            val seen = CompletableFuture<Boolean>()
+            Bukkit.getGlobalRegionScheduler().execute(plugin) { seen.complete(uuids.all { Bukkit.getEntity(it) != null }) }
+            val left = until - System.currentTimeMillis()
+            // A global region that does not run in time, as while the server stops, ends the wait as well.
+            if (seen.completeOnTimeout(false, left.coerceAtLeast(1), TimeUnit.MILLISECONDS).get()) return
+            Thread.sleep(ENTITY_POLL_MILLIS)
+        }
+    }
+
+    // Where a mob the rollback changes back or takes away was last unloaded: one led off through a portal and left
+    // where nobody is near is in no lookup by UUID, and would read as gone.
+    private fun parkedOf(work: Work): List<Pair<UUID, Pair<UUID, Parked>>> =
+        work.flatMap { (_, chunk) -> chunk.positions.flatMap { it.entities } }
+            .filter { it.oldest.kind != EntityKind.REMOVED && !it.removed }
+            .mapNotNull { plan -> blocks.parkedAt(plan.uuid)?.let { plan.uuid to it } }
+
+    // The chunks of these places the work does not hold already, once each.
+    private fun beyond(work: Work, places: List<WorldBlock>) = places
+        .mapNotNull { at ->
+            val level = levelOf(at.world) ?: return@mapNotNull null
+            level to (SectionPos.blockToSectionCoord(at.x) to SectionPos.blockToSectionCoord(at.z))
+        }
+        .distinct()
+        .filter { (level, chunk) -> work.none { (l, w) -> l == level && w.chunkX == chunk.first && w.chunkZ == chunk.second } }
+        .map { (level, chunk) -> level to ChunkPlan(chunk.first, chunk.second, emptyList()) }
+
+    // What one chunk or one entity fails with is logged, and costs the rest of the rollback nothing.
+    @Suppress("TooGenericExceptionCaught")
+    private inline fun guarded(level: Level, what: String, failed: () -> Unit = {}, work: () -> Unit) {
+        try {
+            work()
+        } catch (failure: Throwable) {
+            plugin.logger.log(level, what, failure)
+            failed()
+        }
+    }
+
+    // The liquid left running, every chunk on its own region, once all of them are put back.
+    private fun drainAll(work: Work, then: () -> Unit) {
+        val left = AtomicInteger(work.size)
+        for ((level, chunk) in work) {
+            level.`canvas$loadOrRunAtChunksAsync`(chunk.chunkX, chunk.chunkX, chunk.chunkZ, chunk.chunkZ, Priority.NORMAL) {
+                guarded(Level.WARNING, "a rollback could not drain the chunk at ${chunk.chunkX} ${chunk.chunkZ}") {
+                    chunks.drainLeft(level, chunk)
+                }
+                if (left.decrementAndGet() == 0) then()
+            }
+        }
+    }
+
+    // Live entities are worked on their own threads once every chunk is done; the rest waits for them.
+    private fun entityJobs(total: Tally, then: () -> Unit) {
+        val jobs = synchronized(total) { total.jobs.toList() }
+        if (jobs.isEmpty()) return then()
+        val left = AtomicInteger(jobs.size)
+        val done = { if (left.decrementAndGet() == 0) then() }
+        for (job in jobs) {
+            job.entity.scheduler.run(plugin, {
+                val failed = { synchronized(total) { total.failed++ } }
+                guarded(Level.SEVERE, "a rollback could not change ${job.entity.uniqueId}", { failed() }) { job.run(total) }
+                done()
+            }, done) ?: done()
+        }
+    }
+
+    /** One rollback from its reading on, and the tally its chunks add to. */
+    private inner class Run(val ask: Ask, val found: Found, val hold: ChunkHold, val stopped: () -> Boolean) {
+        val sender = ask.sender
+        val apply = ask.apply
+        val actor = (sender as? Player)?.uniqueId
+        val total = Tally().apply {
+            since = found.since
+            deaths += found.plans.flatMap { it.deaths }
+            hands += found.hands
+            slots += found.hands.count { it.back }
+        }
+
+        fun start(work: Work) {
+            // Only deaths or hands to give back for, and no place to touch: straight on to them.
+            if (work.isEmpty()) return finishing()
+            val left = AtomicInteger(work.size)
+            val progress = Progress((sender as? Player)?.takeIf { apply }, work.size)
+            val settled = { entityJobs(total, ::finishing) }
+            val done = {
+                val n = left.decrementAndGet()
+                progress.step(work.size - n)
+                if (n == 0) if (apply) drainAll(work, settled) else settled()
+            }
+            // A few chunks at a time, each starting the next as it ends: a /pp cancel then reaches the chunks not
+            // begun yet, and a big rollback does not land on every region in the same tick.
+            val queue = ConcurrentLinkedQueue(work)
+            val planned = work.flatMapTo(HashSet()) { (_, chunk) -> chunk.positions.map { it.at } }
+            fun next() {
+                var task = queue.poll()
+                while (task != null && apply && stopped()) {
+                    total.add(Tally().apply { skipped = task.second.positions.size })
+                    done()
+                    task = queue.poll()
+                }
+                val (level, chunk) = task ?: return
+                // Loaded by the hold, so this runs on the chunk's region rather than waiting for a load.
+                level.`canvas$loadOrRunAtChunksAsync`(
+                    chunk.chunkX - 1, chunk.chunkX + 1, chunk.chunkZ - 1, chunk.chunkZ + 1, Priority.NORMAL,
+                ) {
+                    val failed = { total.add(Tally().apply { failed = chunk.positions.size }) }
+                    guarded(Level.SEVERE, "a rollback chunk at ${chunk.chunkX} ${chunk.chunkZ} failed", failed) {
+                        total.add(chunks.run(level, chunk, actor, apply, planned))
+                    }
+                    done()
+                    next()
+                }
+            }
+            repeat(minOf(CONCURRENT_CHUNKS, work.size)) { next() }
+        }
+
+        // Following what was given back to whoever holds it reads the ledger, which a region thread may not.
+        private fun finishing() {
+            plugin.offThread(
+                sender,
+                "taking back what the rollback at ${found.where} gave back failed",
+                tr(
+                    "Taking back what the rollback gave back failed; the server log has the details.",
+                    "Изъятие возвращённого откатом не удалось; подробности в логе сервера.",
+                ),
+            ) {
+                var finished = false
+                try {
+                    finish()
+                    finished = true
+                } finally {
+                    try {
+                        if (!finished) ask.done(PreviewResult("refused", Texts.ROLLBACK_FAILED_EN))
+                    } finally {
+                        letGo()
+                    }
+                }
+            }
+        }
+
+        private fun letGo() {
+            val took = (System.nanoTime() - found.began) / NANOS_PER_SECOND
+            Metrics.rollbacks.labelValues(if (apply) "apply" else "preview").observe(took)
+            ask.release()
+            // Held through the taking back too: the piles it takes back lie in these chunks, and taking them is
+            // queued on the global region and then on the pile's own, after this returns. The chunks must stay
+            // loaded until then, or the piles read as gone while they still lie there.
+            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
+        }
+
+        private fun finish() {
+            val owed = owedFor(ledger, total)
+            Report(ask, found, total).tell()
+            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
+            giveDeathsBack()
+            undoHands()
+            total.buckets.forEach(::swapBack)
+            if (owed.isEmpty()) return
+            sayTakingBack(owed)
+            if (apply) confiscations.take(owed, actor, sender)
+        }
+
+        // A killed player gets back what fell out of them, wherever it went.
+        private fun giveDeathsBack() {
+            for (death in total.deaths.distinctBy { it.eventId to it.uuid }) {
+                val fallen = Fallen(ledger, death)
+                val back = fallen.restitution()
+                if (back.isEmpty()) continue
+                sayGivingBack(death.uuid, back)
+                if (apply) confiscations.restore(fallen.move(back), actor, sender)
+            }
+        }
+
+        // What crossed a player's hands: one line each way per player, then each crossing on its own.
+        private fun undoHands() {
+            for ((player, moves) in total.hands.groupBy { it.player }) {
+                val (back, away) = moves.partition { it.back }
+                if (back.isNotEmpty()) sayGivingBack(player, merged(back.flatMap { it.owed }))
+                if (away.isNotEmpty()) sayTakingBack(merged(away.flatMap { it.owed }))
+                if (!apply) continue
+                for (move in back) confiscations.restore(move, actor, sender)
+                for (move in away) confiscations.takeAway(move.owed, move.marks, actor, sender)
+            }
+        }
+
+        // A mob let out of a bucket is no longer in it: the bucket with the mob for the one it was before.
+        private fun swapBack(bucket: Bucketed) {
+            val who = nameOrId(bucket.player)
+            val full = confiscations.name(bucket.withMob)
+            val empty = confiscations.name(bucket.empty)
+            if (!apply) {
+                sender.sayNamed(
+                    tr("  would swap back $full from $who for $empty.", "  будет обменено обратно у $who: $full на $empty."),
+                )
+                return
+            }
+            sender.sayNamed(tr("  swapping back $full from $who for $empty:", "  обмениваю обратно у $who: $full на $empty:"))
+            confiscations.exchange(bucket.player, bucket.withMob, bucket.empty, actor, sender)
+        }
+
+        private fun sayGivingBack(player: UUID, back: List<Owed>) {
+            val who = nameOrId(player)
+            val what = confiscations.describe(back, Places.hidden(sender))
+            sender.sayNamed(
+                if (apply) {
+                    tr("  giving back to $who what they lost: $what", "  возвращаю игроку $who потерянное: $what")
+                } else {
+                    tr("  would give back to $who what they lost: $what", "  будет возвращено игроку $who потерянное: $what")
+                },
+            )
+        }
+
+        private fun sayTakingBack(owed: List<Owed>) {
+            val whom = confiscations.describe(owed, Places.hidden(sender))
+            sender.sayNamed(
+                if (apply) {
+                    tr("  taking back from $whom:", "  изымаю: $whom:")
+                } else {
+                    tr("  would take back from $whom.", "  будет изъято: $whom.")
+                },
+            )
+        }
+    }
+}
+
+/** How far an apply has got, above the hotbar of whoever ran it, at most a few times a second. */
+private class Progress(private val player: Player?, private val chunks: Int) {
+    private val shown = AtomicLong()
+
+    fun step(done: Int) {
+        if (player == null) return
+        val now = System.currentTimeMillis()
+        val last = shown.get()
+        if (done < chunks && (now - last < PROGRESS_MILLIS || !shown.compareAndSet(last, now))) return
+        val percent = done * 100 / chunks
+        val text = tr("Rollback: $percent% ($done/$chunks chunks)", "Откат: $percent% ($done/$chunks чанков)")
+        player.sendActionBar(Ui.text(text, Ui.CHANGED))
+    }
+}
+
+private const val PROGRESS_MILLIS = 250L
+
+/** What a rollback did, or in a preview would do, said to who asked for it. */
+internal class Report(private val ask: Ask, private val found: Found, private val total: Tally) {
+    private val sender = ask.sender
+    private val apply = ask.apply
+
+    // The lookup that shows what a rollback undoes. None for a global rollback, which reads every loaded world
+    // and the containers the players' own rows reach, where a global lookup reads only this world's actor index;
+    // nor for an event, which is read around the event and not where the preview was asked.
+    private val rows: String? =
+        if (ask.query.global || ask.query.event != null) null else ask.query.pageCommand(ask.target, 1)
+
+    fun tell() {
+        val title = if (apply) tr("Rolled back", "Откачено") else tr("Rollback preview", "Предпросмотр отката")
+        sender.sendMessage(
+            Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(Ui.text("$title: "))
+                .append(Ui.text(found.where.text, Ui.MUTED)).build(),
+        )
+        tellCounts()
+        if (apply) tellApplied() else tellPreview()
+    }
+
+    private fun tellCounts() {
+        fun parts(vararg counts: Pair<Int, String>) = counts.filter { it.first > 0 }.joinToString(" · ") { "${it.second} ${it.first}" }
+        val blocks = parts(
+            total.changed to (if (apply) tr("put back", "возвращено") else tr("to change", "изменится")),
+            total.unchanged to tr("already as they were", "уже как были"),
+            total.conflicts to tr("stopped by a later change", "остановлено поздней переменой"),
+        )
+        val slots = parts(total.slots to (if (apply) tr("given back", "возвращено") else tr("to give back", "вернуть")))
+        val entities = parts(
+            total.entitiesBack to (if (apply) tr("brought back", "возвращено") else tr("to bring back", "вернуть")),
+            total.entitiesTaken to (if (apply) tr("taken away", "убрано") else tr("to take away", "убрать")),
+            total.entitiesReverted to (if (apply) tr("changed back", "изменено обратно") else tr("to change back", "изменить обратно")),
+            total.entitiesAlready to tr("already as they were", "уже как были"),
+            total.entitiesStopped to tr("stopped by a later change", "остановлено поздней переменой"),
+        )
+        val lines = listOf(tr("blocks", "блоки") to blocks, tr("slots", "слоты") to slots, tr("entities", "сущности") to entities)
+        for ((label, counts) in lines) {
+            if (counts.isEmpty()) continue
+            sender.sendMessage(Component.text().append(Ui.text("  $label: ", Ui.MUTED)).append(Ui.text(counts)).build())
+        }
+    }
+
+    private fun tellPreview() {
+        ask.done(
+            PreviewResult(
+                "ready", null, PreviewBlocks(total.changed, total.unchanged, total.conflicts), total.slots,
+                PreviewEntities(total.entitiesBack, total.entitiesTaken, total.entitiesReverted, total.entitiesAlready),
+            )
+        )
+        val blockRows = found.plans.sumOf { it.rows }
+        val slotRows = found.plans.sumOf { it.postings }
+        // The number after its word: "1 rows" and «1 строк» both read wrong.
+        val read = tr("rows read: blocks $blockRows, slots $slotRows", "прочитано строк: блоков $blockRows, слотов $slotRows")
+        sender.sendMessage(Ui.text("  $read", Ui.FAINT))
+        if (found.leftBefore > 0) tellShortWindow(found.leftBefore)
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(PENDING_MILLIS)
+        if (sender is Player) {
+            sender.sendMessage(buttons(minutes))
+            return
+        }
+        val shows = if (rows == null) "" else tr(SHOWS_ROWS_EN, SHOWS_ROWS_RU)
+        sender.say(
+            tr(
+                "  /pp apply within $minutes minutes runs it, /pp cancel drops it$shows.",
+                "  /pp apply в течение $minutes мин применит, /pp cancel сбросит$shows.",
+            ),
+        )
+    }
+
+    private fun button(label: String, command: String, colour: TextColor, hint: String) = Ui.button(label, command, colour, hint, command)
+
+    private fun buttons(minutes: Long): Component {
+        val buttons = Component.text().append(Ui.text("  "))
+            .append(button(tr("[apply]", "[применить]"), "/pp apply", Ui.GAINED, tr("Run this rollback", "Выполнить откат")))
+            .append(Ui.text(" "))
+            .append(button(tr("[cancel]", "[отменить]"), "/pp cancel", Ui.LOST, tr("Drop the preview", "Сбросить предпросмотр")))
+        if (rows != null) {
+            buttons.append(Ui.text(" "))
+                .append(button(tr("[rows]", "[строки]"), rows, Ui.WHO, tr("The rows it undoes", "Строки, которые он отменяет")))
+        }
+        return buttons.append(Ui.text(tr("  expires in $minutes min", "  действует $minutes мин"), Ui.FAINT)).build()
+    }
+
+    private fun tellShortWindow(leftBefore: Int) {
+        sender.say(
+            tr(
+                "  the window may be shorter than a full rollback needs: $leftBefore of these positions stood " +
+                    "as the same player had left them when it opened, and go back to that; a longer time: reaches further.",
+                "  окно может быть короче, чем нужно: позиций, которые на начало окна стояли так, как их оставил " +
+                    "тот же игрок, и вернутся к этому: $leftBefore; больший time: возьмёт дальше.",
+            ),
+        )
+    }
+
+    // What an apply could not do, one line each.
+    private fun tellApplied() {
+        if (total.entitiesGoneSince > 0) {
+            sender.say(
+                tr(
+                    "  ${total.entitiesGoneSince} entities to change back are gone since.",
+                    "  сущностей, которые надо было изменить обратно, больше нет: ${total.entitiesGoneSince}.",
+                ),
+            )
+        }
+        if (total.missed > 0) {
+            sender.say(
+                tr(
+                    "  ${total.missed} slot postings found no room or nothing left to take out.",
+                    "  слотов без места или без того, что можно забрать: ${total.missed}.",
+                ),
+            )
+        }
+        if (total.failed > 0) {
+            sender.say(
+                tr(
+                    "  ${total.failed} positions failed; the server log has the details.",
+                    "  позиций с ошибкой: ${total.failed}; подробности в логе сервера.",
+                ),
+            )
+        }
+        if (total.skipped > 0) {
+            sender.say(
+                tr(
+                    "  stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.",
+                    "  остановлено через /pp cancel: позиций в нетронутых чанках осталось как было: ${total.skipped}.",
+                ),
+            )
+        }
+    }
+}
+
+private const val SHOWS_ROWS_EN = "; /pp lookup with the same words shows the rows"
+private const val SHOWS_ROWS_RU = "; /pp lookup с теми же словами покажет строки"
