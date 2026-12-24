@@ -6,6 +6,7 @@ import com.mojang.brigadier.Command
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.tree.CommandNode
+import io.papermc.paper.threadedregions.RegionizedServer
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.model.Cause
@@ -22,21 +23,30 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
+import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.DimensionArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.chunk.status.ChunkStatus
+import net.minecraft.world.level.levelgen.structure.BoundingBox
+import org.bukkit.command.CommandSender
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Supplier
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
-// The commands that rewrite blocks. `/data`, `/item` and `/loot` are not registered on Canvas at all.
-private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place")
+// The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
+// ponytail: what `/data` does to an entity and what `/loot spawn` drops are not filed as theirs: that takes reading entities
+// before and after, the way areas are read here, and naming the birth of what is dropped.
+private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot")
+
+private val DATA_WRITES = setOf("merge", "remove", "modify")
 
 // A block coordinate shifted right by this is its chunk's.
 private const val CHUNK_SHIFT = 4
@@ -47,7 +57,10 @@ private const val HOP_BUFFER_CHUNKS = 2
 
 // Beyond this an area is not read: a structure placed with the bounds guessed at can reach it, and
 // holding millions of states to compare would cost the tick more than the command did.
-private const val MAX_BRACKET_BLOCKS = 4_000_000
+private const val MAX_BRACKET_BLOCKS = 4_000_000L
+
+// How long what a `/data` or a `/loot` is to write is read over and over, when what it takes from is on another region.
+private const val WAIT_NANOS = 1_000_000_000L
 
 // How far the bounds of a `/place` are guessed, by what it places: the command does not say before it
 // runs. A template is at most a structure block's 48.
@@ -67,6 +80,7 @@ internal class Area(
     val maxY: Int,
     val maxZ: Int,
 ) {
+    val box: BoundingBox get() = BoundingBox(minX, minY, minZ, maxX, maxY, maxZ)
     val volume: Long get() = (maxX - minX + 1).toLong() * (maxY - minY + 1) * (maxZ - minZ + 1)
 
     val minChunkX: Int get() = minX shr CHUNK_SHIFT
@@ -83,14 +97,22 @@ internal class Area(
         for (x in minX..maxX) for (y in minY..maxY) for (z in minZ..maxZ) action(x, y, z)
     }
 
+    /** Whether this region holds the area with the margin around it. */
+    fun ownedAround() = TickThread.isTickThreadFor(
+        level,
+        minChunkX - HOP_BUFFER_CHUNKS,
+        minChunkZ - HOP_BUFFER_CHUNKS,
+        maxChunkX + HOP_BUFFER_CHUNKS,
+        maxChunkZ + HOP_BUFFER_CHUNKS,
+    )
+
     /** Whether `/fill` and `/clone` write here within the call: this region holds the area, loaded, with the margin around it. */
-    fun writable(): Boolean {
-        val fromX = minChunkX - HOP_BUFFER_CHUNKS
-        val fromZ = minChunkZ - HOP_BUFFER_CHUNKS
-        val toX = maxChunkX + HOP_BUFFER_CHUNKS
-        val toZ = maxChunkZ + HOP_BUFFER_CHUNKS
-        return TickThread.isTickThreadFor(level, fromX, fromZ, toX, toZ) && level.`moonrise$areChunksLoaded`(fromX, fromZ, toX, toZ)
-    }
+    fun writable(): Boolean = ownedAround() && level.`moonrise$areChunksLoaded`(
+        minChunkX - HOP_BUFFER_CHUNKS,
+        minChunkZ - HOP_BUFFER_CHUNKS,
+        maxChunkX + HOP_BUFFER_CHUNKS,
+        maxChunkZ + HOP_BUFFER_CHUNKS,
+    )
 
     /** Runs the task where [writable] holds; [onRegion] would run it at once on a region whose margin is not loaded yet. */
     fun onLoaded(task: () -> Unit) = level.`moonrise$loadChunksAsync`(
@@ -110,7 +132,13 @@ internal class Area(
         Priority.NORMAL,
     ) { task() }
 
+    /** Behind whatever waits for the region already, also where this is that region. */
+    fun queue(task: () -> Unit) {
+        RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(level, minChunkX, minChunkZ, task)
+    }
+
     companion object {
+        /** Within the world's height; of no volume where all of it is above or below. */
         fun of(level: ServerLevel, a: BlockPos, b: BlockPos): Area = Area(
             level,
             minOf(a.x, b.x),
@@ -218,10 +246,49 @@ internal class Difference(
 }
 
 /**
+ * Stands in for whoever runs a command, to hear the moment it answers: the last thing it does, on the region it wrote on and
+ * in the same task. The answer is then given by the real one, word for word and to the same ears.
+ */
+internal class Told(private val real: CommandSourceStack, private val answering: () -> Unit) : CommandSource {
+    private var failed = false
+    private var broadcast = false
+
+    override fun acceptsSuccess(): Boolean {
+        answering()
+        failed = false
+        broadcast = false
+        return true
+    }
+
+    override fun acceptsFailure(): Boolean {
+        answering()
+        failed = true
+        return true
+    }
+
+    // Asked only of an answer every operator is to hear, before it is given.
+    override fun shouldInformAdmins(): Boolean {
+        broadcast = true
+        return false
+    }
+
+    override fun sendSystemMessage(message: Component) =
+        if (failed) real.sendFailure(message, false) else real.sendSuccess(Supplier { message }, broadcast)
+
+    override fun alwaysAccepts() = real.source.alwaysAccepts()
+
+    override fun getBukkitSender(wrapper: CommandSourceStack): CommandSender = real.source.getBukkitSender(wrapper)
+
+    /** The command as it was given, run by this. */
+    fun runs(context: CommandContext<CommandSourceStack>): CommandContext<CommandSourceStack> = context.copyFor(
+        real.withSource(this).also { it.bypassSelectorPermissions = real.bypassSelectorPermissions },
+    )
+}
+
+/**
  * Brackets each block command with a read of its area before and after, on the region that owns it, and
  * files whatever changed under whoever ran it. The node's own executor is swapped for the bracket, so the
- * console, a player and `execute … run` all go through it. A datapack's function does not: the server
- * compiles it, executors and all, before any plugin sees the tree.
+ * console, a player and `execute … run` all go through it. Canvas has no datapack functions that could go past it.
  */
 class CommandBrackets(
     private val logs: BlockLogs,
@@ -229,9 +296,66 @@ class CommandBrackets(
     private val placed: PlacedForms,
     private val sink: (List<Transfer>) -> Unit,
 ) {
-    private enum class Writes(val filled: Cause, val emptied: Cause, val made: Kind) {
-        WRITE(Cause.CMD_SETBLOCK_FILL_FILL, Cause.CMD_SETBLOCK_FILL_VOID, Kind.TRANSFER),
+    // Named by the command where it has causes of its own.
+    private enum class Writes(val filled: Cause, val emptied: Cause, val made: Kind = Kind.TRANSFER) {
+        WRITE(Cause.CMD_SETBLOCK_FILL_FILL, Cause.CMD_SETBLOCK_FILL_VOID),
         CLONE(Cause.CMD_CLONE_CONTAINER, Cause.CMD_CLONE_MOVE_VOID, Kind.CLONE),
+        DATA(Cause.CMD_DATA_MERGE, Cause.CMD_DATA_MERGE),
+        LOOT(Cause.CMD_LOOT, Cause.CMD_LOOT),
+        ;
+
+        companion object {
+            fun of(command: String) = entries.firstOrNull { it.name.equals(command, ignoreCase = true) } ?: WRITE
+        }
+    }
+
+    private class By(val kind: Writes, val actor: UUID?)
+
+    /**
+     * An area the command may get to only later, on the region there. It is read over and over until then, each time behind
+     * whatever the region already waits to do and so right ahead of the write: what others change there meanwhile is theirs.
+     * The region hears one packet between two of its tasks, so an edit a player sends in just there, after the last read and
+     * before the write, is still filed as the command's.
+     */
+    private inner class Late(private val area: Area, private val by: By) {
+        private val clone = by.kind == Writes.CLONE
+        private val births = birthsIn(area, by)
+        private val until = System.nanoTime() + WAIT_NANOS
+        private val over = AtomicBoolean()
+
+        /** The command was run: a clone's write is on its way there by now. */
+        @Volatile
+        var asked = false
+
+        @Volatile
+        private var stood: Array<Standing>? = null
+
+        // The first read goes the way the write will go: at once where that is written within the call.
+        fun start() {
+            if (clone) CommandBirths.await(births)
+            when {
+                if (clone) area.ownedAround() else area.owned() -> stood = read(area)
+                clone -> area.onRegion(::again)
+                else -> area.queue(::again)
+            }
+        }
+
+        private fun again() {
+            if (over.get()) return
+            stood = read(area)
+            if (if (clone) !asked else System.nanoTime() < until) area.queue(::again)
+        }
+
+        /** The command answers: what it wrote stands, and nobody else has been here since. */
+        fun written() {
+            val before = stood
+            if (cancel() && before != null && area.owned()) settle(Before(area, before), by)
+        }
+
+        fun cancel(): Boolean {
+            CommandBirths.written(births)
+            return over.compareAndSet(false, true)
+        }
     }
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
@@ -240,60 +364,62 @@ class CommandBrackets(
             val areas = runCatching { areasOf(name, context) }
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
                 .getOrNull()
-            if (areas.isNullOrEmpty() || areas.any { it.volume > MAX_BRACKET_BLOCKS }) return original.run(context)
-            val source = context.source
-            val actor = (source.entity as? ServerPlayer)?.uuid
-            val kind = if (name == "clone") Writes.CLONE else Writes.WRITE
-            // A clone only reads its source, unless it moves the blocks: a change there meanwhile is not its doing.
-            val written = if (name == "clone" && context.nodes.none { it.node.name == "move" }) areas.drop(1) else areas
-            // Run here when nothing has to hop: the count of a fill is what `execute store` and a
-            // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
-            // before the command has run. A fill or a clone called without its margin would put the write
-            // off to a later task, and whatever others did until then would be filed under its author. A fill
-            // waits for the margin to load, a clone only to own it, and each hop below asks for the same.
-            val margin = name == "fill" || name == "clone"
-            return if (areas.all { if (margin) it.writable() else it.owned() }) {
-                bracket(written, kind, actor, source, rethrow = true) { original.run(context) }
-            } else {
-                val hopped = { bracket(written, kind, actor, source) { original.run(context) } }
-                if (name == "fill") areas.first().onLoaded { hopped() } else areas.first().onRegion { hopped() }
-                Command.SINGLE_SUCCESS
-            }
+            // An area of nothing is one outside the world, which the command itself refuses.
+            if (areas.isNullOrEmpty() || areas.any { it.volume !in 1..MAX_BRACKET_BLOCKS }) return original.run(context)
+            val by = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
+            // `/data` and `/loot` hop by themselves, and answer the same whether they did.
+            return if (name == "data" || name == "loot") answered(Late(areas.single(), by), context) else owning(areas, by, context)
         }
 
-        private fun bracket(
-            areas: List<Area>,
-            kind: Writes,
-            actor: UUID?,
-            source: CommandSourceStack,
-            rethrow: Boolean = false,
-            run: () -> Int,
-        ): Int {
-            val before = ConcurrentHashMap<Int, Array<Standing>>()
-            // What a clone reads or clears is this region's and changes within the call; its target may be
-            // another's, where the clone hops the same way. Both reads take that way too: the first is queued
-            // ahead of the clone's own task there, the second right behind it.
-            val target = if (kind == Writes.CLONE) areas.last() else null
-            fun there(area: Area, task: () -> Unit) = if (area === target) area.onRegion(task) else task()
-            areas.forEachIndexed { index, area -> there(area) { before[index] = read(area) } }
-            val births = CommandBirths.Area(areas.first(), kind.filled, actor)
+        // Run here when nothing has to hop: the count of a fill is what `execute store` and a
+        // conditional read, and a syntax failure belongs to the dispatcher. Only a hop has to answer
+        // before the command has run. A fill or a clone called without its margin would put the write
+        // off to a later task, and whatever others did until then would be filed under its author. A fill
+        // waits for the margin to load, a clone only to own it, and each hop below asks for the same.
+        private fun owning(areas: List<Area>, by: By, context: CommandContext<CommandSourceStack>): Int {
+            // A clone only reads its source, unless it moves the blocks: a change there meanwhile is not its doing.
+            val written = if (name == "clone" && context.nodes.none { it.node.name == "move" }) areas.drop(1) else areas
+            val margin = name == "fill" || name == "clone"
+            if (areas.all { if (margin) it.writable() else it.owned() }) return bracket(written, by, context, rethrow = true)
+            val hopped = { bracket(written, by, context) }
+            if (name == "fill") areas.first().onLoaded { hopped() } else areas.first().onRegion { hopped() }
+            return Command.SINGLE_SUCCESS
+        }
+
+        private fun bracket(areas: List<Area>, by: By, context: CommandContext<CommandSourceStack>, rethrow: Boolean = false): Int {
+            // What a clone reads or clears is this region's and changes within the call; its target may be another's.
+            val late = if (by.kind == Writes.CLONE) Late(areas.last(), by) else null
+            val here = if (late == null) areas else areas.dropLast(1)
+            val before = here.map(::read)
             val result = try {
-                CommandBirths.during(births) { run() }
+                CommandBirths.during(areas.map { birthsIn(it, by) }) {
+                    if (late == null) original.run(context) else answered(late, context)
+                }
             } catch (failure: CommandSyntaxException) {
                 if (rethrow) throw failure
                 // Thrown on the region rather than to the dispatcher, so it is reported the way the
                 // server reports a failure once it has hopped.
-                source.sendFailure(ComponentUtils.fromMessage(failure.rawMessage))
+                context.source.sendFailure(ComponentUtils.fromMessage(failure.rawMessage))
                 return 0
             }
             // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
-            areas.forEachIndexed { index, area ->
-                val elsewhere = areas.drop(index + 1)
-                there(area) { before[index]?.let { settle(Before(area, it, elsewhere), kind, actor) } }
-            }
+            here.forEachIndexed { index, area -> settle(Before(area, before[index], areas.drop(index + 1)), by) }
             return result
         }
+
+        private fun answered(late: Late, context: CommandContext<CommandSourceStack>): Int {
+            late.start()
+            var ran = false
+            try {
+                return original.run(Told(context.source, late::written).runs(context)).also { ran = true }
+            } finally {
+                late.asked = true
+                if (!ran) late.cancel()
+            }
+        }
     }
+
+    private fun birthsIn(area: Area, by: By) = CommandBirths.Area(area.level.world.uid, area.box, by.kind.filled, by.actor)
 
     // An optional argument the command did not give, or one the parser would have refused.
     private inline fun <T> argumentOrNull(read: () -> T): T? = try {
@@ -311,6 +437,19 @@ class CommandBrackets(
             "fill" -> listOf(Area.of(level, BlockPosArgument.getBlockPos(context, "from"), BlockPosArgument.getBlockPos(context, "to")))
             "clone" -> cloneAreas(context)
             "place" -> placeAreas(context)
+            "data", "loot" -> listOfNotNull(blockWritten(context)?.let { Area.of(level, it, it) })
+            else -> null
+        }
+    }
+
+    // The one block a `/data` or a `/loot` writes to; null where it only reads, or gives to an entity.
+    private fun blockWritten(context: CommandContext<CommandSourceStack>): BlockPos? {
+        val words = context.nodes.drop(1).map { it.node.name }
+        val block = words.getOrNull(1) == "block"
+        return when (words.firstOrNull()) {
+            in DATA_WRITES -> if (block) BlockPosArgument.getLoadedBlockPos(context, "target") else null
+            "insert" -> BlockPosArgument.getLoadedBlockPos(context, "targetPos")
+            "replace" -> if (block) BlockPosArgument.getLoadedBlockPos(context, "targetPos") else null
             else -> null
         }
     }
@@ -353,13 +492,14 @@ class CommandBrackets(
     }
 
     // An area as it stood before the command; what lies in [elsewhere] too is settled there.
-    private class Before(val area: Area, val stood: Array<Standing>, val elsewhere: List<Area>)
+    private class Before(val area: Area, val stood: Array<Standing>, val elsewhere: List<Area> = emptyList())
 
-    private fun settle(before: Before, kind: Writes, actor: UUID?) {
+    private fun settle(before: Before, by: By) {
         val area = before.area
+        val kind = by.kind
         val after = read(area)
         val world = area.level.world.uid
-        val difference = Difference(world, Cause.BLK_COMMAND, kind.emptied, kind.filled, kind.made, actor, System.currentTimeMillis())
+        val difference = Difference(world, Cause.BLK_COMMAND, kind.emptied, kind.filled, kind.made, by.actor, System.currentTimeMillis())
         var index = 0
         area.forEachPosition { x, y, z ->
             if (before.elsewhere.none { it.contains(area.level, x, y, z) }) difference.add(x, y, z, before.stood[index], after[index])

@@ -1,29 +1,36 @@
 package io.pfaumc.pfauprotect.capture.item
 
 import io.pfaumc.pfauprotect.model.Cause
+import net.minecraft.core.BlockPos
+import net.minecraft.server.commands.CloneCommands
+import net.minecraft.world.level.levelgen.structure.BoundingBox
 import java.util.UUID
-import io.pfaumc.pfauprotect.capture.block.Area as Box
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * A block command running on this thread. What drops inside its area while it runs — the blocks a
+ * A block command running on this thread. What drops inside the areas it writes while it runs — the blocks a
  * `fill … destroy` breaks — is the command's doing, and the spawn funnel names it so rather than
  * booking a birth nobody explained.
  */
 object CommandBirths {
-    internal class Area(val box: Box, val cause: Cause, val actor: UUID?) {
-        val world: UUID = box.level.world.uid
-
+    internal class Area(val world: UUID, private val box: BoundingBox, val cause: Cause, val actor: UUID?) {
         // A drop is thrown from the middle of its block and bounces, so a block's width of slack.
         fun holds(world: UUID, x: Double, y: Double, z: Double) = world == this.world &&
-            x >= box.minX - 1 && x <= box.maxX + 2 && y >= box.minY - 1 && y <= box.maxY + 2 &&
-            z >= box.minZ - 1 && z <= box.maxZ + 2
+            x >= box.minX() - 1 && x <= box.maxX() + 2 && y >= box.minY() - 1 && y <= box.maxY() + 2 &&
+            z >= box.minZ() - 1 && z <= box.maxZ() + 2
+
+        fun writes(world: UUID, x: Int, y: Int, z: Int) = world == this.world && box.isInside(BlockPos(x, y, z))
     }
 
-    private val running = ThreadLocal<Area?>()
+    private val running = ThreadLocal<List<Area>?>()
 
-    internal fun <T> during(area: Area, body: () -> T): T {
+    // Where a clone is still to write, on whatever region that is: no thread is the command's until it does.
+    private val awaited = CopyOnWriteArrayList<Area>()
+    private val cloneCommand = CloneCommands::class.java.name
+
+    internal fun <T> during(areas: List<Area>, body: () -> T): T {
         val outer = running.get()
-        running.set(area)
+        running.set(areas)
         try {
             return body()
         } finally {
@@ -31,16 +38,22 @@ object CommandBirths {
         }
     }
 
-    internal fun at(world: UUID, x: Double, y: Double, z: Double): Area? = running.get()?.takeIf { it.holds(world, x, y, z) }
+    internal fun await(area: Area) = awaited.add(area)
+
+    internal fun written(area: Area) = awaited.remove(area)
+
+    private inline fun find(holds: (Area) -> Boolean): Area? =
+        running.get()?.firstOrNull(holds) ?: awaited.firstOrNull(holds)?.takeIf { cloning() }
+
+    // Asked only inside an area a clone is on its way to: a player's own doing there meanwhile is not the command's.
+    private fun cloning() = StackWalker.getInstance().walk { frames -> frames.anyMatch { it.className == cloneCommand } }
+
+    internal fun at(world: UUID, x: Double, y: Double, z: Double): Area? = find { it.holds(world, x, y, z) }
 
     /**
      * Whether a block command running on this thread is writing this position. The capture of the
      * world stands aside there: the command's own reading files the change, and a destroy or a
      * physics read-back raised inside it would file it a second time.
      */
-    fun writing(world: UUID, x: Int, y: Int, z: Int): Boolean {
-        val area = running.get() ?: return false
-        val box = area.box
-        return world == area.world && x in box.minX..box.maxX && y in box.minY..box.maxY && z in box.minZ..box.maxZ
-    }
+    fun writing(world: UUID, x: Int, y: Int, z: Int): Boolean = find { it.writes(world, x, y, z) } != null
 }
