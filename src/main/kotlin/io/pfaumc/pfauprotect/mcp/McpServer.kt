@@ -241,7 +241,9 @@ internal class McpServer(
             exchange.sendResponseHeaders(status, -1)
             return
         }
-        val bytes = GSON.toJson(body).toByteArray(Charsets.UTF_8)
+        // Gson leaves nulls out, and an answer to a message without an id to read has to say `"id":null`.
+        val text = if (body.get("id")?.isJsonNull == true) body.toString() else GSON.toJson(body)
+        val bytes = text.toByteArray(Charsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", "application/json")
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
@@ -249,8 +251,9 @@ internal class McpServer(
 
     private fun result(id: JsonElement, result: JsonObject) = tree(mapOf("jsonrpc" to "2.0", "id" to id, "result" to result))
 
+    // The id is put in after the tree is built, which would leave a null out.
     private fun error(id: JsonElement, code: Int, message: String) =
-        tree(mapOf("jsonrpc" to "2.0", "id" to id, "error" to mapOf("code" to code, "message" to message)))
+        tree(mapOf("jsonrpc" to "2.0", "error" to mapOf("code" to code, "message" to message))).apply { add("id", id) }
 }
 
 internal const val HOWTO_URI = "pfauprotect://howto/investigate"
