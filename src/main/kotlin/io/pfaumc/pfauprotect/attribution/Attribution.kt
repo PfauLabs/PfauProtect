@@ -70,7 +70,11 @@ internal val FLOWING_CAUSES = POURING_CAUSES + Cause.BLK_LIQUID_FLOW
 // And for a fire: lit by hand, by lava or by a fireball, leapt from another fire, or left by a block that burnt.
 internal val FIRING_CAUSES = setOf(Cause.BLK_PLAYER_USE, Cause.BLK_FIRE_SPREAD, Cause.BLK_FIREBALL, Cause.BLK_FIRE_BURN)
 
-internal val LIQUIDS = setOf("minecraft:water", "minecraft:lava")
+private const val WATER = "minecraft:water"
+
+internal val LIQUIDS = setOf(WATER, "minecraft:lava")
+
+private fun waterlogged(state: String) = "waterlogged=true" in state
 
 internal val AIRS = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
 
@@ -195,8 +199,13 @@ class Attribution(
         val after = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) ?: return null
         val before = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateBefore) ?: return null
         val block = blockNameOf(standing)
-        if (blockNameOf(after) != block || blockNameOf(before) == block && !flowing(before)) return null
-        return journalActorOf(row)
+        // Water stands in a block as well as by itself: let into one that was dry till then, it is asked of by its own name.
+        val arrived = if (block == WATER && waterlogged(after)) {
+            !waterlogged(before) && blockNameOf(before) != WATER
+        } else {
+            blockNameOf(after) == block && (blockNameOf(before) != block || flowing(before))
+        }
+        return if (arrived) journalActorOf(row) else null
     }
 
     /**

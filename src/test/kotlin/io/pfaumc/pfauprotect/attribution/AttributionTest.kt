@@ -214,6 +214,22 @@ class AttributionTest : BothPlanes() {
         )
     }
 
+    // Bob let water into Alice's dry stairs. Stairs put down in water stand in somebody else's.
+    @Test
+    fun `water in a block is whose who let it in`() {
+        val water = "minecraft:water[level=0]"
+        fun stairs(wet: Boolean) = "minecraft:oak_stairs[facing=north,waterlogged=$wet]"
+        fun poured(x: Int, before: String, by: UUID, cause: Cause = Cause.BLK_BUCKET): UUID? {
+            journalled(at(x, 64, 10), before, stairs(wet = true), by, cause = cause)
+            return attribution.journalPlacerAt(at(x, 64, 10), water, POURING_CAUSES)?.actor
+        }
+        journalled(at(10, 64, 10), AIR, stairs(wet = false), alice)
+        assertEquals(bob, poured(10, stairs(wet = false), bob))
+        assertNull(poured(12, water, alice, Cause.BLK_PLAYER_PLACE))
+        assertNull(poured(14, water, bob))
+        assertNull(poured(16, stairs(wet = true), bob))
+    }
+
     @Test
     fun `a row that named nobody lends nobody`() {
         val here = at(10, 64, 10)

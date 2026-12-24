@@ -884,8 +884,6 @@ class BlockDestructionListener(
      */
     private fun pouredBy(liquid: Block): Attributed? {
         val at = positionOf(liquid)
-        // ponytail: a waterlogged block is asked of its note alone; the journal and the walk to the sources know only
-        // liquid blocks, so water let out of one past the note's window is nobody's.
         val standing = liquidOf((liquid as CraftBlock).blockState)
         attribution.placerAt(at, standing)?.let { return it }
         // Its own flow row first: lava that ran far from its bucket is past any walk back to the source.
