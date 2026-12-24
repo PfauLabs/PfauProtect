@@ -155,9 +155,10 @@ private fun spanOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
 
 /**
  * This for the other ends of what a `/clone … move` carried. One event is asked for by a number the other end's rows do not
- * have: there it is what a command did within the window of the event.
+ * have: there it is what a command did within the window of the event, or what a rollback did where one is undone.
  */
-internal fun LookupQuery.forHalves(): LookupQuery = if (event == null) this else copy(event = null, causes = CLONED)
+internal fun LookupQuery.forHalves(): LookupQuery =
+    if (event == null) this else copy(event = null, causes = causes?.takeIf { Cause.ROLLBACK in it } ?: CLONED)
 
 private fun windowOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
     val from = query.fromTs(now)

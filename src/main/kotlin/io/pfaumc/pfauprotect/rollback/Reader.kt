@@ -619,7 +619,7 @@ private class Planner(
         val firsts = places.origins()
             .mapNotNull { (at, row) -> state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) } }.toMap()
         val wiped = places.wiped()
-        val halves = Carried(::payload).otherEnds(rows, entries.keys).filterNotTo(HashSet()) { it in positions }
+        val halves = Carried(ledger, read.asked, ::payload).otherEnds(rows, entries.keys).filterNotTo(HashSet()) { it in positions }
         val refusal = stories.refused ?: when {
             unnamed + stories.unnamed > 0 -> unreadable(unnamed + stories.unnamed)
             positions.size > Settings.maxRollbackPositions -> tooMany(positions.size)
@@ -756,12 +756,29 @@ private class Planner(
 }
 
 /** Where the other ends are of what a `/clone … move` carried to or from a place. */
-private class Carried(private val payload: (Long?) -> ByteArray?) {
-    fun otherEnds(rows: List<BlockRow>, entries: Collection<LedgerEntry>): List<WorldBlock> {
-        // A clone that copies brings what it writes out of nowhere.
-        val items = entries.filter { it.cause == Cause.CMD_CLONE_CONTAINER }.mapNotNull { (it.counterparty as? Container)?.block }
-        return rows.filter { it.cause == Cause.BLK_COMMAND }.mapNotNull { movedTo(payload(it.payloadAfter)) } + items
+private class Carried(private val ledger: RocksItemLog, private val asked: WorldRead, private val payload: (Long?) -> ByteArray?) {
+    fun otherEnds(rows: List<BlockRow>, entries: Collection<LedgerEntry>) = tagged(rows) + tagged(rows.flatMap(::commandedBefore)) +
+        opposite(entries) + opposite(entries.mapNotNullTo(HashSet(), ::rolledBackIn).flatMap(::givenBack))
+
+    private fun tagged(rows: List<BlockRow>) =
+        rows.filter { it.cause == Cause.BLK_COMMAND }.mapNotNull { movedTo(payload(it.payloadAfter)) }
+
+    // A clone that copies brings what it writes out of nowhere.
+    private fun opposite(entries: Collection<LedgerEntry>) =
+        entries.filter { it.cause == Cause.CMD_CLONE_CONTAINER }.mapNotNull { (it.counterparty as? Container)?.block }
+
+    // The rows of a rollback do not say where the other end is, those of the command it undid do: undone from one end alone, a
+    // chest would be lost or there twice.
+    private fun commandedBefore(row: BlockRow): List<BlockRow> {
+        val unopened = row.cause == Cause.ROLLBACK && listOf(row.payloadBefore, row.payloadAfter).any { lootWaitsIn(payload(it)) }
+        return if (unopened) asked.log.rowsBefore(row.x, row.y, row.z, row.timestamp, WALKS.last()).filterNotNull() else emptyList()
     }
+
+    private fun rolledBackIn(entry: LedgerEntry) = (entry.holder as? Container)?.takeIf { entry.cause == Cause.ROLLBACK }?.copy(slot = 0)
+
+    private fun givenBack(chest: Container) = ledger
+        .holderPage(chest, 0, asked.toTs, reverse = true, limit = WALKS.last(), keep = { it.cause == Cause.CMD_CLONE_CONTAINER })
+        .entries.filter { ledger.giverOf(it.ref) != null }
 }
 
 // What the entity rows of one read come to: one plan for each entity that changed, unless the read is refused.

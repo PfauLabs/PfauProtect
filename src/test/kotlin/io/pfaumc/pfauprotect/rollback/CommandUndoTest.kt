@@ -146,6 +146,34 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(mapOf<Taker, Int>(there to 10), owedFor(shared, alone).associate { it.taker to it.qty })
     }
 
+    // Bob rolled back a chest Alice had carried from 1 to 101, and one nobody had opened from 3 to 103. His rows name no other
+    // end, so the command's own tell it; what he put back at 5 went nowhere.
+    @Test
+    fun `the rollback of a moved chest is undone at both of its ends`() {
+        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+        val table = bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}"""))
+        val where = UUIDUtil.uuidToIntArray(world) + intArrayOf(103, 64, 1)
+        val told = bytesOf(CompoundTag().apply { putIntArray("pfauprotect:moved_to", where) })
+        fun block(x: Int, loot: ByteArray?, tag: ByteArray?) {
+            val left = BlockChange(x, 64, 1, chest, AIR, Cause.BLK_COMMAND, T0, actor = alice, payloadBefore = loot, payloadAfter = tag)
+            log.submit(listOf(left))
+            log.submit(listOf(BlockChange(x, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 5, actor = bob, payloadAfter = loot)))
+        }
+        block(1, null, null)
+        block(3, table, told)
+        block(5, table, null)
+        val (here, there) = Container(world, 1, 64, 1, 0) to Container(world, 101, 64, 1, 0)
+        shared.submit(Transfer(Cause.CMD_CLONE_CONTAINER, here, there, byteArrayOf(7), null, 10, T0, actor = alice))
+        drainBoth()
+        val back = around(rollbackFilter(alice)).let { positions(it).flatMap { plan -> plan.refills }.single().posting }
+        shared.submit(Transfer(Cause.ROLLBACK, Void, here, byteArrayOf(7), null, 10, T0 + 5, actor = bob, reverts = listOf(back)))
+        drainBoth()
+        val undoing = around(rollbackFilter(bob, causes = setOf(Cause.ROLLBACK)))
+        assertEquals(setOf(WorldBlock(world, 101, 64, 1), WorldBlock(world, 103, 64, 1)), undoing.halves)
+        val event = LookupQuery(event = EventRef(1, 1, 64, 1, T0), causes = setOf(Cause.ROLLBACK))
+        assertEquals(setOf(Cause.ROLLBACK), event.forHalves().causes)
+    }
+
     @Test
     fun `two halves are refused together where they are too much for one rollback`() {
         val there = setOf(WorldBlock(world, 101, 64, 1))
