@@ -1,12 +1,15 @@
 package io.pfaumc.pfauprotect.capture.entity
 
 import io.pfaumc.pfauprotect.attribution.typeOf
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.slotRow
+import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.Pocket
 import io.pfaumc.pfauprotect.capture.item.bookHeld
 import io.pfaumc.pfauprotect.capture.item.carriesInventory
 import io.pfaumc.pfauprotect.capture.item.containerHolders
+import io.pfaumc.pfauprotect.capture.item.hasMountWindow
 import io.pfaumc.pfauprotect.capture.item.heldBy
 import io.pfaumc.pfauprotect.capture.item.pocketShifts
 import io.pfaumc.pfauprotect.capture.item.pocketSlot
@@ -19,12 +22,14 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.nbt.CompoundTag
-import org.bukkit.entity.AbstractHorse
+import org.bukkit.Bukkit
+import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Item
 import org.bukkit.entity.ItemFrame
@@ -51,6 +56,8 @@ class CommandEdits(
     private val codec: ItemFormCodec,
     private val inventories: MobInventories,
     private val sink: (List<Transfer>) -> Unit,
+    // Of the region that runs this thread.
+    private val currentTick: () -> Int = Bukkit::getCurrentTick,
     // A mob a command was used on is one whose death has to be written.
     private val touch: (Entity) -> Unit,
 ) {
@@ -58,11 +65,15 @@ class CommandEdits(
     // slot keeps a note on the entity.
     private class Slot(val key: ItemKey, val count: Int, val known: Boolean, val noted: Boolean)
 
-    private class Reading(val snapshot: ByteArray?, val slots: Map<Holder, Slot>, val pockets: List<Pocket>) {
+    private class Reading(val snapshot: ByteArray?, val slots: Map<Holder, Slot>, val pockets: List<Pocket>, val tick: Int) {
         val timestamp = System.currentTimeMillis()
     }
 
-    private class By(val cause: Cause, val actor: UUID?)
+    // Within one tick nobody but the command was here; over several the entity ticked on too, and that is not its doing.
+    private fun rewritten(rows: List<Transfer>, was: ByteArray, now: ByteArray, atOnce: Boolean) = rows.isNotEmpty() ||
+        (if (atOnce) !was.contentEquals(now) else commandedKeys(nbtOf(was), nbtOf(now)).any { it !in VOLATILE })
+
+    private class By(val cause: Cause, val actor: UUID?, val at: WorldBlock)
 
     /** Reads [handle] as it is; what this returns files what has changed since. Both on the entity's own thread. */
     fun reading(handle: NmsEntity, cause: Cause, actor: UUID?): () -> Unit {
@@ -70,17 +81,17 @@ class CommandEdits(
         touch(entity)
         // What the pocket did unseen up to now is not the command's: written before it is read.
         val pockets = inventories.caughtUp(entity)
-        val before = Reading(snapshotOf(handle), slotsOf(entity), pockets)
+        val before = Reading(snapshotOf(handle), slotsOf(entity), pockets, currentTick())
         val at = entity.location
         val world = entity.world.uid
         return {
-            val rows = moved(entity, before, By(cause, actor))
+            val rows = moved(entity, before, By(cause, actor, at.toWorldBlock()))
             val was = before.snapshot
             // Read after the notes are made: a rollback goes between two snapshots that each carry their own. What fell to
             // the ground has no story of its own to roll back; the item plane has its count.
             val after = snapshotOf(handle).takeUnless { entity is Item }
-            val rewritten = rows.isNotEmpty() || !was.contentEquals(after)
-            if (was != null && after != null && rewritten) {
+            val atOnce = currentTick() == before.tick
+            if (was != null && after != null && rewritten(rows, was, after, atOnce)) {
                 logs.get(world)?.submit(
                     EntityChange(
                         at.blockX, at.blockY, at.blockZ, EntityKind.CHANGED, Cause.ENTITY_COMMAND, typeOf(entity),
@@ -99,7 +110,7 @@ class CommandEdits(
             val was = before.slots[holder]
             val come = now[holder]
             fun row(gain: Boolean, of: Slot, qty: Int) {
-                rows += slotRow(gain, holder, Void, of.key, qty, by.cause, before.timestamp, actor = by.actor)
+                rows += slotRow(gain, holder, Void, of.key, qty, by.cause, before.timestamp, actor = by.actor, spot = by.at)
             }
             if (was != null && come != null && was.key == come.key) {
                 if (come.count > was.count) row(true, come, come.count - was.count)
@@ -120,7 +131,7 @@ class CommandEdits(
         }
         for (change in changed) {
             val slot = pocketSlot(entity, change.slot)
-            rows += slotRow(change.gain, slot, Void, change.key, change.qty, by.cause, before.timestamp, actor = by.actor)
+            rows += slotRow(change.gain, slot, Void, change.key, change.qty, by.cause, before.timestamp, actor = by.actor, spot = by.at)
         }
         return rows
     }
@@ -141,8 +152,8 @@ class CommandEdits(
         val held = heldBy(entity)
         fun put(at: Holder, stack: ItemStack?, note: Int? = null) {
             val found = codec.encodeOrNull(stack) ?: return
-            // A horse's window books what is put into its saddle and armour slots, with no note.
-            val known = note == null || entity is AbstractHorse || held[note]?.contentEquals(found.form) == true
+            // The window of a mount books what is put into its saddle and armour slots, with no note.
+            val known = note == null || hasMountWindow(entity) || held[note]?.contentEquals(found.form) == true
             out.putIfAbsent(at, Slot(found.key, found.count, known, note != null))
         }
         if (entity is Item) put(ItemEntityRef(entity.uniqueId), entity.itemStack)
@@ -152,7 +163,8 @@ class CommandEdits(
                 put(EntitySlot(entity.uniqueId, slotIndex(slot)), entity.equipment?.getItem(slot), note = slotIndex(slot))
             }
         }
-        val inventory = (entity as? InventoryHolder)?.takeUnless { carriesInventory(entity) }?.inventory ?: return out
+        val unread = carriesInventory(entity) || lootWaits((entity as? CraftEntity)?.handle)
+        val inventory = (entity as? InventoryHolder)?.takeUnless { unread }?.inventory ?: return out
         containerHolders(inventory)?.let { at -> for (slot in 0 until inventory.size) put(at(slot), inventory.getItem(slot)) }
         return out
     }

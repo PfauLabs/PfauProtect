@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
 import io.pfaumc.pfauprotect.capture.block.standingAt
@@ -22,7 +23,6 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.util.ProblemReporter
-import net.minecraft.world.Clearable
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
@@ -470,8 +470,10 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
     // half paired otherwise): its postings were given back then and are not given again (`keep`: nothing
     // left to refill here), so what it holds now stays in it. Cleared with the tag below, the store went
     // empty. Where postings still refill it they rebuild it whole, and keeping it too would double it.
+    // Loot not rolled yet is no item to keep: the tag says what it is rolled from.
     val held = (level.getBlockEntity(pos) as? BaseContainerBlockEntity)
         ?.takeIf { keep && (next == null || level.getBlockState(pos).block == next.block) }
+        ?.takeUnless(::lootWaits)
         ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
     if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
     val entity = level.getBlockEntity(pos) ?: return
@@ -480,10 +482,7 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
         entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
         // The tag still holds what the block held when the row was written, and the slot postings give
         // that back; loading it as well would hand everything out twice.
-        (entity as? Clearable)?.clearContent()
-        if (held != null && entity is BaseContainerBlockEntity && entity.containerSize == held.size) {
-            held.forEachIndexed(entity::setItem)
-        }
+        holdOnly(entity, held, rolled = !keep || held != null)
         entity.setChanged()
         level.chunkSource.blockChanged(pos)
     }

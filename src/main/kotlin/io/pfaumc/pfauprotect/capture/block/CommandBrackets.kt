@@ -36,6 +36,7 @@ import net.minecraft.network.chat.ComponentUtils
 import net.minecraft.server.commands.LootCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.level.gamerules.GameRules
 import net.minecraft.world.level.levelgen.structure.BoundingBox
@@ -93,7 +94,7 @@ private fun refusedAtOnce(name: String, areas: List<Area>, context: CommandConte
 private val OVERLAPPING = setOf("force", "move")
 
 /** What a command is yet to write, an area of blocks or an entity, for a `Late` to go after. */
-private interface Watched {
+internal interface Watched {
     /** Whether this thread may read it and the write goes ahead within the call. */
     fun owned(): Boolean
 
@@ -201,14 +202,17 @@ internal class Standing(val state: NmsBlockState, val payload: ByteArray?, val c
 
 internal fun standingAt(level: ServerLevel, pos: BlockPos, codec: ItemFormCodec): Standing {
     val entity = level.getBlockEntity(pos)
-    val contents = slotsOf(entity)?.let { slots ->
+    return Standing(level.getBlockState(pos), payloadOf(entity, level.registryAccess()), contentsOf(entity, codec))
+}
+
+/** What the slots of a block hold; null for one that has none, and while its loot is not rolled yet. */
+internal fun contentsOf(entity: BlockEntity?, codec: ItemFormCodec): List<Pair<ItemKey, Int>?>? =
+    slotsOf(entity)?.takeUnless { lootWaits(entity) }?.let { slots ->
         List(slots.size) { slot ->
             val stack = slots.get(slot)
             if (stack.isEmpty) null else codec.encode(stack).let { it.key to it.count }
         }
     }
-    return Standing(level.getBlockState(pos), payloadOf(entity, level.registryAccess()), contents)
-}
 
 /**
  * What something other than a hand did to a set of positions, from a reading of each before and after:
@@ -395,10 +399,15 @@ class CommandBrackets(
      * whatever that thread already waits to do and so right ahead of the write: what others change there meanwhile is theirs.
      * A region hears one packet between two of its tasks, so an edit a player sends in just there, after the last read and
      * before the write, is still filed as the command's. [births] is a clone's target, whose drops are the clone's.
+     * One of several targets, not [alone], is read once: the command answers after the last of them, and this one may be
+     * written long before that.
      */
-    private class Late(private val watched: Watched, private val births: CommandBirths.Area? = null) {
+    // ponytail: of several, what else happens to one between the read and the answer is filed as the command's as well; to
+    // tell them apart takes hearing of each write.
+    internal class Late(private val watched: Watched, private val births: CommandBirths.Area? = null, private val alone: Boolean = true) {
         private val until = System.nanoTime() + WAIT_NANOS
         private val over = AtomicBoolean()
+        private val repeats = births == null && alone
 
         /** The command was run: a clone's write is on its way there by now. */
         @Volatile
@@ -416,13 +425,13 @@ class CommandBrackets(
         private fun again() {
             if (over.get()) return
             stood = watched.read()
-            if (if (births != null) !asked else System.nanoTime() < until) watched.queue(::again)
+            if (if (births != null) !asked else repeats && System.nanoTime() < until) watched.queue(::again)
         }
 
         /** The command came back. Without its answer, it writes here in a later task: this goes on ahead of it. */
         fun returned() {
             asked = true
-            if (births == null && !over.get() && watched.owned()) watched.queue(::again)
+            if (repeats && !over.get() && watched.owned()) watched.queue(::again)
         }
 
         /** The command answers: what it wrote stands, and nobody else has been here since. */
@@ -444,7 +453,7 @@ class CommandBrackets(
                 .getOrDefault(emptyList())
             return when {
                 name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" -> spawned(context)
-                entities.isNotEmpty() -> answered(entities.map { Late(Edited(it, by(context))) }, context)
+                entities.isNotEmpty() -> answered(entities.map { Late(Edited(it, by(context)), alone = entities.size == 1) }, context)
                 else -> overBlocks(context)
             }
         }

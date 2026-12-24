@@ -14,7 +14,9 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.EnchantmentTags
+import net.minecraft.world.RandomizableContainer
 import net.minecraft.world.attribute.EnvironmentAttributes
+import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.CommandBlock
@@ -123,6 +125,13 @@ private fun brokenRefused(player: ServerPlayer, pos: BlockPos, state: NmsBlockSt
 // a plugin left in the container underneath them.
 internal fun payloadOf(entity: BlockEntity?, registries: HolderLookup.Provider): ByteArray? =
     entity?.saveWithFullMetadata(registries)?.let(::bytesOf)
+
+/** Whether a chest or a cart still holds a table its loot is rolled from: reading or writing one of its slots would roll it. */
+internal fun lootWaits(holder: Any?): Boolean = when (holder) {
+    is RandomizableContainer -> holder.lootTable != null
+    is ContainerEntity -> holder.containerLootTable != null
+    else -> false
+}
 
 internal fun payloadAt(block: Block): ByteArray? {
     // Every block on a running server is the server's own; a test's stub block has no block entity to read.

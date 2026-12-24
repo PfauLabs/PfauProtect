@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.RegistryAccess
@@ -46,6 +47,8 @@ private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { is
 private class Frame(type: net.minecraft.world.entity.EntityType<out ItemFrame>, level: net.minecraft.world.level.Level) :
     ItemFrame(type, level) {
     var holds: String? = null
+    var air = 0
+    var fixed = false
 
     override fun registryAccess(): RegistryAccess = ServerRegistries.access
 
@@ -56,6 +59,8 @@ private class Frame(type: net.minecraft.world.entity.EntityType<out ItemFrame>, 
         forceSerialization: Boolean,
     ): Boolean {
         output.putString("id", "minecraft:item_frame")
+        output.putInt("Air", air)
+        output.putBoolean("Fixed", fixed)
         holds?.let { output.child("Item").putString("id", it) }
         return true
     }
@@ -86,7 +91,10 @@ class CommandEditsTest : BothPlanes() {
         codec,
         MobInventories(codec, Spawns().coalescer, NoPlacedForms, {}) { _, _ -> },
         sunk::addAll,
+        currentTick = { tick },
     ) {}
+
+    private var tick = 0
 
     private fun frame(holds: String?): Seen {
         val seen = unsafe.allocateInstance(Seen::class.java) as Seen
@@ -122,6 +130,7 @@ class CommandEditsTest : BothPlanes() {
         val slot = EntitySlot(frame.id, 0)
         val taken = sunk.single()
         assertEquals(listOf(Cause.CMD_DATA_MERGE, slot, Void, alice), listOf(taken.cause, taken.from, taken.to, taken.actor))
+        assertEquals(WorldBlock(world, 3, 64, 3), taken.spot, "a slot has no place, and a radius has to find the row")
         assertTrue(heldBy(frame).isEmpty())
         val row = rowsOf(frame).single()
         assertEquals(listOf(EntityKind.CHANGED, Cause.ENTITY_COMMAND, alice), listOf(row.kind, row.cause, row.actor))
@@ -132,6 +141,24 @@ class CommandEditsTest : BothPlanes() {
         val put = sunk.single()
         assertEquals(listOf(Cause.CMD_DATA_MERGE, Void, slot), listOf(put.cause, put.from, put.to))
         assertEquals(setOf(0), heldBy(frame).keys)
+    }
+
+    // One of several targets hears the answer ticks after it was read, and what ticked on in it by then is nobody's doing.
+    @Test
+    fun `an entity that only ticked on until the answer is not filed as changed`() {
+        val frame = frame(null)
+        commanded(frame) {
+            frame.saved.air = 5
+            tick++
+        }
+        assertTrue(rowsOf(frame).isEmpty())
+        commanded(frame) { frame.saved.air = 9 }
+        assertEquals(1, rowsOf(frame).size, "within the tick it is the command's")
+        commanded(frame) {
+            frame.saved.fixed = true
+            tick++
+        }
+        assertEquals(2, rowsOf(frame).size)
     }
 
     // An elytra an end ship generated the frame with was never put there as far as the ledger knows.

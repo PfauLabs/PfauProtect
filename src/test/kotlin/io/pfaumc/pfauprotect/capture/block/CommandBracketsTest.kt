@@ -19,19 +19,25 @@ import net.minecraft.commands.ParseContext
 import net.minecraft.commands.PlaceholderRegistries
 import net.minecraft.commands.PlaceholderRegistries.PlaceholderBehavior
 import net.minecraft.commands.arguments.ValidationWrapper
+import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.RegistryDataLoader
 import net.minecraft.server.commands.LootCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.permissions.PermissionSet
 import net.minecraft.world.entity.decoration.ArmorStand
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.flag.FeatureFlags
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.ChestBlockEntity
+import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import net.minecraft.world.phys.Vec2
 import net.minecraft.world.phys.Vec3
 import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.CraftWorld
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -211,6 +217,53 @@ class CommandBracketsTest : BothPlanes() {
         fails = true
         run("data merge entity @s {Silent:1b}", merge)
         assertEquals(listOf("read CMD_DATA_MERGE", "ran"), seen)
+    }
+
+    // Of two mobs in different regions the near one is written within the call, and the answer comes ticks later: read once
+    // more by then, it would be taken as it was left by the command.
+    @Test
+    fun `one of several targets is not read again once the command may have written it`() {
+        fun readsOf(alone: Boolean): Int {
+            var reads = 0
+            var filed = 0
+            val queued = ArrayDeque<() -> Unit>()
+            val watched = object : Watched {
+                override fun owned() = true
+                override fun hop(task: () -> Unit) = queue(task)
+                override fun queue(task: () -> Unit) = queued.addLast(task)
+                override fun read(): () -> Unit {
+                    reads++
+                    return { filed += 1 }
+                }
+                override fun answered(failed: Boolean, file: () -> Unit) = file()
+            }
+            val late = CommandBrackets.Late(watched, alone = alone)
+            late.start()
+            late.returned()
+            queued.removeFirstOrNull()?.invoke()
+            late.written(failed = false)
+            assertEquals(1, filed)
+            return reads
+        }
+        assertEquals(1, readsOf(alone = false))
+        assertEquals(2, readsOf(alone = true))
+    }
+
+    // Read for a command or a rollback, a chest nobody has opened yet keeps the table its loot is to be rolled from.
+    @Test
+    fun `reading a chest does not roll its loot`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        var rolled = 0
+        val chest = object : ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState()) {
+            override fun unpackLootTable(player: Player?) {
+                rolled++
+            }
+        }
+        assertEquals(chest.containerSize, contentsOf(chest, codec)?.size)
+        rolled = 0
+        chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
+        assertNull(contentsOf(chest, codec))
+        assertEquals(0, rolled)
     }
 
     // A level that only says which it is.
