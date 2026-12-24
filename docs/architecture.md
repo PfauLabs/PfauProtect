@@ -20,7 +20,7 @@ Packages under `io.pfaumc.pfauprotect`; tests sit in the package of the code the
 
 **Item plane (`Storage.kt`, `RocksItemLog`).** Single RocksDB at `ledger/`, with column families entries,
 item_forms, registry, meta, nested_owners, tx, placed_forms, block_payloads, compensated (which postings a
-rollback gave back), confiscations (what offline players owe a rollback), by_chunk and by_actor. Capture transactions are
+rollback gave back), confiscations (what offline players owe a rollback, and what for), by_chunk and by_actor. Capture transactions are
 serialized by one writer thread (`pfauprotect-ledger-writer`); `purgeBefore` and registry persistence write directly
 (`db.write`, `writeSynced`) under the shared database lock. The ledger writer and every world's block writer
 share `WriterProgress`: a batch the base refuses (a full disk) is kept and retried, from 1 s up to every 30 s,
@@ -67,13 +67,26 @@ batch of block rows, just before it, and are read from disk rather than kept in 
 - Player slots are written only by the recompute pass. Events leave an `Intent` (`Intents.kt`), and the pass
   diffs the inventory and assigns causes. An item swapped into the hand and used up before the pass ran never shows in
   the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
+- The form a placed block was built from is a note against its position (`PlacedForms`, `PlacedNotes.kt`): in memory at
+  once, in the base through the ledger's writer. What needs the form in the event reads it there (`takeFormsAt`: a blast,
+  a piston, a falling block). A command and a rollback only file what they replaced, so they leave a `writeOff` in the
+  notes' queue, and the writer reads the forms when it gets to it: what was noted before is in the base by then, and a
+  block put down after keeps its own note. The rows and the clearing go down in one batch. On the region thread that is
+  about 1 ms for 8192 positions and up to 9 ms for 32 768, where the read took 100 and 300 to 700.
+- `/setblock`, `/fill`, `/clone`, `/place`, `/data … block`, `/loot insert` and `/loot replace block` run inside a bracket
+  (`CommandBrackets.kt`): the area is read before and after on the thread that owns it, and the difference is filed on
+  whoever ran the command. One that writes in another region (`Late`) has its target read again until it writes, and the
+  answer it gives (`Told`) ends the bracket. What the server refuses at once (a chunk not loaded, too many blocks, an
+  overlapping copy) is left to the command itself, so its answer and `execute store` are the same as without the plugin.
+  Command blocks run nothing on Canvas, plugin or not.
 - Listener registration order matters: `NestedCaptureListener` must be registered before `BlockMechanismListener`.
 
 **Attribution (`Attribution.kt`, plus `SpawnOrigins`/`EntityOrigins`).** Attribution climbs a ladder: direct
 source, then in-memory trackers, then the ledger. Anything that was not observed directly is `INFERRED`, except a
 player who was only nearby, which is `NEARBY`. A tree that grew on its own is whoever planted the sapling or last fed it bone meal (tracker,
 then one journal read per tree). Liquid running out of a waterlogged block is looked up by its liquid
-(`liquidOf`): the bucket that filled it noted water there. Rows are
+(`liquidOf`): the bucket that filled it noted water there, and once that note is gone the newest journal row that let
+water into the block names them. Rows are
 never rewritten after the fact.
 
 **Self-checks, scheduled from `PfauProtectPlugin`.**
@@ -143,7 +156,7 @@ The previewing player is shown the blocks as they would stand (client-side only,
 blocks, ±1 second) and keeps the event's own rows. It writes compensating rows (`Cause.ROLLBACK`) in both planes and never
 edits old ones. Dynamite a blast or a fire took is not put back (`primed`, `Reader.kt`): it went off, and set again beside
 what lit it, it would go off a second time; the crater around it is. A rollback's own rows are only rolled back when `action:rollback` names them, which is also how a
-rollback is undone. What it put back is then taken back from whoever carried it off (`Confiscation.kt`): from an
+rollback is undone (below). What it put back is then taken back from whoever carried it off (`Confiscation.kt`): from an
 online player through an `Intent`, from an offline one at their next join, from a pile still lying where it lies.
 `radius:global` with `user:` finds a player's positions through `by_actor` and their own item rows. A lookup with
 `user:` and a radius walks the box; when that walk runs out of steps (a busy base, a grief weeks old) before the page is
@@ -158,6 +171,19 @@ untamed again, an allay handed an item follows whoever it followed before (its b
 answer as the inspector's click on it, so a mob killed or brought back can be read from there. Every player death is an entity row; one with no player behind it (fall, lava, mob) has cause `player_died`
 and no actor, and only `action:-inventory` gives its loss back. A death and a popped totem are also indexed in `by_actor` under the
 victim, so `p:` finds them, while `u:` still names only what the victim did.
+
+What a rollback takes is settled place by place (`Settlement`: which place got it back, who paid, when they had come by it,
+through which posting) and filed with its rows under `undo:s` in `meta`; `undo:r` holds the runs, `undo:h` what was
+put into players' hands. An offline payer's debt carries the same (`Answer`). Nobody is asked twice: what a posting out of a
+pile or a chest already paid for, in this rollback or an earlier one, counts against it (`Way`, `Spent`, `askedSince`).
+Undoing a rollback (`action:rollback`, `Undoing.kt`) goes by those records: what it takes out of a place again goes back to
+whoever paid for it, debts not paid yet are struck off, and undoing the undoing asks for it all again. Its limits:
+- blocks a thief had set out of the loot, which the rollback took away, do not come back when only part of it is undone;
+- what was taken as something made of the loot goes back only whole;
+- with `include:` or `exclude:` what was given into players' hands is left there;
+- a rollback made before the records existed is undone without giving anything back, and the chat says so.
+
+A theft and the rollback of it, both named by one rollback, cancel out: nothing moves, and both are marked.
 
 **CoreProtect import (`importer/`).** `/pp import coreprotect "<until>" copy|live <file>` (the console only;
 `/pp import status`, `/pp import stop`) brings a CoreProtect SQLite database's history over on a thread of its own
@@ -265,18 +291,20 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   filters (`deposited`), while its line keeps the cause's own words. The holder tells it from what is used up in a block:
   glowstone in an anchor goes to `Void`. A potted plant is a block of its own, not an item kept, so `+container` does not
   show it. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
-  has no place; `steal` leaves frames out, and `include:` still matches the frame's own name, not the item in it.
+  has no place. `include:` and `exclude:` match the item as well as the frame (`Framed.names`), and an item is stolen
+  out of a frame somebody else is known to have hung (`hungBy`, the frame's own `CREATED` row).
 - A page turned on a lectern is a row of its own (`BLK_LECTERN_PAGE`, `action:interact`) whose payloads hold the page
   alone, never the book: put back from them, a book taken since would be there twice. A rollback opens the book at the
   page it lay at (`openAt`) without the signal a page turned by hand sends, unless it lies open at another one since.
   As with a sign's text, what lies there is compared and not who left it: a book turned on and back by another player,
   or another book put back on the lectern, is not told apart.
-  A jump by a link inside a book raises no event on the server and is not written, and taking the book off does not
-  note its page: put back without a page turned since, it lies open at the first.
+  A jump by a link inside a book raises no event on the server, so the page is looked at again with the next turn, the
+  taking of the book and the closing of it (`LecternCaptureListener`): on the reader while there is one, on nobody while
+  several read. Taking the book off is a row too, from its page to the first, which is where a book put back opens.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double
   chest: each slot is filed under the half it belongs to. The other half (`LookupTarget.twin`) is what stands there
-  when asked; the API asks the chest's region for any radius-less read but `part:block`, and a chunk not in memory
-  is read one half alone.
+  when asked; the API asks the chest's region for any radius-less read but `part:block`, and for a chunk not in
+  memory the newest journal row of the place says what stands there (`twinOf`).
 - A holder read (`Storage.holderPage`) takes the lookup's `RowFilter` as it reads, as a radius does, so its count
   is of rows asked for: filtered afterwards, a busy player's newest rows used the read up and an older match behind
   them was answered as nothing. `HOLDER_STEPS` bounds the walk and a cut read says so.
