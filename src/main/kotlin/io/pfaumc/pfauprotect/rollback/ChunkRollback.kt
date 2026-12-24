@@ -34,7 +34,6 @@ import net.minecraft.world.level.block.FireBlock
 import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
-import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
@@ -475,9 +474,9 @@ private fun quietObservers(level: ServerLevel, put: List<BlockPos>) {
 
 private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: ByteArray?, plan: PositionPlan) {
     val next = state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state }
-    val held = (level.getBlockEntity(pos) as? BaseContainerBlockEntity)
+    val held = level.getBlockEntity(pos)
         ?.takeIf { next == null || level.getBlockState(pos).block == next.block }
-        ?.let { keptIn(it, plan) }
+        ?.let { leftIn(it, plan) }
     if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
     val entity = level.getBlockEntity(pos) ?: return
     val tag = payload?.let(::nbtOf)
@@ -486,11 +485,9 @@ private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: Byte
         // The tag still holds what the block held when the row was written, and the slot postings give
         // that back; loading it as well would hand everything out twice.
         (entity as? Clearable)?.clearContent()
-        if (held != null && entity is BaseContainerBlockEntity && entity.containerSize == held.size) {
-            // Rolled into what is kept already: the first of it put back would roll it anew beside.
-            (entity as? RandomizableContainer)?.lootTable = null
-            held.forEachIndexed(entity::setItem)
-        }
+        // Rolled into what is kept already: the first of it put back would roll it anew beside.
+        if (held != null) (entity as? RandomizableContainer)?.lootTable = null
+        slotsOf(entity)?.let { slots -> held?.forEachIndexed { i, stack -> if (!stack.isEmpty) slots.set(i, stack) } }
         entity.setChanged()
         level.chunkSource.blockChanged(pos)
     }

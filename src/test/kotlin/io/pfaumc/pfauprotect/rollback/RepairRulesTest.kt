@@ -215,14 +215,16 @@ class RepairRulesTest {
         val chest = ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState())
         fun kept(stayed: Boolean, vararg refills: Refill): Int? {
             val steps = if (stayed) listOf(step(state, state)) else listOf(step(AIR, state), step(state, AIR))
-            return keptIn(chest, PositionPlan(at, steps, refills.toList()))?.sumOf { it.count }
+            return leftIn(chest, PositionPlan(at, steps, refills.toList()))?.sumOf { it.count }
         }
         assertEquals(listOf(0, 0, null, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
         val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
         val none = bytesOf(CompoundTag())
         val rolledSince = PositionPlan(at, listOf(Step(state, state, table, payloadAfter = table)))
-        assertEquals(0, keptIn(chest, rolledSince)?.sumOf { it.count }, "opened after the row, its loot was had already")
-        assertNull(keptIn(chest, PositionPlan(at, listOf(Step(state, state, table, payloadAfter = none)))), "the row took the table")
+        assertEquals(0, leftIn(chest, rolledSince)?.sumOf { it.count }, "opened after the row, its loot was had already")
+        assertNull(leftIn(chest, PositionPlan(at, listOf(Step(state, state, table, payloadAfter = none)))), "the row took the table")
+        val between = listOf(Step(state, state, none, payloadAfter = none), Step(state, state, table, payloadAfter = table))
+        assertEquals(0, leftIn(chest, PositionPlan(at, between))?.sumOf { it.count }, "opened between two rows")
         chest.setItem(4, NmsItemStack(Items.DIAMOND, 5))
         assertEquals(listOf(5, 5, 5, null), listOf(kept(true), kept(true, taken), kept(false), kept(false, taken)))
         chest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)

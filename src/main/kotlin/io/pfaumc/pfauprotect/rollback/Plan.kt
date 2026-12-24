@@ -223,12 +223,14 @@ class PositionPlan(
     val retaken: Boolean = around.retaken
 
     /**
-     * The very block stood here all along: what it holds now is what its postings speak of. Not so where the rows themselves
-     * took its loot table away: it held nothing before them but that.
+     * The very block stood here all along: what it holds now is what its postings speak of. Not so where a row itself
+     * took its loot table away: it held nothing before that but the table.
      */
     internal val stayed: Boolean
-        get() = steps.all { sameBlock(it.before, it.after) } &&
-            (!lootWaitsIn(steps.lastOrNull()?.payloadBefore) || lootWaitsIn(steps.first().payloadAfter))
+        get() = steps.all { sameBlock(it.before, it.after) && !tookTable(it) }
+
+    // Told by one row at a time: a table gone between two of them was rolled by whoever opened the chest.
+    private fun tookTable(step: Step) = step.payloadAfter != null && lootWaitsIn(step.payloadBefore) && !lootWaitsIn(step.payloadAfter)
 
     /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
     internal fun originFor(payload: ByteArray?): String? {

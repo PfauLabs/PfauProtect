@@ -10,7 +10,6 @@ import net.minecraft.util.ProblemReporter
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
-import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
@@ -149,15 +148,15 @@ internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = Ch
     .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
 
 /**
- * What a container the rollback changes is left with before its postings are given back, null for what its tag says and
+ * What a block with slots the rollback changes is left with before its postings are given back, null for what its tag says and
  * nothing else. One that [PositionPlan.stayed] keeps all it holds, though that be nothing: its loot was rolled then. Another
  * put in its place is emptied where postings refill it, as they rebuild it whole; without any, an earlier rollback gave them
  * back already (a chest half paired otherwise), and what is in it stays. Loot not rolled yet is no item to keep.
  */
-internal fun keptIn(box: BaseContainerBlockEntity, plan: PositionPlan): List<NmsItemStack>? {
-    if (lootWaits(box)) return null
-    val stays = plan.stayed || plan.refills.isEmpty() && !box.isEmpty
-    return if (stays) List(box.containerSize) { box.getItem(it).copy() } else null
+internal fun leftIn(entity: BlockEntity, plan: PositionPlan): List<NmsItemStack>? {
+    val slots = slotsOf(entity)?.takeUnless { lootWaits(entity) } ?: return null
+    val held = List(slots.size) { slots.get(it).copy() }
+    return held.takeIf { plan.stayed || plan.refills.isEmpty() && held.any { stack -> !stack.isEmpty } }
 }
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
