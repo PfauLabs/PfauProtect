@@ -23,13 +23,13 @@ import io.pfaumc.pfauprotect.storage.hex
 import io.pfaumc.pfauprotect.storage.rawEdit
 import io.pfaumc.pfauprotect.storage.rawRowsOf
 import io.pfaumc.pfauprotect.world
-import java.util.HexFormat
 import net.minecraft.nbt.CompoundTag
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import java.util.HexFormat
 import java.util.UUID
 
 @ExtendWith(Vanilla::class)

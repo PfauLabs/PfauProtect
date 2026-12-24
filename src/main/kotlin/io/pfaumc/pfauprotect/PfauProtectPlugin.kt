@@ -12,8 +12,8 @@ import io.papermc.paper.command.brigadier.argument.resolvers.selector.PlayerSele
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.PfauProtectApi
-import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.api.PfauProtectPreLogEvent
+import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.Energy

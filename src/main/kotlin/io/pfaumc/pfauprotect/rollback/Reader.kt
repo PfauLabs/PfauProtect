@@ -544,8 +544,8 @@ private class Planner(
     // States, forms and payloads this build has no name for.
     private var unnamed = 0
 
-    fun plan(around: Neighbourhood): Reading {
-        val others = around.others()
+    fun plan(places: Neighbourhood): Reading {
+        val others = places.others()
         val mine = read.rows.filterNot { row ->
             others[WorldBlock(world, row.x, row.y, row.z)]?.let { !it.last && ROW_ORDER.compare(row, it.row) < 0 } == true
         }
@@ -557,7 +557,7 @@ private class Planner(
         val stories = Stories(ledger, read)
         val entities = stories.plans()
         val positions = steps.keys + refills.keys + entities.keys
-        val firsts = around.origins().mapNotNull { (at, row) ->
+        val firsts = places.origins().mapNotNull { (at, row) ->
             state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) }
         }.toMap()
         val missing = unnamed + stories.unnamed

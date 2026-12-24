@@ -175,8 +175,7 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
     }
 
     /** What a container or an entity did with one form since; null where that is more than one rollback reads. */
-    fun storeRows(at: Holder, formId: Long): List<LedgerEntry>? =
-        pageOf(at, formId).takeIf { it.complete && it.unreadable == 0 }?.entries
+    fun storeRows(at: Holder, formId: Long) = pageOf(at, formId).takeIf { it.complete && it.unreadable == 0 }?.entries
 
     /** What went through a player's hands of one form from `from` on, the cursor and the ender chest among them, oldest first. */
     fun handRows(player: UUID, formId: Long, from: Long): List<LedgerEntry> =
