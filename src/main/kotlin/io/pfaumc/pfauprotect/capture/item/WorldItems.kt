@@ -1,4 +1,6 @@
 package io.pfaumc.pfauprotect.capture.item
+import com.google.common.cache.Cache
+import com.google.common.cache.CacheBuilder
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.attribution.culprit
@@ -38,6 +40,7 @@ import org.bukkit.event.entity.EntityRemoveEvent
 import org.bukkit.event.entity.ItemMergeEvent
 import org.bukkit.event.entity.ItemSpawnEvent
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -146,6 +149,9 @@ class WorldItemListener(
 ) : Listener {
 
     private val ghosts = java.util.concurrent.ConcurrentHashMap.newKeySet<UUID>()
+
+    /** The pile each one went into whole of late: whoever came to take it finds it there. */
+    internal val mergedInto: Cache<UUID, UUID> = CacheBuilder.newBuilder().expireAfterWrite(1, TimeUnit.MINUTES).build()
 
     /** An item whose end its remover writes itself, as a rollback taking a pile back does. */
     fun forgetEnd(item: UUID) {
@@ -271,13 +277,9 @@ class WorldItemListener(
         val donor = event.entity
         val encoded = codec.encodeOrNull(donor.itemStack) ?: return
         val into = event.target.itemStack
-        pending.add(
-            ItemEntityRef(donor.uniqueId),
-            ItemEntityRef(event.target.uniqueId),
-            Cause.ITEM_MERGE,
-            encoded.key,
-            mergedAmount(encoded.count, into.amount, into.maxStackSize),
-        )
+        val moved = mergedAmount(encoded.count, into.amount, into.maxStackSize)
+        if (moved == encoded.count) mergedInto.put(donor.uniqueId, event.target.uniqueId)
+        pending.add(ItemEntityRef(donor.uniqueId), ItemEntityRef(event.target.uniqueId), Cause.ITEM_MERGE, encoded.key, moved)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

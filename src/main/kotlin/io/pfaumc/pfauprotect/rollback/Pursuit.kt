@@ -222,12 +222,17 @@ internal class Pursuit(
     }
 
     private fun fromLying(entity: UUID, all: List<Owed>) {
-        val missing = { all.forEach { gone(it.formId, it.qty) } }
+        // Two piles side by side become one at any moment, also between the read that found them and this.
         val absent = {
-            goneSince(tools, order, all.sumOf { it.qty }, all.first().formId)
-            missing()
+            val into = tools.items.mergedInto.getIfPresent(entity)
+            if (into != null) {
+                fromLying(into, all)
+            } else {
+                goneSince(tools, order, all.sumOf { it.qty }, all.first().formId)
+                all.forEach { gone(it.formId, it.qty) }
+            }
         }
-        tools.onEntity<Item>(entity, missing, absent) { pile -> all.forEach { fromPile(pile, it) } }
+        tools.onEntity<Item>(entity, absent) { pile -> all.forEach { fromPile(pile, it) } }
     }
 
     // On the thread of the region the pile lies in.

@@ -22,6 +22,7 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Item
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
 import org.bukkit.event.entity.EntityRemoveEvent
+import org.bukkit.event.entity.ItemMergeEvent
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -159,6 +160,23 @@ class WorldItemsTest : OneLedger() {
         assertEquals(14, mergedAmount(donor = 30, target = 50, targetMax = 99))
         assertEquals(0, mergedAmount(donor = 30, target = 64, targetMax = 99))
         assertEquals(0, mergedAmount(donor = 30, target = 80, targetMax = 99))
+    }
+
+    // A rollback on its way to the smaller pile has to be told where it went; one that only gave some away is still there.
+    @Test
+    fun `a pile that went into another whole is known by where it went`() {
+        fun pile(count: Int): Item = stub(
+            Item::class.java,
+            mapOf("getUniqueId" to UUID.randomUUID(), "getItemStack" to CraftItemStack.asBukkitCopy(NmsItemStack(Items.LEATHER, count))),
+        )
+        val attribution = Attribution(Registries(MemoryRegistryStore()), BlockLogs(dir.resolve("blocks"), log))
+        val capture = captureListener(codec, spawns.origins)
+        val listener = WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, attribution)
+        val (small, some, big) = listOf(pile(1), pile(10), pile(60))
+        listener.onMerge(ItemMergeEvent(small, big))
+        listener.onMerge(ItemMergeEvent(some, big))
+        assertEquals(big.uniqueId, listener.mergedInto.getIfPresent(small.uniqueId))
+        assertNull(listener.mergedInto.getIfPresent(some.uniqueId))
     }
 
     // Out of the creative menu nothing left the inventory, so the drop itself made the item, and that is
