@@ -289,8 +289,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   filed as `QUICK_MOVE`, a hotbar key over a chest's slot as `HOTBAR_SWAP`.
 - What is put into a block that keeps it (a shelf, a jukebox, a lectern: the `KEPT` causes) is a deposit for the same
   filters (`deposited`), while its line keeps the cause's own words. The holder tells it from what is used up in a block:
-  glowstone in an anchor goes to `Void`. A potted plant is a block of its own, not an item kept, so `+container` does not
-  show it. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
+  glowstone in an anchor goes to `Void`. A potted plant is a block of its own and its item's row has no place, so the pot's
+  block row is what `+container` and `-container` find it by. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
   has no place. `include:` and `exclude:` match the item as well as the frame (`Framed.names`), and an item is stolen
   out of a frame somebody else is known to have hung (`hungBy`, the frame's own `CREATED` row).
 - A page turned on a lectern is a row of its own (`BLK_LECTERN_PAGE`, `action:interact`) whose payloads hold the page

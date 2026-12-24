@@ -934,7 +934,8 @@ class Lookups(
 
     /**
      * The other half of the double chest that stands here by the newest rows, for where the chunk is not in memory. The half put
-     * down first has no row of being joined: the later one beside it says so.
+     * down first has no row of being joined: the later one beside it says so. Nor has one of being left alone, once a blast took
+     * the other: what stands there since says that.
      */
     fun twinOf(target: LookupTarget): WorldBlock? {
         val log = blocks.get(target.world) ?: return null
@@ -947,7 +948,12 @@ class Lookups(
 
         val here = BlockPos(target.x, target.y, target.z)
         val own = newest(here)
-        val twin = own?.let { joined(here, it) } ?: Direction.Plane.HORIZONTAL.map(here::relative).firstOrNull { beside ->
+        val twin = own?.let { row ->
+            joined(here, row)?.also { at ->
+                val since = newest(at)?.takeIf { it.timestamp > row.timestamp }
+                if (since != null && joined(at, since) != here) return null
+            }
+        } ?: Direction.Plane.HORIZONTAL.map(here::relative).firstOrNull { beside ->
             newest(beside)?.takeIf { own == null || it.timestamp > own.timestamp }?.let { joined(beside, it) } == here
         }
         return twin?.let { WorldBlock(target.world, it.x, it.y, it.z) }

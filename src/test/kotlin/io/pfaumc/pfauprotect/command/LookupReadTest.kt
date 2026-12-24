@@ -1569,6 +1569,6 @@ class LookupReadTest : BothPlanes() {
         // Broken and put down anew on its own, it is half of nothing: the row beside it is older.
         put(10, "single", T0 + 2_000)
         log.drain()
-        assertEquals(null, twinAt(10))
+        assertEquals(listOf(null, null), listOf(twinAt(10), twinAt(9)))
     }
 }
