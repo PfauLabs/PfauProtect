@@ -90,7 +90,10 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `a gateway secret anyone could guess turns the gateway mode off`() {
         fun loaded(secret: String) = YamlConfiguration().apply { set("mcp.gateway-secret", secret) }
-            .let { Settings.load(it, Logger.getAnonymousLogger()); Settings.mcpGatewaySecret }
+            .let {
+                Settings.load(it, Logger.getAnonymousLogger())
+                Settings.mcpGatewaySecret
+            }
         try {
             assertEquals("", loaded("short"))
             assertEquals("", loaded("ppt_" + "x".repeat(40)))
@@ -142,7 +145,10 @@ class McpServerTest : BothPlanes() {
         assertEquals(401, post(ping, "Authorization" to "Bearer wrong", "X-PfauProtect-Player" to alice.toString()).statusCode())
         assertEquals(400, post(ping, "Authorization" to "Bearer $SECRET").statusCode())
         assertEquals(401, post(ping, "Authorization" to "Bearer ${Tokens.PREFIX}made-up").statusCode())
-        val get = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}/mcp")).GET().build(), HttpResponse.BodyHandlers.ofString())
+        val get = client.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}/mcp")).GET().build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
         assertEquals(405, get.statusCode())
     }
 
@@ -184,7 +190,11 @@ class McpServerTest : BothPlanes() {
         val token = tokens.create(alice)
         assertFalse(call("server_info", "{}", "Authorization" to "Bearer $token").get("isError").asBoolean)
         tokenHoldsMcp = false
-        val refused = call("server_info", "{}", "Authorization" to "Bearer $token").getAsJsonObject("structuredContent").getAsJsonObject("error")
+        val refused = call(
+            "server_info",
+            "{}",
+            "Authorization" to "Bearer $token",
+        ).getAsJsonObject("structuredContent").getAsJsonObject("error")
         assertEquals("forbidden", refused.get("code").asString)
         assertTrue("pfauprotect.mcp" in refused.get("message").asString)
     }
@@ -259,15 +269,22 @@ class McpServerTest : BothPlanes() {
             val back = call("lookup", """{"place":"$place"}""", *blind).getAsJsonObject("structuredContent").getAsJsonArray("rows")
             assertEquals(row.get("time"), back[0].asJsonObject.get("time"))
 
-            val unknown = JsonParser.parseString(post(
-                """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}""", *blind,
-            ).body()).asJsonObject.getAsJsonObject("error")
+            val unknown = JsonParser.parseString(
+                post(
+                    """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}""",
+                    *blind,
+                ).body(),
+            ).asJsonObject.getAsJsonObject("error")
             assertEquals(-32602, unknown.get("code").asInt)
             assertEquals("unknown place", unknown.get("message").asString)
 
             // Whoever holds the permission reads the real position, and may use a token all the same.
             val sighted = gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup,pfauprotect.coordinates")
-            val plain = call("lookup", """{"place":"$place"}""", *sighted).getAsJsonObject("structuredContent").getAsJsonArray("rows")[0].asJsonObject
+            val plain = call(
+                "lookup",
+                """{"place":"$place"}""",
+                *sighted,
+            ).getAsJsonObject("structuredContent").getAsJsonArray("rows")[0].asJsonObject
             assertEquals(listOf(10, 64, -3), listOf("x", "y", "z").map { plain.get(it).asInt })
             assertFalse(plain.has("place"))
         } finally {

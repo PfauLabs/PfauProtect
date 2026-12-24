@@ -1,51 +1,51 @@
 package io.pfaumc.pfauprotect.attribution
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
-import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.stub
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.tags.TagKey
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.Server
 import org.bukkit.Tag
-import org.bukkit.block.BlockFace
-import org.bukkit.block.data.BlockData
-import org.bukkit.entity.EntityType
-import org.bukkit.entity.Zombie
-import org.bukkit.event.block.Action
-import org.bukkit.event.entity.EntityInteractEvent
-import org.bukkit.event.player.PlayerInteractEvent
-import org.junit.jupiter.api.AfterAll
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.extension.ExtendWith
-import net.minecraft.core.registries.Registries as VanillaRegistries
-import io.pfaumc.pfauprotect.model.Confidence
-import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.playerStub
-import io.pfaumc.pfauprotect.stub
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Test
-import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.block.Block
-import org.bukkit.event.block.BlockRedstoneEvent
+import org.bukkit.block.BlockFace
+import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Arrow
 import org.bukkit.entity.Entity
+import org.bukkit.entity.EntityType
 import org.bukkit.entity.Item
 import org.bukkit.entity.Minecart
 import org.bukkit.entity.Pig
 import org.bukkit.entity.Player
 import org.bukkit.entity.Skeleton
 import org.bukkit.entity.Wolf
+import org.bukkit.entity.Zombie
+import org.bukkit.event.block.Action
+import org.bukkit.event.block.BlockRedstoneEvent
+import org.bukkit.event.entity.EntityInteractEvent
+import org.bukkit.event.player.PlayerInteractEvent
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
+import net.minecraft.core.registries.Registries as VanillaRegistries
 
 @ExtendWith(Vanilla::class)
 class RedstoneTest : BothPlanes() {
@@ -59,7 +59,13 @@ class RedstoneTest : BothPlanes() {
         @BeforeAll
         fun tags() {
             if (server.get(null) != null) return
-            server.set(null, stub(Server::class.java, mapOf("getTag" to { args: Array<out Any?> -> blockTag(args[0] as String, args[1] as NamespacedKey) })))
+            server.set(
+                null,
+                stub(
+                    Server::class.java,
+                    mapOf("getTag" to { args: Array<out Any?> -> blockTag(args[0] as String, args[1] as NamespacedKey) }),
+                ),
+            )
         }
 
         @JvmStatic
@@ -69,12 +75,15 @@ class RedstoneTest : BothPlanes() {
         private fun blockTag(registry: String, key: NamespacedKey): Tag<Material>? {
             if (registry != "blocks") return null
             val tag = TagKey.create(VanillaRegistries.BLOCK, Identifier.parse(key.toString()))
-            return stub(Tag::class.java, mapOf(
-                "getKey" to key,
-                "isTagged" to { args: Array<out Any?> ->
-                    BuiltInRegistries.BLOCK.getValue(Identifier.parse((args[0] as Material).key.toString())).defaultBlockState().`is`(tag)
-                },
-            )) as Tag<Material>
+            return stub(
+                Tag::class.java,
+                mapOf(
+                    "getKey" to key,
+                    "isTagged" to { args: Array<out Any?> ->
+                        BuiltInRegistries.BLOCK.getValue(Identifier.parse((args[0] as Material).key.toString())).defaultBlockState().`is`(tag)
+                    },
+                ),
+            ) as Tag<Material>
         }
     }
 
@@ -226,21 +235,32 @@ class RedstoneTest : BothPlanes() {
         val zombie = stub(Zombie::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getType" to EntityType.ZOMBIE), lenient = true)
         val cases = listOf(
             Switch("button clicked", button, Triple(Cause.BLK_PLAYER_SWITCH, alice, Confidence.FACT)) {
-                press(alice, Action.RIGHT_CLICK_BLOCK); redstone()
+                press(alice, Action.RIGHT_CLICK_BLOCK)
+                redstone()
             },
             Switch("plate stepped on", plate, Triple(Cause.BLK_PLAYER_SWITCH, alice, Confidence.FACT)) {
-                press(alice, Action.PHYSICAL); redstone()
+                press(alice, Action.PHYSICAL)
+                redstone()
             },
-            Switch("button stepped on", button, null) { press(alice, Action.PHYSICAL); redstone() },
-            Switch("plate clicked", plate, null) { press(alice, Action.RIGHT_CLICK_BLOCK); redstone() },
+            Switch("button stepped on", button, null) {
+                press(alice, Action.PHYSICAL)
+                redstone()
+            },
+            Switch("plate clicked", plate, null) {
+                press(alice, Action.RIGHT_CLICK_BLOCK)
+                redstone()
+            },
             Switch("Alice's trap, Bob steps in", plate, Triple(Cause.BLK_PLAYER_SWITCH, alice, Confidence.INFERRED), placedBy = alice) {
-                press(bob, Action.PHYSICAL); redstone()
+                press(bob, Action.PHYSICAL)
+                redstone()
             },
             Switch("Alice on her own plate", plate, Triple(Cause.BLK_PLAYER_SWITCH, alice, Confidence.FACT), placedBy = alice) {
-                press(alice, Action.PHYSICAL); redstone()
+                press(alice, Action.PHYSICAL)
+                redstone()
             },
             Switch("a mob nobody stands behind", plate, Triple(Cause.BLK_ENTITY_SWITCH, bob, Confidence.NEARBY)) {
-                step(zombie); redstone()
+                step(zombie)
+                redstone()
             },
             Switch("a press whose change never came", button, null) {
                 press(alice, Action.RIGHT_CLICK_BLOCK)
@@ -259,20 +279,26 @@ class RedstoneTest : BothPlanes() {
             fun player(id: UUID, dx: Double) =
                 playerStub(id, mapOf("getLocation" to { _: Array<out Any?> -> Location(ground, x + 0.5 + dx, 64.5, 0.5) }))
             val players = mapOf(alice to player(alice, 10.0), bob to player(bob, 3.0))
-            ground = stub(World::class.java, mapOf(
-                "getUID" to world,
-                "isChunkLoaded" to false,
-                "getNearbyPlayers" to { _: Array<out Any?> -> players.values.toList() },
-            ))
-            val block = stub(Block::class.java, mapOf(
-                "getWorld" to ground,
-                "getX" to x,
-                "getY" to 64,
-                "getZ" to 0,
-                "getType" to case.data.material,
-                "getBlockData" to case.data,
-                "getLocation" to { _: Array<out Any?> -> Location(ground, x.toDouble(), 64.0, 0.0) },
-            ))
+            ground = stub(
+                World::class.java,
+                mapOf(
+                    "getUID" to world,
+                    "isChunkLoaded" to false,
+                    "getNearbyPlayers" to { _: Array<out Any?> -> players.values.toList() },
+                ),
+            )
+            val block = stub(
+                Block::class.java,
+                mapOf(
+                    "getWorld" to ground,
+                    "getX" to x,
+                    "getY" to 64,
+                    "getZ" to 0,
+                    "getType" to case.data.material,
+                    "getBlockData" to case.data,
+                    "getLocation" to { _: Array<out Any?> -> Location(ground, x.toDouble(), 64.0, 0.0) },
+                ),
+            )
             val listener = RedstoneListener(energy, logs, origins, nudges, Attribution(shared.registries, logs)) { nanos }
             Switching(listener, block, players).(case.act)()
             log.drain()

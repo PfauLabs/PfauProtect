@@ -36,7 +36,11 @@ internal fun allowed(access: Access, permission: String, online: (UUID) -> Playe
         registration.provider.has(access.player, permission)?.let { return it }
     }
     // A LuckPerms that did not come up, or whose storage did not answer in time, can say nothing either.
-    if (Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) return runCatching { LuckPermsAccess.has(access.player, permission) }.getOrNull()
+    if (Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) {
+        return runCatching {
+            LuckPermsAccess.has(access.player, permission)
+        }.getOrNull()
+    }
     return null
 }
 

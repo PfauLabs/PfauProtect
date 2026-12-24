@@ -36,7 +36,12 @@ class ContentsTest {
                 },
             )
         }
-        return bytesOf(CompoundTag().apply { putString("id", id); if (slots.isNotEmpty()) put("Items", items) })
+        return bytesOf(
+            CompoundTag().apply {
+                putString("id", id)
+                if (slots.isNotEmpty()) put("Items", items)
+            },
+        )
     }
 
     @Test

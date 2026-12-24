@@ -20,11 +20,15 @@ internal fun <T : Any> stub(type: Class<T>, answers: Map<String, Any?> = emptyMa
     return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
         when (val answer = answers[method.name]) {
             is Function1<*, *> -> (answer as (Array<out Any?>) -> Any?)(args ?: emptyArray())
-            null -> if (!lenient) null else when (method.returnType) {
-                Boolean::class.javaPrimitiveType -> false
-                Int::class.javaPrimitiveType -> 0
-                List::class.java -> emptyList<Any>()
-                else -> null
+            null -> if (!lenient) {
+                null
+            } else {
+                when (method.returnType) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    List::class.java -> emptyList<Any>()
+                    else -> null
+                }
             }
             else -> answer
         }

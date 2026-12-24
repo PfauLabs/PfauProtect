@@ -1,23 +1,22 @@
 package io.pfaumc.pfauprotect.capture.block
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.Spawns
-import io.pfaumc.pfauprotect.worldStub
-import io.pfaumc.pfauprotect.key
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.Stack
+import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Kind
-import io.pfaumc.pfauprotect.NoPlacedForms
-import io.pfaumc.pfauprotect.capture.item.Stack
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
@@ -35,6 +34,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -45,19 +45,17 @@ class MechanismTest : OneLedger() {
 
     private val codec = testCodec()
 
-    private fun chest(size: Int = 27, fill: Map<Int, ItemStack> = emptyMap()) =
-        SimpleContainer(size).apply {
-            maxStackSize = 64
-            for ((slot, stack) in fill) setItem(slot, stack)
-        }
+    private fun chest(size: Int = 27, fill: Map<Int, ItemStack> = emptyMap()) = SimpleContainer(size).apply {
+        maxStackSize = 64
+        for ((slot, stack) in fill) setItem(slot, stack)
+    }
 
     private fun stone(count: Int = 1) = ItemStack(Items.STONE, count)
     private fun dirt(count: Int = 1) = ItemStack(Items.DIRT, count)
 
     private fun held(name: String, count: Int) = Stack(key(name), count)
 
-    private fun List<SlotChange>.described() =
-        map { "${it.slot} ${if (it.gain) "+" else "-"}${it.qty} ${String(it.key.form)}" }.toSet()
+    private fun List<SlotChange>.described() = map { "${it.slot} ${if (it.gain) "+" else "-"}${it.qty} ${String(it.key.form)}" }.toSet()
 
     @Test
     fun `a dispense that placed its item is told apart from one that spent it`() {
@@ -92,18 +90,23 @@ class MechanismTest : OneLedger() {
         val cases = listOf(
             Case(
                 "bone meal spent leaves its slot",
-                listOf(null, held("bone_meal", 8)), listOf(null, held("bone_meal", 7)), 1,
+                listOf(null, held("bone_meal", 8)),
+                listOf(null, held("bone_meal", 7)),
+                1,
                 setOf("1 -1 bone_meal"),
             ),
             Case(
                 "a bucket filled changes in its own slot",
-                listOf(held("bucket", 1)), listOf(held("water_bucket", 1)), 0,
+                listOf(held("bucket", 1)),
+                listOf(held("water_bucket", 1)),
+                0,
                 setOf("0 -1 bucket", "0 +1 water_bucket"),
             ),
             Case(
                 "a bottle filled from a stack lands in another slot as the product",
                 listOf(held("glass_bottle", 4), null, held("glass_bottle", 2)),
-                listOf(held("glass_bottle", 3), held("potion", 1), held("glass_bottle", 2)), 0,
+                listOf(held("glass_bottle", 3), held("potion", 1), held("glass_bottle", 2)),
+                0,
                 setOf("0 -1 glass_bottle", "1 +1 potion"),
             ),
         )
@@ -118,15 +121,18 @@ class MechanismTest : OneLedger() {
             Triple("an empty container takes the whole stack into its first slot", chest() to stone(8), Fitting(0, 8)),
             Triple(
                 "a stack merges into the first slot already holding its form",
-                chest(fill = mapOf(0 to dirt(1), 1 to stone(60))) to stone(4), Fitting(1, 4),
+                chest(fill = mapOf(0 to dirt(1), 1 to stone(60))) to stone(4),
+                Fitting(1, 4),
             ),
             Triple(
                 "a container with no room for the form takes nothing",
-                chest(size = 3, fill = mapOf(0 to dirt(64), 1 to dirt(64), 2 to dirt(64))) to stone(1), null,
+                chest(size = 3, fill = mapOf(0 to dirt(64), 1 to dirt(64), 2 to dirt(64))) to stone(1),
+                null,
             ),
             Triple(
                 "only the room summed over every slot the form can reach counts as moved",
-                chest(size = 3, fill = mapOf(0 to stone(60), 1 to dirt(64), 2 to stone(61))) to stone(20), Fitting(0, 7),
+                chest(size = 3, fill = mapOf(0 to stone(60), 1 to dirt(64), 2 to stone(61))) to stone(20),
+                Fitting(0, 7),
             ),
         )
         for ((name, input, expected) in cases) {
@@ -190,12 +196,11 @@ class MechanismTest : OneLedger() {
         assertEquals(7, written.size)
     }
 
-    private fun form(item: net.minecraft.world.item.Item, name: String? = null) =
-        codec.encode(
-            ItemStack(item).apply {
-                if (name != null) set(DataComponents.CUSTOM_NAME, Component.literal(name))
-            }
-        ).form
+    private fun form(item: net.minecraft.world.item.Item, name: String? = null) = codec.encode(
+        ItemStack(item).apply {
+            if (name != null) set(DataComponents.CUSTOM_NAME, Component.literal(name))
+        },
+    ).form
 
     @Test
     fun `a position gives back what it was credited with while the block standing there is still that item`() {
@@ -238,8 +243,14 @@ class MechanismTest : OneLedger() {
         val written = ArrayList<List<Transfer>>()
         val spawns = Spawns()
         val listener = BlockMechanismListener(
-            codec, spawns.coalescer, spawns.origins, NoPlacedForms, written::add,
-            owners = log, intend = { _, _ -> }, later = { _, _ -> },
+            codec,
+            spawns.coalescer,
+            spawns.origins,
+            NoPlacedForms,
+            written::add,
+            owners = log,
+            intend = { _, _ -> },
+            later = { _, _ -> },
         )
         val at = BukkitItemStack(Material.RAW_IRON, 8)
         val out = BukkitItemStack(Material.IRON_INGOT, 1)
@@ -277,8 +288,7 @@ class MechanismTest : OneLedger() {
             else -> intArrayOf(1)
         }
 
-        override fun canPlaceItemThroughFace(slot: Int, itemStack: ItemStack, direction: Direction?): Boolean =
-            slot != 2
+        override fun canPlaceItemThroughFace(slot: Int, itemStack: ItemStack, direction: Direction?): Boolean = slot != 2
 
         override fun canTakeItemThroughFace(slot: Int, itemStack: ItemStack, direction: Direction): Boolean = true
     }

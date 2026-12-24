@@ -7,7 +7,6 @@ import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
-import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
@@ -16,6 +15,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -42,6 +42,7 @@ class StorageTest : OneLedger() {
     private val cobblestone = byteArrayOf(1, 2, 3)
     private val pickaxe = byteArrayOf(4, 5)
     private val torch = byteArrayOf(6, 7, 8, 9)
+
     // Above any world, so no posting to it has a key.
     private val unreachable = Container(world, 100, 1_000_000, -200, 0)
 
@@ -55,9 +56,8 @@ class StorageTest : OneLedger() {
     }
 
     // A holder prefix covers every slot its owner has, so this is every row of one form alice holds.
-    private fun aliceRows(form: ByteArray): List<LedgerEntry> =
-        log.holderEntries(PlayerInv(alice, 0), 0, Long.MAX_VALUE, limit = 1000)
-            .filter { it.itemFormId == log.forms.lookup(form) }
+    private fun aliceRows(form: ByteArray): List<LedgerEntry> = log.holderEntries(PlayerInv(alice, 0), 0, Long.MAX_VALUE, limit = 1000)
+        .filter { it.itemFormId == log.forms.lookup(form) }
 
     // A stack moved between two slots of one inventory is the commonest movement there is, and both
     // of its ends address the same player.
@@ -71,7 +71,7 @@ class StorageTest : OneLedger() {
         val before = balance()
         assertEquals(mapOf(FormKey(cobblestone) to -27, FormKey(pickaxe) to -1), before)
         log.submit(
-            Transfer(Cause.QUICK_MOVE, PlayerInv(alice, 0), PlayerInv(alice, 9), cobblestone, null, 32, T0 + 40)
+            Transfer(Cause.QUICK_MOVE, PlayerInv(alice, 0), PlayerInv(alice, 9), cobblestone, null, 32, T0 + 40),
         )
         log.drain()
 
@@ -103,7 +103,7 @@ class StorageTest : OneLedger() {
             listOf(
                 Transfer(Cause.ANVIL_COMBINE, bench, Void, pickaxe, 7, 1, T0 + 40, kind = Kind.MUTATE),
                 Transfer(Cause.ANVIL_COMBINE, Void, bench, torch, 7, 1, T0 + 40, kind = Kind.MUTATE),
-            )
+            ),
         )
         log.drain()
 
@@ -124,7 +124,7 @@ class StorageTest : OneLedger() {
             listOf(
                 Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, T0 + 40, actor = bob),
                 Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chestUpperSlot, torch, null, 2, T0 + 40, actor = bob),
-            )
+            ),
         )
         log.drain()
 
@@ -240,7 +240,11 @@ class StorageTest : OneLedger() {
         log.submit(Transfer(Cause.ROLLBACK, Void, chestUpperSlot, cobblestone, null, 5, T0 + 100, reverts = listOf(theft.ref)))
         log.drain()
         val givenBack = log.holderEntries(chest, T0 + 100, T0 + 100).single()
-        assertEquals(mapOf(theft.ref to givenBack.ref.txId), log.compensated(listOf(theft.ref)), "named by the transaction that gave it back")
+        assertEquals(
+            mapOf(theft.ref to givenBack.ref.txId),
+            log.compensated(listOf(theft.ref)),
+            "named by the transaction that gave it back",
+        )
 
         log.submit(Transfer(Cause.ROLLBACK, chestUpperSlot, Void, cobblestone, null, 5, T0 + 200, reverts = listOf(givenBack.ref)))
         log.drain()
@@ -263,7 +267,7 @@ class StorageTest : OneLedger() {
             listOf(
                 Transfer(Cause.ROLLBACK, chest, Void, pickaxe, 7, 1, T0 + 100, reverts = listOf(deposit.ref)),
                 Transfer(Cause.ROLLBACK, Void, chestUpperSlot, cobblestone, null, 5, T0 + 100, reverts = listOf(theft.ref)),
-            )
+            ),
         )
         log.drain()
         val givenBack = log.holderEntries(chest, T0 + 100, T0 + 100).single { it.qty == 5 }
@@ -285,9 +289,15 @@ class StorageTest : OneLedger() {
             val into = i % 2 == 1
             log.submit(
                 Transfer(
-                    Cause.ROLLBACK, if (into) Void else chestUpperSlot, if (into) chestUpperSlot else Void,
-                    cobblestone, null, 5, T0 + 100L * i, reverts = listOf(last),
-                )
+                    Cause.ROLLBACK,
+                    if (into) Void else chestUpperSlot,
+                    if (into) chestUpperSlot else Void,
+                    cobblestone,
+                    null,
+                    5,
+                    T0 + 100L * i,
+                    reverts = listOf(last),
+                ),
             )
             log.drain()
             last = log.holderEntries(chest, T0 + 100L * i, T0 + 100L * i).single().ref
@@ -501,7 +511,7 @@ class StorageTest : OneLedger() {
             listOf(
                 Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, T0 + 50),
                 Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 3), chestUpperSlot, torch, null, 2, T0 + 50),
-            )
+            ),
         )
         log.drain()
         val stored = HashMap<String, Map<String, String>>()
@@ -850,7 +860,14 @@ class StorageTest : OneLedger() {
 
         assertEquals(before, balance())
         // The chunk-time index follows: an entry for every posting of a position left, none for one purged.
-        val inBox = log.boxPage(world, Box(chest.x, chest.x, chest.y, chest.y, chest.z, chest.z), 0, Long.MAX_VALUE, 1000, Steps(10_000)) { true }
+        val inBox = log.boxPage(
+            world,
+            Box(chest.x, chest.x, chest.y, chest.y, chest.z, chest.z),
+            0,
+            Long.MAX_VALUE,
+            1000,
+            Steps(10_000),
+        ) { true }
         assertEquals(log.holderEntries(chest, 0, Long.MAX_VALUE, limit = 1000).map { it.ref }.toSet(), inBox.entries.map { it.ref }.toSet())
         var positional = 0
         log.forEachEntry { if (it.holder.block != null) positional++ }
@@ -926,7 +943,9 @@ class StorageTest : OneLedger() {
     // once per movement, on the chest's side, and a purge takes the entry with the posting.
     @Test
     fun `a throw out of a chest is found by its actor and its index entry goes with a purge`() {
-        log.submit(Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt))
+        log.submit(
+            Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt),
+        )
         log.submit(dropTransfer(T0 + 50))
         log.drain()
 
@@ -942,7 +961,15 @@ class StorageTest : OneLedger() {
     // Zcode holds y in -32768..32767; a drop from above that is still booked, without a spot.
     @Test
     fun `a drop from a y the position code cannot hold is kept without its spot`() {
-        log.submit(Transfer(Cause.DROP_FROM_HAND, aliceInv, ItemEntityRef(UUID.randomUUID()), torch, null, 2, T0 + 40, actor = alice, spot = WorldBlock(world, 500, 40_000, 500)))
+        log.submit(
+            Transfer(
+                Cause.DROP_FROM_HAND, aliceInv,
+                ItemEntityRef(
+                    UUID.randomUUID(),
+                ),
+                torch, null, 2, T0 + 40, actor = alice, spot = WorldBlock(world, 500, 40_000, 500),
+            ),
+        )
         log.drain()
         val kept = log.holderEntries(aliceInv, T0 + 40, T0 + 40).single()
         assertEquals(-2, kept.qty)
@@ -976,7 +1003,13 @@ class StorageTest : OneLedger() {
         reopen {
             rawEdit(dir) { raw, family ->
                 val keys = ArrayList<ByteArray>()
-                raw.newIterator(family("by_chunk")).use { it.seekToFirst(); while (it.isValid) { keys += it.key(); it.next() } }
+                raw.newIterator(family("by_chunk")).use {
+                    it.seekToFirst()
+                    while (it.isValid) {
+                        keys += it.key()
+                        it.next()
+                    }
+                }
                 keys.forEach { raw.delete(family("by_chunk"), it) }
             }
             stampSchema(dir, 6)

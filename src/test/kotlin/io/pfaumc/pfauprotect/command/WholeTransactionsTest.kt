@@ -29,7 +29,7 @@ class WholeTransactionsTest : OneLedger() {
             listOf(
                 Transfer(Cause.BLOCK_DROP, position, Void, cobblestone, null, 1, T0 + 70, actor = alice),
                 Transfer(Cause.BLOCK_DROP, Void, dropped, torch, null, 1, T0 + 70, actor = alice),
-            )
+            ),
         )
         log.drain()
 

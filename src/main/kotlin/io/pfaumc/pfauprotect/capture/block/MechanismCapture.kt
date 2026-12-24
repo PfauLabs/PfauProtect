@@ -1,32 +1,32 @@
 package io.pfaumc.pfauprotect.capture.block
+import io.pfaumc.pfauprotect.capture.item.containerHolders
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.ItemKey
-import io.pfaumc.pfauprotect.storage.nmsView
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.capture.item.containerHolders
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.core.Direction
 import net.minecraft.world.WorldlyContainer
+import org.bukkit.Material
+import org.bukkit.NamespacedKey
+import org.bukkit.block.Hopper
 import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.entity.Entity
+import org.bukkit.entity.minecart.HopperMinecart
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.event.block.BlockPlaceEvent
+import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.event.inventory.InventoryMoveItemEvent
 import org.bukkit.event.inventory.InventoryPickupItemEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
-import org.bukkit.NamespacedKey
-import org.bukkit.Material
-import org.bukkit.block.Hopper
-import org.bukkit.entity.minecart.HopperMinecart
-import org.bukkit.event.block.BlockPlaceEvent
-import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.persistence.PersistentDataHolder
 import org.bukkit.persistence.PersistentDataType
 import java.util.UUID
@@ -145,7 +145,7 @@ class TickCoalescer(private val sink: (Transfer) -> Unit) {
                     confidence = key.confidence,
                     actor = key.actor,
                     spot = key.spot,
-                )
+                ),
             )
         }
     }
@@ -223,13 +223,7 @@ class MechanismCaptureListener(
 
     // A crafter hands out what it has just made, and the result never sat in a slot to be taken from,
     // so it comes out of the Void. The ingredients it consumed are booked by the crafter's craft event.
-    private fun origin(
-        source: Inventory,
-        from: NmsContainer,
-        to: NmsContainer,
-        moved: NmsItemStack,
-        cause: Cause,
-    ): Holder? {
+    private fun origin(source: Inventory, from: NmsContainer, to: NmsContainer, moved: NmsItemStack, cause: Cause): Holder? {
         if (cause == Cause.CRAFTER_EMIT) return Void
         val out = containerHolders(source) ?: return null
         val slot = Placement.holdingSlot(from, moved, faceTowards(from, to))

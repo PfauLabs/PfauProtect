@@ -158,8 +158,7 @@ internal class PocketLabel(
     // Where a pickup the pocket did not take went instead.
     val hand: Int? = null,
 ) {
-    fun fits(change: SlotChange) =
-        qty > 0 && gained == change.gain && (form == null || form.contentEquals(change.key.form))
+    fun fits(change: SlotChange) = qty > 0 && gained == change.gain && (form == null || form.contentEquals(change.key.form))
 }
 
 /**
@@ -245,13 +244,18 @@ class MobInventories(
 ) : Listener {
     private val labels = ConcurrentHashMap<UUID, MutableList<PocketLabel>>()
 
-    internal fun booked(mob: Entity): List<Pocket> =
-        if (!carriesInventory(mob)) emptyList()
-        else decodePockets(mob.persistentDataContainer.get(POCKET_KEY, PersistentDataType.BYTE_ARRAY))
+    internal fun booked(mob: Entity): List<Pocket> = if (!carriesInventory(mob)) {
+        emptyList()
+    } else {
+        decodePockets(mob.persistentDataContainer.get(POCKET_KEY, PersistentDataType.BYTE_ARRAY))
+    }
 
     private fun book(mob: Entity, pockets: List<Pocket>) {
-        if (pockets.isEmpty()) mob.persistentDataContainer.remove(POCKET_KEY)
-        else mob.persistentDataContainer.set(POCKET_KEY, PersistentDataType.BYTE_ARRAY, encodePockets(pockets))
+        if (pockets.isEmpty()) {
+            mob.persistentDataContainer.remove(POCKET_KEY)
+        } else {
+            mob.persistentDataContainer.set(POCKET_KEY, PersistentDataType.BYTE_ARRAY, encodePockets(pockets))
+        }
         foodLevelOf(mob)?.let { mob.persistentDataContainer.set(FOOD_KEY, PersistentDataType.INTEGER, it) }
     }
 
@@ -318,13 +322,7 @@ class MobInventories(
     }
 
     /** Unexplained changes, guessed; food the villager's food points show eaten is FACT. */
-    private fun guessed(
-        mob: Entity,
-        unexplained: List<SlotChange>,
-        timestamp: Long,
-        foodBefore: Int?,
-        fed: Int = 0,
-    ): List<Transfer> {
+    private fun guessed(mob: Entity, unexplained: List<SlotChange>, timestamp: Long, foodBefore: Int?, fed: Int = 0): List<Transfer> {
         val causes = if (mob is Villager) villagerGuess(unexplained, ::isWheat, ::isBread, ::isVillagerFood) else null
         val eaten = unexplained.indices.filter { causes?.get(it) == Cause.CONSUME_FOOD }.sumOf { foodPoints(unexplained[it]) }
         val foodAfter = foodLevelOf(mob)
@@ -380,16 +378,18 @@ class MobInventories(
         if (moves.isEmpty() && rest.isEmpty()) return
         book(mob, after)
         val timestamp = System.currentTimeMillis()
-        sink(guessed(mob, rest, timestamp, foodBefore) + moves.map { (was, now) ->
-            Transfer(
-                cause = Cause.INVENTORY_LOAD,
-                from = pocketSlot(mob, was.slot),
-                to = pocketSlot(mob, now.slot),
-                key = now.key,
-                qty = now.count,
-                timestamp = timestamp,
-            )
-        })
+        sink(
+            guessed(mob, rest, timestamp, foodBefore) + moves.map { (was, now) ->
+                Transfer(
+                    cause = Cause.INVENTORY_LOAD,
+                    from = pocketSlot(mob, was.slot),
+                    to = pocketSlot(mob, now.slot),
+                    key = now.key,
+                    qty = now.count,
+                    timestamp = timestamp,
+                )
+            },
+        )
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -436,5 +436,4 @@ class MobInventories(
  * the same event, and booked as a planting every seed it took landed on the composter's position as well
  * as in its slot, never to leave it.
  */
-internal fun planting(before: BlockState, after: BlockState): Boolean =
-    before.isAir && !after.isAir
+internal fun planting(before: BlockState, after: BlockState): Boolean = before.isAir && !after.isAir

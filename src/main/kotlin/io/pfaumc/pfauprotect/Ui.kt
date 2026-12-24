@@ -39,17 +39,27 @@ object Ui {
     /** How long ago, in its one largest unit; said in words with the date and time to the second when hovered. */
     fun ago(at: Long): Component {
         val (n, unit) = agoOf(System.currentTimeMillis() - at)
-        return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))
+        return hover(
+            text("$n${tr(unit.en, unit.short)}", MUTED),
+            tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"),
+            DATE.format(Instant.ofEpochMilli(at)),
+        )
     }
 
     // `м` alone reads as metres as easily as minutes, so the Russian minute is `мин`; the English keeps what `time:` takes.
-    private enum class AgoUnit(val en: String, val short: String, private val word: String, private val ruForms: Triple<String, String, String>) {
+    private enum class AgoUnit(
+        val en: String,
+        val short: String,
+        private val word: String,
+        private val ruForms: Triple<String, String, String>,
+    ) {
         Y("y", "г", "year", Triple("год", "года", "лет")),
         MO("mo", "мес", "month", Triple("месяц", "месяца", "месяцев")),
         D("d", "д", "day", Triple("день", "дня", "дней")),
         H("h", "ч", "hour", Triple("час", "часа", "часов")),
         M("m", "мин", "minute", Triple("минуту", "минуты", "минут")),
-        S("s", "с", "second", Triple("секунду", "секунды", "секунд"));
+        S("s", "с", "second", Triple("секунду", "секунды", "секунд")),
+        ;
 
         fun en(n: Long) = if (n == 1L) word else "${word}s"
 
@@ -149,7 +159,9 @@ object Ui {
     // No dot: the one after an id ends the sentence.
     private val ITEM_ID = Regex("minecraft:[a-z0-9_/]+")
 
-    fun entity(key: String): Component = game(key) { BuiltInRegistries.ENTITY_TYPE.getOptional(it).map { e -> e.descriptionId }.orElse(null) }
+    fun entity(key: String): Component = game(
+        key,
+    ) { BuiltInRegistries.ENTITY_TYPE.getOptional(it).map { e -> e.descriptionId }.orElse(null) }
 
     /** A key that may name an entity, an item or a block: what pressed a switch, what a kill was made with. */
     fun any(key: String): Component = game(key) { id ->

@@ -1,30 +1,29 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bundleOf
-import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
-import org.bukkit.block.ShulkerBox
-import org.bukkit.craftbukkit.inventory.CraftItemStack
-import org.bukkit.entity.Item
-import org.bukkit.event.block.BlockDropItemEvent
-import org.bukkit.inventory.Inventory
+import io.pfaumc.pfauprotect.testCodec
 import net.minecraft.core.NonNullList
 import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
+import org.bukkit.block.ShulkerBox
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Item
+import org.bukkit.event.block.BlockDropItemEvent
+import org.bukkit.inventory.Inventory
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -33,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
@@ -126,7 +126,10 @@ class NestedItemsTest : OneLedger() {
             Item::class.java,
             mapOf(
                 "getItemStack" to { _: Array<out Any?> -> droppedStack },
-                "setItemStack" to { args: Array<out Any?> -> droppedStack = args[0] as org.bukkit.inventory.ItemStack; null },
+                "setItemStack" to { args: Array<out Any?> ->
+                    droppedStack = args[0] as org.bukkit.inventory.ItemStack
+                    null
+                },
             ),
         )
         val spawns = Spawns()

@@ -1,10 +1,12 @@
 package io.pfaumc.pfauprotect.api
 
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.Places
-import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.STONE
+import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
@@ -25,8 +27,6 @@ import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
-import io.papermc.paper.threadedregions.scheduler.EntityScheduler
-import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
@@ -83,17 +83,27 @@ class ApiTest : BothPlanes() {
     @Test
     fun `a lookup row says who did what to which thing where`() {
         log.submit(listOf(BlockChange(10, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
-        repeat(3) { log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_TNT, T0 + 1_000 + it, actor = bob, confidence = Confidence.INFERRED))) }
+        repeat(3) {
+            log.submit(
+                listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_TNT, T0 + 1_000 + it, actor = bob, confidence = Confidence.INFERRED)),
+            )
+        }
         log.drain()
 
         val page = api().lookup(at(), null).answer()
 
         val (blasts, placed) = page.rows
         assertEquals(PlayerRef(bob, "Bob"), blasts.actor)
-        assertEquals(listOf("removed", "blk_tnt", "inferred", "minecraft:stone", 3), listOf(blasts.action, blasts.cause, blasts.confidence, blasts.thing, blasts.repeats))
+        assertEquals(
+            listOf("removed", "blk_tnt", "inferred", "minecraft:stone", 3),
+            listOf(blasts.action, blasts.cause, blasts.confidence, blasts.thing, blasts.repeats),
+        )
         // A folded line is many events and has no one to roll back by.
         assertEquals(null, blasts.event)
-        assertEquals(listOf("added", "blk_player_place", "fact", "player", 1), listOf(placed.action, placed.cause, placed.confidence, placed.actorKind, placed.repeats))
+        assertEquals(
+            listOf("added", "blk_player_place", "fact", "player", 1),
+            listOf(placed.action, placed.cause, placed.confidence, placed.actorKind, placed.repeats),
+        )
         assertEquals(listOf(10, 64, -3), listOf(placed.x, placed.y, placed.z))
         assertTrue(placed.event!!.startsWith("event:"))
         assertFalse(page.more)
@@ -127,7 +137,10 @@ class ApiTest : BothPlanes() {
         val taken = rows.single()
         assertEquals(PlayerRef(bob, "Bob"), taken.actor)
         assertEquals(listOf("removed", 2, 4), listOf(taken.action, taken.amount, taken.slot))
-        assertEquals(listOf("container", 1, 64, 1), listOf(taken.container?.type, taken.container?.x, taken.container?.y, taken.container?.z))
+        assertEquals(
+            listOf("container", 1, 64, 1),
+            listOf(taken.container?.type, taken.container?.x, taken.container?.y, taken.container?.z),
+        )
         assertEquals("inventory", taken.to?.type)
     }
 
@@ -202,7 +215,11 @@ class ApiTest : BothPlanes() {
             ChatLine(T0 + 2, ChatKind.HIT, bob, "", "world", 1, 64, 1, Hit(alice, 2f, Confidence.FACT)),
             ChatLine(T0 + 3, ChatKind.HIT, alice, "", "world", 1, 64, 1, Hit(carol, 1f, Confidence.FACT)),
         )
-        log.submit(listOf(EntityChange(1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice, via = "minecraft:iron_sword")))
+        log.submit(
+            listOf(
+                EntityChange(1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice, via = "minecraft:iron_sword"),
+            ),
+        )
         log.drain()
 
         val lines = api().chat(ChatRequest(words = "u:Alice&Bob #all"), null).answer().lines
@@ -211,15 +228,24 @@ class ApiTest : BothPlanes() {
         val (death, back, first) = lines
         assertEquals(listOf(PlayerRef(alice, "Alice"), PlayerRef(bob, "Bob")), listOf(death.hit?.attacker, death.hit?.victim))
         assertEquals(listOf(bob, alice), listOf(back.hit?.attacker?.uuid, back.hit?.victim?.uuid))
-        assertEquals(listOf(alice, bob, "minecraft:iron_sword"), listOf(first.hit?.attacker?.uuid, first.hit?.victim?.uuid, first.hit?.weapon))
-        assertEquals(listOf("death"), api().chat(ChatRequest(words = "u:Alice&Bob", kinds = setOf("death")), null).answer().lines.map { it.kind })
+        assertEquals(
+            listOf(alice, bob, "minecraft:iron_sword"),
+            listOf(first.hit?.attacker?.uuid, first.hit?.victim?.uuid, first.hit?.weapon),
+        )
+        assertEquals(
+            listOf("death"),
+            api().chat(ChatRequest(words = "u:Alice&Bob", kinds = setOf("death")), null).answer().lines.map { it.kind },
+        )
         assertEquals(PfauProtectException.REFUSED, api().chat(ChatRequest(radius = 5), null).refusal().code)
     }
 
     @Test
     fun `a call for a player answers only as far as their permissions go`() {
         val asked = ArrayList<String>()
-        val forbidden = api(ask = { _, permission -> asked += permission; false }).lookup(at(), alice).refusal()
+        val forbidden = api(ask = { _, permission ->
+            asked += permission
+            false
+        }).lookup(at(), alice).refusal()
         assertEquals(PfauProtectException.FORBIDDEN, forbidden.code)
         assertEquals(listOf("pfauprotect.lookup"), asked)
         assertEquals(PfauProtectException.OFFLINE, api(ask = { _, _ -> null }).chat(ChatRequest(), alice).refusal().code)
@@ -230,7 +256,10 @@ class ApiTest : BothPlanes() {
     @Test
     fun `a preview needs the rollback permission and the player online`() {
         val rollback = { _: Access, permission: String -> permission != "pfauprotect.rollback" }
-        assertEquals(PfauProtectException.FORBIDDEN, api(ask = rollback, playerOf = { online() }).preview(alice, at("t:1h r:5")).refusal().code)
+        assertEquals(
+            PfauProtectException.FORBIDDEN,
+            api(ask = rollback, playerOf = { online() }).preview(alice, at("t:1h r:5")).refusal().code,
+        )
         assertEquals(PfauProtectException.OFFLINE, api().preview(alice, at("t:1h r:5")).refusal().code)
     }
 
@@ -242,7 +271,11 @@ class ApiTest : BothPlanes() {
         var asked: LookupQuery? = null
         val api = api(
             playerOf = { online() },
-            preview = { _, target, query, done -> asked = query; assertEquals(world, target.world); done(ready) },
+            preview = { _, target, query, done ->
+                asked = query
+                assertEquals(world, target.world)
+                done(ready)
+            },
             pendingSince = { pending },
         )
 
@@ -275,7 +308,9 @@ class ApiTest : BothPlanes() {
     @Test
     fun `a chat line and a death carry a place token, not coordinates, for a caller who may not read them`() {
         said(ChatLine(T0 + 1, ChatKind.HIT, alice, "", "world", 1, 64, 1, Hit(bob, 6f, Confidence.FACT)))
-        log.submit(listOf(EntityChange(2, 64, 2, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice)))
+        log.submit(
+            listOf(EntityChange(2, 64, 2, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", bob, T0 + 4, actor = alice)),
+        )
         log.drain()
         val before = Settings.hideCoordinates
         Places.useKey(ByteArray(32) { it.toByte() })
@@ -294,11 +329,16 @@ class ApiTest : BothPlanes() {
     // An online player whose own thread runs what is given to it at once.
     private fun online(): Player {
         val task = stub(ScheduledTask::class.java)
-        val scheduler = stub(EntityScheduler::class.java, mapOf("run" to { args: Array<out Any?> ->
-            @Suppress("UNCHECKED_CAST")
-            (args[1] as Consumer<ScheduledTask>).accept(task)
-            task
-        }))
+        val scheduler = stub(
+            EntityScheduler::class.java,
+            mapOf(
+                "run" to { args: Array<out Any?> ->
+                    @Suppress("UNCHECKED_CAST")
+                    (args[1] as Consumer<ScheduledTask>).accept(task)
+                    task
+                },
+            ),
+        )
         return stub(Player::class.java, mapOf("getScheduler" to scheduler))
     }
 }

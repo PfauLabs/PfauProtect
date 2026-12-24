@@ -23,10 +23,15 @@ object Settings {
     @Volatile var disabledCauses: Set<Cause> = emptySet()
 
     @Volatile var maxRadius = 200
+
     @Volatile var dialogPages = true
+
     @Volatile var pageRows = 20
+
     @Volatile var maxRollbackPositions = 131_072
+
     @Volatile var freshMillis = 10 * 60 * 1000L
+
     @Volatile var crowd = 8
 
     @Volatile var hiddenCommands = setOf("login", "l", "log", "register", "reg", "changepassword", "changepass", "unregister")
@@ -39,12 +44,16 @@ object Settings {
 
     // The MCP add-on: closed unless enabled, and the gateway mode off without a secret.
     @Volatile var mcpEnabled = false
+
     @Volatile var mcpAddress = "127.0.0.1"
+
     @Volatile var mcpPort = 25590
+
     @Volatile var mcpGatewaySecret = ""
 
     // 0 keeps /metrics closed.
     @Volatile var metricsPort = 0
+
     @Volatile var metricsAddress = "127.0.0.1"
 
     // /pp xray: the ores it ranks players by, each a group of blocks under one name, the rock a miner digs through
@@ -127,7 +136,12 @@ object Settings {
         maxRollbackPositions = config.getInt("rollback.max-positions", maxRollbackPositions).coerceIn(1, 1_000_000)
         freshMillis = config.getLong("mobs.fresh-minutes", freshMillis / 60_000).coerceIn(0, 24 * 60) * 60_000
         crowd = config.getInt("mobs.crowd", crowd).coerceIn(2, 1_000)
-        if (config.contains("chat.hidden-commands")) hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()
+        if (config.contains(
+                "chat.hidden-commands",
+            )
+        ) {
+            hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()
+        }
         chatKeepDays = config.getInt("chat.keep-days", chatKeepDays).coerceIn(0, 100_000)
         globalPrefix = config.getString("chat.global-prefix", globalPrefix).orEmpty()
         serverName = config.getString("server-name", serverName)!!.trim()
@@ -138,7 +152,9 @@ object Settings {
         // The environment wins: a secret in a file is one more place for it to leak from.
         val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()
         // A short secret is one a caller can guess; one that looks like a token would be read as a token.
-        mcpGatewaySecret = if (secret.isEmpty() || secret.length >= MIN_GATEWAY_SECRET && !secret.startsWith("ppt_")) secret else {
+        mcpGatewaySecret = if (secret.isEmpty() || secret.length >= MIN_GATEWAY_SECRET && !secret.startsWith("ppt_")) {
+            secret
+        } else {
             log.warning("MCP gateway secret ignored: it needs at least $MIN_GATEWAY_SECRET characters and must not start with ppt_")
             ""
         }

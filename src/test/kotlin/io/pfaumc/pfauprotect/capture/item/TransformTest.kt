@@ -1,6 +1,6 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.world
+import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -10,7 +10,7 @@ import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.key
+import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test

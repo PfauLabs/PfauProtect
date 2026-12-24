@@ -1,5 +1,4 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.junit.jupiter.api.extension.ExtendWith
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Kind
@@ -20,6 +19,7 @@ import org.bukkit.inventory.SmithingTrimRecipe
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 
 @ExtendWith(Vanilla::class)
 class PreviewSlotTest {
@@ -36,8 +36,7 @@ class PreviewSlotTest {
         return stub(CraftingInventory::class.java, mapOf("getSize" to 10, "getRecipe" to recipe))
     }
 
-    private fun smithing(recipe: Any?): Inventory =
-        stub(SmithingInventory::class.java, mapOf("getSize" to 4, "getRecipe" to recipe))
+    private fun smithing(recipe: Any?): Inventory = stub(SmithingInventory::class.java, mapOf("getSize" to 4, "getRecipe" to recipe))
 
     private fun <T : Inventory> station(type: Class<T>): Inventory = stub(type, mapOf("getSize" to 3))
 

@@ -1,14 +1,14 @@
 package io.pfaumc.pfauprotect
 
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.Intent
-import io.pfaumc.pfauprotect.capture.block.TickCoalescer
-import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.check.PlaneGap
 import io.pfaumc.pfauprotect.check.PlaneReport
 import io.pfaumc.pfauprotect.check.PlaneSync
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
+import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Holder
@@ -18,11 +18,11 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.storage.Box
-import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockCodec
+import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
+import io.pfaumc.pfauprotect.storage.Box
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.MemoryRegistryStore
@@ -102,8 +102,14 @@ internal fun captureListener(
     unspent: (Intent, Int) -> Unit = { _, _ -> },
     currentTick: () -> Int = Bukkit::getCurrentTick,
 ) = ContainerCaptureListener(
-    disabledPlugin(), sink, codec, Registries(MemoryRegistryStore()), origins, NoPlacedForms,
-    currentTick = currentTick, unspent = unspent,
+    disabledPlugin(),
+    sink,
+    codec,
+    Registries(MemoryRegistryStore()),
+    origins,
+    NoPlacedForms,
+    currentTick = currentTick,
+    unspent = unspent,
 )
 
 // The coalescer only hands a row on at the end of its tick, so `rows` flushes it first.
@@ -182,15 +188,10 @@ abstract class BothPlanes {
         shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 0), WorldBlock(at, x, y, z), form, null, 1, ts, confidence = confidence))
     }
 
-    protected fun releasedAt(
-        x: Int,
-        y: Int,
-        z: Int,
-        form: ByteArray,
-        ts: Long = longAgo,
-        confidence: Confidence = Confidence.FACT,
-    ) {
-        shared.submit(Transfer(Cause.BLOCK_DROP, WorldBlock(world, x, y, z), Void, form, null, 1, ts, confidence = confidence, actor = alice))
+    protected fun releasedAt(x: Int, y: Int, z: Int, form: ByteArray, ts: Long = longAgo, confidence: Confidence = Confidence.FACT) {
+        shared.submit(
+            Transfer(Cause.BLOCK_DROP, WorldBlock(world, x, y, z), Void, form, null, 1, ts, confidence = confidence, actor = alice),
+        )
     }
 
     // The world's base must be closed: one row too short to decode, and one naming block states the ledger
@@ -199,11 +200,15 @@ abstract class BothPlanes {
         val base = dir.resolve("blocks").resolve(world.toString())
         rawPut(base, "rows", BlockCodec.key(torn.first, 64, torn.second, ts, 998, 0), ByteArray(0))
         val row = BlockRow(unknown.first, 64, unknown.second, ts, 999, 0, Cause.BLK_PLAYER_PLACE, 60_000, 60_001)
-        rawPut(base, "rows", BlockCodec.key(unknown.first, 64, unknown.second, ts, 999, 0), BlockCodec.value(row) { _, _ -> error("no actor") })
+        rawPut(
+            base,
+            "rows",
+            BlockCodec.key(unknown.first, 64, unknown.second, ts, 999, 0),
+            BlockCodec.value(row) { _, _ -> error("no actor") },
+        )
     }
 
-    protected fun stateOf(blockData: String): Int? =
-        shared.registries.lookupKey(RegistryNamespace.BLOCK_STATE, blockData)
+    protected fun stateOf(blockData: String): Int? = shared.registries.lookupKey(RegistryNamespace.BLOCK_STATE, blockData)
 
     protected fun assertPlanesAgree(now: Long): PlaneReport {
         val report = PlaneSync(shared, logs).pass(100, now)
@@ -218,5 +223,4 @@ abstract class BothPlanes {
     }
 }
 
-internal fun boxAround(x: Int, y: Int, z: Int, radius: Int) =
-    Box(x - radius, x + radius, y - radius, y + radius, z - radius, z + radius)
+internal fun boxAround(x: Int, y: Int, z: Int, radius: Int) = Box(x - radius, x + radius, y - radius, y + radius, z - radius, z + radius)

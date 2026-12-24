@@ -18,7 +18,8 @@ internal fun verb(cause: Cause): Component = when (cause) {
     DROP_ON_DISCONNECT -> w("dropped on quit", "выброс при выходе")
     INVENTORY_OVERFLOW_DROP -> w("dropped, no room", "выпало, нет места")
     CURSOR_PLACE, CURSOR_TAKE, CURSOR_SWAP, QUICK_MOVE, HOTBAR_SWAP, OFFHAND_SWAP, COLLECT_ALL,
-    QUICK_CRAFT_DISTRIBUTE -> w("moved", "перекладка")
+    QUICK_CRAFT_DISTRIBUTE,
+    -> w("moved", "перекладка")
     EQUIP_ARMOR -> w("put on", "надевание")
     UNEQUIP_ARMOR -> w("took off", "снятие")
     MENU_CLOSE_RETURN -> w("returned on close", "возврат при закрытии")

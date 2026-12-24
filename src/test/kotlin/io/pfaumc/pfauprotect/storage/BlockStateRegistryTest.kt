@@ -24,8 +24,7 @@ private class LoadedRegistryStore(private val ns: RegistryNamespace, private val
     override fun nextId(ns: RegistryNamespace): Int = nextNumber++
 }
 
-private fun loadedTo(rows: Int): Registries =
-    Registries(LoadedRegistryStore(RegistryNamespace.BLOCK_STATE, rows)).also { it.load() }
+private fun loadedTo(rows: Int): Registries = Registries(LoadedRegistryStore(RegistryNamespace.BLOCK_STATE, rows)).also { it.load() }
 
 class BlockStateRegistryTest : OneLedger() {
     private val state = RegistryNamespace.BLOCK_STATE

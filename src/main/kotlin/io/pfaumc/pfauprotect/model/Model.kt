@@ -4,22 +4,30 @@ import java.util.UUID
 
 // TRANSFER and FACT must stay 0: the header byte of an ordinary entry is required to be 0x00.
 enum class Kind(val id: Int) {
-    TRANSFER(0), MUTATE(1), CLONE(2), ;
+    TRANSFER(0),
+    MUTATE(1),
+    CLONE(2), ;
 
-    companion object { val byId = idIndex(entries) { it.id } }
+    companion object {
+        val byId = idIndex(entries) { it.id }
+    }
 }
 
 enum class Confidence(val id: Int) {
     FACT(0),
     INFERRED(1),
+
     // A player who was near when something set a mechanism off, and no more: nothing tied them to it.
     NEARBY(2),
+
     // The player a creeper went off at, who did not light it. Rolled back with them like any guess, but
     // shown apart: one such blast is bad luck, several are a creeper led to somebody's wall on purpose.
     AGGRO(3),
     ;
 
-    companion object { val byId = idIndex(entries) { it.id } }
+    companion object {
+        val byId = idIndex(entries) { it.id }
+    }
 }
 
 internal fun <E : Enum<E>> idIndex(entries: List<E>, id: (E) -> Int): (Int) -> E? = entries.associateBy(id)::get
@@ -32,22 +40,30 @@ val LIGHTNING: UUID = UUID(0L, 1L)
 enum class EntityKind(val id: Int) {
     // Gone — killed, broken, destroyed — with its whole NBT as it was.
     REMOVED(0),
+
     // Brought into the world by a player.
     CREATED(1),
+
     // Changed by a player's hand: named, sheared, dyed, its frame turned.
     CHANGED(2),
+
     // Led away by a player: on a lead, ridden, put in a boat.
     MOVED(3),
+
     // Not an entity at all: the items a block position dropped when something other than a hand broke it.
     DROPPED(4),
+
     // A player died there, and the row names who did it and what fell out.
     PLAYER_DIED(5),
+
     // A player was struck down and a totem took the death instead; the row names who struck. Nothing fell,
     // and the totem is all a rollback of the striker gives back.
     TOTEM_POPPED(6),
     ;
 
-    companion object { val byId = idIndex(entries) { it.id } }
+    companion object {
+        val byId = idIndex(entries) { it.id }
+    }
 }
 
 // These numbers are written into every stored key and must never change. They are named here rather
@@ -140,12 +156,14 @@ data class EntitySlot(val uuid: UUID, override val slot: Int) : Holder(HolderTyp
  * The holders that are a player's own. The slot never enters the key, so slot 0 reads every slot of its
  * kind; the crafting grid is booked to the player as their entity slot.
  */
-fun ownHolders(uuid: UUID, craftingGrid: Boolean = true): List<Holder> =
-    listOfNotNull(
-        PlayerInv(uuid, 0), PlayerEquip(uuid, 0), PlayerCursor(uuid), PlayerEnder(uuid, 0),
-        CreativeStash(uuid, 0),
-        EntitySlot(uuid, 0).takeIf { craftingGrid },
-    )
+fun ownHolders(uuid: UUID, craftingGrid: Boolean = true): List<Holder> = listOfNotNull(
+    PlayerInv(uuid, 0),
+    PlayerEquip(uuid, 0),
+    PlayerCursor(uuid),
+    PlayerEnder(uuid, 0),
+    CreativeStash(uuid, 0),
+    EntitySlot(uuid, 0).takeIf { craftingGrid },
+)
 
 data class ItemEntityRef(val uuid: UUID) : Holder(HolderType.ITEM_ENTITY, carriesSlot = false)
 

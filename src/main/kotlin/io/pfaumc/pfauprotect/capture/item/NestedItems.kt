@@ -1,13 +1,13 @@
 package io.pfaumc.pfauprotect.capture.item
-import io.pfaumc.pfauprotect.storage.nmsView
+import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RocksItemLog
-import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.core.UUIDUtil
 import net.minecraft.core.component.DataComponentType
 import net.minecraft.core.component.DataComponents
@@ -55,8 +55,7 @@ object NestedItems {
         return emptyList()
     }
 
-    fun ownerOf(stack: ItemStack): UUID? =
-        stack.get(DataComponents.CUSTOM_DATA)?.copyTag()?.read(OWNER_TAG, UUIDUtil.CODEC)?.getOrNull()
+    fun ownerOf(stack: ItemStack): UUID? = stack.get(DataComponents.CUSTOM_DATA)?.copyTag()?.read(OWNER_TAG, UUIDUtil.CODEC)?.getOrNull()
 
     fun own(stack: ItemStack): UUID = ownerOf(stack) ?: UUID.randomUUID().also { mark(stack, it) }
 
@@ -101,7 +100,9 @@ internal fun unpackShulker(
     val owner = named ?: UUID.randomUUID()
     owners.setOwnerAt(block.world.uid, block.x, block.y, block.z, owner)
     // A box nobody named was never filed: what it held comes into the position from nowhere.
-    for ((index, child) in NestedItems.contents(box)) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)
+    for ((index, child) in NestedItems.contents(
+        box,
+    )) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)
 }
 
 // ponytail: one read per container item, oldest rows first; a box or bundle with more rows than this under
@@ -157,7 +158,9 @@ internal fun withContents(
     for ((index, forms) in slots) {
         // One item a slot, and only a slot the item has. Two forms left standing in one slot is a gap in the rows:
         // what arrived there last is what it held, and the other is booked out of it below.
-        val held = forms.entries.filter { it.value.then > 0 }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index < ItemContainerContents.MAX_SIZE }
+        val held = forms.entries.filter {
+            it.value.then > 0
+        }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index < ItemContainerContents.MAX_SIZE }
         for ((formId, booked) in forms) {
             val child = ledger.form(formId) ?: continue
             val kept = formId == held

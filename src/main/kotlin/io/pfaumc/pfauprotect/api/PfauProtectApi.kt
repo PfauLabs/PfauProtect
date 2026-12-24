@@ -153,7 +153,13 @@ data class LookupRow(
 )
 
 /** A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. */
-data class LookupPage(val rows: List<LookupRow>, val page: Int, val more: Boolean, val complete: Boolean, val notes: List<String> = emptyList())
+data class LookupPage(
+    val rows: List<LookupRow>,
+    val page: Int,
+    val more: Boolean,
+    val complete: Boolean,
+    val notes: List<String> = emptyList(),
+)
 
 /**
  * What `/pp chat` takes: `words` as it takes them (`user:A&B` is the two of them, `filter:`, `action:pvp`,

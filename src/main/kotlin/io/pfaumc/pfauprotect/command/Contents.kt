@@ -17,8 +17,8 @@ import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.key.Key
 import net.kyori.adventure.text.Component
-import net.kyori.adventure.text.`object`.ObjectContents
 import net.kyori.adventure.text.event.ClickEvent
+import net.kyori.adventure.text.`object`.ObjectContents
 import net.minecraft.core.HolderLookup
 import net.minecraft.server.MinecraftServer
 import net.minecraft.util.ProblemReporter
@@ -119,8 +119,11 @@ internal fun showContents(player: Player, payload: Long, contents: Stored) {
     val grid = "/pp contents $payload"
     val cells = (0 until contents.cells).map { slot ->
         val stack = contents.items[slot]
-        if (stack == null) ActionButton.create(Component.empty(), null, CELL_WIDTH, DialogAction.staticAction(ClickEvent.runCommand(grid)))
-        else ActionButton.create(face(stack), name(stack), CELL_WIDTH, DialogAction.staticAction(ClickEvent.runCommand("$grid $slot")))
+        if (stack == null) {
+            ActionButton.create(Component.empty(), null, CELL_WIDTH, DialogAction.staticAction(ClickEvent.runCommand(grid)))
+        } else {
+            ActionButton.create(face(stack), name(stack), CELL_WIDTH, DialogAction.staticAction(ClickEvent.runCommand("$grid $slot")))
+        }
     }
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, CELL_WIDTH * 3, null)
     val base = DialogBase.builder(heading(contents)).build()
@@ -132,11 +135,17 @@ internal fun showContents(player: Player, payload: Long, contents: Stored) {
 internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int) {
     val stack = contents.items[slot] ?: return showContents(player, payload, contents)
     val about = DialogBody.plainMessage(
-        Component.text().append(name(stack)).append(Ui.text(" · ${tr("slot", "слот")} $slot", Ui.MUTED)).build(), CARD_WIDTH,
+        Component.text().append(name(stack)).append(Ui.text(" · ${tr("slot", "слот")} $slot", Ui.MUTED)).build(),
+        CARD_WIDTH,
     )
     val item = DialogBody.item(CraftItemStack.asBukkitCopy(stack)).description(about).showDecorations(true).showTooltip(true).build()
     val base = DialogBase.builder(heading(contents)).body(listOf(item)).build()
-    val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))
+    val back = ActionButton.create(
+        Ui.text(tr("Back", "Назад")),
+        null,
+        100,
+        DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")),
+    )
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, 100, null)
     // Escape runs the second button of a confirmation, which is Close.
     player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.confirmation(back, close)) })

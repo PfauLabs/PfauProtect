@@ -90,7 +90,12 @@ internal class McpTools(private val api: Api, private val version: String, priva
         }
         "actor_actions" -> {
             if (args.list("users").isEmpty()) throw BadArguments("actor_actions needs users")
-            wait(api.actorActionsAs(LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until")), access))
+            wait(
+                api.actorActionsAs(
+                    LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until")),
+                    access,
+                ),
+            )
         }
         "chat_pvp_log" -> {
             // A world alone, without a radius, still filters lines to that world.
@@ -108,7 +113,16 @@ internal class McpTools(private val api: Api, private val version: String, priva
         }
         "start_preview" -> {
             val spot = spotOf(args)
-            val request = LookupRequest(spot?.world, spot?.x ?: 0, spot?.y ?: 0, spot?.z ?: 0, words(args, PREVIEW_WORDS), args.moment("since"), args.moment("until"))
+            val request =
+                LookupRequest(
+                    spot?.world,
+                    spot?.x ?: 0,
+                    spot?.y ?: 0,
+                    spot?.z ?: 0,
+                    words(args, PREVIEW_WORDS),
+                    args.moment("since"),
+                    args.moment("until"),
+                )
             // A big area reads longer than a gateway waits: it is then running, and preview_status tells the rest.
             try {
                 wait(api.previewAs(access, request), PREVIEW_SECONDS)
@@ -151,7 +165,8 @@ internal class McpTools(private val api: Api, private val version: String, priva
             if (text.isBlank() || text.any { it.isWhitespace() }) throw BadArguments("'$text' cannot hold spaces or be empty")
             return text
         }
-        fun list(key: String, prefix: String) = args.list(key).takeIf { it.isNotEmpty() }?.let { out += prefix + it.joinToString(",", transform = ::word) }
+        fun list(key: String, prefix: String) =
+            args.list(key).takeIf { it.isNotEmpty() }?.let { out += prefix + it.joinToString(",", transform = ::word) }
         for (key in takes) when (key) {
             "users" -> list("users", "u:")
             "actions" -> list("actions", "a:")
@@ -193,7 +208,9 @@ private fun JsonObject.string(key: String): String? = get(key)?.takeIf { !it.isJ
 }
 
 private fun JsonObject.int(key: String): Int? = get(key)?.takeIf { !it.isJsonNull }?.let {
-    runCatching { it.asJsonPrimitive.asNumber.toInt().takeIf { n -> n.toDouble() == it.asDouble } }.getOrNull() ?: throw BadArguments("$key must be a whole number")
+    runCatching {
+        it.asJsonPrimitive.asNumber.toInt().takeIf { n -> n.toDouble() == it.asDouble }
+    }.getOrNull() ?: throw BadArguments("$key must be a whole number")
 }
 
 private fun JsonObject.bool(key: String): Boolean? = get(key)?.takeIf { !it.isJsonNull }?.let {
@@ -224,7 +241,8 @@ private const val MCP_PERMISSION = "pfauprotect.mcp"
 private const val CALL_SECONDS = 18L
 private const val PREVIEW_SECONDS = 15L
 
-private val LOOKUP_WORDS = setOf("users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "limit", "all", "words")
+private val LOOKUP_WORDS =
+    setOf("users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "limit", "all", "words")
 private val CONTAINER_WORDS = setOf("users", "time", "page", "limit", "all")
 private val ACTOR_WORDS = setOf("users", "time", "actions", "include", "exclude", "amount", "rolledback", "page", "limit", "all")
 private val CHAT_WORDS = setOf("users", "time", "text", "pvp", "global", "local", "exclude", "page", "limit", "all")

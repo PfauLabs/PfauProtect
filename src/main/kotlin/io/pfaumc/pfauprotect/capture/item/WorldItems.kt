@@ -1,27 +1,26 @@
 package io.pfaumc.pfauprotect.capture.item
-import org.bukkit.craftbukkit.entity.CraftItem
 import io.pfaumc.pfauprotect.attribution.Attribution
-import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
-import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.model.Confidence
-import io.pfaumc.pfauprotect.storage.EncodedItem
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.attribution.culprit
-import io.pfaumc.pfauprotect.model.EntitySlot
-import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.nmsView
-import io.pfaumc.pfauprotect.storage.ItemKey
-import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
-import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.capture.block.firedBy
 import io.pfaumc.pfauprotect.capture.block.litBy
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
-import java.util.UUID
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.storage.EncodedItem
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.nmsView
+import org.bukkit.craftbukkit.entity.CraftItem
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
@@ -30,6 +29,7 @@ import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.event.entity.CreatureSpawnEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
@@ -37,7 +37,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent
 import org.bukkit.event.entity.EntityRemoveEvent
 import org.bukkit.event.entity.ItemMergeEvent
 import org.bukkit.event.entity.ItemSpawnEvent
-import org.bukkit.event.entity.CreatureSpawnEvent
+import java.util.UUID
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -59,28 +59,25 @@ internal fun endedBy(cause: Cause, blaster: UUID?, thrower: UUID?, dispensedBy: 
 private const val MERGE_CAP = 64
 
 /** What to write for a removal, or null when the removal is not an end at all. */
-internal fun itemEnd(
-    removal: EntityRemoveEvent.Cause,
-    damage: DamageCause?,
-    health: Int,
-): Pair<Cause, Confidence>? =
-    when (removal) {
-        // Both already have an event of their own that says more than this one can, and a row here
-        // would book the same movement a second time.
-        EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE -> null
-        // Neither is an end: the entity goes into the region file still holding its item and comes
-        // back holding it, so a death written here turns into a duplicate on the next load.
-        EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT -> null
-        EntityRemoveEvent.Cause.DESPAWN -> Cause.ITEM_DESPAWN to Confidence.FACT
-        EntityRemoveEvent.Cause.OUT_OF_WORLD -> Cause.ITEM_DESTROY_VOID to Confidence.FACT
-        EntityRemoveEvent.Cause.DISCARD, EntityRemoveEvent.Cause.PLUGIN -> Cause.CMD_KILL_ITEM to Confidence.FACT
-        // The one removal that runs through the damage pipeline, and the only one whose last damage
-        // can belong to it at all. Even here it need not: killing an item outright removes it with
-        // this cause without hurting it, and damage it survived earlier stays readable on it for
-        // ever, so an item still in good health was ended by something other than what it carries.
-        EntityRemoveEvent.Cause.DEATH ->
-            if (health > 0) Cause.CMD_KILL_ITEM to Confidence.FACT
-            else when (damage) {
+internal fun itemEnd(removal: EntityRemoveEvent.Cause, damage: DamageCause?, health: Int): Pair<Cause, Confidence>? = when (removal) {
+    // Both already have an event of their own that says more than this one can, and a row here
+    // would book the same movement a second time.
+    EntityRemoveEvent.Cause.PICKUP, EntityRemoveEvent.Cause.MERGE -> null
+    // Neither is an end: the entity goes into the region file still holding its item and comes
+    // back holding it, so a death written here turns into a duplicate on the next load.
+    EntityRemoveEvent.Cause.UNLOAD, EntityRemoveEvent.Cause.PLAYER_QUIT -> null
+    EntityRemoveEvent.Cause.DESPAWN -> Cause.ITEM_DESPAWN to Confidence.FACT
+    EntityRemoveEvent.Cause.OUT_OF_WORLD -> Cause.ITEM_DESTROY_VOID to Confidence.FACT
+    EntityRemoveEvent.Cause.DISCARD, EntityRemoveEvent.Cause.PLUGIN -> Cause.CMD_KILL_ITEM to Confidence.FACT
+    // The one removal that runs through the damage pipeline, and the only one whose last damage
+    // can belong to it at all. Even here it need not: killing an item outright removes it with
+    // this cause without hurting it, and damage it survived earlier stays readable on it for
+    // ever, so an item still in good health was ended by something other than what it carries.
+    EntityRemoveEvent.Cause.DEATH ->
+        if (health > 0) {
+            Cause.CMD_KILL_ITEM to Confidence.FACT
+        } else {
+            when (damage) {
                 DamageCause.FIRE, DamageCause.FIRE_TICK, DamageCause.LAVA ->
                     Cause.ITEM_DESTROY_FIRE to Confidence.FACT
 
@@ -91,17 +88,17 @@ internal fun itemEnd(
                 // tells it apart from anything else unnamed. Calling that fire would be inventing it.
                 else -> UNNAMED_END
             }
+        }
 
-        else -> UNNAMED_END
-    }
+    else -> UNNAMED_END
+}
 
 // The game's own arithmetic: health is whole, and what the hit leaves is cut down to a whole number.
 internal fun lethal(health: Int, damage: Double) = (health.toFloat() - damage.toFloat()).toInt() <= 0
 
 // An item that ran out of health spills what it held on the spot, before it is removed; any other end
 // takes the contents with it.
-internal fun spills(removal: EntityRemoveEvent.Cause, health: Int) =
-    removal == EntityRemoveEvent.Cause.DEATH && health <= 0
+internal fun spills(removal: EntityRemoveEvent.Cause, health: Int) = removal == EntityRemoveEvent.Cause.DEATH && health <= 0
 
 // What a box or a bundle held, each item under the name it is filed under. A container nobody ever
 // named was never filed, and there is nothing of it to account for.

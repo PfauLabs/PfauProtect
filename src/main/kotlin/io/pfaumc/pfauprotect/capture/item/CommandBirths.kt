@@ -1,8 +1,8 @@
 package io.pfaumc.pfauprotect.capture.item
 
 import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.capture.block.Area as Box
 import java.util.UUID
+import io.pfaumc.pfauprotect.capture.block.Area as Box
 
 /**
  * A block command running on this thread. What drops inside its area while it runs — the blocks a

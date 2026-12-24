@@ -1,22 +1,22 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.attribution.Attribution
+import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.bundleOf
 import io.pfaumc.pfauprotect.captureListener
-import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.MemoryRegistryStore
 import io.pfaumc.pfauprotect.model.Nested
-import io.pfaumc.pfauprotect.storage.Registries
-import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.MemoryRegistryStore
+import io.pfaumc.pfauprotect.storage.Registries
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
-import io.pfaumc.pfauprotect.Vanilla
 import net.minecraft.world.item.Items
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Item
@@ -37,8 +37,7 @@ import net.minecraft.world.item.ItemStack as NmsItemStack
 class WorldItemsTest : OneLedger() {
     private val spawns = Spawns()
 
-    private fun end(cause: EntityRemoveEvent.Cause, damage: DamageCause? = null, health: Int = 0) =
-        itemEnd(cause, damage, health)
+    private fun end(cause: EntityRemoveEvent.Cause, damage: DamageCause? = null, health: Int = 0) = itemEnd(cause, damage, health)
 
     @Test
     fun `the kind of destruction is read off the damage that caused it`() {

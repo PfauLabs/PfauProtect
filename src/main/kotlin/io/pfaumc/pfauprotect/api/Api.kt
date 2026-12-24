@@ -12,8 +12,8 @@ import io.pfaumc.pfauprotect.command.ChatRun
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
-import io.pfaumc.pfauprotect.command.chatActionsOf
 import io.pfaumc.pfauprotect.command.Part
+import io.pfaumc.pfauprotect.command.chatActionsOf
 import io.pfaumc.pfauprotect.command.chatPlayers
 import io.pfaumc.pfauprotect.command.chestTwinOf
 import io.pfaumc.pfauprotect.command.lookupTargetAt
@@ -80,8 +80,7 @@ internal class Api(
     private val serverOf: () -> org.bukkit.Server? = { plugin.server }
 
     // Trusted code (no access) reads real coordinates. A caller whose permission cannot be told is treated as lacking it.
-    private fun hidden(access: Access?) =
-        Settings.hideCoordinates && access != null && ask(access, COORDINATES_PERMISSION) != true
+    private fun hidden(access: Access?) = Settings.hideCoordinates && access != null && ask(access, COORDINATES_PERMISSION) != true
 
     /** Throws unless the caller holds [permission]. */
     fun check(access: Access, permission: String) = require(access, permission, ask)
@@ -170,9 +169,13 @@ internal class Api(
             return world == worldName && maxOf(abs(x - request.x), abs(y - request.y), abs(z - request.z)) <= radius
         }
         val said = lookups.chatFilter(query)
-        val read = if (kinds == setOf("death")) ChatRead(emptyList(), false) else readChat(chatLog, query) { line ->
-            // `chat` is chat whichever half, or none known.
-            (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) && (request.world == null || near(line.world, line.x, line.y, line.z))
+        val read = if (kinds == setOf("death")) {
+            ChatRead(emptyList(), false)
+        } else {
+            readChat(chatLog, query) { line ->
+                // `chat` is chat whichever half, or none known.
+                (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) && (request.world == null || near(line.world, line.x, line.y, line.z))
+            }
         }
         // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
         val wantsDeaths = (kinds.isEmpty() || "death" in kinds) && query.users.isNotEmpty() && query.filter == null &&
@@ -180,8 +183,10 @@ internal class Api(
         val (found, deathsComplete) = if (wantsDeaths) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
         val deaths = found.filter { (world, row) -> request.world == null || near(Ui.worldName(world), row.x, row.y, row.z) }
         // Entries (a token each, when hidden) are made after the page is cut, not for every row before it. Stable: equal times keep their order.
-        val merged = (read.runs.map { it.first.timestamp to { entryOf(it, query.hide) } } +
-            deaths.map { (world, row) -> row.timestamp to { deathOf(world, row, query.hide) } }).sortedByDescending { it.first }
+        val merged = (
+            read.runs.map { it.first.timestamp to { entryOf(it, query.hide) } } +
+                deaths.map { (world, row) -> row.timestamp to { deathOf(world, row, query.hide) } }
+            ).sortedByDescending { it.first }
         val lines = merged.drop(query.limit * (query.page - 1)).take(query.limit).map { it.second() }
         // A death read cut short may have older deaths behind it.
         ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete)
@@ -207,8 +212,11 @@ internal class Api(
             }
             // Where the player stands is theirs to read, on their own thread; the preview reads off it from there.
             val scheduled = player.scheduler.run(plugin, {
-                val target = if (request.world == null) query.targetOr(lookupTargetAt(player.location))
-                else query.targetOr(LookupTarget(request.world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
+                val target = if (request.world == null) {
+                    query.targetOr(lookupTargetAt(player.location))
+                } else {
+                    query.targetOr(LookupTarget(request.world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
+                }
                 startPreview(player, target, query) { done ->
                     settle(done)
                     result.complete(done)

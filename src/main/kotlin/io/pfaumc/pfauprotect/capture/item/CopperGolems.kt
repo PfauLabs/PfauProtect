@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.capture.item
 
+import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
 import io.papermc.paper.event.entity.ItemTransportingEntityValidateTargetEvent
 import io.pfaumc.pfauprotect.capture.block.slotRow
 import io.pfaumc.pfauprotect.model.Cause
@@ -13,10 +14,9 @@ import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.inventory.EquipmentSlot
-import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
-import org.bukkit.block.Container as ContainerBlock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import org.bukkit.block.Container as ContainerBlock
 
 // Close enough to the chest to be opening it: the game's own reach for the interaction is under two
 // blocks from the golem's middle, and three leave a margin over it.
@@ -117,8 +117,7 @@ class CopperGolemListener(
  * Only that form is read: anything else that changed there was somebody else's doing.
  */
 internal fun chestShifts(before: Map<Holder, Stack>, after: Map<Holder, Stack>, form: ByteArray, gave: Boolean): List<Pair<Holder, Int>> {
-    fun countAt(slots: Map<Holder, Stack>, holder: Holder) =
-        slots[holder]?.takeIf { it.key.form.contentEquals(form) }?.count ?: 0
+    fun countAt(slots: Map<Holder, Stack>, holder: Holder) = slots[holder]?.takeIf { it.key.form.contentEquals(form) }?.count ?: 0
     return (before.keys + after.keys).mapNotNull { holder ->
         val delta = countAt(after, holder) - countAt(before, holder)
         val qty = if (gave) -delta else delta
@@ -131,9 +130,18 @@ internal fun chestShifts(before: Map<Holder, Stack>, after: Map<Holder, Stack>, 
  * before it reached in, and never more than the hand changed by. Nothing when there is no copy or the
  * chest shows no such change: the golem was not at the chest, or not the one changing it.
  */
-internal fun golemSlots(previous: Map<Holder, Stack>?, now: Map<Holder, Stack>, form: ByteArray, took: Boolean, moved: Int): List<Pair<Holder, Int>> {
+internal fun golemSlots(
+    previous: Map<Holder, Stack>?,
+    now: Map<Holder, Stack>,
+    form: ByteArray,
+    took: Boolean,
+    moved: Int,
+): List<Pair<Holder, Int>> {
     var left = moved
     return previous?.let { chestShifts(it, now, form, gave = took) }.orEmpty().mapNotNull { (slot, qty) ->
-        minOf(left, qty).takeIf { it > 0 }?.let { part -> left -= part; slot to part }
+        minOf(left, qty).takeIf { it > 0 }?.let { part ->
+            left -= part
+            slot to part
+        }
     }
 }

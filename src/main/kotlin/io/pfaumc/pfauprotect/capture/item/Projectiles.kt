@@ -2,15 +2,15 @@ package io.pfaumc.pfauprotect.capture.item
 import com.destroystokyo.paper.event.player.PlayerElytraBoostEvent
 import com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent
 import io.papermc.paper.event.entity.EntityLoadCrossbowEvent
+import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.capture.block.spotOf
+import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
-import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.model.Void
-import io.pfaumc.pfauprotect.capture.block.spotOf
-import io.pfaumc.pfauprotect.capture.block.toWorldBlock
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.entity.AbstractArrow
@@ -102,7 +102,11 @@ class ProjectileListener(
         capture.intend(
             player,
             Intent(
-                Cause.FIREWORK_LAUNCH, to = Void, form = form, qty = 1, holder = capture.handSlot(player, event.hand),
+                Cause.FIREWORK_LAUNCH,
+                to = Void,
+                form = form,
+                qty = 1,
+                holder = capture.handSlot(player, event.hand),
                 spot = player.location.toWorldBlock(),
             ),
         )
@@ -117,7 +121,10 @@ class ProjectileListener(
         val from = carriedBy(arrow)
         val returning = arrow is Trident && arrow.loyaltyLevel > 0 && arrow.hasDealtDamage()
         val cause = if (returning) Cause.TRIDENT_LOYALTY_RETURN else Cause.PROJ_PICKUP
-        capture.intend(event.player, Intent(cause, from = from, form = encoded.form, qty = encoded.count, spot = arrow.location.toWorldBlock()))
+        capture.intend(
+            event.player,
+            Intent(cause, from = from, form = encoded.form, qty = encoded.count, spot = arrow.location.toWorldBlock()),
+        )
     }
 
     // A loyal trident whose owner is gone falls out as an item.

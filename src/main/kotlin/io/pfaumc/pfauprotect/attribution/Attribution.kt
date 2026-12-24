@@ -1,11 +1,11 @@
 package io.pfaumc.pfauprotect.attribution
-import io.pfaumc.pfauprotect.storage.BlockLogs
-import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.Registries
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
-import io.pfaumc.pfauprotect.model.WorldBlock
 import org.bukkit.NamespacedKey
 import org.bukkit.block.Block
 import org.bukkit.entity.Entity
@@ -89,8 +89,7 @@ internal fun cube(at: WorldBlock, reach: Int): Sequence<WorldBlock> = sequence {
  * Liquid that ran somewhere rather than was poured there. Its arrival writes no row, so it is the
  * air it ran into to anything that reads a position back, and a source poured into it was put down.
  */
-internal fun flowing(state: String): Boolean =
-    blockNameOf(state) in LIQUIDS && "level=" in state && "level=0]" !in state
+internal fun flowing(state: String): Boolean = blockNameOf(state) in LIQUIDS && "level=" in state && "level=0]" !in state
 
 /**
  * Somebody worked out rather than somebody witnessed. Whatever this file works out is `INFERRED`, or
@@ -145,6 +144,7 @@ class Attribution(
 
     private val placements = Notes<WorldBlock, Note>(NOTE_MILLIS, now)
     private val removals = Notes<WorldBlock, Note>(SUPPORT_MILLIS, now)
+
     // An entity id handed out again before the sweep would otherwise collect a stranger's flight.
     private val flights = Notes<UUID, Flight>(FLIGHT_MILLIS, now)
     private val felled = Notes<WorldBlock, Note>(FELLED_MILLIS, now)
@@ -177,8 +177,7 @@ class Attribution(
      * not lend that somebody to the explosion. The comparison is by block rather than by the whole
      * state, so a re-oriented or waterlogged variant still matches itself.
      */
-    fun placerAt(at: WorldBlock, standing: String): Attributed? =
-        noted(placements, at, blockNameOf(standing))?.let { Attributed(it.actor) }
+    fun placerAt(at: WorldBlock, standing: String): Attributed? = noted(placements, at, blockNameOf(standing))?.let { Attributed(it.actor) }
 
     // Most positions carry no note, and serialising the block's state for nothing is the expensive part.
     fun placerAt(at: WorldBlock, block: Block): Attributed? {
@@ -219,12 +218,7 @@ class Attribution(
      * journal find back into the tracker, so the chain that carries on from this position has a fresh
      * note to find.
      */
-    fun placerOrJournal(
-        at: WorldBlock,
-        standing: String,
-        causes: Set<Cause> = PLACING_CAUSES,
-        renote: Boolean = false,
-    ): Attributed? {
+    fun placerOrJournal(at: WorldBlock, standing: String, causes: Set<Cause> = PLACING_CAUSES, renote: Boolean = false): Attributed? {
         placerAt(at, standing)?.let { return it }
         val found = journalPlacerAt(at, standing, causes) ?: return null
         if (renote) found.noted()?.let { placed(at, standing, it) }
@@ -283,24 +277,21 @@ class Attribution(
     // Ice that gave way takes its note along, so ice put back there later is cracked afresh.
     fun crackerAt(at: WorldBlock, gone: Boolean): Attributed? = (if (gone) cracks.remove(at) else cracks[at])?.let { Attributed(it.actor) }
 
-    fun killerNear(at: WorldBlock, reach: Int): Attributed? =
-        kills.fresh()
-            .filter { (where, _) ->
-                where.world == at.world &&
-                    abs(where.x - at.x) <= reach && abs(where.y - at.y) <= reach && abs(where.z - at.z) <= reach
-            }
-            .maxByOrNull { it.value.at }?.let { Attributed(it.value.actor) }
+    fun killerNear(at: WorldBlock, reach: Int): Attributed? = kills.fresh()
+        .filter { (where, _) ->
+            where.world == at.world &&
+                abs(where.x - at.x) <= reach && abs(where.y - at.y) <= reach && abs(where.z - at.z) <= reach
+        }
+        .maxByOrNull { it.value.at }?.let { Attributed(it.value.actor) }
 
     /** Who cut down what held this leaf up, taken once: a leaf decays only once. */
-    fun fellerOf(at: WorldBlock): Attributed? =
-        felled.remove(at)?.let { Attributed(it.actor) }
+    fun fellerOf(at: WorldBlock): Attributed? = felled.remove(at)?.let { Attributed(it.actor) }
 
     /**
      * Who emptied this very position a moment ago. A silverfish comes out of the block that was broken,
      * where the support search never looks: it asks about the cells around a block, not the block.
      */
-    fun removerAt(at: WorldBlock): Attributed? =
-        removals[at]?.let { Attributed(it.actor) }
+    fun removerAt(at: WorldBlock): Attributed? = removals[at]?.let { Attributed(it.actor) }
 
     /**
      * Who last changed this position, by the journal: the newest row there, if it is no older than
@@ -434,12 +425,10 @@ class EntityOrigins(private val now: () -> Long = System::currentTimeMillis) {
     }
 
     /** Worked out from what a player did, never witnessed on the event that destroyed the block. */
-    fun summonerOf(entity: UUID): Attributed? =
-        origins[entity]?.let { Attributed(it.actor, it.confidence) }
+    fun summonerOf(entity: UUID): Attributed? = origins[entity]?.let { Attributed(it.actor, it.confidence) }
 
     // The same, falling back on what a projectile carries once memory has lost it to a restart or the window.
-    fun summonerOf(entity: Entity): Attributed? =
-        summonerOf(entity.uniqueId) ?: (entity as? Projectile)?.let(::carriedOrigin)
+    fun summonerOf(entity: Entity): Attributed? = summonerOf(entity.uniqueId) ?: (entity as? Projectile)?.let(::carriedOrigin)
 
     fun sweep() = origins.sweep()
 }

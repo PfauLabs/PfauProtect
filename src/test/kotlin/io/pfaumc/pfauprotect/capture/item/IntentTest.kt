@@ -1,18 +1,18 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.alice
-import io.pfaumc.pfauprotect.world
 import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
-import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -25,11 +25,9 @@ class IntentTest {
 
     private fun bag(slot: Int) = PlayerInv(alice, slot)
 
-    private fun lost(name: String, qty: Int, from: Holder = bag(0)) =
-        Edge(from, Void, key(name), qty, Confidence.INFERRED)
+    private fun lost(name: String, qty: Int, from: Holder = bag(0)) = Edge(from, Void, key(name), qty, Confidence.INFERRED)
 
-    private fun gained(name: String, qty: Int, to: Holder = bag(0)) =
-        Edge(Void, to, key(name), qty, Confidence.INFERRED)
+    private fun gained(name: String, qty: Int, to: Holder = bag(0)) = Edge(Void, to, key(name), qty, Confidence.INFERRED)
 
     // A command's reason is handed on by a pass that did not spend it, so the pass has to say which it
     // spent.

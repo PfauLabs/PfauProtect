@@ -1,9 +1,9 @@
 package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.Debug
-import io.pfaumc.pfauprotect.model.Cause
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -24,8 +24,7 @@ internal const val COMMAND_LINGER_TICKS = 5
 private const val GIVE_DROP_MILLIS = 5_000L
 
 // A command's name the way the server reads it: no slash, no namespace, lower case.
-internal fun commandName(line: String) =
-    line.trim().removePrefix("/").substringBefore(' ').substringAfter(':').lowercase()
+internal fun commandName(line: String) = line.trim().removePrefix("/").substringBefore(' ').substringAfter(':').lowercase()
 
 // `execute … run give …` runs the give; everything before the last `run` only changes who and where.
 internal fun commandWords(line: String): List<String> {

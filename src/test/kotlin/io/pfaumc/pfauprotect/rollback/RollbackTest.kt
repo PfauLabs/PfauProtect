@@ -1,57 +1,57 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.AIR
-import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.DIRT
+import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.GRASS
-import org.junit.jupiter.api.extension.ExtendWith
-import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.STONE
+import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.T0
+import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.boxAround
-import io.pfaumc.pfauprotect.Settings
-import io.pfaumc.pfauprotect.Debug
-import io.pfaumc.pfauprotect.ServerRegistries
-import io.pfaumc.pfauprotect.senderInto
-import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.capture.block.pagePayload
-import io.pfaumc.pfauprotect.command.LookupTarget
-import io.pfaumc.pfauprotect.command.Lookups
-import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.MAX_REGION_RADIUS
-import org.bukkit.plugin.Plugin
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.LookupQuery
+import io.pfaumc.pfauprotect.command.LookupTarget
+import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.command.parseLookupQuery
-import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
-import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.senderInto
 import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.BlockCodec
+import io.pfaumc.pfauprotect.storage.BlockRow
+import io.pfaumc.pfauprotect.storage.EntityChange
+import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.MAX_REGION_RADIUS
 import io.pfaumc.pfauprotect.storage.rawPut
-import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.stub
 import net.minecraft.nbt.CompoundTag
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 
 @ExtendWith(Vanilla::class)
@@ -111,7 +111,19 @@ class RollbackTest : PlannedRollbacks() {
         log.submit(listOf(BlockChange(1, 64, 5, GRASS, DIRT, Cause.BLK_FADE, T0 + 60)))
         // Fire under the stone went out: a fade too, and never to be lit again.
         log.submit(listOf(BlockChange(1, 65, 3, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
-        log.submit(listOf(BlockChange(1, 64, 3, "minecraft:fire[age=0,east=false,north=false,south=false,up=false,west=false]", AIR, Cause.BLK_FADE, T0 + 50)))
+        log.submit(
+            listOf(
+                BlockChange(
+                    1,
+                    64,
+                    3,
+                    "minecraft:fire[age=0,east=false,north=false,south=false,up=false,west=false]",
+                    AIR,
+                    Cause.BLK_FADE,
+                    T0 + 50,
+                ),
+            ),
+        )
         log.drain()
 
         val planned = around(rollbackFilter(alice))
@@ -130,11 +142,13 @@ class RollbackTest : PlannedRollbacks() {
         val bamboo = "minecraft:bamboo[age=0,leaves=none,stage=0]"
         log.submit(listOf(BlockChange(1, 64, 1, AIR, sapling, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
         log.submit(listOf(BlockChange(5, 64, 1, AIR, bamboo, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
-        log.submit(listOf(
-            BlockChange(1, 64, 1, sapling, log0, Cause.BLK_GROW, T0 + 50),
-            BlockChange(1, 65, 1, AIR, log0, Cause.BLK_GROW, T0 + 50),
-            BlockChange(2, 66, 1, AIR, leaves, Cause.BLK_GROW, T0 + 50),
-        ))
+        log.submit(
+            listOf(
+                BlockChange(1, 64, 1, sapling, log0, Cause.BLK_GROW, T0 + 50),
+                BlockChange(1, 65, 1, AIR, log0, Cause.BLK_GROW, T0 + 50),
+                BlockChange(2, 66, 1, AIR, leaves, Cause.BLK_GROW, T0 + 50),
+            ),
+        )
         log.submit(listOf(BlockChange(5, 65, 1, AIR, bamboo, Cause.BLK_GROW, T0 + 60)))
         log.submit(listOf(BlockChange(5, 66, 1, AIR, bamboo, Cause.BLK_GROW, T0 + 70)))
         log.submit(listOf(BlockChange(9, 65, 1, AIR, bamboo, Cause.BLK_GROW, T0 + 70)))
@@ -211,7 +225,7 @@ class RollbackTest : PlannedRollbacks() {
             listOf(
                 BlockChange(1, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice),
                 BlockChange(2, 64, 1, STONE, AIR, Cause.BLK_TNT, T0 + 100, actor = alice),
-            )
+            ),
         )
         log.submit(listOf(BlockChange(3, 64, 1, tnt, AIR, Cause.BLK_FIRE_BURN, T0 + 100)))
         log.submit(listOf(BlockChange(4, 64, 1, tnt, AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = alice)))
@@ -303,7 +317,10 @@ class RollbackTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         for (x in 1..2) {
             val reading = reader.at(world, setOf(WorldBlock(world, x, 64, 1)), 0, Long.MAX_VALUE, rollbackFilter())
-            assertTrue((reading as? Refused)?.reason?.contains("could not be read") == true, "at x=$x: ${(reading as? Refused)?.reason ?: "planned"}")
+            assertTrue(
+                (reading as? Refused)?.reason?.contains("could not be read") == true,
+                "at x=$x: ${(reading as? Refused)?.reason ?: "planned"}",
+            )
         }
     }
 
@@ -314,7 +331,12 @@ class RollbackTest : PlannedRollbacks() {
         log.drain()
         val row = log.windowAt(3, 64, 3, 0, Long.MAX_VALUE, 100).rows.single()
         logs.close(world)
-        rawPut(dir.resolve("blocks").resolve(world.toString()), "rows", BlockCodec.key(3, 64, 3, row.timestamp, row.eventId, row.ordinal), ByteArray(0))
+        rawPut(
+            dir.resolve("blocks").resolve(world.toString()),
+            "rows",
+            BlockCodec.key(3, 64, 3, row.timestamp, row.eventId, row.ordinal),
+            ByteArray(0),
+        )
         log = logs.open(world)
 
         val reading = RollbackReader(shared, logs).around(world, boxAround(3, 64, 3, 2), 0, Long.MAX_VALUE, rollbackFilter())
@@ -355,7 +377,8 @@ class RollbackTest : PlannedRollbacks() {
     // one who was only near does not.
     @Test
     fun `entity actions go by what became of the entity, and a creeper's target is rolled back by name`() {
-        val blown = EntityRow(1, 64, 1, T0, 1, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.AGGRO, alice)
+        val blown =
+            EntityRow(1, 64, 1, T0, 1, 0, EntityKind.REMOVED, Cause.BLK_CREEPER, "minecraft:item_frame", UUID.randomUUID(), Confidence.AGGRO, alice)
         val fell = blown.copy(cause = Cause.ENTITY_BROKEN, confidence = Confidence.INFERRED)
         val placed = blown.copy(kind = EntityKind.CREATED, cause = Cause.PLACE_ENTITY_ITEM, confidence = Confidence.FACT)
         val undone = blown.copy(cause = Cause.ROLLBACK)
@@ -405,7 +428,18 @@ class RollbackTest : PlannedRollbacks() {
         log.submit(listOf(BlockChange(5, 64, 5, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = bob)))
         log.drain()
         shared.submit(Transfer(Cause.BLOCK_DROP, box, Void, diamond, null, 1, T0, actor = bob))
-        shared.submit(Transfer(Cause.CONTAINER_BREAK_PACK, Container(world, 5, 64, 5, 0), Nested(UUID.randomUUID(), 0), diamond, null, 16, T0, actor = bob))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_BREAK_PACK,
+                Container(world, 5, 64, 5, 0),
+                Nested(UUID.randomUUID(), 0),
+                diamond,
+                null,
+                16,
+                T0,
+                actor = bob,
+            ),
+        )
         shared.submit(Transfer(Cause.CONTAINER_REMOVE, Container(world, 6, 64, 5, 0), PlayerInv(bob, 0), diamond, null, 3, T0))
         shared.drain()
 
@@ -486,7 +520,20 @@ class RollbackTest : PlannedRollbacks() {
     @Test
     fun `a purge's opening balance in an entity's slot is not undone with the entity`() {
         val horse = UUID.randomUUID()
-        log.submit(listOf(EntityChange(3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice, before = byteArrayOf(10, 0, 0, 1), after = byteArrayOf(10, 0, 0, 2))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice,
+                    before = byteArrayOf(
+                        10,
+                        0,
+                        0,
+                        1,
+                    ),
+                    after = byteArrayOf(10, 0, 0, 2),
+                ),
+            ),
+        )
         log.drain()
         shared.submit(Transfer(Cause.PURGE_OPENING, Void, EntitySlot(horse, 400), diamond, null, 1, T0 + 5))
         shared.drain()
@@ -502,14 +549,63 @@ class RollbackTest : PlannedRollbacks() {
         fun at(health: Float) = bytesOf(CompoundTag().apply { putFloat("Health", health) })
         val renamed = UUID.randomUUID()
         val struck = UUID.randomUUID()
-        log.submit(listOf(EntityChange(3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:wolf", renamed, T0, actor = alice, before = at(30f), after = at(30f))))
-        log.submit(listOf(EntityChange(3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", renamed, T0 + 5, actor = alice, before = at(40f), after = at(37f))))
-        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", struck, T0, actor = alice, before = at(20f), after = at(17f))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:wolf", renamed, T0, actor = alice,
+                    before = at(
+                        30f,
+                    ),
+                    after = at(30f),
+                ),
+            ),
+        )
+        log.submit(
+            listOf(
+                EntityChange(
+                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", renamed, T0 + 5, actor = alice,
+                    before = at(
+                        40f,
+                    ),
+                    after = at(37f),
+                ),
+            ),
+        )
+        log.submit(
+            listOf(
+                EntityChange(
+                    4, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:wolf", struck, T0, actor = alice,
+                    before = at(
+                        20f,
+                    ),
+                    after = at(17f),
+                ),
+            ),
+        )
         log.drain()
 
         val untied = UUID.randomUUID()
-        log.submit(listOf(EntityChange(5, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:cow", untied, T0, actor = alice, before = at(10f), after = at(7f))))
-        log.submit(listOf(EntityChange(5, 64, 3, EntityKind.MOVED, Cause.ENTITY_UNTIED, "minecraft:cow", untied, T0 + 5, actor = alice, before = at(7f))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    5, 64, 3, EntityKind.CHANGED, Cause.ENTITY_HURT, "minecraft:cow", untied, T0, actor = alice,
+                    before = at(
+                        10f,
+                    ),
+                    after = at(7f),
+                ),
+            ),
+        )
+        log.submit(
+            listOf(
+                EntityChange(
+                    5, 64, 3, EntityKind.MOVED, Cause.ENTITY_UNTIED, "minecraft:cow", untied, T0 + 5, actor = alice,
+                    before = at(
+                        7f,
+                    ),
+                ),
+            ),
+        )
         log.drain()
 
         val plans = positions(around(rollbackFilter(alice))).flatMap { it.entities }.associateBy { it.uuid }
@@ -567,7 +663,15 @@ class RollbackTest : PlannedRollbacks() {
     @Test
     fun `a player's rollback without a radius finds the chest they threw out of`() {
         val far = Container(world, 5000, 64, -5000, 2)
-        shared.submit(Transfer(Cause.CONTAINER_THROW, far, ItemEntityRef(UUID.randomUUID()), diamond, null, 3, T0, actor = alice, spot = WorldBlock(world, 5000, 64, -5000)))
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_THROW, far,
+                ItemEntityRef(
+                    UUID.randomUUID(),
+                ),
+                diamond, null, 3, T0, actor = alice, spot = WorldBlock(world, 5000, 64, -5000),
+            ),
+        )
         shared.drain()
 
         val reader = RollbackReader(shared, logs)
@@ -588,10 +692,30 @@ class RollbackTest : PlannedRollbacks() {
         val cut = UUID.randomUUID()
         val untouched = byteArrayOf(10, 0, 0, 1)
         val renamed = byteArrayOf(10, 0, 0, 2)
-        log.submit(listOf(EntityChange(3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice, before = untouched, after = renamed, drops = listOf(cut))))
-        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice, before = renamed, drops = listOf(pile))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    3, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:horse", horse, T0, actor = alice, before = untouched, after = renamed,
+                    drops = listOf(
+                        cut,
+                    ),
+                ),
+            ),
+        )
+        log.submit(
+            listOf(
+                EntityChange(
+                    4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice, before = renamed,
+                    drops = listOf(
+                        pile,
+                    ),
+                ),
+            ),
+        )
         log.drain()
-        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, EntitySlot(horse, 400), ItemEntityRef(UUID.randomUUID()), diamond, null, 1, T0 + 10))
+        shared.submit(
+            Transfer(Cause.CONTAINER_BREAK_DROP, EntitySlot(horse, 400), ItemEntityRef(UUID.randomUUID()), diamond, null, 1, T0 + 10),
+        )
         shared.drain()
 
         val planned = around(rollbackFilter(alice))
@@ -618,8 +742,19 @@ class RollbackTest : PlannedRollbacks() {
         val dressed = UUID.randomUUID()
         fun created(x: Int, type: String, uuid: UUID, by: UUID) =
             log.submit(listOf(EntityChange(x, 64, 3, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, type, uuid, T0, actor = by)))
-        fun blown(x: Int, type: String, uuid: UUID) =
-            log.submit(listOf(EntityChange(x, 64, 3, EntityKind.REMOVED, Cause.BLK_END_CRYSTAL, type, uuid, T0 + 10, actor = alice, before = byteArrayOf(10, 0, 0, x.toByte()))))
+        fun blown(x: Int, type: String, uuid: UUID) = log.submit(
+            listOf(
+                EntityChange(
+                    x, 64, 3, EntityKind.REMOVED, Cause.BLK_END_CRYSTAL, type, uuid, T0 + 10, actor = alice,
+                    before = byteArrayOf(
+                        10,
+                        0,
+                        0,
+                        x.toByte(),
+                    ),
+                ),
+            ),
+        )
         created(1, "minecraft:end_crystal", crystal, alice)
         created(2, "minecraft:end_crystal", carols, carol)
         created(4, "minecraft:armor_stand", stand, bob)
@@ -644,7 +779,19 @@ class RollbackTest : PlannedRollbacks() {
         // Bob set a stand down and a rollback he ran took it away; undoing that rollback brings it back.
         val undone = UUID.randomUUID()
         created(6, "minecraft:armor_stand", undone, bob)
-        log.submit(listOf(EntityChange(6, 64, 3, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:armor_stand", undone, T0 + 20, actor = bob, before = byteArrayOf(10, 0, 0, 6))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    6, 64, 3, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:armor_stand", undone, T0 + 20, actor = bob,
+                    before = byteArrayOf(
+                        10,
+                        0,
+                        0,
+                        6,
+                    ),
+                ),
+            ),
+        )
         log.drain()
         assertEquals(setOf(undone), back(rollbackFilter(bob, causes = Action.ROLLBACK.causes)))
     }
@@ -654,7 +801,19 @@ class RollbackTest : PlannedRollbacks() {
     @Test
     fun `an entity slot posting already given back is not planned again`() {
         val horse = UUID.randomUUID()
-        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice, before = byteArrayOf(10, 0, 0, 1))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    4, 64, 3, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, T0 + 10, actor = alice,
+                    before = byteArrayOf(
+                        10,
+                        0,
+                        0,
+                        1,
+                    ),
+                ),
+            ),
+        )
         log.drain()
         val saddle = EntitySlot(horse, 400)
         shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, saddle, ItemEntityRef(UUID.randomUUID()), diamond, null, 1, T0 + 10))
@@ -667,7 +826,19 @@ class RollbackTest : PlannedRollbacks() {
         assertEquals(emptyList<Int>(), plan.slots.map { it.qty })
 
         // Undoing that rollback takes the horse away again, and the saddle it was given back with it.
-        log.submit(listOf(EntityChange(4, 64, 3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:horse", horse, T0 + 20, after = byteArrayOf(10, 0, 0, 1))))
+        log.submit(
+            listOf(
+                EntityChange(
+                    4, 64, 3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:horse", horse, T0 + 20,
+                    after = byteArrayOf(
+                        10,
+                        0,
+                        0,
+                        1,
+                    ),
+                ),
+            ),
+        )
         log.drain()
         val undo = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
         assertEquals(listOf(1), undo.slots.map { it.qty })
@@ -678,7 +849,9 @@ class RollbackTest : PlannedRollbacks() {
     fun `a death with no player behind it is not planned for give-back`() {
         val victim = UUID.randomUUID()
         log.submit(listOf(EntityChange(1, 64, 1, EntityKind.PLAYER_DIED, Cause.PLAYER_DIED, "minecraft:player", victim, T0)))
-        log.submit(listOf(EntityChange(2, 64, 2, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", victim, T0 + 1, actor = alice)))
+        log.submit(
+            listOf(EntityChange(2, 64, 2, EntityKind.PLAYER_DIED, Cause.PLAYER_KILLED, "minecraft:player", victim, T0 + 1, actor = alice)),
+        )
         log.drain()
 
         assertEquals(listOf(alice), around(rollbackFilter()).deaths.map { it.actor })
@@ -695,7 +868,10 @@ class RollbackTest : PlannedRollbacks() {
             // The centre whose square starts on a chunk's last block and so spans the most chunks.
             val centre = 15 + widest % 16
             val reading = RollbackReader(shared, logs).around(
-                world, boxAround(centre, 64, centre, widest), 0, Long.MAX_VALUE,
+                world,
+                boxAround(centre, 64, centre, widest),
+                0,
+                Long.MAX_VALUE,
                 RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
             )
             assertTrue(reading is Planned)
@@ -712,7 +888,10 @@ class RollbackTest : PlannedRollbacks() {
     @Test
     fun `a world with no open base is refused`() {
         val refused = RollbackReader(shared, logs).around(
-            UUID.randomUUID(), boxAround(0, 64, 0, 4), 0, Long.MAX_VALUE,
+            UUID.randomUUID(),
+            boxAround(0, 64, 0, 4),
+            0,
+            Long.MAX_VALUE,
             RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
         )
         assertTrue(refused is Refused, "a world with no open base has nothing to roll back over")

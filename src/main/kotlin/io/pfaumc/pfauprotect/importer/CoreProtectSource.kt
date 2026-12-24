@@ -110,8 +110,7 @@ internal class CoreProtectSource(file: Path, copy: Boolean) : AutoCloseable {
         const val SQLITE_CORRUPT = 11
 
         // SQLITE_CORRUPT and its extended codes; any other failure is not a page to step over.
-        fun SQLException.corrupt(): Boolean =
-            errorCode and PRIMARY_CODE_MASK == SQLITE_CORRUPT || message?.contains("malformed") == true
+        fun SQLException.corrupt(): Boolean = errorCode and PRIMARY_CODE_MASK == SQLITE_CORRUPT || message?.contains("malformed") == true
 
         // The platform's own file URI, percent-encoded: SQLite reads `file:///D:/x` and `file:///data/x` alike.
         fun uriPath(file: Path): String = file.toAbsolutePath().toUri().rawPath
