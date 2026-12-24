@@ -1,0 +1,501 @@
+package io.pfaumc.pfauprotect.rollback
+
+import io.pfaumc.pfauprotect.CreativeMarks
+import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.capture.block.Difference
+import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.ranFrom
+import io.pfaumc.pfauprotect.capture.block.shapeKeysOf
+import io.pfaumc.pfauprotect.capture.block.standingAt
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.capture.item.Restock
+import io.pfaumc.pfauprotect.check.emptied
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.PlacedForms
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
+import net.minecraft.core.SectionPos.blockToSectionCoord
+import net.minecraft.core.Vec3i
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.tags.BlockTags
+import net.minecraft.util.ProblemReporter
+import net.minecraft.world.Clearable
+import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.block.BaseFireBlock
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.EntityBlock
+import net.minecraft.world.level.block.LeavesBlock
+import net.minecraft.world.level.block.LiquidBlock
+import net.minecraft.world.level.block.ObserverBlock
+import net.minecraft.world.level.block.entity.BaseContainerBlockEntity
+import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
+import net.minecraft.world.level.block.entity.LecternBlockEntity
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.levelgen.structure.BoundingBox
+import net.minecraft.world.level.storage.TagValueInput
+import net.minecraft.world.phys.AABB
+import org.bukkit.Bukkit
+import org.bukkit.craftbukkit.block.data.CraftBlockData
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.plugin.Plugin
+import java.util.UUID
+import java.util.logging.Level
+import kotlin.math.floor
+
+// How far before a restored row a creative mark still counts as the restored block's.
+// ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
+private const val MARK_SLACK_MILLIS = 2_000L
+
+/**
+ * The moments a creative mark of the block [back] changed is looked for in. Past the row by a millisecond unless a
+ * rollback wrote it: a rollback opens its own marks a millisecond after its rows so undoing it does not see them,
+ * and a row filed after it can be clamped to its time while the block it changed carried that mark.
+ */
+internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.timestamp + if (back.rollback) 0 else 1
+
+// The flags vanilla `/fill` places with: the client is told, and a container taken away takes what it
+// held with it instead of spilling it on the ground. The neighbours are told once everything is in.
+private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
+
+// And the shape each row names is the shape put back, not one worked out anew from the neighbours: a
+// rollback restores the shape the builder left.
+private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE
+
+private const val DOUSE_REACH = 2
+
+// How far above and below the plan's positions running liquid is looked for once the rollback is done: a
+// cast's lava falls from the roofs to the street.
+private const val DRAIN_SPAN = 40
+
+// A running liquid bigger than this is a river someone feeds, not what is left of a griefer's bucket.
+private const val FLOW_LIMIT = 8192
+
+/**
+ * One chunk of a rollback, on the thread of the region that owns it. Nothing here touches the ledger but the one
+ * batched read of what replaced blocks were built from: the plan was read before, and the rows go to the writers' queues.
+ */
+class ChunkRollback(
+    private val plugin: Plugin,
+    private val codec: ItemFormCodec,
+    private val logs: BlockLogs,
+    private val placed: PlacedForms,
+    private val sink: (List<Transfer>) -> Unit,
+    private val entities: EntityRollback,
+) {
+    // `planned` is every position of the run in this world, whichever chunk puts it back.
+    fun run(level: ServerLevel, chunk: ChunkPlan, actor: UUID?, apply: Boolean, planned: Set<WorldBlock> = emptySet()): Tally {
+        val pass = if (apply) Repair(level, chunk, actor, planned) else Preview(level, chunk, actor, planned)
+        pass.run()
+        return pass.tally
+    }
+
+    /**
+     * Once every chunk is done, the running liquid in the chunk that no source feeds any more: a chunk put back
+     * first is flowed into again from a neighbour's sources not yet taken. A flow a source still feeds is left
+     * to the game.
+     */
+    fun drainLeft(level: ServerLevel, chunk: ChunkPlan) {
+        if (chunk.positions.isEmpty()) return
+        val low = maxOf(level.minY, chunk.positions.minOf { it.at.y } - DRAIN_SPAN)
+        val high = minOf(level.maxY - 1, chunk.positions.maxOf { it.at.y } + DRAIN_SPAN)
+        val seen = HashSet<BlockPos>()
+        val orphaned = LinkedHashMap<BlockPos, BlockState>()
+        val columns = ChunkPos(chunk.chunkX, chunk.chunkZ)
+        for (x in columns.minBlockX..columns.maxBlockX) for (z in columns.minBlockZ..columns.maxBlockZ) {
+            for (y in low..high) {
+                val pos = BlockPos(x, y, z)
+                if (pos in seen || !running(level.getBlockState(pos))) continue
+                val flow = flowFrom(pos, level, seen)
+                if (!flow.fed) orphaned.putAll(flow.blocks)
+            }
+        }
+        for (pos in orphaned.keys) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+        for ((pos, was) in orphaned) level.updateNeighboursOnBlockSet(pos, was)
+    }
+
+    /** The chunk's plan against what stands there now. */
+    private abstract inner class Pass(
+        protected val level: ServerLevel,
+        private val chunk: ChunkPlan,
+        protected val actor: UUID?,
+        private val planned: Set<WorldBlock>,
+    ) {
+        val tally = Tally()
+        protected val world = level.world.uid
+        protected val positions = chunk.positions
+        protected val spots = positions.map { BlockPos(it.at.x, it.at.y, it.at.z) }
+        protected val before = spots.map { standingAt(level, it, codec) }
+        protected val states = before.map { it.state.asBlockData().asString }
+        protected val decisions = positions.mapIndexed { i, plan ->
+            decide(states[i], before[i].payload, { slotsOf(level.getBlockEntity(spots[i])) != null }, plan)
+        }
+
+        abstract fun run()
+
+        protected fun restored(plan: PositionPlan) {
+            tally.restored += plan.at
+            tally.breaks += plan.gone.breaks
+        }
+
+        // The halves of a chest go back as a pair, in the preview as in the world.
+        // A partner another chunk of the plan puts back is that chunk's to pair: read here, it is not back yet.
+        protected fun pairable(pos: BlockPos): Boolean {
+            val ours = blockToSectionCoord(pos.x) == chunk.chunkX && blockToSectionCoord(pos.z) == chunk.chunkZ
+            return owned(level, pos) && (ours || WorldBlock(world, pos.x, pos.y, pos.z) !in planned)
+        }
+
+        protected fun undoEntities(apply: Boolean) {
+            entities.run(level, positions.flatMap { it.entities }, actor, apply, tally)
+            for (plan in positions) if (plan.at in tally.restored) tally.piles += plan.gone.dropped
+        }
+
+        protected fun move(refill: Refill, slots: Slots): Int {
+            val template = refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage)
+            return putBack(slots, refill.at.slot, template, refill.qty) { codec.encode(it).form.contentEquals(refill.form) }
+        }
+    }
+
+    private inner class Preview(level: ServerLevel, chunk: ChunkPlan, actor: UUID?, planned: Set<WorldBlock>) :
+        Pass(level, chunk, actor, planned) {
+        override fun run() {
+            positions.forEachIndexed { i, plan ->
+                val state = decisions[i].state
+                if (!tally.count(plan, decisions[i]) || state == null) return@forEachIndexed
+                if (!emptied(state)) restored(plan)
+                tally.ghosts += Ghost(plan.at.copy(world = world), Bukkit.createBlockData(state))
+            }
+            val shown = pairGhosts()
+            positions.forEachIndexed { i, plan ->
+                tally.slots += plan.refills.size
+                plan.refills.mapTo(tally.traces) { Trace(it.lead, it.formId, it.qty) }
+                if (plan.refills.isNotEmpty()) {
+                    contentsAfter(spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }
+                }
+            }
+            undoEntities(apply = false)
+        }
+
+        // The blocks the preview draws, by position.
+        private fun pairGhosts(): Map<BlockPos, BlockState> {
+            val shown = HashMap<BlockPos, BlockState>()
+            for (ghost in tally.ghosts) shown[BlockPos(ghost.at.x, ghost.at.y, ghost.at.z)] = (ghost.data as CraftBlockData).state
+            val fixes = pairChests(shown.keys.toList(), { shown[it] ?: level.getBlockState(it) }, ::pairable)
+            if (fixes.isNotEmpty()) {
+                tally.ghosts.removeAll { BlockPos(it.at.x, it.at.y, it.at.z) in fixes }
+                for ((pos, state) in fixes) tally.ghosts += Ghost(WorldBlock(world, pos.x, pos.y, pos.z), state.asBlockData())
+            }
+            return shown + fixes
+        }
+
+        /**
+         * What a container will hold once the rollback is through, for the preview: what it holds now, or nothing
+         * where the block goes back anew or with its tag (`put` empties those), and then the slot postings given
+         * back, on a copy that no world knows. [shown] is the block the preview draws there, a chest's half paired.
+         */
+        private fun contentsAfter(pos: BlockPos, plan: PositionPlan, decision: Decision, shown: BlockState?): Contents? {
+            val target = decision.state
+            val standing = level.getBlockState(pos)
+            val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
+            val copy = slotsOf((state.block as? EntityBlock)?.newBlockEntity(pos, state)) ?: return null
+            val now = slotsOf(level.getBlockEntity(pos))
+            val kept = target == null || decision.settled.back?.payloadBefore == null && standing.block == state.block
+            if (now != null && kept) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
+            for (refill in plan.refills) move(refill, copy)
+            return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
+        }
+    }
+
+    private inner class Repair(level: ServerLevel, chunk: ChunkPlan, actor: UUID?, planned: Set<WorldBlock>) :
+        Pass(level, chunk, actor, planned) {
+        private val touched = BooleanArray(positions.size)
+        private val givenBack = GivenBack()
+
+        // ponytail: a box given back twice in one run (out, in and out again) restocks its name twice.
+        private val restock = ArrayList<Restock>()
+
+        /** Each step stands on the one before it: what is put back, told to its neighbours or filed too early sets off the rest. */
+        override fun run() {
+            val drained = drain()
+            // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
+            // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and
+            // undoing this rollback would see its own marks. ponytail: a row filed between this and the rollback's
+            // own still pushes them apart.
+            val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
+            positions.forEachIndexed { i, plan -> if (tally.count(plan, decisions[i])) change(i, plan, stamp) }
+            val put = spots.filterIndexed { i, _ -> touched[i] }
+            val paired = pairHalves(put)
+            reshapeAround(level, put)
+            settleLeaves(level, put)
+            lift(level, put)
+            quietObservers(level, put)
+            val doused = douse(level, spots, codec)
+            refill()
+            openPages()
+            // After the blocks, so a frame comes back to a wall that is there again.
+            undoEntities(apply = true)
+            val difference = differenceOf(stamp, paired, doused)
+            val moves = listOf(givenBackRows(difference, givenBack, actor), restock.map { it.row(stamp, actor) })
+            file(difference, moves, logs.get(world), placed, sink)
+            // A crater is all air: asked for here, its notes held up the region thread for a tick or two.
+            if (difference.overAir.isNotEmpty() && plugin.isEnabled) {
+                plugin.server.asyncScheduler.runNow(plugin) { difference.writeOff(placed, sink, difference.overAir) }
+            }
+            // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
+            for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
+            for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
+            for ((pos, was) in doused) level.updateNeighboursOnBlockSet(pos, was.state)
+        }
+
+        // After the books: one put back on its lectern opens at the first page.
+        private fun openPages() = decisions.forEachIndexed { i, decision ->
+            val lectern = level.getBlockEntity(spots[i]) as? LecternBlockEntity
+            if (touched[i] && decision.page != null && lectern != null) openAt(lectern, decision.page, level.registryAccess())
+        }
+
+        // What a source being taken away had run into goes with it, before anything is put back, and so does a
+        // flow the players' rows stand in: lava left running sets fire to the house the rollback puts back.
+        private fun drain(): List<Pair<BlockPos, BlockState>> {
+            val drained = positions.indices.flatMap { i ->
+                val was = before[i].state
+                val target = decisions[i].target
+                val source = was.block is LiquidBlock && was.fluidState.isSource
+                when {
+                    running(was) && positions[i].steps.isNotEmpty() -> listOf(spots[i] to was)
+                    source && target != null && target != states[i] -> ranFrom(spots[i], level::getBlockState) { owned(level, it) }
+                    else -> emptyList()
+                }
+            }
+            for ((pos, _) in drained) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+            return drained
+        }
+
+        // One block that will not go back is counted and logged, and costs the rest of the chunk nothing.
+        @Suppress("TooGenericExceptionCaught")
+        private fun change(i: Int, plan: PositionPlan, stamp: Long) {
+            val back = decisions[i].settled.back
+            val state = decisions[i].state
+            // A block back where one stands again is what lets the drops of its break be taken back.
+            val returnsBlock = state != null && !emptied(state)
+            try {
+                put(level, spots[i], state, back?.payloadBefore, keep = plan.refills.isEmpty())
+                touched[i] = true
+                if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
+                if (returnsBlock) restored(plan)
+            } catch (failure: Exception) {
+                tally.failed++
+                plugin.logger.log(Level.WARNING, "a rollback could not put back the block at ${spots[i]}", failure)
+            }
+        }
+
+        // A block the rollback changes loses its mark; one it puts back comes back marked when the position
+        // was marked at any moment of the span that ends with the row whose state it restores (`back`;
+        // null when no block is). A span, not the millisecond before: a mark and its row can
+        // share a millisecond or sit a little apart, and a stored row's time may be clamped later than its
+        // clock. Erring this way can only leave a survival block put back marked, never a creative one bare.
+        private fun moveMark(at: WorldBlock, back: Step?, stamp: Long) {
+            val block = level.world.getBlockAt(at.x, at.y, at.z)
+            val wasMarked = back != null && markSpan(back).let { CreativeMarks.markedDuring(block, it.first, it.last) }
+            CreativeMarks.unmark(block, stamp)
+            // A millisecond after its rows: undoing this rollback asks up to their time and must not see it.
+            if (wasMarked) CreativeMarks.mark(block, stamp + 1)
+        }
+
+        private fun pairHalves(put: List<BlockPos>): List<Pair<BlockPos, Standing>> =
+            pairChests(put, level::getBlockState, ::pairable).map { (pos, state) ->
+                val was = standingAt(level, pos, codec)
+                level.setBlock(pos, state, SHAPE_FLAGS)
+                pos to was
+            }
+
+        // After the blocks, so a chest that came back is there to take its contents.
+        private fun refill() = positions.forEachIndexed { i, plan ->
+            for (refill in plan.refills) {
+                tally.slots++
+                val container = slotsOf(level.getBlockEntity(BlockPos(refill.at.x, refill.at.y, refill.at.z)))
+                tally.giveBack(refill, container, removedHere = touched[i], givenBack) { slots ->
+                    move(refill, slots).also { if (it > 0) restock += refill.made?.restock.orEmpty() }
+                }
+            }
+        }
+
+        private fun differenceOf(stamp: Long, paired: List<Pair<BlockPos, Standing>>, doused: List<Pair<BlockPos, Standing>>): Difference {
+            val difference = rollbackDifference(world, actor, stamp)
+            // A position of the plan that was only doused or paired is one row, written here with the rest of the plan.
+            val beside = (paired + doused).mapTo(HashSet()) { it.first }
+            positions.forEachIndexed { i, plan ->
+                val turned = decisions[i].page != null && !decisions[i].reshaped
+                val now = standingAt(level, spots[i], codec)
+                difference.add(
+                    plan.at.x,
+                    plan.at.y,
+                    plan.at.z,
+                    if (turned) before[i].byPage() else before[i],
+                    if (turned) now.byPage() else now,
+                    blockRow = touched[i] || spots[i] in beside,
+                )
+            }
+            // A partner outside the plan made the other half again: a row of its own, like a fire put out beside it.
+            val besides = LinkedHashMap<BlockPos, Standing>()
+            val ours = spots.toHashSet()
+            for ((pos, was) in paired + doused) if (pos !in ours) besides.putIfAbsent(pos, was)
+            for ((pos, was) in besides) difference.add(pos.x, pos.y, pos.z, was, standingAt(level, pos, codec), blockRow = true)
+            return difference
+        }
+    }
+}
+
+private fun owned(level: ServerLevel, pos: BlockPos) =
+    Bukkit.isOwnedByCurrentRegion(level.world, blockToSectionCoord(pos.x), blockToSectionCoord(pos.z))
+
+private fun running(state: BlockState) = state.block is LiquidBlock && !state.fluidState.isSource
+
+// Running liquid that is joined together, and whether a source of it touches any of it.
+private class Flow(val blocks: Map<BlockPos, BlockState>, val fed: Boolean)
+
+// One too big to walk is taken as fed.
+private fun flowFrom(start: BlockPos, level: ServerLevel, seen: MutableSet<BlockPos>): Flow {
+    val fluid = level.getBlockState(start).fluidState.type
+    val flow = LinkedHashMap<BlockPos, BlockState>()
+    val queue = ArrayDeque(listOf(start))
+    seen += start
+    var fed = false
+    while (queue.isNotEmpty() && flow.size <= FLOW_LIMIT) {
+        val at = queue.removeFirst()
+        flow[at] = level.getBlockState(at)
+        for (direction in Direction.entries) {
+            val near = at.relative(direction)
+            // Another region's block cannot be read here, and a source may stand there: left as fed.
+            if (!owned(level, near)) return Flow(flow, fed = true)
+            val state = level.getBlockState(near)
+            when {
+                !state.fluidState.`is`(fluid) -> Unit
+                state.fluidState.isSource -> fed = true
+                state.block is LiquidBlock && seen.add(near) -> queue += near
+            }
+        }
+    }
+    return Flow(flow, fed || flow.size > FLOW_LIMIT)
+}
+
+/**
+ * Fire within [DOUSE_REACH] of every plan position, put out once the blocks are in, or it burns them
+ * again. What stood there, by position.
+ */
+private fun douse(level: ServerLevel, back: List<BlockPos>, codec: ItemFormCodec): List<Pair<BlockPos, Standing>> {
+    val out = LinkedHashMap<BlockPos, Standing>()
+    val reach = Vec3i(DOUSE_REACH, DOUSE_REACH, DOUSE_REACH)
+    for (spot in back) for (pos in BlockPos.betweenClosed(spot.subtract(reach), spot.offset(reach))) {
+        if (pos in out || !owned(level, pos) || !strayFire(level, pos)) continue
+        val at = pos.immutable()
+        out[at] = standingAt(level, at, codec)
+        level.setBlock(at, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+    }
+    return out.toList()
+}
+
+private val HEARTHS = listOf(BlockTags.INFINIBURN_OVERWORLD, BlockTags.INFINIBURN_NETHER, BlockTags.INFINIBURN_END)
+
+// Fire on an infiniburn block is somebody's hearth and stays.
+private fun strayFire(level: ServerLevel, pos: BlockPos): Boolean {
+    if (level.getBlockState(pos).block !is BaseFireBlock) return false
+    val below = level.getBlockState(pos.below())
+    return HEARTHS.none(below::`is`)
+}
+
+/**
+ * The neighbours outside the plan told of what came back beside them, the way the game tells them of any
+ * block set: leaves count their way to a log again. One that takes its shape from what is beside it is
+ * left as it stands, since what a griefer made of it is a row of its own and in the plan: worked out
+ * again it would lose a shape no rule of the game gives, which a builder's tool put there. Before the
+ * observers are quietened, which this would set off.
+ */
+private fun reshapeAround(level: ServerLevel, put: List<BlockPos>) {
+    fun shapedByNeighbours(state: BlockState) = shapeKeysOf(blockNameOf(state.asBlockData().asString)).isNotEmpty()
+    val planned = put.toHashSet()
+    for (pos in planned) {
+        val state = level.getBlockState(pos)
+        for (face in Direction.entries) {
+            val near = pos.relative(face)
+            if (near in planned || !owned(level, near) || shapedByNeighbours(level.getBlockState(near))) continue
+            level.neighborShapeChanged(face.opposite, near, pos, state, SHAPE_FLAGS, Block.UPDATE_LIMIT - 1)
+        }
+    }
+}
+
+/**
+ * A player standing where a wall came back is inside it and chokes: lifted to the first space above
+ * that holds them. Only players of this region; a mob in a restored wall is pushed out by the world.
+ */
+private fun lift(level: ServerLevel, put: List<BlockPos>) {
+    if (put.isEmpty()) return
+    // The players standing over this chunk's positions, found in its own sections: the world's list of
+    // players is every region's.
+    val around = AABB(put.first()).let { first -> put.fold(first) { box, pos -> box.minmax(AABB(pos)) } }.inflate(1.0)
+    for (player in level.getEntitiesOfClass(ServerPlayer::class.java, around)) {
+        val box = player.boundingBox
+        if (put.none { box.intersects(AABB(it)) } || level.noCollision(player, box)) continue
+        var up = 1.0
+        while (box.minY + up < level.maxY && !level.noCollision(player, box.move(0.0, up, 0.0))) up++
+        val at = player.bukkitEntity.location
+        player.bukkitEntity.teleportAsync(at.clone().add(0.0, floor(box.minY + up) - at.y, 0.0))
+    }
+}
+
+// Leaves put back at distance 1 count their way to a log again: the tick sets the distance and tells the
+// leaves beside it, which count on from there.
+private fun settleLeaves(level: ServerLevel, put: List<BlockPos>) {
+    for (spot in put) {
+        val state = level.getBlockState(spot)
+        if (state.block is LeavesBlock && !state.getValue(LeavesBlock.PERSISTENT)) level.scheduleTick(spot, state.block, 1)
+    }
+}
+
+// An observer sees the rollback put a block in front of it, or take the griefer's trigger away, and fires:
+// the flying machine it is part of, just put back, set off again under the rollback's name.
+private fun quietObservers(level: ServerLevel, put: List<BlockPos>) {
+    for (spot in put) for (face in Direction.entries) {
+        val at = spot.relative(face)
+        val state = level.getBlockState(at)
+        if (state.block is ObserverBlock && at.relative(state.getValue(ObserverBlock.FACING)) == spot) {
+            level.blockTicks.clearArea(BoundingBox(at))
+        }
+    }
+}
+
+private fun put(level: ServerLevel, pos: BlockPos, state: String?, payload: ByteArray?, keep: Boolean) {
+    val next = state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state }
+    // A container an earlier rollback already put back and filled, reshaped again by a second one (a chest
+    // half paired otherwise): its postings were given back then and are not given again (`keep`: nothing
+    // left to refill here), so what it holds now stays in it. Cleared with the tag below, the store went
+    // empty. Where postings still refill it they rebuild it whole, and keeping it too would double it.
+    val held = (level.getBlockEntity(pos) as? BaseContainerBlockEntity)
+        ?.takeIf { keep && (next == null || level.getBlockState(pos).block == next.block) }
+        ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
+    if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
+    val entity = level.getBlockEntity(pos) ?: return
+    val tag = payload?.let(::nbtOf)
+    if (tag != null && loads(entity, tag, replaced = next != null)) {
+        entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
+        // The tag still holds what the block held when the row was written, and the slot postings give
+        // that back; loading it as well would hand everything out twice.
+        (entity as? Clearable)?.clearContent()
+        if (held != null && entity is BaseContainerBlockEntity && entity.containerSize == held.size) {
+            held.forEachIndexed(entity::setItem)
+        }
+        entity.setChanged()
+        level.chunkSource.blockChanged(pos)
+    }
+    // A shelf's logged state shows the books it held, but only the slot postings put books back, each
+    // marking its own slot. A slot no posting refills would show a book that is not there, can't be taken
+    // and drops nothing, and taking from an empty slot never clears the mark.
+    if (entity is ChiseledBookShelfBlockEntity) {
+        val shown = level.getBlockState(pos)
+        val filled = shelfState(shown, entity)
+        if (filled != shown) level.setBlock(pos, filled, PLACE_FLAGS)
+    }
+}

@@ -51,8 +51,8 @@ enum class EntityKind(val id: Int) {
 }
 
 // These numbers are written into every stored key and must never change. They are named here rather
-// than spelled out at each holder because the decoder and the region scan both have to switch on
-// them by value, where the compiler cannot check that the set is complete.
+// than spelled out at each holder because the decoder and the chunk-time index both have to tell
+// holders apart by these values, where the compiler cannot check that the set is complete.
 object HolderType {
     const val PLAYER_INV = 0
     const val PLAYER_EQUIP = 1

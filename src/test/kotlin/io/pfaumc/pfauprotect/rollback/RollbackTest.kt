@@ -9,11 +9,13 @@ import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.senderInto
 import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -44,6 +46,7 @@ import io.pfaumc.pfauprotect.storage.BlockCodec
 import io.pfaumc.pfauprotect.storage.rawPut
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import net.minecraft.nbt.CompoundTag
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -279,7 +282,7 @@ class RollbackTest : PlannedRollbacks() {
             Settings.maxRollbackPositions = 3
             assertEquals(3, around(rollbackFilter(alice)).positions)
             Settings.maxRollbackPositions = 2
-            val refused = RollbackReader(shared, logs).around(world, 0, 64, 0, 15, 0, Long.MAX_VALUE, rollbackFilter(alice), false)
+            val refused = RollbackReader(shared, logs).around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, rollbackFilter(alice))
             assertEquals(3, (refused as Refused).positions)
         } finally {
             Settings.maxRollbackPositions = limit
@@ -314,7 +317,7 @@ class RollbackTest : PlannedRollbacks() {
         rawPut(dir.resolve("blocks").resolve(world.toString()), "rows", BlockCodec.key(3, 64, 3, row.timestamp, row.eventId, row.ordinal), ByteArray(0))
         log = logs.open(world)
 
-        val reading = RollbackReader(shared, logs).around(world, 3, 64, 3, 2, 0, Long.MAX_VALUE, rollbackFilter())
+        val reading = RollbackReader(shared, logs).around(world, boxAround(3, 64, 3, 2), 0, Long.MAX_VALUE, rollbackFilter())
         assertTrue((reading as? Refused)?.reason?.contains("could not be read") == true, (reading as? Refused)?.reason ?: "planned")
     }
 
@@ -408,7 +411,7 @@ class RollbackTest : PlannedRollbacks() {
 
         val planned = positions(around(rollbackFilter(bob, causes = Action.BLOCK.causes)))
         assertEquals(listOf(box to listOf(16)), planned.map { p -> p.at to p.refills.map { it.qty } })
-        assertEquals(listOf(Cause.BLOCK_DROP), planned.single().breaks.map { it.cause })
+        assertEquals(listOf(Cause.BLOCK_DROP), planned.single().gone.breaks.map { it.cause })
     }
 
     // Bob set the box down and broke it within the same second. `action:-block` keeps the break, and with it only
@@ -426,6 +429,28 @@ class RollbackTest : PlannedRollbacks() {
 
         val planned = positions(around(rollbackFilter(bob, causes = Action.BLOCK_BREAK.causes)))
         assertEquals(listOf(16), planned.single().refills.map { it.qty })
+    }
+
+    // Bob turned the page and broke the lectern within the same second. `action:interact` keeps the turn alone, and
+    // the book the break threw out is the break's to give back.
+    @Test
+    fun `a page turned beside a break does not bring back what the break threw out`() {
+        val lectern = "minecraft:lectern[facing=south,has_book=true,powered=false]"
+        val turned = BlockChange(
+            5, 64, 5, lectern, lectern, Cause.BLK_LECTERN_PAGE, T0 - 500, actor = bob,
+            payloadBefore = pagePayload(0), payloadAfter = pagePayload(1),
+        )
+        log.submit(listOf(turned))
+        log.submit(listOf(BlockChange(5, 64, 5, lectern, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = bob)))
+        log.drain()
+        val fell = ItemEntityRef(UUID.randomUUID())
+        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 5, 64, 5, 0), fell, diamond, null, 1, T0, actor = bob))
+        shared.drain()
+
+        val page = positions(around(rollbackFilter(bob, causes = Action.INTERACT.causes)))
+        assertEquals(emptyList<Int>(), page.flatMap { p -> p.refills.map { it.qty } })
+        val whole = positions(around(rollbackFilter(bob, causes = Action.BLOCK_BREAK.causes)))
+        assertEquals(listOf(1), whole.single().refills.map { it.qty })
     }
 
     // The second rollback of the same theft would mint the diamonds a second time.
@@ -670,7 +695,8 @@ class RollbackTest : PlannedRollbacks() {
             // The centre whose square starts on a chunk's last block and so spans the most chunks.
             val centre = 15 + widest % 16
             val reading = RollbackReader(shared, logs).around(
-                world, centre, 64, centre, widest, 0, Long.MAX_VALUE, RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
+                world, boxAround(centre, 64, centre, widest), 0, Long.MAX_VALUE,
+                RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
             )
             assertTrue(reading is Planned)
             val said = ArrayList<String>()
@@ -686,7 +712,8 @@ class RollbackTest : PlannedRollbacks() {
     @Test
     fun `a world with no open base is refused`() {
         val refused = RollbackReader(shared, logs).around(
-            UUID.randomUUID(), 0, 64, 0, 4, 0, Long.MAX_VALUE, RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
+            UUID.randomUUID(), boxAround(0, 64, 0, 4), 0, Long.MAX_VALUE,
+            RowFilter(shared, LookupQuery(all = true), emptyList(), emptyMap()),
         )
         assertTrue(refused is Refused, "a world with no open base has nothing to roll back over")
     }
@@ -720,7 +747,7 @@ class RollbackTest : PlannedRollbacks() {
         Debug.sink = { lines += it }
         Debug.on = true
         val reading = try {
-            RollbackReader(shared, logs).around(world, 2, 64, 2, 2, 0, Long.MAX_VALUE, rollbackFilter(alice), column = true)
+            RollbackReader(shared, logs).around(world, boxAround(2, 64, 2, 2).column(), 0, Long.MAX_VALUE, rollbackFilter(alice))
         } finally {
             Debug.on = false
         }
@@ -732,11 +759,33 @@ class RollbackTest : PlannedRollbacks() {
         lines.clear()
         Debug.on = true
         val refused = try {
-            RollbackReader(shared, logs).around(world, 12, 64, 12, 1, 0, Long.MAX_VALUE, rollbackFilter())
+            RollbackReader(shared, logs).around(world, boxAround(12, 64, 12, 1), 0, Long.MAX_VALUE, rollbackFilter())
         } finally {
             Debug.on = false
         }
         assertTrue((refused as Refused).reason.startsWith("that window holds more item history"), refused.reason)
         assertTrue(lines.any { "refused: item history over the item rows cap" in it }, lines.joinToString("\n"))
+    }
+
+    // The rollback took Alice's dirt away, and Bob put his stone there the moment it was done: the dirt is written off
+    // and his stone keeps its item.
+    @Test
+    fun `a block put down right after a rollback keeps its own item`() {
+        val at = WorldBlock(world, 3, 64, 3)
+        val dirt = byteArrayOf(3)
+        val stone = byteArrayOf(1)
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 0), at, dirt, null, 1, T0))
+        shared.setFormAt(at, dirt)
+        shared.drain()
+
+        val difference = rollbackDifference(world, alice, T0 + 100).apply { replaced += at }
+        file(difference, emptyList(), log, shared, shared::submit)
+        shared.setFormAt(at, stone)
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(bob, 0), at, stone, null, 1, T0 + 101))
+        shared.drain()
+
+        assertArrayEquals(stone, shared.formAt(at))
+        val held = shared.holderEntries(at, 0, Long.MAX_VALUE).groupBy { it.itemFormId }.mapValues { (_, rows) -> rows.sumOf { it.qty } }
+        assertEquals(mapOf(shared.forms.lookup(dirt) to 0, shared.forms.lookup(stone) to 1), held)
     }
 }

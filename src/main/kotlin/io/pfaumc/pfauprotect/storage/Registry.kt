@@ -4,31 +4,34 @@ import io.pfaumc.pfauprotect.model.idIndex
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-enum class RegistryNamespace(val id: Int, val maxId: Int) {
-    ITEM_TYPE(0, 0xFFFF),
-    ENTITY_TYPE(1, 0xFFFF),
-    ENCHANTMENT(2, 0xFFFF),
-    DATA_COMPONENT_TYPE(3, 0xFFFF),
-    POTION(4, 0xFFFF),
+// The highest number that fits the two bytes most of them are stored in.
+private const val TWO_BYTES = 0xFFFF
+
+enum class RegistryNamespace(val id: Int, val maxId: Int = TWO_BYTES) {
+    ITEM_TYPE(id = 0),
+    ENTITY_TYPE(id = 1),
+    ENCHANTMENT(id = 2),
+    DATA_COMPONENT_TYPE(id = 3),
+    POTION(id = 4),
 
     // One short of the two bytes a world number is stored in. A scan for a world nobody registered
     // has to find nothing, and it says so by putting -1 through those two bytes, which lands on
     // 0xFFFF; handing that number to a real world would point such a scan at that world's rows.
-    WORLD(5, 0xFFFE),
-    PLAYER(6, Int.MAX_VALUE),
+    WORLD(id = 5, maxId = TWO_BYTES - 1),
+    PLAYER(id = 6, maxId = Int.MAX_VALUE),
 
     // Keyed by the whole `blockData.asString`, not by the vanilla state number: the numbers are
     // renumbered from one game version to the next while the string survives the update, and the
     // string is itself what `Bukkit.createBlockData` takes to put the state back.
-    BLOCK_STATE(7, 0xFFFF),
+    BLOCK_STATE(id = 7),
 
     // Keyed by the name of the InventoryType constant, not by its ordinal: a new type added anywhere
     // but the end renumbers every constant after it, and rows already on disk would then quietly name
     // a different menu than the one they were written for.
-    MENU_TYPE(8, 0xFFFF),
+    MENU_TYPE(id = 8),
 
     // What killed a mob, by the damage type's registry key: drowned, dried out, fell, crammed.
-    DAMAGE_TYPE(9, 0xFFFF),
+    DAMAGE_TYPE(id = 9),
     ;
 
     internal val usesUuid: Boolean get() = this == WORLD || this == PLAYER
@@ -102,9 +105,10 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
 
     override fun uuid(ns: RegistryNamespace, id: Int): UUID? = uuidsById[ns]?.get(id)
 
-    // The numbers a batch has minted and not yet written, seen only by the thread running it: every other
-    // thread misses them in `ids` and waits in `assign` until the batch is on disk.
-    private var batch: LinkedHashMap<Pair<RegistryNamespace, String>, Int>? = null
+    // The numbers handed out and not yet written, seen only by the thread holding the lock: every other
+    // thread misses them in `ids` and waits in `assign` until they are on disk.
+    private val minted = LinkedHashMap<Pair<RegistryNamespace, String>, Int>()
+    private var batching = false
 
     /**
      * Mints whatever `body` asks for in one synced write instead of one apiece, which is what a fill of
@@ -113,41 +117,33 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
      */
     @Synchronized
     fun <T> batched(body: () -> T): T {
-        val minted = LinkedHashMap<Pair<RegistryNamespace, String>, Int>()
-        batch = minted
+        batching = true
         return try {
             body()
         } finally {
-            batch = null
-            publish(minted)
+            batching = false
+            publish()
         }
     }
 
-    private fun publish(minted: Map<Pair<RegistryNamespace, String>, Int>) {
+    // Forgotten before the write: numbers a failed write left behind would go out with a later one's.
+    private fun publish() {
         if (minted.isEmpty()) return
-        store.persist(minted.map { (name, id) -> RegistryRow(name.first, keyBytes(name.first, name.second), id) })
-        for ((name, id) in minted) remember(name.first, name.second, id)
+        val fresh = minted.toMap()
+        minted.clear()
+        store.persist(fresh.map { (name, id) -> RegistryRow(name.first, keyBytes(name.first, name.second), id) })
+        for ((name, id) in fresh) remember(name.first, name.second, id)
     }
 
-    // Checked before the counter is consumed: a rejected assignment that had already bumped the
-    // persisted counter would push every later attempt further out of range.
     @Synchronized
     private fun assign(ns: RegistryNamespace, key: String): Int {
-        ids.getValue(ns)[key]?.let { return it }
-        batch?.get(ns to key)?.let { return it }
-        val used = size(ns)
-        if (used > ns.maxId) {
-            throw IllegalStateException("registry $ns is full: $used ids used, max ${ns.maxId}")
-        }
+        (ids.getValue(ns)[key] ?: minted[ns to key])?.let { return it }
+        // Before a number is spent: the refusal would otherwise push every later attempt further out of range.
+        check(size(ns) <= ns.maxId) { "registry $ns is full: ${size(ns)} ids used, max ${ns.maxId}" }
         val id = store.nextId(ns)
-        if (id < 0 || id > ns.maxId) {
-            throw IllegalStateException("registry $ns is full: id $id exceeds max ${ns.maxId}, size $used")
-        }
-        batch?.let {
-            it[ns to key] = id
-            return id
-        }
-        publish(mapOf((ns to key) to id))
+        check(id in 0..ns.maxId) { "registry $ns is full: id $id exceeds max ${ns.maxId}, size ${size(ns)}" }
+        minted[ns to key] = id
+        if (!batching) publish()
         return id
     }
 
@@ -162,7 +158,7 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
     }
 
     private fun keyBytes(ns: RegistryNamespace, key: String): ByteArray =
-        if (ns.usesUuid) ByteWriter(16).uuid(UUID.fromString(key)).toByteArray() else key.toByteArray()
+        if (ns.usesUuid) ByteWriter(UUID_SIZE).uuid(UUID.fromString(key)).toByteArray() else key.toByteArray()
 
     private fun decodeKey(ns: RegistryNamespace, keyBytes: ByteArray): String =
         if (ns.usesUuid) ByteReader(keyBytes).uuid().toString() else String(keyBytes)

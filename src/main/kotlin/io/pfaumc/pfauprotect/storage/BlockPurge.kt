@@ -1,5 +1,7 @@
 package io.pfaumc.pfauprotect.storage
 
+import io.pfaumc.pfauprotect.storage.rocks.ChunkedBatch
+import io.pfaumc.pfauprotect.storage.rocks.forEachRow
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
 import org.rocksdb.WriteOptions

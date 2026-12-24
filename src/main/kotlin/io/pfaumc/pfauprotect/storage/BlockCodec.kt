@@ -75,10 +75,9 @@ private const val ACTOR_FLAG = 0x10
 private const val BEFORE_FLAG = 0x20
 private const val AFTER_FLAG = 0x40
 
-private fun optionalBits(actor: UUID?, before: Long?, after: Long?): Int =
-    (if (actor != null) ACTOR_FLAG else 0) or
-        (if (before != null) BEFORE_FLAG else 0) or
-        (if (after != null) AFTER_FLAG else 0)
+private fun optionalBits(actor: UUID?, before: Long?, after: Long?): Int = (if (actor != null) ACTOR_FLAG else 0) or
+    (if (before != null) BEFORE_FLAG else 0) or
+    (if (after != null) AFTER_FLAG else 0)
 
 private fun writeOptionals(w: ByteWriter, actor: UUID?, before: Long?, after: Long?, ids: IdResolver) {
     if (actor != null) w.varInt(ids.id(RegistryNamespace.PLAYER, actor))
@@ -108,7 +107,7 @@ object EntityCodec {
             (if (death) WITH_DEATH else VERSION) or
                 confidenceBits(row.confidence) or
                 optionalBits(row.actor, row.payloadBefore, row.payloadAfter) or
-                (if (row.drops.isNotEmpty()) DROPS_FLAG else 0)
+                (if (row.drops.isNotEmpty()) DROPS_FLAG else 0),
         )
         w.byte(row.kind.id)
         w.byte(row.cause.id)
@@ -145,10 +144,13 @@ object EntityCodec {
         val payloadBefore = if (header and BEFORE_FLAG != 0) v.varLong() else null
         val payloadAfter = if (header and AFTER_FLAG != 0) v.varLong() else null
         val drops = if (header and DROPS_FLAG != 0) List(v.varInt()) { v.uuid() } else emptyList()
-        val death = if (version == WITH_DEATH) v.varInt().takeIf { it > 0 }?.let { names.keyOf(RegistryNamespace.DAMAGE_TYPE, it - 1) } else null
-        val via = if (version == WITH_DEATH) v.varInt().takeIf { it > 0 }?.let { typeOf(it - 1) } else null
+
+        // Filed one up, so that 0 stands for none.
+        fun named(ns: RegistryNamespace) = v.varInt().takeIf { it > 0 }?.let { names.keyOf(ns, it - 1) }
+        val death = if (version == WITH_DEATH) named(RegistryNamespace.DAMAGE_TYPE) else null
+        val via = if (version == WITH_DEATH) named(RegistryNamespace.ENTITY_TYPE) else null
         val k = ByteReader(key)
-        val pos = Zcode.decode(k.bytes(Zcode.SIZE))
+        val pos = k.position()
         return EntityRow(
             x = pos[0], y = pos[1], z = pos[2],
             timestamp = k.longBE(), eventId = k.longBE(), ordinal = k.byte(),
@@ -246,7 +248,7 @@ object BlockCodec {
         val payloadAfter = if (header and AFTER_FLAG != 0) v.varLong() else null
 
         val k = ByteReader(key)
-        val pos = Zcode.decode(k.bytes(Zcode.SIZE))
+        val pos = k.position()
         return BlockRow(
             x = pos[0],
             y = pos[1],
@@ -265,9 +267,8 @@ object BlockCodec {
         )
     }
 
-    private fun header(row: BlockRow): Int =
-        VERSION or
-            confidenceBits(row.confidence) or
-            optionalBits(row.actor, row.payloadBefore, row.payloadAfter) or
-            (if (row.alongside) ALONGSIDE_FLAG else 0)
+    private fun header(row: BlockRow): Int = VERSION or
+        confidenceBits(row.confidence) or
+        optionalBits(row.actor, row.payloadBefore, row.payloadAfter) or
+        (if (row.alongside) ALONGSIDE_FLAG else 0)
 }

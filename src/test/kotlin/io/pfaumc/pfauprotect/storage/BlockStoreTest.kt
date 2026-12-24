@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rocksdb.RocksDBException
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.HexFormat
@@ -253,7 +254,7 @@ class BlockStoreTest : BothPlanes() {
         whileClosed { base -> rawPut(base, "rows", BlockCodec.key(2, 64, 2, T0 + 5, 999, 0), ByteArray(0)) }
 
         assertEquals(listOf(stateOf(STONE), stateOf(DIRT)), log.rowsAt(2, 64, 2).map { it.stateAfter })
-        assertEquals(3, log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 100, reverse = false).size)
+        assertEquals(3, log.newestInBox(Box(0, 15, 60, 70, 0, 15), 0, Long.MAX_VALUE, 100, Steps(1000), { true }) { true }.blocks.size)
         assertEquals(stateOf(DIRT), log.standingAt(2, 64, 2).row?.stateAfter)
 
         val whole = log.windowAt(2, 64, 2, 0, Long.MAX_VALUE, budget = 100)
@@ -634,7 +635,9 @@ class BlockStoreTest : BothPlanes() {
         whileClosed {}
         whileClosed { base -> damageTables(base, "rows") }
 
-        assertThrows(RocksDBException::class.java) { log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 100, reverse = false) }
+        assertThrows(RocksDBException::class.java) {
+            log.newestInBox(Box(0, 15, 60, 70, 0, 15), 0, Long.MAX_VALUE, 100, Steps(1000), { true }) { true }
+        }
         assertThrows(RocksDBException::class.java) { log.rowsAt(0, 64, 0) }
         assertThrows(RocksDBException::class.java) { log.purgeBefore(T0 + 1_000, dryRun = true) }
     }
@@ -662,6 +665,24 @@ class BlockStoreTest : BothPlanes() {
         logs.close()
 
         assertThrows(IllegalStateException::class.java) { logs.open(UUID.randomUUID()) }
+    }
+
+    // A base that fails before it is open must hand back what it took, or the ledger can never free the cache it lent
+    // and the next start of the ledger finds the file lock held.
+    @Test
+    fun `a base whose directory cannot be made gives back what it borrowed`() {
+        val file = Files.createFile(dir.resolve("a-file"))
+
+        assertThrows(IOException::class.java) { BlockLog(file, shared, { }, { true }) }
+        assertThrows(IOException::class.java) { RocksItemLog(file) }
+        logs.close()
+        shared.close()
+
+        assertFalse(shared.blockCache.isOwningHandle, "the ledger kept its cache for a base that never opened")
+        openPlanes()
+        log.submit(listOf(placed(1, 64, 1)))
+        log.drain()
+        assertEquals(1, log.rowsAt(1, 64, 1).size)
     }
 
     // The cache and the memtable budget are the ledger's, lent to every base. A base still open when the
@@ -721,10 +742,11 @@ class BlockStoreTest : BothPlanes() {
         assertEquals(stateOf(STONE), here[0].stateAfter)
         assertEquals(alice, here[0].actor)
 
-        // 120 is the next chunk over, so the chunk walk has to stop short of it.
+        // 120 is the next chunk over, so a box of this chunk has to stop short of it.
         assertEquals(
             setOf(100 to 64, 104 to 70),
-            log.inChunk(6, -13, 0, Long.MAX_VALUE, limit = 100, reverse = false).map { it.x to it.y }.toSet(),
+            log.newestInBox(Box(96, 111, -64, 320, -208, -193), 0, Long.MAX_VALUE, 100, Steps(1000), { true }) { true }
+                .blocks.map { it.x to it.y }.toSet(),
         )
     }
 
@@ -757,21 +779,6 @@ class BlockStoreTest : BothPlanes() {
 
         val rows = wide.map { log.rowsAt(it.x, 64, 40) }
         assertEquals(600, rows.count { it.size == 1 })
-    }
-
-    @Test
-    fun `a chunk answers by time and not by position`() {
-        log.submit(listOf(placed(15, 64, 15, ts = T0)))
-        log.submit(listOf(placed(1, 64, 1, after = DIRT, ts = T0 + 5000)))
-        log.drain()
-
-        assertEquals(listOf(T0 + 5000, T0), log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 100, reverse = true).map { it.timestamp })
-        assertEquals(listOf(1 to 1), log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 1, reverse = true).map { it.x to it.z })
-        assertEquals(listOf(15 to 15), log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 1, reverse = false).map { it.x to it.z })
-        assertEquals(
-            listOf(T0, T0 + 5000),
-            log.inChunk(0, 0, T0, T0 + 5000, limit = 100, reverse = false).map { it.timestamp },
-        )
     }
 
     // A radius walks the positions of its box backward and reads each only while it is newer than the page,
@@ -990,7 +997,7 @@ class BlockStoreTest : BothPlanes() {
         logs.close(world)
 
         assertTrue(log.rowsAt(5, 64, 5).isEmpty())
-        assertTrue(log.inChunk(0, 0, 0, Long.MAX_VALUE, limit = 100, reverse = false).isEmpty())
+        assertTrue(log.newestInBox(Box(0, 15, 60, 70, 0, 15), 0, Long.MAX_VALUE, 100, Steps(1000), { true }) { true }.blocks.isEmpty())
         assertNull(log.standingAt(5, 64, 5).row)
         assertFalse(log.submit(listOf(placed(9, 64, 9))))
         log.drain()

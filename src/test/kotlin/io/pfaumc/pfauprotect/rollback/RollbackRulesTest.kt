@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
 import io.pfaumc.pfauprotect.markedDuring
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.likedOf
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.bukkit.util.Vector
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
@@ -69,7 +71,7 @@ class RollbackRulesTest {
     private fun step(before: String, after: String) = Step(before, after, null)
 
     private fun planOf(vararg steps: Step, origin: String? = null) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), emptyList(), emptyList(), emptyList(), emptyList(), origin)
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), first = origin?.let(::Beginning))
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
@@ -381,10 +383,15 @@ class RollbackRulesTest {
         assertTrue(rows.all { it.cause == Cause.ROLLBACK && it.from == Void && it.qty == 7 }, "$rows")
         assertEquals(given, rows.flatMap { it.reverts })
 
-        val dug = difference().apply {
-            add(1, 64, 2, Standing(Blocks.STONE.defaultBlockState(), null, null), Standing(Blocks.AIR.defaultBlockState(), null, null))
-        }
+        val stone = Standing(Blocks.STONE.defaultBlockState(), null, null)
+        val air = Standing(Blocks.AIR.defaultBlockState(), null, null)
+        val dug = difference().apply { add(1, 64, 2, stone, air) }
         assertEquals(listOf(Cause.ROLLBACK), dug.rows.map { it.cause })
+        assertEquals(listOf(WorldBlock(world, 1, 64, 2)), dug.replaced)
+        val over = difference().apply { add(1, 64, 2, air, stone) }
+        assertEquals(emptyList<WorldBlock>() to listOf(WorldBlock(world, 1, 64, 2)), over.replaced to over.overAir)
+        val wet = difference().apply { add(1, 64, 2, air, Standing(Blocks.WATER.defaultBlockState(), null, null)) }
+        assertEquals(1, wet.replaced.size, "another block may be put down into it at once")
     }
 
     // A stolen stack goes back into the slot it left; when somebody has filled that slot since, it goes
@@ -436,11 +443,11 @@ class RollbackRulesTest {
     @Test
     fun `a page turned before the book was taken goes back with the book`() {
         val state = lectern(book = true)
-        val book = Refill(Container(world, 1, 64, 1, 0), diamond, 5, null, 1, PostingRef(9, 0), PlayerInv(alice, 0))
+        val book = Refill(ledgerEntry(Container(world, 1, 64, 1, 0), PlayerInv(alice, 0)).copy(qty = -1), diamond)
         val steps = listOf(Step(state, state, page(1), payloadAfter = page(2)))
         fun decided(vararg refills: Refill): Decision {
             val at = WorldBlock(world, 1, 64, 1)
-            val plan = PositionPlan(at, steps, refills.toList(), emptyList(), emptyList(), emptyList(), state)
+            val plan = PositionPlan(at, steps, refills.toList(), first = Beginning(state))
             return decide(lectern(book = false), bytesOf(CompoundTag()), { true }, plan)
         }
 
@@ -518,9 +525,9 @@ class RollbackRulesTest {
             Ghost(WorldBlock(world, -40, 64, 0), stone),
             Ghost(WorldBlock(world, 0, 70, 0), stone),
         )
-        val shown = nearest(ghosts, world, 0.5, 64.0, 0.5, 4).map { Triple(it.at.world == world, it.at.x, it.at.y) }
+        val shown = nearest(ghosts, world, Vector(0.5, 64.0, 0.5), 4).map { Triple(it.at.world == world, it.at.x, it.at.y) }
         assertEquals(listOf(Triple(true, 3, 64), Triple(true, 0, 70), Triple(true, -40, 64), Triple(true, 150, 64)), shown)
-        assertEquals(nether, nearest(ghosts, world, 0.5, 64.0, 0.5, 5).last().at.world)
+        assertEquals(nether, nearest(ghosts, world, Vector(0.5, 64.0, 0.5), 5).last().at.world)
     }
 
     @Test
@@ -560,7 +567,8 @@ class RollbackRulesTest {
     fun `the postings of a container the rollback took away are given back with it`() {
         val chest = Container(world, 1, 64, 1, 0)
         val player = PlayerInv(alice, 0)
-        fun refill(ordinal: Int, qty: Int, lead: Holder) = Refill(chest, diamond, 5, null, qty, PostingRef(9, ordinal), lead)
+        fun refill(ordinal: Int, qty: Int, lead: Holder) =
+            Refill(ledgerEntry(chest, lead).copy(txId = 9, ordinal = ordinal, itemFormId = 5, qty = -qty, damage = null), diamond)
         val hopper = refill(0, 3, Container(world, 1, 63, 1, 0))
         val carried = refill(1, 2, player)
         val arrived = refill(2, -4, Container(world, 1, 65, 1, 0))

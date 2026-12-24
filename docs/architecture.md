@@ -29,7 +29,9 @@ with what it had minted forgotten so the retry writes it again. Meanwhile new wo
 (`pfauprotect_dropped`), except rollback rows and notes, which are always kept. The failure is logged as `writer cannot write` once and then every 5 minutes, which is
 what the Grafana alert matches, and `pfauprotect_writer_failing` is 1 for the base. A full disk stops a base, and
 RocksDB resumes it by itself within seconds of the disk having room. `drain` fails at once while a writer is failing,
-so rollbacks refuse to run on a journal that is behind. Logically, every change is a `Transfer` of `qty > 0`
+so rollbacks refuse to run on a journal that is behind. The RocksDB helpers both planes share (opening and closing
+with `BaseGate`, walks, batches) are in `storage/rocks/`, which imports nothing of `storage`; the chunk-time index
+both keep, with the newest-first walk of a box, is `ChunkIndex.kt`. Logically, every change is a `Transfer` of `qty > 0`
 from one `Holder` to another (`Model.kt`); `entries` stores it as two `LedgerEntry` postings, a negative one on the
 source and a positive one on the target, and skips holders that are not addressable. Holders are:
 player inv/equip/cursor/ender, menu slot (not addressable), container, entity slot, item entity, nested
@@ -139,7 +141,7 @@ again and runs it, a chunk per region task, eight at a time; `/pp cancel` stops 
 The previewing player is shown the blocks as they would stand (client-side only, `Ghosts.kt`: the nearest first, sent again when the client gets their chunk or clicks one) until apply, cancel or expiry.
 `event:<token>` from a lookup line rolls back that one event: it reads a window around the event (default radius 8
 blocks, ±1 second) and keeps the event's own rows. It writes compensating rows (`Cause.ROLLBACK`) in both planes and never
-edits old ones. Dynamite a blast or a fire took is not put back (`primed`, `Plan.kt`): it went off, and set again beside
+edits old ones. Dynamite a blast or a fire took is not put back (`primed`, `Reader.kt`): it went off, and set again beside
 what lit it, it would go off a second time; the crater around it is. A rollback's own rows are only rolled back when `action:rollback` names them, which is also how a
 rollback is undone. What it put back is then taken back from whoever carried it off (`Confiscation.kt`): from an
 online player through an `Intent`, from an offline one at their next join, from a pile still lying where it lies.
@@ -237,7 +239,7 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   (which also keeps a player's rows that left their own slots with no position: drops, pickups, eating). `item`
   leaves containers out. Block placement and purge openings are never crossings. A rollback takes them only alone,
   with `user:` and no radius but `global` (`refusalOf`), and reads those players' hands rather than a place
-  (`handMoves`): what left them goes back to them, taken from wherever it is now (a pile followed as a death's is, a
+  (`HandReader`): what left them goes back to them, taken from wherever it is now (a pile followed as a death's is, a
   container it was put into or whoever took it out of there since, another player, an arrow followed out of its
   slot; a pile a hopper or a mob took is beyond reach), and what went into nothing (eaten,
   burnt, thrown, despawned) out of nothing, as CoreProtect gives it; what came in is taken away. Left alone: their

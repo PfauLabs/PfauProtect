@@ -1,13 +1,16 @@
 package io.pfaumc.pfauprotect.storage
 
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.ChunkedBatch
+import io.pfaumc.pfauprotect.storage.rocks.forEachRow
+import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
+import io.pfaumc.pfauprotect.storage.rocks.seekKey
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
 import org.rocksdb.WriteOptions
 import java.nio.file.Path
 import java.util.UUID
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
 
 // The causes `by_broken` files: a player's own break, here or in CoreProtect.
 internal val BROKEN_CAUSES = setOf(Cause.BLK_PLAYER_BREAK, Cause.BLK_CP_BREAK)
@@ -29,8 +32,7 @@ class BrokenBlocks internal constructor(
     // The base's block rows, which the entries lead to.
     private val rows: ColumnFamilyHandle,
     private val registries: Registries,
-    private val lock: ReentrantReadWriteLock,
-    private val open: () -> Boolean,
+    private val gate: BaseGate,
 ) {
     /** Every state of the blocks [names], with their namespace, that has a number yet. */
     fun statesOf(names: Collection<String>): List<Int> {
@@ -93,8 +95,7 @@ class BrokenBlocks internal constructor(
     }
 
     // One state's walk under the lock, newest first, until [read] has its rows of it. False when the base is closed.
-    private fun readState(state: Int, window: LongRange, read: Read): Boolean = lock.read {
-        if (!open()) return false
+    private fun readState(state: Int, window: LongRange, read: Read): Boolean = gate.reading({ false }) {
         var kept = 0
         walk(state, window, reverse = true) { key, value ->
             when {
@@ -124,17 +125,14 @@ class BrokenBlocks internal constructor(
     // The lock is taken a state at a time, so a long walk does not hold a closing base up from one state to the next.
     fun each(states: Collection<Int>, window: LongRange, steps: Steps, each: (Int, UUID?, Int, Int, Int) -> Unit): Boolean {
         for (state in states) {
-            val read = lock.read {
-                open().also { open ->
-                    if (open) {
-                        walk(state, window, reverse = false) { key, value ->
-                            if (!steps.take()) return@walk false
-                            val (x, y, z) = Zcode.decode(key, ACTOR_KEY_SIZE - Zcode.SIZE)
-                            each(state, registries.uuid(RegistryNamespace.PLAYER, ByteReader(value).intBE()), x, y, z)
-                            true
-                        }
-                    }
+            val read = gate.reading({ false }) {
+                walk(state, window, reverse = false) { key, value ->
+                    if (!steps.take()) return@walk false
+                    val (x, y, z) = Zcode.decode(key, ACTOR_KEY_SIZE - Zcode.SIZE)
+                    each(state, registries.uuid(RegistryNamespace.PLAYER, ByteReader(value).intBE()), x, y, z)
+                    true
                 }
+                true
             }
             if (!read || steps.ranOut) return false
         }
@@ -144,8 +142,8 @@ class BrokenBlocks internal constructor(
     // One state's entries in the window, from the end [reverse] names, until [action] says stop.
     private inline fun walk(state: Int, window: LongRange, reverse: Boolean, crossinline action: (ByteArray, ByteArray) -> Boolean) {
         val prefix = actorPrefix(state)
-        val edge = ByteWriter(prefix.size + Long.SIZE_BYTES).bytes(prefix).longBE(if (reverse) window.last else window.first).toByteArray()
-        db.forEachUnder(cf, prefix, reverse, from = if (reverse) lastUnder(edge) else edge) { key, value ->
+        val from = seekKey(prefix, if (reverse) window.last else window.first, reverse)
+        db.forEachUnder(cf, prefix, reverse, from) { key, value ->
             key.size == ACTOR_KEY_SIZE && timeAt(key, prefix.size) in window && action(key, value)
         }
     }

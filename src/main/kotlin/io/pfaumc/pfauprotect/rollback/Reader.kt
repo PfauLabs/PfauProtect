@@ -1,0 +1,663 @@
+package io.pfaumc.pfauprotect.rollback
+
+import io.pfaumc.pfauprotect.Debug
+import io.pfaumc.pfauprotect.Phrase
+import io.pfaumc.pfauprotect.Settings
+import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.capture.item.Made
+import io.pfaumc.pfauprotect.command.Action
+import io.pfaumc.pfauprotect.command.RowFilter
+import io.pfaumc.pfauprotect.command.stateName
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.LIGHTNING
+import io.pfaumc.pfauprotect.model.LedgerEntry
+import io.pfaumc.pfauprotect.model.PlayerEquip
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.model.ownHolders
+import io.pfaumc.pfauprotect.storage.BlockLog
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.BlockRow
+import io.pfaumc.pfauprotect.storage.Box
+import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.RegistryNamespace
+import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.Steps
+import java.util.UUID
+import kotlin.math.abs
+
+// Rows one rollback may undo, per plane: those its filter keeps. A place with more of them in the window is
+// more than one rollback should undo, and it is refused rather than cut. Other players' rows, which it only
+// reads to see what stops it, do not count.
+internal const val MAX_ROLLBACK_ROWS = 100_000
+
+// How many entries one plane's walk may step over in all. Around a place: every entry of the window in the
+// chunks the box touches, inside the box or not. At positions: a position's rows are keyed before time, so
+// a window costs its whole history.
+internal const val WALK_BUDGET = 2_000_000
+
+// The entity rows that say what an entity was before: the rest only mark an event at a place.
+private val STORIES = setOf(EntityKind.REMOVED, EntityKind.CREATED, EntityKind.CHANGED, EntityKind.MOVED)
+
+// What the world does by itself, under rows nobody answers for: grass taking the dirt a griefer put down,
+// his fire going out, his lava running on. A rollback walks past them on a position it undoes, and past
+// what an earlier rollback did there, which is no later change either; a player's row and a command's
+// still stop it.
+private val NATURE = setOf(
+    Cause.BLK_GROW, Cause.BLK_FADE, Cause.BLK_FORM, Cause.BLK_LEAF_DECAY, Cause.BLK_SCULK,
+    Cause.BLK_FIRE_BURN, Cause.BLK_FIRE_SPREAD, Cause.BLK_FIREBALL, Cause.BLK_LIQUID_DESTROY, Cause.BLK_LIQUID_FORM,
+    Cause.BLK_CP_FIRE,
+)
+
+// A storm's fire is nature too, for all that it names the bolt.
+private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor == null || row.actor == LIGHTNING) && row.cause in NATURE
+
+// How far back a position is read for what it held before the players a rollback names first touched it.
+private const val ORIGIN_WALK = 64
+
+/**
+ * The row whose `before` a position held before the players a rollback names first touched it, of its rows older
+ * than the window, newest first: back over their rows and past nature and earlier rollbacks, as far as somebody
+ * else's row. Null where the rollback undoes rollbacks, which have no such beginning.
+ */
+internal fun originOf(older: List<BlockRow?>, keepsRow: (BlockRow) -> Boolean): BlockRow? {
+    var origin: BlockRow? = null
+    for (row in older) {
+        // A row that cannot be read may be anybody's: no beginning is known past it, and the position is
+        // rolled back as the window has it.
+        if (row == null || keepsRow(row) && row.cause == Cause.ROLLBACK) return null
+        if (keepsRow(row)) origin = row else if (!passable(row)) break
+    }
+    return origin
+}
+
+private val ROW_ORDER = compareBy<BlockRow> { it.eventId }.thenBy { it.ordinal }
+private val ENTITY_ROW_ORDER = compareBy<EntityRow> { it.eventId }.thenBy { it.ordinal }
+
+internal val BlockRow.spot get() = Triple(x, y, z)
+
+// What sets dynamite off rather than breaking it: a blast or a fire.
+private val PRIMING = Action.EXPLOSION.causes + Action.FIRE.causes
+
+/**
+ * Dynamite a blast or a fire took was lit and went off; set again where it stood, beside the fire or the
+ * trap that lit it, it goes off a second time. That row is not undone, and the crater around it is.
+ */
+internal fun primed(row: BlockRow, before: String): Boolean = row.cause in PRIMING && nameOf(before) == BlockDestructionListener.TNT
+
+// What dies to dirt under a block put on it.
+private val TURFS = setOf("minecraft:grass_block", "minecraft:dirt_path", "minecraft:mycelium", "minecraft:podzol", "minecraft:farmland")
+
+/**
+ * The rows of nature and of earlier rollbacks a rollback walks past: at a position it undoes, and after
+ * the first of its rows there. What grew before that is part of what the position goes back to.
+ *
+ * `turf` says whether a fade row is one of [TURFS] dying under what stands on it, not a fire going out.
+ */
+internal fun passedBy(kept: List<BlockRow>, nature: List<BlockRow>, turf: (BlockRow) -> Boolean): List<BlockRow> =
+    PassedBy(kept, nature).rows(turf)
+
+private class PassedBy(kept: List<BlockRow>, private val nature: List<BlockRow>) {
+    private val first = kept.groupBy { it.spot }.mapValues { (_, rows) -> rows.minWith(ROW_ORDER) }
+
+    // What the world did after an earlier rollback had put the position back (grass under a restored wall
+    // going to dirt) is the world's, not part of the grief, and is not walked past.
+    private val undone = (kept + nature).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
+        .mapValues { (_, rows) -> rows.maxWith(ROW_ORDER) }
+
+    fun rows(turf: (BlockRow) -> Boolean): List<BlockRow> {
+        val passed = nature.filterTo(LinkedHashSet()) { row ->
+            beforeUndone(row, row.spot) && (after(row, row.spot) || diedUnder(row, turf))
+        }
+        // What grew out of a planting the rollback takes away goes with it: the rest of a tree its sapling
+        // turned into, in the same event, and a stalk of bamboo, cactus or cane above it, block by block.
+        val grew = passed.filter { it.cause == Cause.BLK_GROW }.mapTo(HashSet()) { it.eventId }
+        nature.filterTo(passed) { it.cause == Cause.BLK_GROW && it.eventId in grew && beforeUndone(it, it.spot) }
+        addStalks(passed)
+        return passed.toList()
+    }
+
+    private fun addStalks(passed: MutableSet<BlockRow>) {
+        val reached = (first.keys + passed.map { it.spot }).toHashSet()
+        for (row in nature.filter { it.cause == Cause.BLK_GROW }.sortedBy { it.y }) {
+            val below = Triple(row.x, row.y - 1, row.z)
+            val plantedBefore = below in first && !after(row, below)
+            if (below in reached && !plantedBefore && beforeUndone(row, row.spot)) {
+                passed += row
+                reached += row.spot
+            }
+        }
+    }
+
+    // Grass or a path gone to dirt under a block the rollback takes away went because of that block, and
+    // comes back with its going: it would otherwise stay dirt under the air the griefer left.
+    private fun diedUnder(row: BlockRow, turf: (BlockRow) -> Boolean): Boolean {
+        val above = Triple(row.x, row.y + 1, row.z)
+        return row.cause == Cause.BLK_FADE && turf(row) && after(row, above) && beforeUndone(row, above)
+    }
+
+    private fun after(row: BlockRow, at: Triple<Int, Int, Int>) = first[at]?.let { ROW_ORDER.compare(row, it) > 0 } == true
+
+    private fun beforeUndone(row: BlockRow, at: Triple<Int, Int, Int>) =
+        row.cause == Cause.ROLLBACK || undone[at]?.let { ROW_ORDER.compare(row, it) < 0 } != false
+}
+
+// How far apart the entity row and the slot's change of one bucketing can be: the pass that books the
+// slot runs a tick or so after the event that writes the row.
+private const val BUCKETING_MILLIS = 5_000L
+
+/** The change of bucket that took this mob up, from the slots of the player the row names. */
+internal fun bucketOf(ledger: RocksItemLog, row: EntityRow): Bucketed? {
+    if (row.kind != EntityKind.REMOVED || row.cause != Cause.BUCKET_CAPTURE_MOB) return null
+    val player = row.actor ?: return null
+    // The slot never enters the key: slot 0 reads every slot of its kind. Two mobs bucketed within the window
+    // are told apart by time: the change nearest the row is the one that took this one.
+    val rows = listOf(PlayerInv(player, 0), PlayerEquip(player, 0)).flatMap {
+        ledger.holderEntries(it, row.timestamp - BUCKETING_MILLIS, row.timestamp + BUCKETING_MILLIS, limit = 100)
+    }.filter { it.cause == Cause.BUCKET_CAPTURE_MOB }
+    val change = rows.groupBy { it.txId }.values
+        .filter { tx -> tx.any { it.qty > 0 } && tx.any { it.qty < 0 } }
+        .minByOrNull { tx -> abs(tx.first().timestamp - row.timestamp) } ?: return null
+    return Bucketed(player, change.first { it.qty > 0 }.itemFormId, change.first { it.qty < 0 }.itemFormId)
+}
+
+// Which plane's history a refused read had too much of.
+private enum class History(val phrase: Phrase) {
+    BLOCK(
+        Phrase(
+            "that window holds more block history than one rollback reads; narrow the radius or the time",
+            "в этом окне больше истории блоков, чем читает один откат; сузь радиус или время",
+        ),
+    ),
+    ITEM(
+        Phrase(
+            "that window holds more item history than one rollback reads; narrow the radius or the time",
+            "в этом окне больше истории предметов, чем читает один откат; сузь радиус или время",
+        ),
+    ),
+    ENTITY(
+        Phrase(
+            "that window holds more entity history than one rollback reads; narrow the radius or the time",
+            "в этом окне больше истории сущностей, чем читает один откат; сузь радиус или время",
+        ),
+    ),
+}
+
+internal fun tooMany(positions: Int) = Refused(
+    Phrase(
+        "$positions positions changed in that window, more than the ${Settings.maxRollbackPositions} one rollback " +
+            "may write; narrow the radius or the time",
+        "за это окно изменилось позиций: $positions, а один откат записывает не больше " +
+            "${Settings.maxRollbackPositions}; сузь радиус или время",
+    ),
+    positions,
+)
+
+private fun closed() = refused(Phrase("the block history of this world is not open", "журнал блоков этого мира не открыт"))
+
+// What the admin is told names the plane; the log under `/pp debug` names the limit.
+private fun tooMuch(what: History, limit: String): Refused {
+    Debug.log { "  refused: ${what.name.lowercase()} history over the $limit" }
+    return Refused(what.phrase)
+}
+
+private fun unreadable(count: Int) = refused(
+    Phrase(
+        "$count rows in that window could not be read by this build, and a rollback over part of the " +
+            "history would put back part of the place; nothing was done",
+        "строк в этом окне, которые эта сборка не смогла прочитать: $count; откат по части истории вернул бы " +
+            "место лишь отчасти, ничего не сделано",
+    ),
+)
+
+private fun refused(phrase: Phrase): Refused {
+    Debug.log { "  refused: ${phrase.en}" }
+    return Refused(phrase)
+}
+
+private val ON_PLACE = setOf(Cause.CONTAINER_PLACE_UNPACK)
+private val ON_BREAK = setOf(Cause.BLOCK_DROP, Cause.CONTAINER_BREAK_DROP, Cause.CONTAINER_BREAK_PACK)
+
+// A break's own block row is written at once, what it moved out of the slots at the end of the tick.
+private const val CARRIED_LAG_MILLIS = 1_000L
+
+// What one rollback asks of one world.
+private class WorldRead(val world: UUID, val log: BlockLog, val fromTs: Long, val toTs: Long, val keeps: RowFilter)
+
+// The rows of one rollback's read, gathered window by window against one walk budget: the rows it undoes (those
+// it keeps, except a liquid's flow), the nature it walks past, the changes somebody else made, and the postings.
+private class Collected(val asked: WorldRead) {
+    private val keeps = asked.keeps
+    val rows = ArrayList<BlockRow>()
+    val nature = ArrayList<BlockRow>()
+    val foreign = ArrayList<BlockRow>()
+    val entityRows = ArrayList<EntityRow>()
+
+    // Every entity's appearance in the window, whatever the filter keeps: what was not there when it opened.
+    val created = ArrayList<EntityRow>()
+    val slots = ArrayList<LedgerEntry>()
+    val losses = ArrayList<LedgerEntry>()
+    var unreadable = 0
+    var budget = WALK_BUDGET
+        private set
+
+    // Who changed which block, when, and whether by placing it, by the rows kept.
+    private val movers = HashMap<Pair<Triple<Int, Int, Int>, UUID?>, MutableList<Pair<Long, Boolean>>>()
+
+    /** The plane whose walk ran out of budget, which refuses the rollback, or null; the entity walk gets what is left. */
+    fun collect(at: WorldBlock): History? {
+        val window = asked.log.windowAt(at.x, at.y, at.z, asked.fromTs, asked.toTs, budget)
+        if (!window.complete) return History.BLOCK
+        budget -= window.walked
+        val entities = asked.log.entitiesAt(at.x, at.y, at.z, asked.fromTs, asked.toTs, budget)
+        if (entities.complete) {
+            budget -= entities.walked
+            add(window.rows, entities.rows, window.unreadable + entities.unreadable)
+        }
+        return History.ENTITY.takeIf { !entities.complete }
+    }
+
+    fun add(blocks: List<BlockRow>, entities: List<EntityRow>, unreadable: Int) {
+        this.unreadable += unreadable
+        for (row in blocks) when {
+            keeps.keeps(row) -> if (row.cause != Cause.BLK_LIQUID_FLOW) {
+                rows += row
+                val placing = row.cause == Cause.BLK_PLAYER_PLACE || row.cause == Cause.BLK_CREATIVE_PLACE
+                // A page turned or a text rewritten moved nothing: what a break in the same second did is the break's.
+                if (row.stateBefore != row.stateAfter) movers.getOrPut(row.spot to row.actor) { ArrayList() } += row.timestamp to placing
+            }
+            passable(row) -> nature += row
+            else -> foreign += row
+        }
+        // A kill CoreProtect knew of came with no NBT to bring the mob back from: it is there to be looked up,
+        // and a rollback over it goes on with the rest rather than refusing, or counting, a row it could never undo.
+        entities.filterTo(entityRows) { keeps.keeps(it) && it.cause != Cause.CP_ENTITY_KILLED }
+        // A rollback's own bringing back is nobody's placing: a frame it put back and the griefer blew up again comes back.
+        entities.filterTo(created) { it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }
+    }
+
+    // Of the postings of a position itself only what it gave up is wanted.
+    fun addItems(entries: List<LedgerEntry>, unreadable: Int) {
+        this.unreadable += unreadable
+        for (entry in entries) if (entry.holder is Container) slots += entry else if (entry.qty < 0) losses += entry
+    }
+
+    // What a block's own break or placing moved, the block itself and its slots, goes back with the block
+    // whatever words narrowed the rollback to blocks: `action:block` put a griefed shulker box back empty, and
+    // left the box the griefer carried off full. Only a kept row's own: same place, same player, same moment, a
+    // placing's unpacking with the placing and a break's drops with the break.
+    fun keeps(entry: LedgerEntry): Boolean = keeps.keeps(entry) || when (entry.cause) {
+        in ON_PLACE -> carried(entry, placing = true)
+        in ON_BREAK -> carried(entry, placing = false)
+        else -> false
+    }
+
+    private fun carried(entry: LedgerEntry, placing: Boolean): Boolean {
+        val at = entry.holder.block ?: return false
+        return movers[Triple(at.x, at.y, at.z) to entry.actor].orEmpty()
+            .any { (ts, placed) -> placed == placing && abs(entry.timestamp - ts) <= CARRIED_LAG_MILLIS }
+    }
+
+    // Each position's reads are capped on their own, so the sums are held to the cap here as around a place.
+    fun overCap(): Refused? = when {
+        rows.size + slots.size > MAX_ROLLBACK_ROWS ->
+            tooMuch(if (slots.size > rows.size) History.ITEM else History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS")
+        entityRows.size > MAX_ROLLBACK_ROWS -> tooMuch(History.ENTITY, "entity rows cap $MAX_ROLLBACK_ROWS")
+        losses.size > MAX_ROLLBACK_ROWS -> tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS")
+        else -> null
+    }
+}
+
+/**
+ * Reads what a rollback would undo: the block rows and the container postings in the window that the
+ * filter keeps, grouped by position and by chunk. Everything the read could not see — a row it could not
+ * decode, a walk that ran out of budget, a state or a payload the ledger cannot name — refuses the whole
+ * rollback, because going ahead over part of the history puts back part of the place and calls it done.
+ */
+class RollbackReader(
+    private val ledger: RocksItemLog,
+    private val blocks: BlockLogs,
+    // One of a slot posting's item as it was at the posting's moment: form, damage, timestamp.
+    private val itemOf: (ByteArray, Int?, Long) -> Made? = { _, _, _ -> null },
+) {
+    internal fun around(world: UUID, box: Box, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
+        val log = blocks.get(world) ?: return closed()
+        Debug.log { "rollback read of $world in $box, window $fromTs..$toTs" }
+        val read = Collected(WorldRead(world, log, fromTs, toTs, keeps))
+        return blocksIn(box, read) ?: itemsIn(box, read) ?: planOf(read)
+    }
+
+    private fun blocksIn(box: Box, read: Collected): Refused? {
+        val asked = read.asked
+        // Other players' rows come too, to see what stops it, and a liquid's flow, which it never undoes; only the
+        // rows it undoes count against the cap.
+        val steps = Steps(WALK_BUDGET)
+        val found = asked.log.windowInBox(box, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, steps) { row ->
+            if (row is BlockRow) row.cause != Cause.BLK_LIQUID_FLOW && asked.keeps.keeps(row) else asked.keeps.keeps(row as EntityRow)
+        }
+        read.add(found.blocks, found.entities, found.unreadable)
+        Debug.log {
+            "  block plane: ${found.blocks.size} block and ${found.entities.size} entity rows in the window and the box; " +
+                "kept ${read.rows.size} block and ${read.entityRows.size} entity rows, nature ${read.nature.size}, " +
+                "others' ${read.foreign.size}, unreadable ${found.unreadable}; complete ${found.complete}, " +
+                "steps ${steps.used} of $WALK_BUDGET${if (steps.ranOut) " (ran out)" else ""}"
+        }
+        return when {
+            found.complete -> null
+            // A base closed under the read answers incomplete without a step taken.
+            steps.used == 0 -> closed()
+            else -> tooMuch(History.BLOCK, if (steps.ranOut) "block walk budget" else "block rows cap $MAX_ROLLBACK_ROWS")
+        }
+    }
+
+    private fun itemsIn(box: Box, read: Collected): Refused? {
+        val asked = read.asked
+        val steps = Steps(WALK_BUDGET)
+        val page = ledger.boxPage(asked.world, box, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, steps) {
+            // A player's drop or pickup comes with the box too, through its spot; filtered here so it neither
+            // counts against the row cap nor the walk budget.
+            (it.holder is Container || it.holder is WorldBlock) && read.keeps(it)
+        }
+        Debug.log {
+            "  item plane: kept ${page.entries.size} postings, unreadable ${page.unreadable}; complete ${page.complete}, " +
+                "steps ${steps.used} of $WALK_BUDGET${if (steps.ranOut) " (ran out)" else ""}"
+        }
+        if (!page.complete) return tooMuch(History.ITEM, if (steps.ranOut) "item walk budget" else "item rows cap $MAX_ROLLBACK_ROWS")
+        read.addItems(page.entries, page.unreadable)
+        return null
+    }
+
+    /** What a rollback would undo at these positions of one world, read position by position. */
+    internal fun at(world: UUID, positions: Set<WorldBlock>, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
+        val log = blocks.get(world) ?: return closed()
+        if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
+        Debug.log { "rollback read at ${positions.size} positions of $world, window $fromTs..$toTs" }
+        val read = Collected(WorldRead(world, log, fromTs, toTs, keeps))
+        val refusal = positions.firstNotNullOfOrNull { at ->
+            val ranOut = read.collect(at)?.let { tooMuch(it, "walk budget $WALK_BUDGET at ${at.x} ${at.y} ${at.z}") }
+            ranOut ?: itemsAt(at, read) ?: read.overCap()
+        }
+        if (refusal != null) return refusal
+        Debug.log {
+            "  kept ${read.rows.size} block and ${read.entityRows.size} entity rows, ${read.slots.size} slot postings, " +
+                "${read.losses.size} losses; nature ${read.nature.size}, others' ${read.foreign.size}, unreadable ${read.unreadable}, " +
+                "steps ${WALK_BUDGET - read.budget} of $WALK_BUDGET"
+        }
+        return planOf(read)
+    }
+
+    private fun itemsAt(at: WorldBlock, read: Collected): Refused? {
+        for (holder in listOf(Container(at.world, at.x, at.y, at.z, 0), at)) {
+            val page = ledger.holderPage(holder, read.asked.fromTs, read.asked.toTs, limit = MAX_ROLLBACK_ROWS)
+            if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of $holder")
+            read.addItems(page.entries.filter(read::keeps), page.unreadable)
+        }
+        return null
+    }
+
+    /**
+     * Where the players' rows in the window stand, world by world: the block plane's index of rows by
+     * actor, the positions they traded items with — the far ends of the rows under their own slots — and
+     * the containers they threw out of, which only the ledger's actor index leads to.
+     * Only worlds whose history is open are seen; a world that is not loaded cannot be rolled back.
+     */
+    fun touchedBy(users: Set<UUID>, fromTs: Long, toTs: Long): Map<UUID, Set<WorldBlock>>? {
+        val touched = HashMap<UUID, MutableSet<WorldBlock>>()
+        for (user in users) {
+            val spots = changedBy(user, fromTs, toTs)?.let { changed -> tradedBy(user, fromTs, toTs)?.let { changed + it } }
+            if (spots == null) return null
+            for (at in spots) if (blocks.get(at.world) != null) touched.getOrPut(at.world) { HashSet() } += at
+        }
+        return touched
+    }
+
+    private fun changedBy(user: UUID, fromTs: Long, toTs: Long): List<WorldBlock>? {
+        val found = blocks.worlds.mapNotNull { world ->
+            blocks.get(world)?.touchedBy(user, fromTs, toTs, MAX_ROLLBACK_ROWS)?.let { world to it }
+        }
+        if (found.any { (_, touches) -> !touches.complete }) return null
+        return found.flatMap { (world, touches) -> touches.positions.map { (x, y, z) -> WorldBlock(world, x, y, z) } }
+    }
+
+    private fun tradedBy(user: UUID, fromTs: Long, toTs: Long): List<WorldBlock>? {
+        val ends = ArrayList<WorldBlock>()
+        for (holder in ownHolders(user)) {
+            val page = ledger.holderPage(holder, fromTs, toTs, limit = MAX_ROLLBACK_ROWS)
+            if (!page.complete || page.unreadable > 0) return null
+            page.entries.mapNotNullTo(ends) { it.counterparty.block }
+        }
+        val thrown = ledger.actorPage(user, fromTs, toTs, MAX_ROLLBACK_ROWS).takeIf { it.complete && it.unreadable == 0 }
+        return thrown?.entries?.mapNotNullTo(ends) { it.holder.block }
+    }
+
+    /**
+     * How many of the positions a rollback of these players would undo already stood as one of them had
+     * left it when the window opened. Each goes back to that, which may be their own lava or their own
+     * dirt: the window starts in the middle of what they did there, and only the admin can say whether a
+     * longer one is what was meant.
+     */
+    fun leftByThemBefore(plans: List<Planned>, users: Set<UUID>, fromTs: Long): Int = plans.sumOf { plan ->
+        val log = blocks.get(plan.world) ?: return@sumOf 0
+        plan.chunks.flatMap { it.positions }.filter { it.steps.isNotEmpty() }.count { position ->
+            val row = log.standingBefore(position.at.x, position.at.y, position.at.z, fromTs)
+            row != null && row.cause != Cause.ROLLBACK && row.actor?.let { it in users } == true
+        }
+    }
+
+    private fun planOf(read: Collected): Reading =
+        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, read).plan(origins(read))
+
+    // Read off the region threads with the rest of the plan; a window from the beginning has nothing before it.
+    // A position somebody else changed inside the window does not stand as the players found it, whatever it
+    // holds, so it gets no origin. Nor does any position of a rollback that names nobody: every older row is
+    // then "theirs", and the walk would reach back to before the chest a blast just took was ever built.
+    private fun origins(read: Collected): Map<WorldBlock, BlockRow> {
+        val asked = read.asked
+        if (asked.fromTs <= 0 || !asked.keeps.namesUsers) return emptyMap()
+        val touched = read.foreign.mapTo(HashSet()) { it.spot }
+        return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
+            val older = asked.log.rowsBefore(x, y, z, asked.fromTs, ORIGIN_WALK)
+            originOf(older) { asked.keeps.keeps(it) }?.let { WorldBlock(asked.world, x, y, z) to it }
+        }.toMap()
+    }
+}
+
+// Makes the rows of one read into what a rollback does, position by position.
+private class Planner(
+    private val ledger: RocksItemLog,
+    private val itemOf: (ByteArray, Int?, Long) -> Made?,
+    private val read: Collected,
+) {
+    private val world = read.asked.world
+
+    // An item row carries no event of its own: one event's are those at the places the event changed.
+    private val spots = read.asked.keeps.event?.let {
+        read.rows.mapTo(HashSet()) { row -> row.spot } + read.entityRows.map { row -> Triple(row.x, row.y, row.z) }
+    }
+
+    // States, forms and payloads this build has no name for.
+    private var unnamed = 0
+
+    fun plan(origins: Map<WorldBlock, BlockRow>): Reading {
+        val rows = read.rows + passedBy(read.rows, read.nature) { stateName(ledger, it.stateBefore) in TURFS }
+        val entries = owing(read.slots.filter(::ofEvent))
+        val losses = read.losses.filter(::ofEvent)
+        val steps = stepsOf(rows)
+        val refills = refillsOf(entries)
+        val stories = Stories(ledger, read)
+        val entities = stories.plans()
+        val positions = steps.keys + refills.keys + entities.keys
+        val missing = unnamed + stories.unnamed
+        val refusal = stories.refused ?: when {
+            missing > 0 -> unreadable(missing)
+            positions.size > Settings.maxRollbackPositions -> tooMany(positions.size)
+            else -> null
+        }
+        if (refusal != null) return refusal
+        val dropped = read.entityRows.filter { it.kind == EntityKind.DROPPED }.groupBy { WorldBlock(world, it.x, it.y, it.z) }
+        val breaks = losses.groupBy { it.holder as WorldBlock }
+        val chunks = positions
+            .map {
+                val gone = GivenUp(breaks[it].orEmpty(), dropped[it].orEmpty().flatMap { row -> row.drops })
+                val here = steps[it].orEmpty()
+                PositionPlan(it, here, refills[it].orEmpty(), entities[it].orEmpty(), gone, origins[it]?.let { row -> originIn(row, here) })
+            }
+            .groupBy { (it.at.x shr 4) to (it.at.z shr 4) }
+            .map { (chunk, plans) -> ChunkPlan(chunk.first, chunk.second, plans) }
+        val deaths = read.entityRows.filter(::countsAsDeath)
+        Debug.log {
+            "  planned: ${positions.size} positions in ${chunks.size} chunks, ${rows.size} block and ${read.entityRows.size} " +
+                "entity rows, ${entries.size} slot postings, ${losses.size} losses, ${deaths.size} deaths"
+        }
+        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, deaths)
+    }
+
+    private fun ofEvent(entry: LedgerEntry) = spots == null || entry.holder.block?.let { Triple(it.x, it.y, it.z) } in spots
+
+    // A death with nobody behind it is no one's to take back.
+    private fun countsAsDeath(row: EntityRow) =
+        row.actor != null && (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED)
+
+    // Given back once already, a posting is skipped — unless what gave it back is being rolled back
+    // in this same run. Undoing a rollback together with its own undo has to leave both halves in,
+    // or the slots come out of it as the first rollback left them while the blocks do not.
+    private fun owing(kept: List<LedgerEntry>): List<LedgerEntry> {
+        val undoing = kept.mapTo(HashSet()) { it.txId }
+        val givenBack = ledger.compensated(kept.map { it.ref }).filterValues { it !in undoing }
+        return kept.filter { it.ref !in givenBack }
+    }
+
+    // Newest first by the counters, not by the clock: within a position the time never goes back,
+    // but the event number is what the store promises.
+    private fun stepsOf(rows: List<BlockRow>): Map<WorldBlock, List<Step>> {
+        val steps = HashMap<WorldBlock, MutableList<Step>>()
+        for (row in rows.sortedWith(ROW_ORDER.reversed())) {
+            stepOf(row)?.let { steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += it }
+        }
+        return steps
+    }
+
+    private fun stepOf(row: BlockRow): Step? {
+        val before = state(row.stateBefore)
+        val after = state(row.stateAfter)
+        val payload = row.payloadBefore?.let(ledger::payload)
+        val untagged = row.payloadBefore != null && payload == null
+        if (before == null || after == null || untagged) {
+            unnamed++
+            return null
+        }
+        val written = row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) }?.let(ledger::payload)
+        return Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written).takeUnless { primed(row, before) }
+    }
+
+    private fun refillsOf(entries: List<LedgerEntry>): Map<WorldBlock, List<Refill>> {
+        val refills = HashMap<WorldBlock, MutableList<Refill>>()
+        for (entry in entries.sortedWith(compareByDescending<LedgerEntry> { it.txId }.thenByDescending { it.ordinal })) {
+            val slot = entry.holder as Container
+            val form = ledger.form(entry.itemFormId)
+            if (form == null) {
+                unnamed++
+            } else {
+                // Only what goes back in is made; what is taken out is found by its form.
+                val made = if (entry.qty < 0) itemOf(form, entry.damage, entry.timestamp) else null
+                refills.getOrPut(WorldBlock(world, slot.x, slot.y, slot.z)) { ArrayList() } += Refill(entry, form, made)
+            }
+        }
+        return refills
+    }
+
+    private fun originIn(row: BlockRow, steps: List<Step>): Beginning? = state(row.stateBefore)?.let { before ->
+        Beginning(before, row.payloadBefore?.takeIf { steps.all(::tellsWriting) }?.let(ledger::payload))
+    }
+
+    private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
+}
+
+// What the entity rows of one read come to: one plan for each entity that changed, unless the read is refused.
+private class Stories(private val ledger: RocksItemLog, private val read: Collected) {
+    private val asked = read.asked
+    private val appeared = read.created.groupBy { it.uuid }
+    var unnamed = 0
+        private set
+    var refused: Refused? = null
+        private set
+
+    fun plans(): Map<WorldBlock, List<EntityPlan>> {
+        val plans = HashMap<WorldBlock, MutableList<EntityPlan>>()
+        for (story in read.entityRows.filter { it.kind in STORIES }.groupBy { it.uuid }.values) {
+            planOf(story)?.let { plans.getOrPut(it.at) { ArrayList() } += it }
+            if (refused != null) break
+        }
+        return plans
+    }
+
+    private fun planOf(story: List<EntityRow>): EntityPlan? {
+        // A blow only says what its health was: a mob struck and then led off or untied goes back by the
+        // row that moved it, its health by the blow's own. One that went is brought back from the first row.
+        val oldest = story.takeIf { s -> s.none { it.kind == EntityKind.REMOVED } }
+            ?.filter { it.cause != Cause.ENTITY_HURT }?.minWithOrNull(ENTITY_ROW_ORDER)
+            ?: story.minWith(ENTITY_ROW_ORDER)
+        return if (setUpHere(oldest)) null else planFrom(oldest, story)
+    }
+
+    // Put there inside the window, in a row the words left out, by the player whose hand its first kept
+    // row names or by one the rollback names: a crystal the griefer set down and blew up with the next
+    // one, under `action:explosion`. It was not there when the window opened, and brought back it is
+    // theirs, set up again. Unless somebody else's things went into it since: a stand wearing another's
+    // armour. The item it was put down from goes into its slot too, and is the placer's own. A rollback's
+    // own taking away is no blow: undoing it brings back what the operator had put down.
+    private fun setUpHere(oldest: EntityRow): Boolean {
+        if (oldest.kind == EntityKind.CREATED || oldest.cause == Cause.ROLLBACK) return false
+        val put = appeared[oldest.uuid].orEmpty().filter { row ->
+            ENTITY_ROW_ORDER.compare(row, oldest) < 0 && row.actor?.let { it == oldest.actor || asked.keeps.names(it) } == true
+        }.minWithOrNull(ENTITY_ROW_ORDER) ?: return false
+        val held = ledger.holderPage(EntitySlot(oldest.uuid, 0), put.timestamp, asked.toTs, limit = MAX_ROLLBACK_ROWS)
+        val others = held.entries.any { it.qty > 0 && it.cause != Cause.PLACE_ENTITY_ITEM && it.actor != put.actor }
+        return held.complete && held.unreadable == 0 && !others
+    }
+
+    private fun planFrom(oldest: EntityRow, story: List<EntityRow>): EntityPlan? {
+        val tags = tagsOf(oldest, story) ?: return null
+        val slots = slotsSince(oldest, story) ?: return null
+        // Changed or led first and bucketed after: the bucket is the removal's, not the first row's.
+        val bucketed = story.filter { it.kind == EntityKind.REMOVED }.maxByOrNull { it.eventId } ?: oldest
+        val at = WorldBlock(asked.world, oldest.x, oldest.y, oldest.z)
+        return EntityPlan(at, story, oldest, tags, if (story.isStruckOnly) emptyList() else slots, bucketOf(ledger, bucketed))
+    }
+
+    private fun tagsOf(oldest: EntityRow, story: List<EntityRow>): EntityTags? {
+        val before = oldest.payloadBefore?.let(ledger::payload)
+        if (before == null && (oldest.payloadBefore != null || oldest.kind != EntityKind.CREATED)) {
+            unnamed++
+            return null
+        }
+        val firstBlow = story.filter { it.cause == Cause.ENTITY_HURT }.minWithOrNull(ENTITY_ROW_ORDER)
+        val struck = firstBlow?.payloadBefore?.let(ledger::payload)
+        val framed = story.filter { it.isFrame && it.kind == EntityKind.CHANGED }.maxWithOrNull(ENTITY_ROW_ORDER)
+        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, framed?.payloadAfter?.let(ledger::payload))
+    }
+
+    // Whatever its own slots did after the moment it goes back to has to be undone with it, whoever
+    // did it: the NBT it goes back to already holds them as they were then.
+    private fun slotsSince(oldest: EntityRow, story: List<EntityRow>): List<LedgerEntry>? {
+        val page = ledger.holderPage(EntitySlot(oldest.uuid, 0), oldest.timestamp, asked.toTs, limit = MAX_ROLLBACK_ROWS)
+        refused = when {
+            !page.complete -> tooMuch(History.ENTITY, "item rows cap $MAX_ROLLBACK_ROWS of the slots of ${oldest.uuid}")
+            page.unreadable > 0 -> unreadable(page.unreadable)
+            else -> null
+        }
+        if (refused != null) return null
+        val owed = ledger.compensated(page.entries.map { it.ref })
+        // An earlier rollback's postings put the slots back as the NBT already holds them; only a run that
+        // undoes that rollback, and so keeps its entity row, undoes them too.
+        val undoingRollback = story.any { it.cause == Cause.ROLLBACK }
+        return page.entries.filter {
+            it.ref !in owed && it.cause != Cause.PURGE_OPENING && (undoingRollback || it.cause != Cause.ROLLBACK)
+        }
+    }
+}

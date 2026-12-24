@@ -72,6 +72,9 @@ import io.pfaumc.pfauprotect.command.showStatus
 import io.pfaumc.pfauprotect.command.showXray
 import io.pfaumc.pfauprotect.command.targetOr
 import io.pfaumc.pfauprotect.importer.CoreProtectImport
+import io.pfaumc.pfauprotect.importer.ImportGame
+import io.pfaumc.pfauprotect.importer.ImportJournals
+import io.pfaumc.pfauprotect.importer.ImportPace
 import io.pfaumc.pfauprotect.importer.coreProtectMeta
 import io.pfaumc.pfauprotect.mcp.McpServer
 import io.pfaumc.pfauprotect.mcp.McpTools
@@ -82,7 +85,10 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.rollback.ChunkRollback
 import io.pfaumc.pfauprotect.rollback.Confiscations
+import io.pfaumc.pfauprotect.rollback.EntityRollback
+import io.pfaumc.pfauprotect.rollback.Journal
 import io.pfaumc.pfauprotect.rollback.Rollbacks
+import io.pfaumc.pfauprotect.rollback.Runner
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.BlockLogs
@@ -92,8 +98,8 @@ import io.pfaumc.pfauprotect.storage.LEDGER_BACKLOG_LIMIT
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.WorldChange
-import io.pfaumc.pfauprotect.storage.cleaningUpOnFailure
 import io.pfaumc.pfauprotect.storage.fillTypeRegistries
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
 import net.minecraft.server.MinecraftServer
@@ -422,13 +428,10 @@ class PfauProtectPlugin : JavaPlugin() {
             blocks,
             ledger,
             uncovered::submit,
-            formOf = ledger::form,
-            forget = entityCapture::forget,
+            EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
         )
-        val rollbacks = Rollbacks(
-            this, ledger, blocks, lookups, chunkRollback, confiscations, codec,
-            holdStill = { fileHeld(pistons) }, letGo = pistons::resume,
-        )
+        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
+        val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, blocks, chunkRollback, confiscations), codec)
         val checks = Passes(
             ledger,
             PlaneSync(ledger, blocks),
@@ -1132,20 +1135,25 @@ class PfauProtectPlugin : JavaPlugin() {
             return 0
         }
         val job = CoreProtectImport(
-            file, copy = from == "copy", until = moment, ledger = running.ledger,
-            worldOf = { name -> server.getWorld(name)?.uid },
-            logOf = { running.blocks.get(it) },
-            chat = running.chat,
-            registries = MinecraftServer.getServer().registryAccess(),
-            codec = running.codec,
-            meta = ::coreProtectMeta,
-            // A tenth of what the writers may hold before they drop: the live journal comes first, without stalling
-            // the import on every moment a writer has a batch in hand.
-            busy = {
-                running.ledger.backlog > LEDGER_BACKLOG_LIMIT / 10 ||
-                    running.blocks.worlds.any { (running.blocks.get(it)?.backlog ?: 0) > BLOCK_BACKLOG_LIMIT / 10 }
-            },
-            freeBytes = { Files.getFileStore(dataFolder.toPath()).usableSpace },
+            file,
+            copy = from == "copy",
+            until = moment,
+            journals = ImportJournals(
+                ledger = running.ledger,
+                chat = running.chat,
+                worldOf = { name -> server.getWorld(name)?.uid },
+                logOf = { running.blocks.get(it) },
+            ),
+            game = ImportGame(MinecraftServer.getServer().registryAccess(), running.codec, ::coreProtectMeta),
+            pace = ImportPace(
+                // A tenth of what the writers may hold before they drop: the live journal comes first, without stalling
+                // the import on every moment a writer has a batch in hand.
+                busy = {
+                    running.ledger.backlog > LEDGER_BACKLOG_LIMIT / 10 ||
+                        running.blocks.worlds.any { (running.blocks.get(it)?.backlog ?: 0) > BLOCK_BACKLOG_LIMIT / 10 }
+                },
+                freeBytes = { Files.getFileStore(dataFolder.toPath()).usableSpace },
+            ),
         )
         running.cpImport = job to Thread(job::run, "pfauprotect-import").apply {
             isDaemon = true

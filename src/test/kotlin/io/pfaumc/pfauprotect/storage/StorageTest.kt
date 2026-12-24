@@ -330,13 +330,21 @@ class StorageTest : OneLedger() {
     // be counted where the rollback can see it.
     @Test
     fun `a region read counts the rows it could not decode`() {
-        val orphan = EntryCodec.key(chest, T0 + 40, 99L, 0, log.registries)
-        reopen { rawPut(dir, "entries", orphan, byteArrayOf(0x07)) }
+        // Spoiled in place: the index entry that leads to it stays.
+        val spoiled = log.holderEntries(chest, T0 + 30, T0 + 30).single()
+        val key = EntryCodec.key(spoiled.holder, spoiled.timestamp, spoiled.txId, spoiled.ordinal, log.registries)
+        reopen { rawPut(dir, "entries", key, byteArrayOf(0x07)) }
 
-        val page = log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE, limit = 100)
+        val page = inSquare()
         assertEquals(1, page.unreadable)
-        assertEquals(4, page.entries.size)
+        assertEquals(3, page.entries.size)
     }
+
+    // The square the chest and the rows around it stand in, at every height.
+    private val square = Box(96, 112, -64, 320, -208, -192)
+
+    private fun inSquare(from: Long = 0, to: Long = Long.MAX_VALUE, wanted: Int = 100, box: Box = square, at: UUID = world) =
+        log.boxPage(at, box, from, to, wanted, Steps(10_000)) { true }
 
     // A refusal that has already widened the database is not a refusal: the build that wrote it can
     // no longer open it either, so one failed start of a newer jar would leave the ledger readable by
@@ -546,9 +554,10 @@ class StorageTest : OneLedger() {
 
         log.setFormAt(here, pickaxe)
         assertArrayEquals(pickaxe, log.formAt(here))
-        assertEquals(setOf(here, there), log.formsAt(listOf(here, there)).keys)
-        log.clearFormsAt(listOf(there))
-        assertEquals(setOf(here), log.formsAt(listOf(here, there)).keys)
+        // One still a note, the other written, and both gone the moment they are taken.
+        assertEquals(setOf(here, there), log.takeFormsAt(listOf(here, there)).keys)
+        assertEquals(emptySet<WorldBlock>(), log.takeFormsAt(listOf(here, there)).keys)
+        log.setFormAt(here, pickaxe)
 
         log.drain()
         assertArrayEquals(pickaxe, log.formAt(here))
@@ -627,19 +636,17 @@ class StorageTest : OneLedger() {
         log.setFormAt(also, cobblestone)
         log.drain()
 
-        val forms = log.formsAt(listOf(here, next, bare, elsewhere))
+        val forms = log.takeFormsAt(listOf(here, bare, also, elsewhere))
 
-        assertEquals(setOf(here, next), forms.keys)
+        assertEquals(setOf(here, also), forms.keys)
         assertArrayEquals(pickaxe, forms[here])
-        assertArrayEquals(torch, forms[next])
-        assertEquals(emptyMap<WorldBlock, ByteArray>(), log.formsAt(emptyList()))
-
-        log.clearFormsAt(listOf(here, bare, also))
+        assertArrayEquals(cobblestone, forms[also])
+        assertEquals(emptyMap<WorldBlock, ByteArray>(), log.takeFormsAt(emptyList()))
 
         assertNull(log.formAt(here))
         assertNull(log.formAt(also))
         assertArrayEquals(torch, log.formAt(next))
-        assertEquals(setOf(next), log.formsAt(listOf(here, next, bare, also)).keys)
+        assertEquals(setOf(next), log.takeFormsAt(listOf(here, next, bare, also)).keys)
     }
 
     // Read straight after being set, so the answers come from the notes not yet written.
@@ -678,9 +685,9 @@ class StorageTest : OneLedger() {
         assertEquals(1, window.entries.size)
         assertTrue(window.complete)
 
-        assertFalse(log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE, limit = 2).complete)
-        assertTrue(log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE, limit = 4).complete)
-        assertTrue(log.regionPage(UUID.randomUUID(), 96, -208, 112, -192, 0, Long.MAX_VALUE).complete)
+        assertFalse(inSquare(wanted = 2).complete)
+        assertTrue(inSquare(wanted = 4).complete)
+        assertTrue(inSquare(at = UUID.randomUUID()).complete)
     }
 
     // Unknown version, or torn after the header.
@@ -710,29 +717,19 @@ class StorageTest : OneLedger() {
         log.submit(Transfer(Cause.BLOCK_PLACE, aliceInv, position, cobblestone, null, 1, T0 + 70))
         log.drain()
 
-        val inBox = log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE).entries
-        assertEquals(listOf(32, -5, 1, -3, 2, 1), inBox.map { it.qty })
-        assertEquals(listOf(T0, T0 + 10, T0 + 20, T0 + 30, T0 + 50, T0 + 70), inBox.map { it.timestamp })
-        assertEquals(chestUpperSlot, inBox[1].holder)
-        assertEquals(farSideOfChunk, inBox[4].holder)
-        assertEquals(position, inBox[5].holder)
+        // Newest first, both holder kinds in one order: the index is by time, whatever the holder.
+        val inBox = inSquare().entries
+        assertEquals(listOf(1, 2, -3, 1, -5, 32), inBox.map { it.qty })
+        assertEquals(listOf(T0 + 70, T0 + 50, T0 + 30, T0 + 20, T0 + 10, T0), inBox.map { it.timestamp })
+        assertEquals(chestUpperSlot, inBox[4].holder)
+        assertEquals(farSideOfChunk, inBox[1].holder)
+        assertEquals(position, inBox[0].holder)
 
-        // Read backwards it is the same rows in the other order, both holder kinds included: the two
-        // kinds live under prefixes of their own and a reversed walk seeks into each one separately.
-        assertEquals(inBox.reversed(), log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE, reverse = true).entries)
-
-        val window = log.regionPage(world, 96, -208, 112, -192, T0 + 10, T0 + 30).entries
-        assertEquals(listOf(T0 + 10, T0 + 20, T0 + 30), window.map { it.timestamp })
-        assertTrue(log.regionPage(world, 96, -208, 112, -192, T0 + 80, Long.MAX_VALUE).entries.isEmpty())
-        assertTrue(log.regionPage(world, 5000, 5000, 5016, 5016, 0, Long.MAX_VALUE).entries.isEmpty())
-        assertTrue(log.regionPage(UUID.randomUUID(), 96, -208, 112, -192, 0, Long.MAX_VALUE).entries.isEmpty())
-    }
-
-    @Test
-    fun `an oversized region is refused instead of scanned`() {
-        assertThrows(IllegalArgumentException::class.java) {
-            log.regionPage(world, 0, 0, 100_000, 0, 0, Long.MAX_VALUE).entries
-        }
+        val window = inSquare(T0 + 10, T0 + 30).entries
+        assertEquals(listOf(T0 + 30, T0 + 20, T0 + 10), window.map { it.timestamp })
+        assertTrue(inSquare(T0 + 80).entries.isEmpty())
+        assertTrue(inSquare(box = Box(5000, 5016, -64, 320, 5000, 5016)).entries.isEmpty())
+        assertTrue(inSquare(at = UUID.randomUUID()).entries.isEmpty())
     }
 
     // Under a prefix extractor a scan must be bounded at both ends, seek backwards only to a key inside the
@@ -763,8 +760,7 @@ class StorageTest : OneLedger() {
         assertEquals(T0 + 119, newestFirst.first().timestamp)
         assertEquals(
             listOf(T0 + 119, T0 + 118),
-            log.regionPage(world, 96, -208, 112, -192, 0, Long.MAX_VALUE, reverse = true, limit = 2).entries
-                .map { it.timestamp },
+            inSquare(wanted = 2).entries.map { it.timestamp },
         )
 
         // A player: its prefix is shorter than the extractor, so its rows are spread over many

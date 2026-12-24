@@ -1,12 +1,11 @@
 package io.pfaumc.pfauprotect.storage
 
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import java.util.UUID
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
 
 // The mob's UUID; its chunk's two coordinates and the time.
 private const val KEY_SIZE = 16
@@ -28,13 +27,11 @@ class ParkedEntities internal constructor(
     private val cf: ColumnFamilyHandle,
     // The base's own, not synced: a mob a crash leaves unfiled is found where it was unloaded before, or not at all.
     private val writeOptions: WriteOptions,
-    private val lock: ReentrantReadWriteLock,
-    private val open: () -> Boolean,
+    private val gate: BaseGate,
 ) {
     // ponytail: an entry stays after its mob dies unloaded, 40 bytes each, of mobs a player touched only.
     @Synchronized
-    fun park(parked: List<Parked>) = lock.read {
-        if (!open()) return
+    fun park(parked: List<Parked>) = gate.reading({}) {
         WriteBatch().use { batch ->
             for (one in parked) {
                 if ((at(one.uuid)?.at ?: Long.MIN_VALUE) > one.at) continue
@@ -47,16 +44,14 @@ class ParkedEntities internal constructor(
 
     /** The mobs loaded again at [time], in any world: an unload of this one filed later still stands. */
     @Synchronized
-    fun loaded(uuids: List<UUID>, time: Long) = lock.read {
-        if (!open()) return
+    fun loaded(uuids: List<UUID>, time: Long) = gate.reading({}) {
         WriteBatch().use { batch ->
             for (uuid in uuids) if ((at(uuid)?.at ?: Long.MAX_VALUE) <= time) batch.delete(cf, keyOf(uuid))
             db.write(writeOptions, batch)
         }
     }
 
-    fun at(uuid: UUID): Parked? = lock.read {
-        if (!open()) return null
+    fun at(uuid: UUID): Parked? = gate.reading({ null }) {
         val value = db.get(cf, keyOf(uuid)) ?: return null
         ByteReader(value).let { Parked(uuid, it.intBE(), it.intBE(), it.longBE()) }
     }

@@ -2,8 +2,12 @@ package io.pfaumc.pfauprotect.storage
 
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.idIndex
+import io.pfaumc.pfauprotect.storage.rocks.BaseGate
+import io.pfaumc.pfauprotect.storage.rocks.KEEP_LOG_FILES
+import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
 import org.rocksdb.Options
 import org.rocksdb.RocksDB
+import org.rocksdb.RocksDBException
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteOptions
 import java.nio.file.Files
@@ -12,10 +16,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.logging.Level
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
 /**
  * What a player said, ran or did on the way in and out, and whom they hit: what an investigation reads beside
@@ -26,8 +27,20 @@ enum class ChatKind(val id: Int) {
     // signed, its `text` a [BookEdit]. CHAT_LOCAL and CHAT_GLOBAL are chat where it has the two halves; CHAT is
     // chat with no half known, as everything was before them.
     // The CP_ kinds are lines brought over from CoreProtect (`importer/`), kept apart so nobody takes them for ours.
-    CHAT(0), COMMAND(1), JOIN(2), QUIT(3), HIT(4), TOTEM(5), BOOK(6), CHAT_LOCAL(7), CHAT_GLOBAL(8),
-    CP_CHAT(9), CP_COMMAND(10), CP_JOIN(11), CP_QUIT(12);
+    CHAT(id = 0),
+    COMMAND(id = 1),
+    JOIN(id = 2),
+    QUIT(id = 3),
+    HIT(id = 4),
+    TOTEM(id = 5),
+    BOOK(id = 6),
+    CHAT_LOCAL(id = 7),
+    CHAT_GLOBAL(id = 8),
+    CP_CHAT(id = 9),
+    CP_COMMAND(id = 10),
+    CP_JOIN(id = 11),
+    CP_QUIT(id = 12),
+    ;
 
     val said: Boolean get() = this == CHAT || this == CHAT_LOCAL || this == CHAT_GLOBAL || this == CP_CHAT
 
@@ -52,8 +65,8 @@ data class BookEdit(val book: String, val title: String?, val pages: List<Page>)
 
     // A page is whatever the client sent, so the two separators are taken out of it: a page holding them would
     // otherwise read back as pages nobody wrote.
-    fun text(): String =
-        "$book$FIELD${clean(title.orEmpty())}" + pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }
+    fun text(): String = "$book$FIELD${clean(title.orEmpty())}" +
+        pages.joinToString("") { "$PAGE${it.number}$FIELD${clean(it.before)}$FIELD${clean(it.after)}" }
 
     companion object {
         private const val FIELD = '\u001F'
@@ -72,12 +85,11 @@ data class BookEdit(val book: String, val title: String?, val pages: List<Page>)
         }.getOrNull()
 
         /** The pages that differ between two versions of a book, counted from one; a page added or taken away is one of them. */
-        fun changed(before: List<String>, after: List<String>): List<Page> =
-            (0 until maxOf(before.size, after.size)).mapNotNull { i ->
-                val was = before.getOrElse(i) { "" }
-                val now = after.getOrElse(i) { "" }
-                if (was == now) null else Page(i + 1, was, now)
-            }
+        fun changed(before: List<String>, after: List<String>): List<Page> = (0 until maxOf(before.size, after.size)).mapNotNull { i ->
+            val was = before.getOrElse(i) { "" }
+            val now = after.getOrElse(i) { "" }
+            if (was == now) null else Page(i + 1, was, now)
+        }
     }
 }
 
@@ -103,24 +115,36 @@ class ChatLog(dir: Path) : AutoCloseable {
     private val options = Options().setCreateIfMissing(true).setKeepLogFileNum(KEEP_LOG_FILES)
     private val db: RocksDB
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "pfauprotect-chat-writer").apply { isDaemon = true } }
+
     // Starts at an arbitrary point, which makes it unlikely that a restart within one millisecond reuses the
     // numbers a line of that millisecond already has. Kept positive: the read seeks below Int.MAX_VALUE.
     private val sequence = AtomicInteger((System.nanoTime() and 0x3FFF_FFFF).toInt())
 
     // A lookup reads from the async scheduler and the writer may be mid-put when the plugin is disabled;
     // RocksDB must not be closed under either, and a freed handle in RocksJava is a crash, not an error.
-    private val dbLock = ReentrantReadWriteLock()
-    private var closed = false
+    private val gate = BaseGate()
 
     init {
         RocksDB.loadLibrary()
-        Files.createDirectories(dir)
-        db = cleaningUpOnFailure({ options.close() }) { RocksDB.open(options, dir.toAbsolutePath().toString()) }
+        db = cleaningUpOnFailure({ options.close() }) {
+            Files.createDirectories(dir)
+            RocksDB.open(options, dir.toAbsolutePath().toString())
+        }
     }
 
     fun submit(line: ChatLine) {
         val key = keyOf(line.timestamp, sequence.getAndIncrement())
-        runCatching { writer.execute { dbLock.read { if (!closed) db.put(key, encode(line)) } } }
+        // Silent once the writer is shut down: a line that arrives after close has nowhere to go.
+        runCatching {
+            writer.execute {
+                try {
+                    gate.reading({}) { db.put(key, encode(line)) }
+                } catch (failure: RocksDBException) {
+                    // Neither the line nor the player: what was said stays out of the log file.
+                    LOGGER.log(Level.WARNING, "a chat line could not be written", failure)
+                }
+            }
+        }
     }
 
     /**
@@ -128,8 +152,7 @@ class ChatLog(dir: Path) : AutoCloseable {
      * came from, so writing the same lines again lands on the same keys instead of beside them. Written at once,
      * not through the writer, and only for times older than anything this log has seen.
      */
-    fun importLines(lines: List<Pair<ChatLine, Int>>) = dbLock.read {
-        check(!closed) { "the chat log is closed" }
+    fun importLines(lines: List<Pair<ChatLine, Int>>) = gate.reading({ error("the chat log is closed") }) {
         WriteBatch().use { batch ->
             for ((line, seq) in lines) {
                 require(seq >= 0) { "a sequence is kept positive" }
@@ -141,9 +164,8 @@ class ChatLog(dir: Path) : AutoCloseable {
     }
 
     /** Lines from `fromTs` to `toTs`, newest first, those the filter keeps, at most `limit`. */
-    fun read(fromTs: Long, toTs: Long, limit: Int, keeps: (ChatLine) -> Boolean): List<ChatLine> = dbLock.read {
+    fun read(fromTs: Long, toTs: Long, limit: Int, keeps: (ChatLine) -> Boolean): List<ChatLine> = gate.reading({ emptyList() }) {
         val out = ArrayList<ChatLine>()
-        if (closed) return out
         db.newIterator().use { iter ->
             iter.seekForPrev(keyOf(toTs, Int.MAX_VALUE))
             while (iter.isValid && out.size < limit) {
@@ -161,8 +183,7 @@ class ChatLog(dir: Path) : AutoCloseable {
      * Deletes every line older than [cutoff] and says how many there were; [dryRun] only counts them. Nothing
      * else hangs on a line, so unlike the planes nothing is kept back.
      */
-    fun purgeBefore(cutoff: Long, dryRun: Boolean): Long = dbLock.read {
-        if (closed) return 0
+    fun purgeBefore(cutoff: Long, dryRun: Boolean): Long = gate.reading({ 0 }) {
         // Sequences are kept positive, so the first key of the cutoff's millisecond is at sequence zero.
         val end = keyOf(cutoff, 0)
         var lines = 0L
@@ -185,20 +206,16 @@ class ChatLog(dir: Path) : AutoCloseable {
     // ran out finds the base closed and is dropped, rather than reaching a freed handle.
     override fun close() {
         writer.shutdown()
-        if (!writer.awaitTermination(10, TimeUnit.SECONDS)) {
+        if (!writer.awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)) {
             LOGGER.log(Level.WARNING, "the chat log closed with ${writer.shutdownNow().size} lines unwritten")
         }
-        dbLock.write {
-            if (closed) return
-            closed = true
-            // Closing does not sync the log, and every line was written without a sync.
-            runCatching { db.flushWal(true) }.onFailure { LOGGER.log(Level.WARNING, "the chat log's last lines may not be on disk", it) }
+        gate.close(db, "the chat log") {
             db.close()
             options.close()
         }
     }
 
-    private fun keyOf(ts: Long, seq: Int): ByteArray = ByteWriter(12).longBE(ts).intBE(seq).toByteArray()
+    private fun keyOf(ts: Long, seq: Int): ByteArray = ByteWriter(KEY_SIZE).longBE(ts).intBE(seq).toByteArray()
 
     // A hit's own fields sit between the place and the text. The other kinds keep the layout they had, and a
     // build from before hits stops at the kind, so the version stays.
@@ -227,13 +244,17 @@ class ChatLog(dir: Path) : AutoCloseable {
         val z = b.intBE()
         val hit = if (kind.struck) {
             Hit(b.uuid(), Float.fromBits(b.intBE()), Confidence.byId(b.byte()) ?: return null)
-        } else null
+        } else {
+            null
+        }
         val text = b.bytes(b.remaining).toString(Charsets.UTF_8)
         ChatLine(ts, kind, player, text, world, x, y, z, hit)
     }.getOrNull()
 
     private companion object {
         const val VERSION = 0
-        const val HIT_SIZE = 16 + 4 + 1
+        const val KEY_SIZE = Long.SIZE_BYTES + Int.SIZE_BYTES
+        const val HIT_SIZE = UUID_SIZE + Int.SIZE_BYTES + 1
+        const val CLOSE_WAIT_SECONDS = 10L
     }
 }
