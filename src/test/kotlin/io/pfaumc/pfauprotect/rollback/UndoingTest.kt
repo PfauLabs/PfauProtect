@@ -393,6 +393,20 @@ class UndoingTest : TracedLoot() {
         assertEquals(id to -3, rest.formId to rest.qty)
     }
 
+    // Bob made the seven into a block and was never there again: in the end he is owed that block, not what it was made of.
+    @Test
+    fun `something made of the loot stays that through a debt struck off`() {
+        steal(7)
+        log.submit(Transfer(Cause.CRAFT_RESULT, Void, inBob, stone, null, 1, T0 + 1))
+        log.drain()
+        val block = log.forms.lookup(stone)!!
+        filed(first, paid(first, 7, Party(PlayerInv(bob, 0), T0), swap = Swap(block, 1, id, 2)))
+        undo(second, undid(first, -7)).done()
+        undo(third, undid(second, 7)).done(third)
+
+        assertEquals(listOf(block to -1), undo(0, undid(third, -7)).owing.map { (_, debt) -> debt.formId to debt.qty })
+    }
+
     // Never there to get it back or to pay again: in the end it goes back as it was when it was taken, a box with all it held.
     @Test
     fun `a giving back struck off and undone keeps the moment it was taken at`() {

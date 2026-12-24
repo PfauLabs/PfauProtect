@@ -238,6 +238,16 @@ internal class Found(
 ) {
     /** Whether nobody is to get or give anything for what no place tells of: a death, or what crossed hands. */
     val handless: Boolean get() = plans.all { it.deaths.isEmpty() } && hands.empty
+
+    /** The same with nothing of that: hands come after every place, and a /pp cancel leaves what is not begun. */
+    fun withoutHands() = Found(
+        where,
+        since,
+        plans.map { Planned(it.world, it.chunks, it.rows, it.postings, emptyList()) },
+        Crossed(emptyList(), emptyList()),
+        leftBefore,
+        began,
+    )
 }
 
 /** Carries out what a rollback read, or shows it: chunk by chunk, then the live entities, then the taking back. */
@@ -347,8 +357,6 @@ class Runner(
         private var beyond: ChunkHold? = null
         val total = Tally().apply {
             since = found.since
-            hands += found.hands.moves
-            slots += found.hands.moves.count { it.back && !it.unread }
         }
 
         fun start(work: Work) {
@@ -408,8 +416,10 @@ class Runner(
             ) {
                 var finished = false
                 try {
-                    finish()
+                    val left = if (apply && stopped()) found.withoutHands() else found
+                    finish(left)
                     finished = true
+                    if (apply && stopped()) say.stopped(hands = left !== found && !found.handless, places = total.skipped)
                 } finally {
                     try {
                         if (!finished) ask.done(PreviewResult("refused", Texts.ROLLBACK_FAILED_EN))
@@ -433,7 +443,10 @@ class Runner(
             }, HOLD_LINGER_TICKS)
         }
 
-        private fun finish() {
+        // [found] is what is left to be done past the places, which are done.
+        private fun finish(found: Found) {
+            total.hands += found.hands.moves
+            total.slots += found.hands.moves.count { it.back && !it.unread }
             // What the chunks did is read below: which postings it gave back, and what it put where.
             if (apply) ledger.drain()
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
@@ -448,13 +461,17 @@ class Runner(
             val owed = merged(owedFor(ledger, total, spent, paid) + undoing.owed)
             if (!ask.wanted()) return ask.done(DROPPED)
             Report(ask, found, total).tell()
-            say.undoing(undoing)
-            if (apply) confiscations.carryOut(undoing, order)
+            carryOut(undoing)
             if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
+            // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
+            val given = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
+            total.hands += given.moves
             if (reached(owed + fallen.flatMap { it.second } + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
-                undoGiven(spent)
+                carryOut(given)
                 undoHands()
+            } else {
+                ledger.release(given.claimed)
             }
             total.buckets.forEach(::swapBack)
             if (owed.isEmpty()) return
@@ -462,13 +479,9 @@ class Runner(
             if (apply) confiscations.take(owed, order)
         }
 
-        // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
-        private fun undoGiven(spent: Spent) {
-            if (found.hands.undone.isEmpty()) return
-            val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
+        private fun carryOut(undoing: Undoing) {
             say.undoing(undoing)
             if (apply) confiscations.carryOut(undoing, order)
-            total.hands += undoing.moves
         }
 
         // What cannot be got to is not given back: it would be given out of nothing while it still lies there.
@@ -558,6 +571,20 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
         }
     }
 
+    /** What a /pp cancel came to, past the [places] it left, which the report tells of: [hands] says it left those as well. */
+    fun stopped(hands: Boolean, places: Int) {
+        if (hands) {
+            sender.say(
+                tr(
+                    "  stopped by /pp cancel: what players lost and what crossed their hands is left as it is.",
+                    "  остановлено через /pp cancel: потерянное игроками и прошедшее через их руки осталось как есть.",
+                ),
+            )
+        } else if (places == 0) {
+            sender.say(tr("  /pp cancel came too late: all of it was done.", "  /pp cancel опоздал: всё уже было сделано."))
+        }
+    }
+
     fun unread(player: UUID, forms: Collection<Long>) {
         if (forms.isEmpty()) return
         val who = nameOrId(player)
@@ -618,9 +645,10 @@ internal class Report(private val ask: Ask, private val found: Found, private va
 
     // The lookup that shows what a rollback undoes. None for a global rollback, which reads every loaded world
     // and the containers the players' own rows reach, where a global lookup reads only this world's actor index;
-    // nor for an event, which is read around the event and not where the preview was asked.
+    // nor for an event, which is read around the event and not where the preview was asked; nor for a window asked through
+    // the API as two moments, which no words of a lookup give.
     private val rows: String? =
-        if (ask.query.global || ask.query.event != null) null else ask.query.pageCommand(ask.target, 1)
+        if (ask.query.global || ask.query.event != null || !ask.query.spanInWords) null else ask.query.pageCommand(ask.target, 1)
 
     fun tell() {
         val title = if (apply) tr("Rolled back", "Откачено") else tr("Rollback preview", "Предпросмотр отката")

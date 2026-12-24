@@ -8,6 +8,9 @@ import io.pfaumc.pfauprotect.api.PreviewResult
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.parseLookupQuery
+import io.pfaumc.pfauprotect.model.HandNote
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.senderInto
 import io.pfaumc.pfauprotect.stub
 import org.bukkit.command.CommandSender
@@ -67,5 +70,25 @@ class PreviewAskTest {
         assertEquals(3, told?.blocks?.failed)
         assertEquals(2, told?.entities?.stopped)
         assertTrue(said.any { it.contains("3 positions failed") }, "$said")
+    }
+
+    // The button shows the rows of the window the preview was read in, however much later it is clicked.
+    @Test
+    fun `the rows of a preview are read in its own window`() {
+        val asked = parseLookupQuery("r:5 t:2h-1h").spanFrom(10_000_000)
+        val link = checkNotNull(asked.pageCommand(LookupTarget(world, 1, 64, 1, "1 64 1"), 1))
+        val read = parseLookupQuery(link.substringAfter("/pp l "))
+        assertEquals(asked.fromTs() to asked.toTs(), read.fromTs() to read.toTs())
+        assertTrue(asked.spanInWords && LookupQuery().spanInWords)
+        assertFalse(parseLookupQuery("r:5").copy(fromMillis = 1_000, untilMillis = 2_000).spanInWords)
+    }
+
+    // A /pp cancel leaves what is not begun: the places a rollback works in come before the hands it goes on to.
+    @Test
+    fun `a stopped rollback moves nothing through hands`() {
+        val note = HandNote(1, PlayerInv(world, 0), back = true, spot = null, mark = PostingRef(1, 0))
+        val found = Found(Phrase("here", "здесь"), 0, emptyList(), Crossed(emptyList(), listOf(note)), leftBefore = 0, began = 0)
+        assertFalse(found.handless)
+        assertTrue(found.withoutHands().handless)
     }
 }

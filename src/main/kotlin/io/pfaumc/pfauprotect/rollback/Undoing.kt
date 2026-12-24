@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
@@ -201,6 +202,9 @@ internal class Undoing(
         if (hands) notes.forEach(::undoHands)
     }
 
+    /** The debts no join settles before [exchange]: to be let go of where that is not to be. */
+    val claimed: List<OwedItem> get() = pending.map { it.item }
+
     val empty: Boolean get() = if (hands) notes.isEmpty() else undid.isEmpty()
 
     // What went back into a place though what it was taken for stays where it is, its owner having it already: out again.
@@ -257,12 +261,12 @@ internal class Undoing(
         released += Owed(Carrier(debt.item.player), debt.answer.formId, n)
         // What was to be given back was kept with the moment it was taken at, what was to be paid with when to look from.
         val party = Party(PlayerInv(debt.item.player, 0), debt.item.since, if (here < 0) debt.item.since else 0)
-        file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party)
+        file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party, debt.answer.swap)
         return n
     }
 
-    private fun file(formId: Long, share: Share, party: Party) {
-        filed += Settlement(order.run, formId, share, party)
+    private fun file(formId: Long, share: Share, party: Party, swap: Swap? = null) {
+        filed += Settlement(order.run, formId, share, party, swap)
     }
 
     private fun giveBack(one: Settlement, n: Int, site: Site) {

@@ -380,6 +380,14 @@ data class LookupQuery(
     /** The same with its span counted back from [now] for good, however much later it is read. An end left open stays open. */
     internal fun spanFrom(now: Long) = copy(fromMillis = fromTs(now).takeIf { hasFrom }, untilMillis = toTs(now).takeIf { hasUntil })
 
+    // The moment [spanFrom] counted from, for the same words to be counted from it again.
+    private val spanAt: Long? get() = fromMillis?.let { from -> secondsBack?.let { from + it * MILLIS_PER_SECOND } }
+        ?: untilMillis?.let { until -> secondsUntil?.let { until + it * MILLIS_PER_SECOND } }
+
+    /** Whether its words say its span: one given as two moments beside them they do not. */
+    internal val spanInWords: Boolean
+        get() = !hasFrom && !hasUntil || words.split(' ').any { it.substringBefore(':', "").lowercase() in Param.TIME.keys }
+
     // Every page before it is read too, and folded runs eat rows, so a folded page reads further.
     val wanted: Int get() = limit * page * (reach ?: if (all || count) 1 else GROUPED_READ)
 
@@ -412,7 +420,7 @@ data class LookupQuery(
     fun pageCommand(subcommand: String, page: Int, vararg pinned: String): String {
         // A bare word is a player, even one named `page`.
         val kept = words.split(' ').filter { it.isNotBlank() && it.substringBefore(':', "").lowercase() !in PAGED_AWAY }
-        val pins = listOfNotNull(asOf?.let { "asof:$it" }, part.word?.let { "part:$it" })
+        val pins = listOfNotNull((asOf ?: spanAt)?.let { "asof:$it" }, part.word?.let { "part:$it" })
         return (listOf("/pp", subcommand) + kept + pinned + pins + "page:$page").joinToString(" ")
     }
 }
