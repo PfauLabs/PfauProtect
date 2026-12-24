@@ -1570,5 +1570,10 @@ class LookupReadTest : BothPlanes() {
         put(10, "single", T0 + 2_000)
         log.drain()
         assertEquals(listOf(null, null), listOf(twinAt(10), twinAt(9)))
+
+        // Joined since from the other side, it is half of that one.
+        put(8, "left", T0 + 3_000)
+        log.drain()
+        assertEquals(listOf(8, 9), listOf(twinAt(9), twinAt(8)))
     }
 }

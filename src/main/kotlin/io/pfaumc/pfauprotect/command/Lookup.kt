@@ -949,9 +949,9 @@ class Lookups(
         val here = BlockPos(target.x, target.y, target.z)
         val own = newest(here)
         val twin = own?.let { row ->
-            joined(here, row)?.also { at ->
+            joined(here, row)?.takeIf { at ->
                 val since = newest(at)?.takeIf { it.timestamp > row.timestamp }
-                if (since != null && joined(at, since) != here) return null
+                since == null || joined(at, since) == here
             }
         } ?: Direction.Plane.HORIZONTAL.map(here::relative).firstOrNull { beside ->
             newest(beside)?.takeIf { own == null || it.timestamp > own.timestamp }?.let { joined(beside, it) } == here
