@@ -63,7 +63,8 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   and item listeners feed `TickCoalescer`, which merges changes within a tick, and `Uncovered`, which counts
   what could not be explained, by reason.
 - Player slots are written only by the recompute pass. Events leave an `Intent` (`Intents.kt`), and the pass
-  diffs the inventory and assigns causes.
+  diffs the inventory and assigns causes. An item swapped into the hand and used up before the pass ran never shows in
+  the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
 - Listener registration order matters: `NestedCaptureListener` must be registered before `BlockMechanismListener`.
 
 **Attribution (`Attribution.kt`, plus `SpawnOrigins`/`EntityOrigins`).** Attribution climbs a ladder: direct

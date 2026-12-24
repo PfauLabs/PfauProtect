@@ -348,4 +348,38 @@ class IntentTest {
         assertEquals(emptyList<Intent>(), queue.take(alice))
         assertEquals(listOf(theirs), queue.take(other))
     }
+
+    // Swapped into the hand and used before the pass looked: the hand's slot is as empty as it was, and the item is gone
+    // from the slot it was swapped out of.
+    @Test
+    fun `an item used from the hand explains the loss of the slot it was swapped out of`() {
+        val pot = Container(world, 1, 64, 1, 0)
+        val put = Intent(Cause.ITEM_INTO_SINGLE_BLOCK, to = pot, form = "emerald".toByteArray(), qty = 1, holder = bag(8))
+        assertEquals(
+            listOf(Move(bag(9), pot, key("emerald"), 1, Cause.ITEM_INTO_SINGLE_BLOCK, Confidence.FACT)),
+            Intents.explain(listOf(lost("emerald", 1, bag(9))), listOf(put), alice),
+        )
+        // A use of an item names no amount: whether it costs one is up to the game.
+        val used = Intent(Cause.ITEM_USED, to = Void, form = "emerald".toByteArray(), holder = bag(8))
+        assertEquals(Cause.ITEM_USED, Intents.explain(listOf(lost("emerald", 1, bag(9))), listOf(used), alice).single().cause)
+    }
+
+    @Test
+    fun `a loss from the hand itself keeps the use that names it`() {
+        val pot = Container(world, 1, 64, 1, 0)
+        val put = Intent(Cause.ITEM_INTO_SINGLE_BLOCK, to = pot, form = "emerald".toByteArray(), qty = 1, holder = bag(8))
+        val moves = Intents.explain(listOf(lost("emerald", 1, bag(3)), lost("emerald", 1, bag(8))), listOf(put), alice)
+        assertEquals(mapOf(bag(3) to Cause.ITEM_VANISHED, bag(8) to Cause.ITEM_INTO_SINGLE_BLOCK), moves.associate { it.from to it.cause })
+    }
+
+    // A movement already written has to swallow its own slot's loss and no other, and a chest's loss is no hand's.
+    @Test
+    fun `only the player's own loss stands in for the hand, and never for a movement already written`() {
+        val emerald = "emerald".toByteArray()
+        val written = Intent(Cause.DROP_FROM_HAND, to = ground, form = emerald, qty = 1, recorded = true, holder = bag(8))
+        assertEquals(Cause.ITEM_VANISHED, Intents.explain(listOf(lost("emerald", 1, bag(9))), listOf(written), alice).single().cause)
+        val put = Intent(Cause.BLOCK_PLACE, to = placed, form = emerald, qty = 1, holder = bag(8))
+        val chest = Container(world, 1, 64, 1, 0)
+        assertEquals(Cause.ITEM_VANISHED, Intents.explain(listOf(lost("emerald", 1, chest)), listOf(put), alice).single().cause)
+    }
 }
