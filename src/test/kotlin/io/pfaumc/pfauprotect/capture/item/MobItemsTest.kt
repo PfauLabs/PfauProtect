@@ -138,7 +138,9 @@ class MobItemsTest {
         val inventories = MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> }
         val listener = MobItemListener(codec, spawns.coalescer, spawns.origins, inventories) { _, _ -> }
         listener.onSummoned(EntitySpawnEvent(cart))
-        assertEquals(setOf(EntitySlot(id, 16) to 1, EntitySlot(id, 16) to 3), spawns.rows().mapTo(HashSet()) { it.to to it.qty })
+        val (own, diamond) = listOf(ItemStack(Items.CHEST_MINECART), gems).map { codec.encode(it).form.toList() }
+        val rows = spawns.rows().map { Triple(it.to, it.qty, it.form.toList()) }.sortedBy { it.second }
+        assertEquals(listOf(Triple(EntitySlot(id, 16), 1, own), Triple(EntitySlot(id, 16), 3, diamond)), rows)
 
         // With its loot still to be rolled only the cart itself is there.
         table = BuiltInLootTables.SIMPLE_DUNGEON
