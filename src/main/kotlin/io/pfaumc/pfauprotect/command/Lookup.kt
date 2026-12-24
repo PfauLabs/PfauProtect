@@ -782,10 +782,19 @@ class Lookups(
     // Read among the rows at hand and the later ones, and before the filter, which under action: would drop the rollback rows.
     private fun marked(world: UUID, rows: List<BlockRow>, later: List<BlockRow>): List<Pair<BlockRow, Boolean>> {
         val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
-        val edits = rows.filter { it.cause != Cause.ROLLBACK && it.spot in rollbacks }.groupBy { it.spot }
+        val reach = HashMap<BlockRow, Long>()
+
+        // Whatever the window, the page or a filter leaves out, the newest edit that found it so is in the journal.
+        fun foundSo(rollback: BlockRow): Long {
+            val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
+            return blocks.get(world)?.at(rollback.x, rollback.y, rollback.z, 0, rollback.timestamp, PLACER_READ, reverse = true).orEmpty()
+                .firstOrNull { it.cause != Cause.ROLLBACK && it.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back }
+                ?.timestamp ?: Long.MAX_VALUE
+        }
         return rows.map { row ->
-            val undone = row.cause != Cause.ROLLBACK &&
-                rollbacks[row.spot].orEmpty().any { putsBack(world, it, row, edits.getValue(row.spot)) }
+            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { back ->
+                putsBack(back, row) { reach.getOrPut(back) { foundSo(back) } }
+            }
             row to undone
         }
     }
@@ -793,18 +802,11 @@ class Lookups(
     private fun rewritten(row: BlockRow) = row.stateBefore == row.stateAfter && row.payloadBefore != null && row.payloadAfter != null
 
     // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written, and
-    // reaches from the newest edit that found it so, which the window or the page may leave out. The edits before that one,
-    // somebody else's perhaps, stand. A chest a command filled has nothing written in it, and goes by its state.
-    private fun putsBack(world: UUID, rollback: BlockRow, row: BlockRow, edits: List<BlockRow>): Boolean {
-        val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
-        if (back.isNotEmpty() && rewritten(row)) {
-            fun newestIn(some: List<BlockRow>) = some.filter { edit ->
-                edit.timestamp <= rollback.timestamp && edit.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back
-            }.maxOfOrNull { it.timestamp }
-            val from = newestIn(edits) ?: blocks.get(world)?.at(row.x, row.y, row.z, 0, rollback.timestamp, PLACER_READ, reverse = true)
-                ?.filter { it.cause != Cause.ROLLBACK }?.let(::newestIn)
-            return from != null && row.timestamp in from..rollback.timestamp
-        }
+    // reaches from the newest edit that [foundSo]. The edits before that one, somebody else's perhaps, stand. A chest a
+    // command filled has nothing written in it, and goes by its state.
+    private fun putsBack(rollback: BlockRow, row: BlockRow, foundSo: () -> Long): Boolean {
+        val told = rewritten(row) && writtenIn(rollback.payloadAfter?.let(ledger::payload)).isNotEmpty()
+        if (told) return row.timestamp in foundSo()..rollback.timestamp
         val restored = rollback.stateAfter == row.stateBefore ||
             stateOf(ledger, rollback.stateAfter) == quiet(stateOf(ledger, row.stateBefore))
         return rollback.timestamp >= row.timestamp && restored

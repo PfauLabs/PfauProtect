@@ -335,9 +335,11 @@ class LookupTest {
         for (action in Action.entries) {
             // Both name a whole plane or more on purpose: every block row, every row CoreProtect left.
             if (action == Action.BLOCK || action == Action.COREPROTECT) continue
-            val block = action.causes.count { it in Action.BLOCK.causes }
+            // What a command did to an entity reads as a command too, and `action:command` is asked for all of those.
+            val causes = if (action == Action.COMMAND) action.causes - Cause.ENTITY_COMMAND else action.causes
+            val block = causes.count { it in Action.BLOCK.causes }
             assertTrue(
-                block == 0 || block == action.causes.size,
+                block == 0 || block == causes.size,
                 "${action.keys.first()} names causes from both planes",
             )
         }

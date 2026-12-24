@@ -972,6 +972,15 @@ class LookupReadTest : BothPlanes() {
             .map { "rolled back" in it && "→" in it }
         assertEquals(1, marked(T0 + 500).count { it })
         assertEquals(2, marked(T0 - 500).count { it })
+
+        // B again and then back to A: only the edit after those, past the window's end, is what a rollback to A undoes.
+        edit("A", "B", Cause.BLK_SIGN_EDIT, T0 + 10_000)
+        edit("B", "A", Cause.BLK_SIGN_EDIT, T0 + 11_000)
+        edit("A", "C", Cause.BLK_SIGN_EDIT, T0 + 12_000)
+        edit("C", "A", Cause.ROLLBACK, T0 + 13_000)
+        log.drain()
+        val window = LookupQuery(radius = 1, all = true, fromMillis = T0 + 9000, untilMillis = T0 + 11_500)
+        assertEquals(0, said(window).count { "rolled back" in it && "→" in it })
     }
 
     // A plant in a flower pot is a block of its own, and the item's row has no place: the pot's row is the one a radius finds.
