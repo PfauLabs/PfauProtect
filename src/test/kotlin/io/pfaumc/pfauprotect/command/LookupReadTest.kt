@@ -1553,4 +1553,22 @@ class LookupReadTest : BothPlanes() {
         assertTrue(filter(setOf(alice)).keeps(entry))
         assertTrue(asked > 0)
     }
+
+    // Only the half put down second has a row that says it was joined.
+    @Test
+    fun `either half of a double chest leads to the other`() {
+        fun chest(type: String) = "minecraft:chest[facing=north,type=$type,waterlogged=false]"
+        fun put(x: Int, type: String, at: Long) =
+            log.submit(listOf(BlockChange(x, 64, -3, AIR, chest(type), Cause.BLK_PLAYER_PLACE, at, actor = alice)))
+        fun twinAt(x: Int) = lookupsOf(shared, logs, codec, { null }, { null }).twinOf(LookupTarget(world, x, 64, -3, "$x 64 -3"))?.x
+        put(10, "single", T0)
+        put(9, "left", T0 + 1_000)
+        log.drain()
+        assertEquals(listOf(9, 10), listOf(twinAt(10), twinAt(9)))
+
+        // Broken and put down anew on its own, it is half of nothing: the row beside it is older.
+        put(10, "single", T0 + 2_000)
+        log.drain()
+        assertEquals(null, twinAt(10))
+    }
 }

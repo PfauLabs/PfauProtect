@@ -47,6 +47,7 @@ import io.pfaumc.pfauprotect.tr
 import net.kyori.adventure.text.Component
 import net.minecraft.commands.arguments.blocks.BlockStateParser
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.level.block.EntityBlock
@@ -797,12 +798,13 @@ class Lookups(
     private fun rewritten(row: BlockRow) = row.stateBefore == row.stateAfter && row.payloadBefore != null && row.payloadAfter != null
 
     // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written, and
-    // reaches from the newest edit that found it so. The edits before that one, somebody else's perhaps, stand.
+    // reaches from the newest edit that found it so. The edits before that one, somebody else's perhaps, stand. A chest a
+    // command filled has nothing written in it, and goes by its state.
     private fun putsBack(rollback: BlockRow, row: BlockRow, edits: List<BlockRow>): Boolean {
-        val back = rollback.payloadAfter?.let(ledger::payload)
-        if (back != null && rewritten(row)) {
+        val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
+        if (back.isNotEmpty() && rewritten(row)) {
             val from = edits.filter { edit ->
-                edit.timestamp <= rollback.timestamp && edit.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == writtenIn(back)
+                edit.timestamp <= rollback.timestamp && edit.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back
             }.maxOfOrNull { it.timestamp }
             return from != null && row.timestamp in from..rollback.timestamp
         }
@@ -930,14 +932,25 @@ class Lookups(
             ?.firstOrNull { it.uuid == row.uuid && it.kind == EntityKind.CREATED }?.actor
     }
 
-    /** The other half of the double chest that stands here by the newest row of the place, for where the chunk is not in memory. */
+    /**
+     * The other half of the double chest that stands here by the newest rows, for where the chunk is not in memory. The half put
+     * down first has no row of being joined: the later one beside it says so.
+     */
     fun twinOf(target: LookupTarget): WorldBlock? {
-        val row = blocks.get(target.world)?.at(target.x, target.y, target.z, 0, Long.MAX_VALUE, limit = 1, reverse = true)?.firstOrNull()
-        val name = row?.let { stateOf(ledger, it.stateAfter) } ?: return null
+        val log = blocks.get(target.world) ?: return null
+        fun newest(at: BlockPos) = log.at(at.x, at.y, at.z, 0, Long.MAX_VALUE, limit = 1, reverse = true).firstOrNull()
+
         // One this game no longer reads tells nothing.
-        return runCatching { BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, name, false).blockState() }.getOrNull()
-            ?.let { connectedChestPos(BlockPos(target.x, target.y, target.z), it) }
-            ?.let { WorldBlock(target.world, it.x, it.y, it.z) }
+        fun joined(at: BlockPos, row: BlockRow): BlockPos? =
+            runCatching { BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, stateOf(ledger, row.stateAfter), false).blockState() }
+                .getOrNull()?.let { connectedChestPos(at, it) }
+
+        val here = BlockPos(target.x, target.y, target.z)
+        val own = newest(here)
+        val twin = own?.let { joined(here, it) } ?: Direction.Plane.HORIZONTAL.map(here::relative).firstOrNull { beside ->
+            newest(beside)?.takeIf { own == null || it.timestamp > own.timestamp }?.let { joined(beside, it) } == here
+        }
+        return twin?.let { WorldBlock(target.world, it.x, it.y, it.z) }
     }
 
     internal fun chatFilter(query: LookupQuery): (ChatLine) -> Boolean = chatFilter(query, idOf)

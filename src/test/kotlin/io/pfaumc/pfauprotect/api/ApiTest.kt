@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.pagePayload
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.lookupsOf
@@ -31,6 +32,7 @@ import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -228,6 +230,22 @@ class ApiTest : BothPlanes() {
 
         val rows = api().lookup(LookupRequest(world, 1, 64, 1, "a:interact r:1"), null).answer().rows
         assertEquals(mapOf(T0 to false, T0 + 1_000 to true), rows.associate { it.time to it.rolledBack })
+    }
+
+    // A chest filled twice by a command has nothing written in it to tell one filling from the other by.
+    @Test
+    fun `a chest emptied again by a rollback marks every command that filled it`() {
+        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        fun tag(name: String?) = CompoundTag().apply { name?.let { putString("CustomName", it) } }.let(::bytesOf)
+        fun named(from: String?, to: String?, cause: Cause, at: Long) =
+            BlockChange(1, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = tag(from), payloadAfter = tag(to))
+        log.submit(listOf(named(null, "a", Cause.BLK_COMMAND, T0)))
+        log.submit(listOf(named("a", "b", Cause.BLK_COMMAND, T0 + 1_000)))
+        log.submit(listOf(named("b", null, Cause.ROLLBACK, T0 + 3_000)))
+        log.drain()
+
+        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
+        assertEquals(mapOf(T0 to true, T0 + 1_000 to true), rows.filter { it.time < T0 + 3_000 }.associate { it.time to it.rolledBack })
     }
 
     // A purge takes a placement as soon as the position has a later row: here the chest's own break, long after.
