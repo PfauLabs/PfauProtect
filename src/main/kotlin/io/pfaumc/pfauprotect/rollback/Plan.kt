@@ -292,8 +292,11 @@ private fun tellsWriting(step: Step): Boolean {
 // a spawner's countdown or a command block's last output, and other plugins keep their data there.
 private val WRITTEN = listOf(
     "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
-    "Command", "auto", "profile", "patterns",
+    "Command", "auto", "profile", "patterns", "Page",
 )
+
+/** The page a lectern's tag, or a turned page's, stands open at; null with no book on it. */
+internal fun pageOf(payload: ByteArray?): Int? = payload?.let(::nbtOf)?.getInt("Page")?.getOrNull()
 
 private fun writtenIn(payload: ByteArray?): Map<String, Any> {
     val tag = payload?.let(::nbtOf) ?: return emptyMap()

@@ -139,7 +139,7 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     LOCAL(emptySet(), "local"),
     SHAPE(setOf(Cause.BLK_SHAPE), "shape", "shapes", "joined"),
     SWITCH(setOf(Cause.BLK_PLAYER_SWITCH, Cause.BLK_ENTITY_SWITCH), "switch", "switches", "pressed"),
-    INTERACT(setOf(Cause.BLK_PLAYER_USE), "interact", "clicked", "toggled"),
+    INTERACT(setOf(Cause.BLK_PLAYER_USE, Cause.BLK_LECTERN_PAGE), "interact", "clicked", "toggled"),
     COMMAND(setOf(Cause.BLK_COMMAND, Cause.BLK_PLUGIN), "command", "commands", "worldedit", "plugin"),
 
     KILL(

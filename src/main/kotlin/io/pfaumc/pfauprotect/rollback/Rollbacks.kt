@@ -40,6 +40,7 @@ import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.HolderLookup
 import net.minecraft.core.SectionPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.IntArrayTag
@@ -339,23 +340,36 @@ class Tally {
     }
 }
 
-/** What a rollback does at one position given what stands there: `target` is the state it puts back. */
-internal class Decision(val settled: Settled, val target: String?, val reshaped: Boolean, val retagged: Boolean)
+/** What a rollback does at one position given what stands there: `target` is the state it puts back, `page` a lectern's. */
+internal class Decision(val settled: Settled, val target: String?, val reshaped: Boolean, val retagged: Boolean, val page: Int? = null)
+
+private const val LECTERN = "minecraft:lectern"
+
+// A lectern whose book this rollback puts back on it reads as when the book was taken: left out, the page it was turned
+// to before that would look like somebody else's later change.
+private fun writtenOn(payload: ByteArray, plan: PositionPlan): ByteArray {
+    val turned = plan.steps.first().payloadAfter
+    val returns = blockOf(plan.steps.first().after) == LECTERN && plan.refills.any { it.qty > 0 }
+    return if (turned != null && returns && pageOf(payload) == null) turned else payload
+}
 
 internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val settled = when {
         readsAsFirst(standing, payload, plan) -> Settled(null, conflict = false)
         remounted(standing, plan.steps, plan.origin) -> Settled(null, conflict = true)
-        else -> payload.takeIf { sameBlock }?.let { settleText(standing, it, plan.steps) } ?: settle(standing, plan.steps, plan.origin)
+        else -> payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
+            ?: settle(standing, plan.steps, plan.origin)
     }
     val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && target != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
-    // postings' business, and its tag would hand back what they already give back.
-    val retagged = !reshaped && settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
-    return Decision(settled, target, reshaped, retagged)
+    // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
+    val page = settled.back?.payloadBefore?.takeIf { blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
+    val retagged = !reshaped &&
+        if (page != null) page != pageOf(payload) else settled.back?.payloadBefore?.contentEquals(payload) == false && !hasSlots()
+    return Decision(settled, target, reshaped, retagged, page)
 }
 
 /** Counts the position in the tally, and says whether the rollback changes anything there. */
@@ -695,6 +709,13 @@ class ChunkRollback(
                         codec.encode(stack).form.contentEquals(refill.form)
                     }.also { moved -> if (moved > 0) refill.made?.let { made -> restock += made.restock } }
                 }
+            }
+        }
+        // After the books: one put back on its lectern opens at the first page.
+        if (apply) {
+            decisions.forEachIndexed { i, decision ->
+                val lectern = level.getBlockEntity(spots[i]) as? LecternBlockEntity
+                if (touched[i] && decision.page != null && lectern != null) openAt(lectern, decision.page, level.registryAccess())
             }
         }
         if (!apply) positions.forEachIndexed { i, plan ->
@@ -1152,8 +1173,8 @@ class ChunkRollback(
             ?.let { box -> List(box.containerSize) { box.getItem(it).copy() } }
         if (next != null) level.setBlock(pos, next, PLACE_FLAGS)
         val entity = level.getBlockEntity(pos) ?: return
-        if (payload != null) {
-            val tag = nbtOf(payload)
+        val tag = payload?.let(::nbtOf)
+        if (tag != null && loads(entity, tag, replaced = next != null)) {
             entity.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag))
             // The tag still holds what the block held when the row was written, and the slot postings give
             // that back; loading it as well would hand everything out twice.
@@ -1171,6 +1192,18 @@ class ChunkRollback(
             if (held != shown) level.setBlock(pos, held, PLACE_FLAGS)
         }
     }
+}
+
+// A turned page's tag names no book: loaded, it would take the one lying there. `openAt` turns the page.
+private fun loads(entity: BlockEntity, tag: CompoundTag, replaced: Boolean): Boolean =
+    entity !is LecternBlockEntity || replaced && tag.contains("Book")
+
+/** Opens the book on a lectern at a page through its tag: `setPage` would send out the signal of a page turned by hand. */
+internal fun openAt(lectern: LecternBlockEntity, page: Int, registries: HolderLookup.Provider) {
+    if (!lectern.hasBook()) return
+    val tag = lectern.saveWithFullMetadata(registries).apply { putInt("Page", page) }
+    lectern.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, registries, tag))
+    lectern.setChanged()
 }
 
 /** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */

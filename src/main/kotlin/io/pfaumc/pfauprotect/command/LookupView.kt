@@ -36,6 +36,7 @@ import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.rollback.pageOf
 import io.pfaumc.pfauprotect.rollback.spot
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.EntityRow
@@ -413,11 +414,13 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         thing.append(times(rows))
         // The whole state is what makes a row restorable and is noise in a list, so it waits for a hover,
         // with which half of a door or a bed it was: two rows of one are otherwise the same row twice.
+        val written = writtenOn(row, rows)
         val states = "${stateOf(ledger, row.stateBefore)} → ${stateOf(ledger, row.stateAfter)}"
         val details = listOfNotNull(
             tr("block, before → after: ", "блок, было → стало: ") + states,
             tr("the other half", "вторая половина").takeIf { row.alongside },
-            tr("with contents", "с содержимым").takeIf { (row.payloadBefore != null || row.payloadAfter != null) && signOf(row) == null },
+            tr("with contents", "с содержимым")
+                .takeIf { (row.payloadBefore != null || row.payloadAfter != null) && written == null },
         )
         val pressed = if (row.cause == Cause.BLK_ENTITY_SWITCH) row.payloadAfter?.let(::pressedBy) else null
         // A folded line stands for several pots, each with faces of its own.
@@ -425,7 +428,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         val extra = when {
             pressed != null -> Component.text().color(Ui.MUTED).append(Ui.text("← ")).append(Ui.any(pressed.first)).build()
             faces != null -> Ui.text(tr("patterns: ${faces.size}", "узоры: ${faces.size}"), Ui.MUTED)
-            else -> signOf(row)?.let { Ui.text(it, Ui.MUTED) }
+            else -> written?.let { Ui.text(it, Ui.MUTED) }
         }
         val hover = Component.text().append(Ui.text(details.joinToString("\n")))
         faces?.forEach { (side, key) -> hover.append(Component.newline()).append(Ui.text("${Words.potSide(side)}: ")).append(Ui.item(key)) }
@@ -493,13 +496,14 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         )
     }
 
-    private fun signOf(row: BlockRow): String? {
-        val before = row.payloadBefore?.let(::signText)
-        val after = row.payloadAfter?.let(::signText)
+    // Of a folded run only what its newest row left: the others changed it from and to something else.
+    private fun writtenOn(row: BlockRow, rows: Int): String? {
+        val before = row.payloadBefore?.let(::textOf)
+        val after = row.payloadAfter?.let(::textOf)
         return when {
-            before == null && after == null -> null
-            before != null && after != null && before != after -> "$before → $after"
-            else -> after ?: before
+            rows > 1 || before == null || before == after -> after ?: before
+            after == null -> before
+            else -> "$before → $after"
         }
     }
 
@@ -516,7 +520,8 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         return text.substringBefore(' ') to text.substringAfter(' ', "").ifEmpty { null }
     }
 
-    private fun signText(payloadId: Long): String? {
+    // The letters of a sign, or the page a lectern was turned to, counted from one as the book itself does.
+    private fun textOf(payloadId: Long): String? {
         val bytes = ledger.payload(payloadId) ?: return null
         val tag = attempt("reading payload $payloadId") { nbtOf(bytes) } ?: return null
         val sides = listOf("front_text", "back_text").mapNotNull { side ->
@@ -525,7 +530,9 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
                 ?.getMessages(false)?.map { it.string }?.filter { it.isNotBlank() }
                 ?.takeIf { it.isNotEmpty() }?.joinToString(" | ", "\"", "\"")
         }
-        return sides.takeIf { it.isNotEmpty() }?.joinToString(" / ")
+        // The tag of a whole lectern names its book too: that is a lectern broken, not a page turned.
+        val page = pageOf(bytes)?.takeUnless { tag.contains("Book") }?.let { tr("page ${it + 1}", "страница ${it + 1}") }
+        return page ?: sides.takeIf { it.isNotEmpty() }?.joinToString(" / ")
     }
 }
 

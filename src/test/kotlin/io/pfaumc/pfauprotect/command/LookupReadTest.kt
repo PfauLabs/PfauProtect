@@ -1196,6 +1196,21 @@ class LookupReadTest : BothPlanes() {
         assertTrue(unknown.single().let { !it.startsWith("PfauProtect") && "Carol" in it }, "$unknown")
     }
 
+    @Test
+    fun `a page turned on a lectern reads out both pages`() {
+        val lectern = "minecraft:lectern[facing=south,has_book=true,powered=false]"
+        fun page(number: Int) = bytesOf(CompoundTag().apply { putInt("Page", number) })
+        val turned = BlockChange(
+            10, 64, -3, lectern, lectern, Cause.BLK_LECTERN_PAGE, T0, actor = alice, payloadBefore = page(0), payloadAfter = page(2),
+        )
+        log.submit(listOf(turned))
+        log.drain()
+
+        val line = said(parseLookupQuery("action:interact radius:1")).single { "blk_lectern_page" in it }
+
+        assertTrue("  page 1 → page 3  " in line && "with contents" !in line, line)
+    }
+
     // The text of a sign is what was kept for it, and an edit reads as what it said before and after.
     // A payload that is not a sign keeps the marker it always had.
     @Test

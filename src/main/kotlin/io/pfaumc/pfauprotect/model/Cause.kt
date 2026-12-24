@@ -149,6 +149,11 @@ enum class Cause(val id: Int) {
     @Suppress("MagicNumber") // the literal is the on-disk id
     BLK_CREATIVE_PLACE(0xBC),
 
+    // A page of the book on a lectern turned. Its payloads hold the page alone, not the book: the book is the slot
+    // postings' business. Outside the block plane's range, which is full, and joined to BLOCK_CAUSES by hand.
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    BLK_LECTERN_PAGE(0xBD),
+
     CRAFT_CONSUME(0x40),
     CRAFT_RESULT(0x41),
     CRAFT_REMAINDER(0x42),
@@ -330,6 +335,7 @@ enum class Cause(val id: Int) {
 // the block causes that were numbered outside it.
 val BLOCK_CAUSES: Set<Cause> = Cause.entries.filter { it.id in 0xCA..0xEF }.toSet() +
     setOf(Cause.BLK_SIGN_EDIT, Cause.BLK_SHAPE, Cause.BLK_FIREBALL, Cause.BLK_LIQUID_FLOW, Cause.BLK_PLUGIN, Cause.BLK_CREATIVE_PLACE) +
+    Cause.BLK_LECTERN_PAGE +
     Cause.entries.filter { it.name.startsWith("BLK_CP_") }
 
 // Every cause an import from CoreProtect writes, for `action:coreprotect`.

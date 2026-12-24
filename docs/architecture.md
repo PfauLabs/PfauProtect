@@ -263,6 +263,11 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   glowstone in an anchor goes to `Void`. A potted plant is a block of its own, not an item kept, so `+container` does not
   show it. A frame is told by its own entity row (`framed`: an item in it before or after, not both), since the item's row
   has no place; `steal` leaves frames out, and `include:` still matches the frame's own name, not the item in it.
+- A page turned on a lectern is a row of its own (`BLK_LECTERN_PAGE`, `action:interact`) whose payloads hold the page
+  alone, never the book: put back from them, a book taken since would be there twice. A rollback opens the book at the
+  page it lay at (`openAt`) without the signal a page turned by hand sends, unless somebody else has turned it since.
+  A jump by a link inside a book raises no event on the server and is not written, and taking the book off does not
+  note its page: put back without a page turned since, it lies open at the first.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double
   chest: each slot is filed under the half it belongs to. The other half (`LookupTarget.twin`) is what stands there
   when asked; the API asks the chest's region for any radius-less read but `part:block`, and a chunk not in memory

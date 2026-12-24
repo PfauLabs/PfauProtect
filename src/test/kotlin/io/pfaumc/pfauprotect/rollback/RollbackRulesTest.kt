@@ -31,8 +31,11 @@ import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.core.Direction
+import net.minecraft.core.component.DataComponents
+import net.minecraft.server.network.Filterable
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
@@ -309,9 +312,6 @@ class RollbackRulesTest {
         assertNull(later.target)
     }
 
-    @Test
-    fun `the airs are one`() {
-        val dug = step(STONE, AIR)
     // Bob rewrote her sign, and she poured water into it after that: his text is undone, her water is not.
     @Test
     fun `a text put back leaves the water another player poured in since`() {
@@ -325,6 +325,9 @@ class RollbackRulesTest {
         assertSame(old, undone.settled.back?.payloadBefore)
     }
 
+    @Test
+    fun `the airs are one`() {
+        val dug = step(STONE, AIR)
         assertSame(dug, settle("minecraft:cave_air", listOf(dug)).back)
     }
 
@@ -411,6 +414,57 @@ class RollbackRulesTest {
         assertEquals(listOf(true, true, false, false), campfire.items.map { it.item == Items.BEEF })
 
         assertNull(slotsOf(SignBlockEntity(BlockPos(3, 64, 1), Blocks.OAK_SIGN.defaultBlockState())))
+    }
+
+    private fun lectern(book: Boolean) = "minecraft:lectern[facing=south,has_book=$book,powered=false]"
+
+    private fun page(number: Int) = bytesOf(TagParser.parseCompoundFully("{Page:$number}"))
+
+    @Test
+    fun `a page turned goes back, unless somebody turned it since`() {
+        val state = lectern(book = true)
+        val plan = planOf(Step(state, state, page(0), payloadAfter = page(2)), origin = state)
+        fun decided(live: Int) = decide(state, page(live), { true }, plan)
+
+        val turned = decided(live = 2)
+        assertEquals(listOf(0, true, false), listOf(turned.page, turned.retagged, turned.reshaped))
+        assertFalse(decided(live = 0).let { it.retagged || it.settled.conflict }, "back already")
+        assertTrue(decided(live = 1).let { it.settled.conflict && !it.retagged })
+    }
+
+    // Taken off the lectern the book leaves no page behind, and put back it opens at the first one.
+    @Test
+    fun `a page turned before the book was taken goes back with the book`() {
+        val state = lectern(book = true)
+        val book = Refill(Container(world, 1, 64, 1, 0), diamond, 5, null, 1, PostingRef(9, 0), PlayerInv(alice, 0))
+        val steps = listOf(Step(state, state, page(1), payloadAfter = page(2)))
+        fun decided(vararg refills: Refill): Decision {
+            val at = WorldBlock(world, 1, 64, 1)
+            val plan = PositionPlan(at, steps, refills.toList(), emptyList(), emptyList(), emptyList(), state)
+            return decide(lectern(book = false), bytesOf(CompoundTag()), { true }, plan)
+        }
+
+        val returned = decided(book)
+        assertEquals(1, returned.page)
+        assertTrue(returned.retagged && !returned.reshaped, "the book put back marks the lectern itself")
+        assertTrue(decided().let { it.settled.conflict && it.page == null }, "taken by somebody else, it stays taken")
+        val broken = decide(AIR, null, { false }, planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2))))
+        assertEquals(1 to state, broken.page to broken.target)
+    }
+
+    @Test
+    fun `a lectern opened at a page keeps its book`() {
+        val lectern = LecternBlockEntity(BlockPos(1, 64, 1), Blocks.LECTERN.defaultBlockState())
+        openAt(lectern, 2, ServerRegistries.access)
+        assertTrue(lectern.book.isEmpty)
+        val book = NmsItemStack(Items.WRITABLE_BOOK)
+        book.set(DataComponents.WRITABLE_BOOK_CONTENT, WritableBookContent(List(3) { Filterable.passThrough("page $it") }))
+        lectern.setBook(book)
+
+        openAt(lectern, 2, ServerRegistries.access)
+
+        assertEquals(2, lectern.page)
+        assertTrue(NmsItemStack.matches(book, lectern.book))
     }
 
     @Test
