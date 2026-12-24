@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.capture.block
 
 import com.mojang.brigadier.Command
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.tree.CommandNode
 import io.papermc.paper.brigadier.NullCommandSender
 import io.pfaumc.pfauprotect.BothPlanes
@@ -14,10 +15,16 @@ import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.ParseContext
+import net.minecraft.commands.PlaceholderRegistries
+import net.minecraft.commands.PlaceholderRegistries.PlaceholderBehavior
+import net.minecraft.commands.arguments.ValidationWrapper
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.RegistryDataLoader
 import net.minecraft.server.commands.LootCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.permissions.PermissionSet
+import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.flag.FeatureFlags
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec2
@@ -32,6 +39,8 @@ import sun.misc.Unsafe
 import java.util.UUID
 import java.util.function.Supplier
 
+private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as Unsafe
+
 private val COMMAND = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
 
 class CommandBracketsTest : BothPlanes() {
@@ -44,7 +53,7 @@ class CommandBracketsTest : BothPlanes() {
             CommandBuildContext.simple(FeatureFlags.VANILLA_SET),
             true,
         )
-        val brackets = CommandBrackets(logs, codec, NoPlacedForms) {}
+        val brackets = CommandBrackets(logs, codec, NoPlacedForms, { _, _, _ -> {} }) {}
         fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot").flatMap { listOf(it, "minecraft:$it") }
             .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
 
@@ -93,7 +102,7 @@ class CommandBracketsTest : BothPlanes() {
                 1
             },
         )
-        CommandBrackets(logs, codec, NoPlacedForms) {}.wrap(commands)
+        CommandBrackets(logs, codec, NoPlacedForms, { _, _, _ -> {} }) {}.wrap(commands)
 
         val level = bareLevel()
         val source = CommandSourceStack(
@@ -130,9 +139,82 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(emptyList<Any>(), CommandBirths.awaited.toList(), "thrown")
     }
 
+    // What `/data` and `/loot replace` write on an entity is read before the command and filed once it says it wrote.
+    @Test
+    fun `an entity a command writes to is read before it and filed only on a success`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        val building = CommandBuildContext.simple(FeatureFlags.VANILLA_SET)
+        val commands = Commands.createVanilla(Commands.CommandSelection.DEDICATED, building, true)
+        val executed = commands.parseBox().dispatcher.root
+        val merge = executed.getChild("data").getChild("merge").getChild("entity").getChild("target").getChild("nbt")
+        val replace = executed.getChild("loot").getChild("replace").getChild("entity").getChild("entities")
+            .getChild("slot").getChild("loot").getChild("loot_table")
+        val seen = ArrayList<String>()
+        var fails = false
+        for (node in listOf(merge, replace)) {
+            COMMAND.set(
+                node,
+                Command<CommandSourceStack> { context ->
+                    seen += "ran"
+                    if (fails) {
+                        context.source.sendFailure(Component.literal("no"))
+                    } else {
+                        context.source.sendSuccess(Supplier { Component.literal("done") }, false)
+                    }
+                    1
+                },
+            )
+        }
+        val reads = { _: Any, cause: Cause, _: UUID? ->
+            seen += "read $cause"
+            fun file() {
+                seen += "filed $cause"
+            }
+            ::file
+        }
+        CommandBrackets(logs, codec, NoPlacedForms, reads, { true }) {}.wrap(commands)
+
+        val level = bareLevel()
+        // Named by the selector for whoever runs it; nothing of it is asked but by the faked reading.
+        val entity = unsafe.allocateInstance(ArmorStand::class.java) as ArmorStand
+        val source = CommandSourceStack(
+            Heard(accepts = true, informs = false),
+            Vec3.ZERO,
+            Vec2.ZERO,
+            level,
+            PermissionSet.ALL_PERMISSIONS,
+            level.server,
+            entity,
+        )
+
+        // Parsed as the server parses it, which alone lets `@s` through, and handed the sender the way the server does.
+        fun run(words: String, node: CommandNode<*>) {
+            seen.clear()
+            // Not `ParseContext.of`: that asks the server for its features and its loot tables.
+            val asking = ParseContext.Simple(
+                source.permissions(),
+                PlaceholderRegistries.create(RegistryDataLoader.allKnownRegistries(), PlaceholderBehavior.ACCEPT_ALL),
+                FeatureFlags.VANILLA_SET,
+                ValidationWrapper.Provider.LAZY,
+                source,
+            )
+            val parsed = commands.parseBox().parse(words, asking).parseResults.context.build(words)
+
+            @Suppress("UNCHECKED_CAST") // whatever the tree is parsed with, its executors take a CommandSourceStack
+            (node.command as Command<CommandSourceStack>).run((parsed as CommandContext<CommandSourceStack>).copyFor(source))
+        }
+
+        run("data merge entity @s {Silent:1b}", merge)
+        assertEquals(listOf("read CMD_DATA_MERGE", "ran", "filed CMD_DATA_MERGE"), seen)
+        run("loot replace entity @s weapon.mainhand loot minecraft:empty", replace)
+        assertEquals(listOf("read CMD_LOOT", "ran", "filed CMD_LOOT"), seen)
+        fails = true
+        run("data merge entity @s {Silent:1b}", merge)
+        assertEquals(listOf("read CMD_DATA_MERGE", "ran"), seen)
+    }
+
     // A level that only says which it is.
     private fun bareLevel(): ServerLevel {
-        val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as Unsafe
         fun <T> bare(type: Class<T>): T = type.cast(unsafe.allocateInstance(type))
         fun set(owner: Class<*>, name: String, on: Any, value: Any) =
             owner.getDeclaredField(name).apply { isAccessible = true }.set(on, value)

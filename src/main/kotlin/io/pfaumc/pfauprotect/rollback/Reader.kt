@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.potted
+import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.command.Action
@@ -766,7 +767,17 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
             id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
         }
         val (before, struck, left) = read
-        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left)
+        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left, commandedIn(story))
+    }
+
+    // What a command changed, and what a rollback put back of it, for undoing that rollback.
+    private fun commandedIn(story: List<EntityRow>): Set<String> {
+        val rewritten = story.filter { it.cause == Cause.ENTITY_COMMAND || it.cause == Cause.ROLLBACK }
+        return rewritten.flatMapTo(HashSet()) { row ->
+            val before = row.payloadBefore?.let(ledger::payload)
+            val after = row.payloadAfter?.let(ledger::payload)
+            if (before == null || after == null) emptyList() else commandedKeys(nbtOf(before), nbtOf(after))
+        }
     }
 
     // Whatever its own slots did after the moment it goes back to has to be undone with it, whoever

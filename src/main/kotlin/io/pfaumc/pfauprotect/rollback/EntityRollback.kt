@@ -2,7 +2,6 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.entity.LIKED
 import io.pfaumc.pfauprotect.capture.entity.VOLATILE
-import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.keepingOthersMarks
 import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -219,7 +218,7 @@ class EntityRollback(
             if (plan.led && !plan.healOnly) {
                 return leadBack(entity, plan, now, total, heal)
             }
-            if (!plan.healOnly) putBack(entity, now, plan.snapshot())
+            if (!plan.healOnly) putBack(entity, now, plan.snapshot(), plan.commanded)
             heal()
             if (!plan.healOnly) slotsBack(plan, total)
             file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))))
@@ -233,9 +232,9 @@ class EntityRollback(
             val before = plan.snapshot()
             // What a hand changed on the way goes back with it: a horse tamed by riding it off, an allay handed an
             // item to follow its thief, a saddle taken off. Read again once let go, or the load ties it up again.
-            val loose = snapshotOf(entity)?.takeIf { plan.changed && changedBetween(plan.nbt(), it) }
+            val loose = snapshotOf(entity)?.takeIf { plan.changed && plan.differs(it) }
             if (loose != null) {
-                putBack(entity, loose, before)
+                putBack(entity, loose, before, plan.commanded)
                 slotsBack(plan, total)
             }
             heal()
@@ -279,13 +278,19 @@ class EntityRollback(
     }
 }
 
-// Every key a hand can change as [before] has it, what changes by itself as [now] has it.
-private fun putBack(entity: Entity, now: ByteArray, before: CompoundTag) {
-    val merged = nbtOf(now)
+// Every key a hand can change, and every one a command did, as [before] has it; what changes by itself as [now] has it.
+internal fun restored(now: CompoundTag, before: CompoundTag, commanded: Set<String>): CompoundTag {
+    val merged = now.copy()
     val wanted = keepingOthersMarks(before, merged)
-    for (key in wanted.keySet()) if (key !in VOLATILE) wanted.get(key)?.let { merged.put(key, it.copy()) }
-    for (key in merged.keySet().toList()) if (key !in VOLATILE && !wanted.contains(key)) merged.remove(key)
+    fun goesBack(key: String) = key !in VOLATILE || key in commanded
+    for (key in wanted.keySet()) if (goesBack(key)) wanted.get(key)?.let { merged.put(key, it.copy()) }
+    for (key in merged.keySet().toList()) if (goesBack(key) && !wanted.contains(key)) merged.remove(key)
     followingAsBefore(merged, before)
+    return merged
+}
+
+private fun putBack(entity: Entity, now: ByteArray, before: CompoundTag, commanded: Set<String>) {
+    val merged = restored(nbtOf(now), before, commanded)
     val handle = (entity as CraftEntity).handle
     handle.load(TagValueInput.create(ProblemReporter.DISCARDING, handle.registryAccess(), merged))
 }
@@ -298,7 +303,7 @@ private fun asItWas(entity: Entity, plan: EntityPlan, world: World): Boolean {
     val home = plan.healOnly || !plan.led || Home(plan.snapshot(), world).holds(entity)
     // Only led: its NBT is left as it is, and what ticks on by itself in it says nothing.
     val left = plan.healOnly || plan.led && !plan.changed
-    return home && (left || snapshotOf(entity)?.let { changedBetween(plan.nbt(), it) } != true)
+    return home && (left || snapshotOf(entity)?.let { plan.differs(it) } != true)
 }
 
 // The health a struck mob had before the blows, where it has less now; health is otherwise left as it is.

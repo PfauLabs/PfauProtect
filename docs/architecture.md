@@ -79,6 +79,11 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   answer it gives (`Told`) ends the bracket. What the server refuses at once (a chunk not loaded, too many blocks, an
   overlapping copy) is left to the command itself, so its answer and `execute store` are the same as without the plugin.
   Command blocks run nothing on Canvas, plugin or not.
+- An entity `/data merge|modify|remove entity` or `/loot replace entity` writes to goes through the same bracket, read on
+  its own scheduler (`CommandEdits`). The row is `ENTITY_COMMAND`, the slot postings are under the command's cause, and
+  the notes the captures keep on the entity (held slots, pocket) are brought along. A rollback gives back every key the
+  command changed, also those a hand's change would leave (`commandedKeys`), but not where the entity is or its memories.
+- `/loot spawn` writes no block: its point is only awaited (`CommandBirths`), and what `LootCommand` spawns there is its.
 - Listener registration order matters: `NestedCaptureListener` must be registered before `BlockMechanismListener`.
 
 **Attribution (`Attribution.kt`, plus `SpawnOrigins`/`EntityOrigins`).** Attribution climbs a ladder: direct

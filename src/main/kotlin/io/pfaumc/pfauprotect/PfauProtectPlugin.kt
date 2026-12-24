@@ -33,6 +33,7 @@ import io.pfaumc.pfauprotect.capture.block.PistonCycles
 import io.pfaumc.pfauprotect.capture.block.ReadBacks
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.capture.entity.CommandEdits
 import io.pfaumc.pfauprotect.capture.entity.EntityCapture
 import io.pfaumc.pfauprotect.capture.item.CommandListener
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
@@ -540,7 +541,8 @@ class PfauProtectPlugin : JavaPlugin() {
         // A minute in rather than a day, so a server restarted daily still forgets what it was told to.
         server.asyncScheduler.runAtFixedRate(this, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
         warnAboutSilencedHoppers()
-        registerCommand(CommandBrackets(blocks, codec, ledger, uncovered::submit))
+        val edits = CommandEdits(blocks, codec, inventories, uncovered::submit, entityCapture::touch)
+        registerCommand(CommandBrackets(blocks, codec, ledger, edits::reading, sink = uncovered::submit))
         if (Settings.metricsPort > 0) {
             // A port already taken costs the scrape, not the history: everything else is up by now.
             running.metrics = runCatching { metricsEndpoint(running) }

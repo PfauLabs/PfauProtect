@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
@@ -67,6 +68,30 @@ class RollbackEntityTest : PlannedRollbacks() {
         assertFalse(plans.getValue(renamed).led)
         val undoing = plans(LookupQuery(causes = setOf(Cause.ROLLBACK))).getValue(undone)
         assertTrue(undoing.led && undoing.changed)
+    }
+
+    // A villager's offers change by themselves when it restocks, so a hand's change leaves them; a command's goes back.
+    @Test
+    fun `what a command changed goes back, also what otherwise changes by itself`() {
+        fun villager(offers: String, health: Float) = bytesOf(
+            CompoundTag().apply {
+                putString("Offers", offers)
+                putFloat("Health", health)
+            },
+        )
+        log.submit(
+            EntityChange(
+                6, 64, 3, EntityKind.CHANGED, Cause.ENTITY_COMMAND, "minecraft:villager", UUID.randomUUID(), T0,
+                actor = alice, before = villager("bread", 20f), after = villager("diamonds", 20f),
+            ),
+        )
+        log.drain()
+
+        val plan = positions(around(rollbackFilter(alice))).flatMap { it.entities }.single()
+        assertEquals(setOf("Offers"), plan.commanded)
+        val back = restored(nbtOf(villager("diamonds", 12f)), nbtOf(checkNotNull(plan.before)), plan.commanded)
+        assertEquals("bread", back.getStringOr("Offers", ""))
+        assertEquals(12f, back.getFloatOr("Health", 0f), "nobody's command: as it is now")
     }
 
     // Alice fills a frame and changes the item; what she left is compared with what hangs there now.

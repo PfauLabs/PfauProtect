@@ -150,6 +150,7 @@ import io.pfaumc.pfauprotect.model.Cause.ENCHANT_LAPIS_CONSUME
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_BREAK_DROP
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_BROKEN
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_CHANGED
+import io.pfaumc.pfauprotect.model.Cause.ENTITY_COMMAND
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_HURT
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_KILLED
 import io.pfaumc.pfauprotect.model.Cause.ENTITY_LED
@@ -273,6 +274,7 @@ internal fun verb(cause: Cause): Component = when (cause) {
     ENTITY_LED -> w("led away", "увод")
     ENTITY_HURT -> w("hurt", "ранение")
     ENTITY_UNTIED -> w("untied", "отвязка")
+    ENTITY_COMMAND -> w("command", "команда")
     PLAYER_KILLED -> w("killed a player", "убийство игрока")
     PLAYER_DIED -> w("player died", "смерть игрока")
     BLK_LIQUID_FLOW -> w("flowed", "растекание")

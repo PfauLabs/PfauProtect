@@ -27,6 +27,7 @@ import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.DimensionArgument
+import net.minecraft.commands.arguments.EntityArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.commands.arguments.coordinates.Vec3Argument
 import net.minecraft.core.BlockPos
@@ -42,11 +43,10 @@ import org.bukkit.command.CommandSender
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Supplier
+import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
-// ponytail: what `/data` does to an entity is not filed as its author's: that takes reading entities before and after, the way
-// areas are read here.
 private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot")
 
 private val DATA_WRITES = setOf("merge", "remove", "modify")
@@ -91,6 +91,24 @@ private fun refusedAtOnce(name: String, areas: List<Area>, context: CommandConte
 }
 
 private val OVERLAPPING = setOf("force", "move")
+
+/** What a command is yet to write, an area of blocks or an entity, for a `Late` to go after. */
+private interface Watched {
+    /** Whether this thread may read it and the write goes ahead within the call. */
+    fun owned(): Boolean
+
+    /** The first read where it may not: ahead of the write. */
+    fun hop(task: () -> Unit)
+
+    /** Behind whatever waits for its thread already, also where this is that thread. */
+    fun queue(task: () -> Unit)
+
+    /** Reads it as it is; what this returns files what has changed since. */
+    fun read(): () -> Unit
+
+    /** The command answers, on the thread it wrote on. */
+    fun answered(failed: Boolean, file: () -> Unit)
+}
 
 /** A box of blocks in one level, both corners included. */
 internal class Area(
@@ -266,19 +284,19 @@ internal class Difference(
  * Stands in for whoever runs a command, to hear the moment it answers: the last thing it does, on the region it wrote on and
  * in the same task. The answer is then given by the real one, word for word and to the same ears.
  */
-internal class Told(private val real: CommandSourceStack, private val answering: () -> Unit) : CommandSource {
+internal class Told(private val real: CommandSourceStack, private val answering: (failed: Boolean) -> Unit) : CommandSource {
     private var failed = false
     private var broadcast = false
 
     override fun acceptsSuccess(): Boolean {
-        answering()
+        answering(false)
         failed = false
         broadcast = false
         return true
     }
 
     override fun acceptsFailure(): Boolean {
-        answering()
+        answering(true)
         failed = true
         return true
     }
@@ -306,11 +324,16 @@ internal class Told(private val real: CommandSourceStack, private val answering:
  * Brackets each block command with a read of its area before and after, on the region that owns it, and
  * files whatever changed under whoever ran it. The node's own executor is swapped for the bracket, so the
  * console, a player and `execute … run` all go through it. Canvas has no datapack functions that could go past it.
+ * An entity `/data` or `/loot replace` writes to is read the same way, on its own thread.
  */
 class CommandBrackets(
     private val logs: BlockLogs,
     private val codec: ItemFormCodec,
     private val placed: PlacedForms,
+    // Reads an entity on its own thread; what it returns files what has changed since.
+    private val edited: (NmsEntity, Cause, UUID?) -> () -> Unit,
+    // Whether this thread may read an entity.
+    private val owned: (NmsEntity) -> Boolean = { TickThread.isTickThreadFor(it) },
     private val sink: (List<Transfer>) -> Unit,
 ) {
     // Named by the command where it has causes of its own.
@@ -328,15 +351,52 @@ class CommandBrackets(
 
     private class By(val kind: Writes, val actor: UUID?)
 
-    /**
-     * An area the command may get to only later, on the region there. It is read over and over until then, each time behind
-     * whatever the region already waits to do and so right ahead of the write: what others change there meanwhile is theirs.
-     * The region hears one packet between two of its tasks, so an edit a player sends in just there, after the last read and
-     * before the write, is still filed as the command's.
-     */
-    private inner class Late(private val area: Area, private val by: By) {
+    private inner class Blocks(private val area: Area, private val by: By) : Watched {
         private val clone = by.kind == Writes.CLONE
-        private val births = birthsIn(area, by)
+
+        override fun owned() = if (clone) area.ownedAround() else area.owned()
+
+        override fun hop(task: () -> Unit) = if (clone) area.onRegion(task) else area.queue(task)
+
+        override fun queue(task: () -> Unit) = area.queue(task)
+
+        override fun read(): () -> Unit {
+            val stood = read(area)
+            return { settle(Before(area, stood), by) }
+        }
+
+        // An answer from elsewhere is a refusal by where the command takes from.
+        override fun answered(failed: Boolean, file: () -> Unit) {
+            if (area.owned()) file()
+        }
+    }
+
+    private inner class Edited(private val entity: NmsEntity, private val by: By) : Watched {
+        override fun owned() = this@CommandBrackets.owned(entity)
+
+        override fun hop(task: () -> Unit) = queue(task)
+
+        // The scheduler the command itself hands its write to, so what is queued first runs first.
+        override fun queue(task: () -> Unit) {
+            entity.bukkitEntity.taskScheduler.schedule({ _: NmsEntity -> task() }, { _: NmsEntity -> }, 1L)
+        }
+
+        override fun read() = edited(entity, by.kind.filled, by.actor)
+
+        // A refusal wrote nothing, and whatever ticked on since the reading is nobody's.
+        override fun answered(failed: Boolean, file: () -> Unit) {
+            if (failed) return
+            if (owned()) file() else queue(file)
+        }
+    }
+
+    /**
+     * What the command may get to only later, on the thread that owns it. It is read over and over until then, each time behind
+     * whatever that thread already waits to do and so right ahead of the write: what others change there meanwhile is theirs.
+     * A region hears one packet between two of its tasks, so an edit a player sends in just there, after the last read and
+     * before the write, is still filed as the command's. [births] is a clone's target, whose drops are the clone's.
+     */
+    private class Late(private val watched: Watched, private val births: CommandBirths.Area? = null) {
         private val until = System.nanoTime() + WAIT_NANOS
         private val over = AtomicBoolean()
 
@@ -345,45 +405,53 @@ class CommandBrackets(
         private var asked = false
 
         @Volatile
-        private var stood: Array<Standing>? = null
+        private var stood: (() -> Unit)? = null
 
         // The first read goes the way the write will go: at once where that is written within the call.
         fun start() {
-            if (clone) CommandBirths.await(births)
-            when {
-                if (clone) area.ownedAround() else area.owned() -> stood = read(area)
-                clone -> area.onRegion(::again)
-                else -> area.queue(::again)
-            }
+            births?.let(CommandBirths::await)
+            if (watched.owned()) stood = watched.read() else watched.hop(::again)
         }
 
         private fun again() {
             if (over.get()) return
-            stood = read(area)
-            if (if (clone) !asked else System.nanoTime() < until) area.queue(::again)
+            stood = watched.read()
+            if (if (births != null) !asked else System.nanoTime() < until) watched.queue(::again)
         }
 
         /** The command came back. Without its answer, it writes here in a later task: this goes on ahead of it. */
         fun returned() {
             asked = true
-            if (!clone && !over.get() && area.owned()) area.queue(::again)
+            if (births == null && !over.get() && watched.owned()) watched.queue(::again)
         }
 
         /** The command answers: what it wrote stands, and nobody else has been here since. */
-        fun written() {
-            val before = stood
-            if (cancel() && before != null && area.owned()) settle(Before(area, before), by)
+        fun written(failed: Boolean) {
+            val file = stood
+            if (cancel() && file != null) watched.answered(failed, file)
         }
 
         fun cancel(): Boolean {
-            CommandBirths.written(births)
+            births?.let(CommandBirths::written)
             return over.compareAndSet(false, true)
         }
     }
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
-            if (name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn") return spawned(context)
+            val entities = runCatching { entitiesWritten(context) }
+                .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
+                .getOrDefault(emptyList())
+            return when {
+                name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" -> spawned(context)
+                entities.isNotEmpty() -> answered(entities.map { Late(Edited(it, by(context))) }, context)
+                else -> overBlocks(context)
+            }
+        }
+
+        private fun by(context: CommandContext<CommandSourceStack>) = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
+
+        private fun overBlocks(context: CommandContext<CommandSourceStack>): Int {
             // Whatever goes wrong while the area is worked out, the command itself still has to run.
             val areas = runCatching { areasOf(name, context) }
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
@@ -391,9 +459,13 @@ class CommandBrackets(
             // An area of nothing is one outside the world, which the command itself refuses.
             val known = !areas.isNullOrEmpty() && areas.all { it.volume in 1..MAX_BRACKET_BLOCKS }
             if (areas == null || !known || refusedAtOnce(name, areas, context)) return original.run(context)
-            val by = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
+            val by = by(context)
             // `/data` and `/loot` hop by themselves, and answer the same whether they did.
-            return if (name == "data" || name == "loot") answered(Late(areas.single(), by), context) else owning(areas, by, context)
+            return if (name != "data" && name != "loot") {
+                owning(areas, by, context)
+            } else {
+                answered(listOf(Late(Blocks(areas.single(), by))), context)
+            }
         }
 
         // It writes no block, so nothing is read: what it drops is named as it spawns, on the region of the point and maybe in
@@ -434,12 +506,12 @@ class CommandBrackets(
 
         private fun bracket(areas: List<Area>, by: By, context: CommandContext<CommandSourceStack>, rethrow: Boolean = false): Int {
             // What a clone reads or clears is this region's and changes within the call; its target may be another's.
-            val late = if (by.kind == Writes.CLONE) Late(areas.last(), by) else null
+            val late = if (by.kind == Writes.CLONE) Late(Blocks(areas.last(), by), birthsIn(areas.last(), by)) else null
             val here = if (late == null) areas else areas.dropLast(1)
             val before = here.map(::read)
             val result = try {
                 CommandBirths.during(areas.map { birthsIn(it, by) }) {
-                    if (late == null) original.run(context) else answered(late, context)
+                    if (late == null) original.run(context) else answered(listOf(late), context)
                 }
             } catch (failure: CommandSyntaxException) {
                 if (rethrow) throw failure
@@ -453,13 +525,14 @@ class CommandBrackets(
             return result
         }
 
-        private fun answered(late: Late, context: CommandContext<CommandSourceStack>): Int {
-            late.start()
+        private fun answered(lates: List<Late>, context: CommandContext<CommandSourceStack>): Int {
+            lates.forEach(Late::start)
             var ran = false
             try {
-                return original.run(Told(context.source, late::written).runs(context)).also { ran = true }
+                val told = Told(context.source) { failed -> lates.forEach { it.written(failed) } }
+                return original.run(told.runs(context)).also { ran = true }
             } finally {
-                if (ran) late.returned() else late.cancel()
+                lates.forEach { if (ran) it.returned() else it.cancel() }
             }
         }
     }
@@ -488,6 +561,19 @@ class CommandBrackets(
             "data", "loot" -> listOfNotNull(blockWritten(context)?.let { Area.of(level, it, it) })
             else -> null
         }
+    }
+
+    // The entities a `/data` or a `/loot replace` writes to. Players are not `/data`'s to change, and what `/loot` puts in
+    // their slots is read by their own capture.
+    private fun entitiesWritten(context: CommandContext<CommandSourceStack>): List<NmsEntity> {
+        val words = context.nodes.drop(1).map { it.node.name }
+        if (words.getOrNull(1) != "entity") return emptyList()
+        val named = when (words.first()) {
+            in DATA_WRITES -> listOf(EntityArgument.getEntity(context, "target"))
+            "replace" -> EntityArgument.getEntities(context, "entities").toList()
+            else -> emptyList()
+        }
+        return named.filterNot { it is ServerPlayer }
     }
 
     // The one block a `/data` or a `/loot` writes to; null where it only reads, or gives to an entity.

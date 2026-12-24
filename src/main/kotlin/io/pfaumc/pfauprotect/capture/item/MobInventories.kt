@@ -277,6 +277,15 @@ class MobInventories(
         }
     }
 
+    /** The pocket as noted, brought up to date first: what it did unseen is not the doing of what comes next. */
+    internal fun caughtUp(mob: Entity): List<Pocket> {
+        if (carriesInventory(mob)) settle(mob)
+        return booked(mob)
+    }
+
+    /** Notes the pocket as it is now and returns it, for who writes the difference itself. */
+    internal fun rebook(mob: Entity): List<Pocket> = if (carriesInventory(mob)) live(mob).also { book(mob, it) } else emptyList()
+
     private fun label(mob: Entity, label: PocketLabel) {
         labels.computeIfAbsent(mob.uniqueId) { ArrayList() }.let { synchronized(it) { it += label } }
         later(mob) { settle(mob) }

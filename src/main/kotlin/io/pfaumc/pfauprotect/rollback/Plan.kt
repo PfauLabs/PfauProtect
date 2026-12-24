@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.attribution.sameBlock
 import io.pfaumc.pfauprotect.capture.block.reshaped
+import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.model.Cause
@@ -71,9 +72,10 @@ class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, va
 /**
  * What the rows say an entity was: `before`, its whole NBT before the first of them; `health`, what it had
  * before the first blow, which goes back too, while a hand's change otherwise leaves health as it is; `left`,
- * a frame as the newest change the filter keeps left it, null for any other entity.
+ * a frame as the newest change the filter keeps left it, null for any other entity; `commanded`, the keys a command
+ * rewrote.
  */
-class EntityTags(val before: ByteArray?, val health: Float?, val left: ByteArray?)
+class EntityTags(val before: ByteArray?, val health: Float?, val left: ByteArray?, val commanded: Set<String> = emptySet())
 
 /**
  * What a rollback does to one entity. `oldest` is the row of its `story` in the window that says what the
@@ -93,6 +95,7 @@ class EntityPlan(
     val before: ByteArray? = tags.before
     val health: Float? = tags.health
     val left: ByteArray? = tags.left
+    val commanded: Set<String> = tags.commanded
 
     private val told = story.sortedWith(ENTITY_ROW_ORDER)
     private val unmatched = Unmatched(told, EntityRow::timestamp, { it.cause == Cause.ROLLBACK }) { rollback, row ->
@@ -130,6 +133,15 @@ class EntityPlan(
 
     /** What this undoes of an earlier rollback with the whole of it; nothing where it undoes none. */
     val undid: List<Undid> = listOfNotNull(undoes?.let { Undid(place, at, it) })
+
+    /** Whether [now] is another entity than the one to go back to, by what a hand or a command can change. */
+    internal fun differs(now: ByteArray): Boolean {
+        val was = checkNotNull(before) { "$type $uuid has nothing to go back to" }
+        if (changedBetween(was, now)) return true
+        val wanted = nbtOf(was)
+        val current = nbtOf(now)
+        return commanded.any { wanted.get(it) != current.get(it) }
+    }
 
     /** Whether an earlier rollback answered already for what its slots did at this time. */
     internal fun settled(at: Long) = unmatched.settled(at)

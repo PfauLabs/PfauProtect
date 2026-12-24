@@ -693,7 +693,7 @@ class EntityCapture(
         return worthRecording(touched, keeps, crowd)
     }
 
-    private fun touch(entity: Entity) {
+    internal fun touch(entity: Entity) {
         if (entity !is Player) entity.persistentDataContainer.set(TOUCHED, PersistentDataType.BYTE, 1)
     }
 
