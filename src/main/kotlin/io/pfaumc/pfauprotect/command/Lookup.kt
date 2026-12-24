@@ -205,9 +205,14 @@ private fun homesOf(items: List<Line>, blocks: Map<WorldBlock, List<Line>>): Map
 private fun nearestBlock(candidates: List<Line>, entry: LedgerEntry, came: Boolean): Line? {
     // A placement's item leaves the hand after the row; a break or a switch right after it is the nearer row and is not its.
     val placing = entry.cause == Cause.BLOCK_PLACE
-    fun agrees(sign: String?) = if (placing) sign == "+" else sign == "~" || (sign == "+") == came
+    fun agrees(line: Line): Boolean {
+        val sign = line.anchor.sign
+        // Put into water or tall grass, a block takes the place of another, and its row says changed, not added.
+        val placed = sign == "+" || (line.anchor.source as? BlockRow)?.cause in PLACED_BY_PLAYER
+        return if (placing) placed else sign == "~" || (sign == "+") == came
+    }
     return candidates
-        .filter { abs(it.timestamp - entry.timestamp) <= TWIN_MILLIS && agrees(it.anchor.sign) }
+        .filter { abs(it.timestamp - entry.timestamp) <= TWIN_MILLIS && agrees(it) }
         .minByOrNull { abs(it.timestamp - entry.timestamp) }
 }
 

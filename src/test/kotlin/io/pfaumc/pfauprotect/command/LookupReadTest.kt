@@ -233,6 +233,21 @@ class LookupReadTest : BothPlanes() {
         assertEquals(listOf("tnt", "place"), read, "$lines")
     }
 
+    // A block put into water takes the water's place, so its row reads as a change rather than as something added.
+    @Test
+    fun `a block placed into water reads as one line with its item in the hover`() {
+        val at = WorldBlock(world, 10, 64, -3)
+        log.submit(listOf(BlockChange(10, 64, -3, "minecraft:water[level=0]", STONE, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(alice, 1), at, stone, null, 1, T0 + 40, actor = alice))
+        shared.drain()
+        log.drain()
+
+        val lines = said().filter { "\n" in it }
+
+        assertTrue(lines.single { "\nblk_player_place}" in it }.contains("items:"), "$lines")
+        assertTrue(lines.none { "\nblock_place}" in it }, "$lines")
+    }
+
     // A break was three lines: the stone gone, the cobblestone on the ground and the block row, read as three things
     // done. The drop is written in an event of its own, a few milliseconds after the block row.
     @Test
