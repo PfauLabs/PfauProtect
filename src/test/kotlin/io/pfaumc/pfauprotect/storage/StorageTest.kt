@@ -336,6 +336,16 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(0L, T0, 0L), log.owedBy(alice).map { it.since })
     }
 
+    // A box changed in the pass that first sees it: its rows are still with the writer when the question comes.
+    @Test
+    fun `what was submitted before the question is on record already`() {
+        val box = Nested(UUID.randomUUID(), 0)
+        repeat(2_000) { log.submit(Transfer(Cause.ITEM_VANISHED, chest, Void, byteArrayOf(1), null, 1, T0)) }
+        log.submit(Transfer(Cause.ITEM_VANISHED, Void, box, byteArrayOf(1), null, 1, T0))
+        assertTrue(log.everFiled(box, Long.MAX_VALUE))
+        assertFalse(log.everFiled(Nested(UUID.randomUUID(), 0), Long.MAX_VALUE))
+    }
+
     // A rollback goes ahead on what a region read hands it, so a row the read could not decode has to
     // be counted where the rollback can see it.
     @Test

@@ -586,6 +586,12 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     fun holderEntries(holder: Holder, fromTs: Long, toTs: Long, limit: Int = 100): List<LedgerEntry> =
         holderPage(holder, fromTs, toTs, limit = limit).entries
 
+    /** Whether any row was filed under [holder] up to [at]; what was submitted before the call counts. */
+    fun everFiled(holder: Holder, at: Long): Boolean {
+        drain()
+        return holderPage(holder, 0, at, limit = 1).entries.isNotEmpty()
+    }
+
     fun holderPage(
         holder: Holder,
         fromTs: Long,

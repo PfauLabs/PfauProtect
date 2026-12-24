@@ -1255,9 +1255,7 @@ class ContainerCaptureListener(
      * whether anything was ever filed under it; one with nothing gets what it holds now as its first sight.
      */
     // The ledger is asked as of `at`, the moment `seen` stood, so what moved in or out of the box since does not
-    // hide that nothing was filed before it.
-    // ponytail: rows of a pass just before `at` may still sit in the writer's queue when the ledger is asked, and a
-    // box changed in that pass and seen for the first time this run is then filed twice.
+    // hide that nothing was filed before it. It answers after its writer caught up with the passes before this one.
     private fun backfill(seen: Snapshot, at: Long) {
         // Named in this very snapshot: its first sight is written already.
         val named = seen.named.values.mapTo(HashSet()) { it.owner }

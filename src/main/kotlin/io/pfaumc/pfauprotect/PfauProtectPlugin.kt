@@ -395,7 +395,7 @@ class PfauProtectPlugin : JavaPlugin() {
                     null
                 }
             },
-            filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
+            filed = ledger::everFiled,
             stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
             swapSink = { rows -> uncovered.submit(rows, unbounded = true) },
         ) { intent, qty ->
