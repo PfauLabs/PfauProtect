@@ -345,7 +345,7 @@ internal class Tools(
     }
 
     fun offThread(action: () -> Unit) {
-        Bukkit.getAsyncScheduler().runNow(plugin) { action() }
+        plugin.server.asyncScheduler.runNow(plugin) { action() }
     }
 
     /**

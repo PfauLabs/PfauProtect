@@ -1,9 +1,16 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.papermc.paper.threadedregions.scheduler.AsyncScheduler
+import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.OneLedger
+import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.MobInventories
+import io.pfaumc.pfauprotect.capture.item.WorldItemListener
+import io.pfaumc.pfauprotect.captureListener
 import io.pfaumc.pfauprotect.command.Crossing
 import io.pfaumc.pfauprotect.command.crosses
 import io.pfaumc.pfauprotect.model.Cause
@@ -25,14 +32,20 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.owe
 import io.pfaumc.pfauprotect.storage.Answer
+import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.Exchange
+import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.testCodec
+import org.bukkit.Server
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.util.UUID
+import java.util.function.Consumer
 
 internal val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
 
@@ -313,6 +326,49 @@ class ConfiscationTest : TracedLoot() {
         val owed = owedFor(log, returned(PlayerInv(bob, 4), 7).apply { since = T0 }).single()
         assertEquals(Carrier(bob) to 7, owed.taker to owed.qty)
         assertEquals(mapOf(Carrier(charlie) to 6, Lying(thrown.uuid) to 1), summed(owed.trail.passed))
+    }
+
+    // Bob moved stone about all day before he threw the diamonds to Charlie: more rows than one look into his hands reads.
+    @Test
+    fun `a long history of other items does not hide who has the loot now`() {
+        val thrown = pile()
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 7, T0))
+        for (n in 1..5_001) log.submit(Transfer(Cause.QUICK_MOVE, PlayerInv(bob, 1), PlayerInv(bob, 2), stone, null, 1, T0 + n))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), thrown, diamond, null, 7, T0 + 6_000))
+        log.submit(Transfer(Cause.PICKUP, thrown, PlayerInv(charlie, 0), diamond, null, 7, T0 + 6_001))
+        log.drain()
+
+        val owed = owedFor(log, returned(PlayerInv(bob, 4), 7).apply { since = T0 }).single()
+        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 7), summed(owed.trail.passed))
+    }
+
+    // Bob has left, and it is a region's own task that finds it out: his debt is filed by a task of its own.
+    @Test
+    fun `the debt of a thief who left is not written where the rollback runs`() {
+        val queued = ArrayList<() -> Unit>()
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val async = stub(
+            AsyncScheduler::class.java,
+            mapOf("runNow" to { a: Array<out Any?> -> null.also { queued += { (a[1] as Consumer<Any?>).accept(null) } } }),
+        )
+        val server = stub(Server::class.java, mapOf("getAsyncScheduler" to async))
+        val codec = testCodec()
+        val spawns = Spawns()
+        val capture = captureListener(codec, spawns.origins)
+        val attribution = Attribution(log.registries, BlockLogs(dir.resolve("blocks"), log))
+        val captures = Captures(
+            capture,
+            WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, attribution),
+            MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> },
+        )
+        val tools = Tools(stub(Plugin::class.java, mapOf("getServer" to server)), log, codec, captures) {}
+        val heard = ArrayList<Int>()
+        Pursuit(tools, Giving(tools), Order(alice, sender = null)) { _, n -> heard += n }.take(listOf(Owed(Carrier(bob), 5, 3)))
+
+        assertEquals(0 to emptyList<Int>(), log.owedBy(bob).size to heard)
+        queued.single()()
+        assertEquals(listOf(3) to listOf(3), log.owedBy(bob).map { it.qty } to heard)
     }
 
     // Bob and Alice threw ten each on one pile, Charlie picked ten up and the rest despawned: he has ten of the loot, not

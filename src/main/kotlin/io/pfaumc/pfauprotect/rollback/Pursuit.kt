@@ -92,7 +92,7 @@ internal class Pursuit(
                 taken(item.formId, item.qty)
             }
         }
-        val player = Bukkit.getPlayer(carrier) ?: return tools.offThread(oweAll)
+        val player = tools.plugin.server.getPlayer(carrier) ?: return tools.offThread(oweAll)
         tools.onPlayer(player, { tools.offThread(oweAll) }) { fromPlayer(player, all) }
     }
 
