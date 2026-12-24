@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.storage.EntryPage
+import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import java.util.UUID
@@ -309,6 +310,13 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
             if (!page.complete || page.unreadable > 0) cut += formId
             page.entries
         }.filter { it.timestamp >= from }.sortedBy { it.txId }
+
+    /** How many of a form the ledger has in a player's hands and in the [places] they put it into. */
+    fun booked(player: UUID, formId: Long, places: List<Holder>): Int {
+        val form = FormKey(ledger.form(formId) ?: return 0)
+        val hands = listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
+        return ledger.slotBalances(hands + places, Long.MAX_VALUE).values.sumOf { maxOf(0, it[form] ?: 0) }
+    }
 
     /** The same, of a place somebody's loss is counted from. */
     fun wholeStore(at: Holder, formId: Long): List<LedgerEntry> = storeRows(at, formId) ?: emptyList<LedgerEntry>().also { cut += formId }
@@ -640,12 +648,15 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
         // First what is left of it by those looked for before, as if none of them had any in hand; then whatever there is, for
         // where one of them did. The ways of both are the same, and nothing is claimed along them twice.
         val found = listOf(tracer.beside, tracer.aside()).map { merged(it.letGo(player, load, since)) }
-        // What a command took off the pile they let go of is theirs to answer for: undone, it does not come back a second time.
-        found.first().filter { it.taker is Vanished }.forEach { it.claim(it.qty) }
         val passed = found.flatten()
             .filter { it.taker != Carrier(player) && it.taker !is Vanished && (it.taker as? Stored)?.at !in places }
-        return passed.groupBy { it.taker }.values.map { both ->
-            val it = merged(both).single().of(both.maxOf { one -> one.qty })
+            .groupBy { it.taker }.values.map { both -> merged(both).single().of(both.maxOf { one -> one.qty }) }
+        // What a command took off the pile they let go of is theirs to answer for, as far as nothing else is there to: undone,
+        // it does not come back a second time.
+        val gone = found.first().filter { it.taker is Vanished }
+        var short = if (gone.isEmpty()) 0 else load.qty - passed.sumOf { it.qty } - tracer.histories.booked(player, load.formId, places)
+        for (one in gone) if (short > 0) short -= one.claim(minOf(short, one.qty)).sumOf { (_, n) -> n }
+        return passed.map {
             val next = it.taker as? Carrier ?: return@map it
             followed(next.player, load.of(it.qty), it.since, it.trail.ways) { emptyList() }
         }

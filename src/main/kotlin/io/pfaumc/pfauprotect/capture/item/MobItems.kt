@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.capture.block.SPAWN_REACH
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.capture.block.firedBy
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
@@ -18,6 +19,7 @@ import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.block.Block
 import org.bukkit.craftbukkit.CraftEquipmentSlot
+import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.AbstractArrow
 import org.bukkit.entity.AbstractHorse
@@ -370,7 +372,9 @@ class MobItemListener(
             bookHeld(entity, slot, encoded.form)
             pending.add(Void, EntitySlot(entity.uniqueId, slot), cause, encoded.key, encoded.count)
         }
-        bookInventory(entity, cause, carried.mapTo(HashSet()) { (slot, _) -> EntitySlot(entity.uniqueId, slot) })
+        // The window of a mount shows the saddle and the armour it wears too, booked already. A cart's own item is no such slot.
+        val worn = if (hasMountWindow(entity)) carried else emptyList()
+        bookInventory(entity, cause, worn.mapTo(HashSet()) { (slot, _) -> EntitySlot(entity.uniqueId, slot) })
     }
 
     // The gear, a frame's item and a cart's own item, by the slot each is booked into.
@@ -392,10 +396,10 @@ class MobItemListener(
         return booked
     }
 
-    // The window of a mount shows the saddle and the armour it wears, which are [worn] and booked already.
+    // Loot still to be rolled is booked when it is: read here, it would be rolled, and booked by its event as well.
     private fun bookInventory(entity: Entity, cause: Cause, worn: Set<Holder>) {
         val inventory = (entity as? InventoryHolder)?.inventory
-        if (inventory == null || carriesInventory(entity)) return
+        if (inventory == null || carriesInventory(entity) || lootWaits((inventory as? CraftInventory)?.inventory)) return
         val holders = containerHolders(inventory) ?: return
         for (slot in 0 until inventory.size) {
             val holder = holders(slot)

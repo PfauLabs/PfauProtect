@@ -131,10 +131,8 @@ class Confiscations(
 
     // Given back once more and that undone at once: the postings stand as if nothing had given them back.
     private fun takenAgain(postings: List<PostingRef>, order: Order) {
-        val form = ledger.anyForm() ?: return
-        tools.mark(form, order.actor, postings)
-        ledger.drain()
-        tools.mark(form, order.actor, ledger.compensated(postings).values.distinct().map { PostingRef(it, 0) })
+        tools.mark(ledger.anyForm() ?: return, order.actor, postings)
+        tools.unmark(postings, order.actor)
     }
 
     /** Files that a taker's debt was paid out of a place of their own, which this rollback took it back from. */
@@ -247,14 +245,14 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
 
     /**
      * Marks what commands did to piles as undone, and puts down what they took off them: a second rollback asks nobody for
-     * it, and undoing this one finds it.
+     * it, and undoing this one finds it. What could not be put down is as if never undone, for the next rollback to find.
      */
     fun unmake(births: List<LedgerEntry>, laid: List<Laid>, order: Order) {
-        for (one in laid) giving.layDown(one, order)
         for (birth in births) {
             val note = HandNote(order.run, birth.holder, back = false, birth.spot, birth.ref)
             ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
         }
+        for (one in laid) giving.layDown(one, order) { tools.offThread { tools.unmark(listOfNotNull(one.out), order.actor) } }
     }
 
     // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.
@@ -386,6 +384,13 @@ internal class Tools(
         sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, now, actor = actor, reverts = reverts, notes = notes)))
     }
 
+    /** Takes back that these postings were given back, whatever [mark] said so. Off the region threads. */
+    fun unmark(postings: List<PostingRef>, actor: UUID?) {
+        ledger.drain()
+        val marks = ledger.compensated(postings).values.distinct().map { PostingRef(it, 0) }
+        if (marks.isNotEmpty()) ledger.anyForm()?.let { mark(it, actor, marks) }
+    }
+
     fun note(form: ByteArray?, notes: List<UndoNote>) {
         if (form != null && notes.isNotEmpty()) mark(form, null, emptyList(), notes)
     }
@@ -502,16 +507,17 @@ internal class Giving(private val tools: Tools) {
         return shares.rest.takeIf { it.isNotEmpty() }?.let { Answer(answer.run, answer.formId, it) }
     }
 
-    /** Puts items down where they lay when they were taken: nobody is there to hand them to. */
-    fun layDown(laid: Laid, order: Order) = tools.offThread {
+    /** Puts items down where they lay when they were taken: nobody is there to hand them to. [failed] where that was not to be. */
+    fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) = tools.offThread {
         val gift = laid.gift
         val lost = { why: Throwable? ->
             val where = "${laid.at.x} ${laid.at.y} ${laid.at.z}"
             tools.plugin.logger.log(Level.SEVERE, "${gift.qty} ${tools.name(gift.formId)} could not be put down at $where", why)
+            failed()
         }
-        val made = madeOwed(OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))) {}
-        val world = Bukkit.getWorld(laid.at.world)
-        if (made == null || world == null) return@offThread lost(null)
+        val owed = OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
+        val made = madeOwed(owed) {} ?: return@offThread lost(null)
+        val world = Bukkit.getWorld(laid.at.world) ?: return@offThread lost(null)
         val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
         world.getChunkAtAsync(at).whenComplete { _, failure ->
             if (failure != null) return@whenComplete lost(failure)

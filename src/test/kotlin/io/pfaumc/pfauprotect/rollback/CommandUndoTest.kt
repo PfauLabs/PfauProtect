@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.AIR
+import io.pfaumc.pfauprotect.DIRT
 import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
@@ -9,6 +10,9 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.Action
+import io.pfaumc.pfauprotect.command.EventRef
+import io.pfaumc.pfauprotect.command.LookupQuery
+import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Holder
@@ -93,8 +97,9 @@ class CommandUndoTest : PlannedRollbacks() {
                 val where = UUIDUtil.uuidToIntArray(world) + intArrayOf(to, 64, 1)
                 bytesOf(CompoundTag().apply { putIntArray("pfauprotect:moved_to", where) })
             }
-            val left = BlockChange(from, 64, 1, chest, AIR, Cause.BLK_COMMAND, T0, actor = alice, payloadBefore = loot, payloadAfter = told)
-            log.submit(listOf(left))
+            // Dirt that lay beside the chest came to its place.
+            val left = BlockChange(from, 64, 1, chest, if (loot == null) AIR else DIRT, Cause.BLK_COMMAND, T0, actor = alice)
+            log.submit(listOf(left.copy(payloadBefore = loot, payloadAfter = told)))
             log.submit(listOf(BlockChange(to, 64, 1, AIR, chest, Cause.BLK_COMMAND, T0, actor = alice, payloadAfter = loot)))
         }
         fun items(from: Holder, to: Holder) =
@@ -117,8 +122,17 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(setOf(1, 2, 3, 4, 101, 102, 103), plans.keys)
         val refilled = plans.mapValues { (_, plan) -> plan.refills.sumOf { it.qty } }.filterValues { it != 0 }
         assertEquals(mapOf(1 to 10, 101 to -10, 2 to -10, 102 to 10, 4 to -10), refilled)
-        assertTrue(lootWaitsIn(decide(AIR, null, { false }, plans.getValue(3)).settled.back?.payloadBefore))
+        assertTrue(lootWaitsIn(decide(DIRT, null, { false }, plans.getValue(3)).settled.back?.payloadBefore))
         assertEquals(AIR, decide(chest, table, { true }, plans.getValue(103)).target)
+
+        // One event has the number of its own end alone.
+        val event = log.at(1, 64, 1, 0, Long.MAX_VALUE, limit = 1, reverse = false).single().eventId
+        val query = LookupQuery(event = EventRef(event, 1, 64, 1, T0))
+        fun only(asked: LookupQuery) = RowFilter(shared, asked, listOf(setOf(alice)), rollback = true)
+        val one = Halves { world, spots -> reader.at(world, spots, 0, Long.MAX_VALUE, only(query.forHalves())) }
+            .joined(listOf(around(only(query))))
+        val ends = positions(one.single() as Planned).associate { plan -> plan.at.x to plan.refills.sumOf { it.qty } }
+        assertEquals(mapOf(1 to 10, 101 to -10), ends)
 
         // Nothing is asked twice of who has it: each end of a chest answers for the other.
         val tally = Tally()
@@ -130,5 +144,15 @@ class CommandUndoTest : PlannedRollbacks() {
         for (refill in plans.getValue(1).refills) alone.follow(refill, refill.qty)
         val there = Stored(Container(world, 101, 64, 1, 0))
         assertEquals(mapOf<Taker, Int>(there to 10), owedFor(shared, alone).associate { it.taker to it.qty })
+    }
+
+    @Test
+    fun `two halves are refused together where they are too much for one rollback`() {
+        val there = setOf(WorldBlock(world, 101, 64, 1))
+        val most = MAX_ROLLBACK_ROWS / 2 + 1
+        fun joined(rows: Int) = Halves { _, _ -> Planned(world, emptyList(), rows, 0) }
+            .joined(listOf(Planned(world, emptyList(), most, 0, halves = there))).single()
+        assertTrue(joined(most) is Refused)
+        assertEquals(most + 1, (joined(1) as Planned).rows)
     }
 }

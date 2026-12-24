@@ -7,14 +7,18 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.storage.loot.BuiltInLootTables
+import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry
 import org.bukkit.entity.Horse
 import org.bukkit.entity.Nautilus
 import org.bukkit.entity.Villager
+import org.bukkit.entity.minecart.StorageMinecart
 import org.bukkit.event.entity.CreatureSpawnEvent
 import org.bukkit.event.entity.EntitySpawnEvent
 import org.bukkit.inventory.EntityEquipment
@@ -101,6 +105,46 @@ class MobItemsTest {
         MobItemListener(codec, spawns.coalescer, spawns.origins, inventories) { _, _ -> }.onSummoned(EntitySpawnEvent(horse))
         val row = spawns.rows().single()
         assertEquals(listOf(EntitySlot(id, EquipmentSlot.SADDLE.ordinal), 1, Cause.CMD_SUMMON_ITEMS), listOf(row.to, row.qty, row.cause))
+    }
+
+    // The cart's own item and the seventeenth slot of its chest go by one number.
+    @Test
+    fun `a chest cart summoned with cargo has all of it on record`() {
+        val spawns = Spawns()
+        val codec = testCodec()
+        val id = UUID.randomUUID()
+        lateinit var cart: StorageMinecart
+        var table: Any? = null
+        val gems = ItemStack(Items.DIAMOND, 3)
+        val hold = stub(
+            ContainerEntity::class.java,
+            mapOf(
+                "getContainerSize" to 27,
+                "getItem" to { args: Array<out Any?> -> if (args[0] == 16) gems else ItemStack.EMPTY },
+                "getOwner" to { _: Array<out Any?> -> cart },
+                "getContainerLootTable" to { _: Array<out Any?> -> table },
+            ),
+        )
+        cart = stub(
+            StorageMinecart::class.java,
+            mapOf(
+                "getUniqueId" to id,
+                "getEntitySpawnReason" to CreatureSpawnEvent.SpawnReason.COMMAND,
+                "getPickItemStack" to CraftItemStack.asBukkitCopy(ItemStack(Items.CHEST_MINECART)),
+                "getInventory" to CraftInventory(hold),
+                "getPersistentDataContainer" to CraftPersistentDataContainer(CraftPersistentDataTypeRegistry()),
+            ),
+        )
+        val inventories = MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> }
+        val listener = MobItemListener(codec, spawns.coalescer, spawns.origins, inventories) { _, _ -> }
+        listener.onSummoned(EntitySpawnEvent(cart))
+        assertEquals(setOf(EntitySlot(id, 16) to 1, EntitySlot(id, 16) to 3), spawns.rows().mapTo(HashSet()) { it.to to it.qty })
+
+        // With its loot still to be rolled only the cart itself is there.
+        table = BuiltInLootTables.SIMPLE_DUNGEON
+        val before = spawns.rows().size
+        listener.onSummoned(EntitySpawnEvent(cart))
+        assertEquals(listOf(1), spawns.rows().drop(before).map { it.qty })
     }
 
     // A boat is removed before it drops: its drop still finds the slot, once, and the rest is left to

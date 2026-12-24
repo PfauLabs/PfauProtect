@@ -305,7 +305,6 @@ class Planned(
  * The readings with the other half of every chest a `/clone … move` carried, read by [at]: undone alone, a half gives back
  * what is still in the other, or loses it. A half whose world is not open is left out.
  */
-// ponytail: one event of a clone is asked for by its number, which the other half does not have: that goes back alone.
 internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
     fun joined(first: List<Reading>): List<Reading> {
         val plans = first.filterIsInstance<Planned>().associateByTo(LinkedHashMap()) { it.world }
@@ -313,11 +312,14 @@ internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
         var fresh = plans.values.flatMap { it.halves }.filter(known::add)
         while (fresh.isNotEmpty()) {
             val found = fresh.groupBy { it.world }.mapNotNull { (world, spots) -> at(world, spots.toSet()) }
-            // One refused refuses the whole: half of it would be done otherwise.
-            found.firstOrNull { it is Refused }?.let { return listOf(it) }
             // Whom the players killed there and what they made in that world was not asked for.
             val more = found.filterIsInstance<Planned>().map(Planned::places)
             for (plan in more) plans.merge(plan.world, plan, Planned::with)
+            // One refused refuses the whole: half of it would be done otherwise.
+            val over = plans.values.any { it.rows + it.postings > MAX_ROLLBACK_ROWS }
+            val refused = found.firstOrNull { it is Refused }
+                ?: if (over) tooMuch(History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS with the other halves") else null
+            if (refused != null) return listOf(refused)
             fresh = more.flatMap { it.halves }.filter(known::add)
         }
         return first.filter { it !is Planned } + plans.values

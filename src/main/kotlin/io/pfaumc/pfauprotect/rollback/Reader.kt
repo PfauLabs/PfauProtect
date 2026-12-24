@@ -178,7 +178,7 @@ internal fun bucketOf(ledger: RocksItemLog, row: EntityRow): Bucketed? {
 }
 
 // Which plane's history a refused read had too much of.
-private enum class History(val phrase: Phrase) {
+internal enum class History(val phrase: Phrase) {
     BLOCK(
         Phrase(
             "that window holds more block history than one rollback reads; narrow the radius or the time",
@@ -212,7 +212,7 @@ internal fun tooMany(positions: Int) = Refused(
 private fun closed() = refused(Phrase("the block history of this world is not open", "журнал блоков этого мира не открыт"))
 
 // What the admin is told names the plane; the log under `/pp debug` names the limit.
-private fun tooMuch(what: History, limit: String): Refused {
+internal fun tooMuch(what: History, limit: String): Refused {
     Debug.log { "  refused: ${what.name.lowercase()} history over the $limit" }
     return Refused(what.phrase)
 }
@@ -619,7 +619,7 @@ private class Planner(
         val firsts = places.origins()
             .mapNotNull { (at, row) -> state(row.stateBefore)?.let { at to Beginning(it, payload(row.payloadBefore)) } }.toMap()
         val wiped = places.wiped()
-        val halves = Carried(ledger, ::payload).otherEnds(rows, entries.keys).filterNotTo(HashSet()) { it in positions }
+        val halves = Carried(::payload).otherEnds(rows, entries.keys).filterNotTo(HashSet()) { it in positions }
         val refusal = stories.refused ?: when {
             unnamed + stories.unnamed > 0 -> unreadable(unnamed + stories.unnamed)
             positions.size > Settings.maxRollbackPositions -> tooMany(positions.size)
@@ -756,12 +756,11 @@ private class Planner(
 }
 
 /** Where the other ends are of what a `/clone … move` carried to or from a place. */
-private class Carried(private val ledger: RocksItemLog, private val payload: (Long?) -> ByteArray?) {
+private class Carried(private val payload: (Long?) -> ByteArray?) {
     fun otherEnds(rows: List<BlockRow>, entries: Collection<LedgerEntry>): List<WorldBlock> {
-        val emptied = rows.filter { it.cause == Cause.BLK_COMMAND && stateName(ledger, it.stateAfter) == "minecraft:air" }
         // A clone that copies brings what it writes out of nowhere.
         val items = entries.filter { it.cause == Cause.CMD_CLONE_CONTAINER }.mapNotNull { (it.counterparty as? Container)?.block }
-        return emptied.mapNotNull { movedTo(payload(it.payloadAfter)) } + items
+        return rows.filter { it.cause == Cause.BLK_COMMAND }.mapNotNull { movedTo(payload(it.payloadAfter)) } + items
     }
 }
 

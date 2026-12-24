@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.command.offThread
 import io.pfaumc.pfauprotect.command.offlineName
 import io.pfaumc.pfauprotect.command.placeText
 import io.pfaumc.pfauprotect.command.targetOr
+import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
@@ -49,6 +50,8 @@ internal fun nameOrId(uuid: UUID): String = offlineName(uuid) ?: uuid.toString()
 // How far around an event's own position and either side of its time a rollback of it reads.
 private const val EVENT_RADIUS = 8
 private const val EVENT_MILLIS = 1_000L
+
+private val CLONED = setOf(Cause.BLK_COMMAND, Cause.CMD_CLONE_CONTAINER)
 
 private const val NANOS_PER_MILLI = 1_000_000L
 
@@ -149,6 +152,12 @@ private fun spanOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
     val where = Phrase(at.label, "событие ${event.id} в $place")
     return Span(event.at - EVENT_MILLIS, event.at + EVENT_MILLIS, at, query.radius ?: EVENT_RADIUS, where)
 }
+
+/**
+ * This for the other ends of what a `/clone … move` carried. One event is asked for by a number the other end's rows do not
+ * have: there it is what a command did within the window of the event.
+ */
+internal fun LookupQuery.forHalves(): LookupQuery = if (event == null) this else copy(event = null, causes = CLONED)
 
 private fun windowOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
     val from = query.fromTs(now)
@@ -332,8 +341,9 @@ class Rollbacks(
         val keeps = lookups.rowFilter(query, rollback = true)
         val read = journal.read {
             val (undone, partly) = undoneHands(query, span, keeps)
+            val there = lookups.rowFilter(query.forHalves(), rollback = true)
             val halves = Halves { world, spots ->
-                if (world in journal.blocks.worlds) reader.at(world, spots, span.from, span.to, keeps) else null
+                if (world in journal.blocks.worlds) reader.at(world, spots, span.from, span.to, there) else null
             }
             Read(handsOf(query, span, users, keeps), undone, partly, halves.joined(readingsOf(query, span, users, keeps)))
         }

@@ -158,6 +158,24 @@ class GroundPilesTest : TracedLoot() {
         assertEquals(emptyList<Laid>(), Commanded(tally.births).laid(spent, 7))
     }
 
+    // Bob has ten of his own in hand, and pays with those: the six the command took lie there again.
+    @Test
+    fun `what a command took off a thief's pile lies there again where they pay out of their hands`() {
+        val some = pile()
+        log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 5), diamond, null, 10, T0 - 1))
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 10, T0))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), some, diamond, null, 10, T0 + 1))
+        log.submit(commanded(some, diamond, -6, T0 + 2))
+        log.drain()
+        val spent = Spent()
+        val tally = returned(PlayerInv(bob, 4), 10).apply {
+            since = T0
+            births += commandedOn(some)
+        }
+        owedFor(log, tally, spent)
+        assertEquals(listOf(6), Commanded(tally.births).laid(spent, 7).map { it.gift.qty })
+    }
+
     // `/data` turned Bob's diamonds into dirt, or took some of them and put some back.
     @Test
     fun `what a command took off a pile lies there again with the rollback`() {

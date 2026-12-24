@@ -341,24 +341,37 @@ class CommandBracketsTest : BothPlanes() {
         fun row(from: Int) = Area(level, from, 64, 0, from + 2, 64, 0)
         val before = arrayOf(gems, unopened, dirt, bones)
         val after = arrayOf(air, gems, unopened, dirt)
-        for (every in listOf(true, false)) {
-            val moving = Moving(row(0), before.copyOfRange(0, 3), row(1), every)
-            val (cleared, filled) = Cause.CMD_CLONE_MOVE_VOID to Cause.CMD_CLONE_CONTAINER
-            val difference = Difference(level.uuid, Cause.BLK_COMMAND, cleared, filled, Kind.CLONE, alice, 5)
-            for (x in 1..3) {
-                val left = moving.leaves(x, 64, 0) { after[it.x] }
-                assertEquals(x < 3, left, "$x")
-                val was = if (left) Standing(before[x].state, before[x].payload, null) else before[x]
-                difference.add(x, 64, 0, was, after[x], from = moving.cameFrom(x, 64, 0, after[x]))
-            }
-            fun at(x: Int) = Container(level.uuid, x, 64, 0, 0)
-            assertEquals(
-                setOf(listOf(at(0), at(1), 5, Kind.TRANSFER), listOf(at(3), Void, 2, Kind.TRANSFER)),
-                difference.transfers().mapTo(HashSet()) { listOf(it.from, it.to, it.qty, it.kind) },
-            )
-            assertNull(movedTo(moving.leftAs(0, 64, 0, air).payload), "its postings tell")
-            assertEquals(WorldBlock(level.uuid, 2, 64, 0), movedTo(moving.leftAs(1, 64, 0, air).payload))
+        val moving = Moving(row(0), before.copyOfRange(0, 3), row(1), booleanArrayOf(true, true, true))
+        val (cleared, filled) = Cause.CMD_CLONE_MOVE_VOID to Cause.CMD_CLONE_CONTAINER
+        val difference = Difference(level.uuid, Cause.BLK_COMMAND, cleared, filled, Kind.CLONE, alice, 5)
+        for (x in 1..3) {
+            val left = moving.leaves(x, 64, 0)
+            assertEquals(x < 3, left, "$x")
+            val was = if (left) Standing(before[x].state, before[x].payload, null) else before[x]
+            difference.add(x, 64, 0, was, after[x], from = moving.cameFrom(x, 64, 0))
         }
+        fun at(x: Int) = Container(level.uuid, x, 64, 0, 0)
+        assertEquals(
+            setOf(listOf(at(0), at(1), 5, Kind.TRANSFER), listOf(at(3), Void, 2, Kind.TRANSFER)),
+            difference.transfers().mapTo(HashSet()) { listOf(it.from, it.to, it.qty, it.kind) },
+        )
+        assertNull(movedTo(moving.leftAs(0, 64, 0, air).payload), "its postings tell")
+        assertEquals(WorldBlock(level.uuid, 2, 64, 0), movedTo(moving.leftAs(1, 64, 0, air).payload))
+        val over = moving.leftAs(1, 64, 0, unopened)
+        assertEquals(WorldBlock(level.uuid, 2, 64, 0), movedTo(over.payload), "another chest came to its place")
+        assertTrue(lootWaitsIn(over.payload))
+    }
+
+    // Whether the two ends look alike says nothing: the filter does. A hopper by a block taken away changes and goes nowhere.
+    @Test
+    fun `a filtered clone carries only what the filter took`() {
+        val level = bareLevel()
+        val area = Area(level, 0, 64, 0, 1, 64, 0)
+        val chest = Standing(Blocks.CHEST.defaultBlockState(), null, emptyList())
+        val moving = Moving(area, arrayOf(chest, chest), Area(level, 10, 64, 0, 11, 64, 0), booleanArrayOf(false, true))
+        assertEquals(listOf(false, true), listOf(moving.carries(0, 64, 0), moving.carries(1, 64, 0)))
+        assertNull(moving.cameFrom(10, 64, 0))
+        assertEquals(WorldBlock(level.uuid, 1, 64, 0), moving.cameFrom(11, 64, 0))
     }
 
     // A level that only says which it is.

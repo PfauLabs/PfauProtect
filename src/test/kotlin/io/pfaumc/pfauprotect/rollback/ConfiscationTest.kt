@@ -437,6 +437,20 @@ class ConfiscationTest : TracedLoot() {
         fun give(player: Player, n: Int, order: Order) = giving.toPlayer(player, Gift(id, n), Made(ItemStack(Items.DIAMOND)), order)
     }
 
+    // No item can be made of what the ledger has for this one, as of an item a later build dropped.
+    @Test
+    fun `what could not be put down again is left for the next rollback`() {
+        val gems = Gems()
+        val pile = pile()
+        val spot = WorldBlock(world, 1, 64, 1)
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, pile, Void, stone, null, 6, T0, actor = alice, spot = spot))
+        log.drain()
+        val out = log.holderEntries(pile, T0, T0)
+        HandWork(gems.tools, gems.giving).unmake(out, Commanded(out).laid(Spent(), 7), Order(alice, sender = null, run = 7))
+        log.drain()
+        assertTrue(log.compensated(out.map { it.ref }).isEmpty())
+    }
+
     // Bob took 32 out of a chest and threw 10 to Alice: he has 22, gets those 10 back, and all 32 are taken. The two run
     // side by side, and whichever comes first he is to keep none.
     @Test

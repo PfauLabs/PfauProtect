@@ -81,8 +81,8 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   answer it gives (`Told`) ends the bracket. What the server refuses at once (a chunk not loaded, too many blocks, an
   overlapping copy) is left to the command itself, so its answer and `execute store` are the same as without the plugin.
   Command blocks run nothing on Canvas, plugin or not.
-- What `/clone … move` carries off is filed as a movement from slot to slot, and the air an unopened chest leaves names in its
-  tag where that chest went (`CloneMoves.kt`). A rollback that takes one end of such a chest reads the other as well
+- What `/clone … move` carries off is filed as a movement from slot to slot, and what stands where an unopened chest
+  was, air mostly, names in its tag where that chest went (`CloneMoves.kt`). A rollback that takes one end of such a chest reads the other as well
   (`Halves`), past its radius and into another open world; an unopened one is found from where it stood, not from where it went.
 - An entity `/data merge|modify|remove entity` or `/loot replace entity` writes to goes through the same bracket, read on
   its own scheduler (`CommandEdits`). The row is `ENTITY_COMMAND`, the slot postings are under the command's cause, and

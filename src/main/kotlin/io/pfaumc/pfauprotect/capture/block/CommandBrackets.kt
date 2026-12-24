@@ -29,6 +29,7 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.DimensionArgument
 import net.minecraft.commands.arguments.EntityArgument
+import net.minecraft.commands.arguments.blocks.BlockPredicateArgument
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument
 import net.minecraft.commands.arguments.coordinates.Vec3Argument
 import net.minecraft.commands.arguments.selector.EntitySelector
@@ -590,8 +591,10 @@ class CommandBrackets(
             val clone = by.kind == Writes.CLONE
             val here = if (clone) areas.dropLast(1) else areas
             val before = here.map(::read)
-            val every = context.nodes.none { it.node.name == "filtered" }
-            val moving = if (clone && here.isNotEmpty()) Moving(here.first(), before.first(), areas.last(), every) else null
+            val moving = here.firstOrNull()?.takeIf { clone }?.let { source ->
+                val filter = argumentOrNull { BlockPredicateArgument.getBlockPredicate(context, "filter") }
+                Moving(source, before.first(), areas.last(), pickedOf(source, filter))
+            }
             val late = if (clone) Late(Blocks(areas.last(), by, moving), birthsIn(areas.last(), by)) else null
             val result = try {
                 CommandBirths.during(areas.map { birthsIn(it, by) }) {
@@ -718,14 +721,10 @@ class CommandBrackets(
             val (x, y, z) = at
             val now = after[area.indexOf(x, y, z)]
             val source = elsewhere.isNotEmpty()
-            val left = when {
-                moving == null -> false
-                source -> now.state != was.state
-                else -> moving.leaves(x, y, z) { after[area.indexOf(it.x, it.y, it.z)] }
-            }
-            val before = if (left) Standing(was.state, was.payload, null) else was
-            val stands = if (left && source && moving != null) moving.leftAs(x, y, z, now) else now
-            difference.add(x, y, z, before, stands, from = if (source) null else moving?.cameFrom(x, y, z, now))
+            val left = moving?.takeIf { if (source) now.state != was.state && it.carries(x, y, z) else it.leaves(x, y, z) }
+            val before = if (left != null) Standing(was.state, was.payload, null) else was
+            val stands = left?.leftAs(x, y, z, now) ?: now
+            difference.add(x, y, z, before, stands, from = if (source) null else moving?.cameFrom(x, y, z))
         }
     }
 
