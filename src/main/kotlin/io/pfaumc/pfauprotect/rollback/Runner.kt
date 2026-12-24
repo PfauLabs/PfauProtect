@@ -693,6 +693,14 @@ internal class Report(private val ask: Ask, private val found: Found, private va
                 ),
             )
         }
+        if (total.entitiesGoneSince > 0) {
+            sender.say(
+                tr(
+                    "  ${total.entitiesGoneSince} entities to change back are gone since.",
+                    "  сущностей, которые надо было изменить обратно, больше нет: ${total.entitiesGoneSince}.",
+                ),
+            )
+        }
         if (apply) tellApplied() else tellPreview()
     }
 
@@ -781,14 +789,6 @@ internal class Report(private val ask: Ask, private val found: Found, private va
 
     // What an apply could not do, one line each.
     private fun tellApplied() {
-        if (total.entitiesGoneSince > 0) {
-            sender.say(
-                tr(
-                    "  ${total.entitiesGoneSince} entities to change back are gone since.",
-                    "  сущностей, которые надо было изменить обратно, больше нет: ${total.entitiesGoneSince}.",
-                ),
-            )
-        }
         if (total.missed > 0) {
             sender.say(
                 tr(
