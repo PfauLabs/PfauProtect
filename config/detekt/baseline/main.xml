@@ -344,42 +344,6 @@
     <ID>MagicNumber:Settings.kt:Settings$60_000</ID>
     <ID>MagicNumber:Settings.kt:Settings$65_535</ID>
     <ID>MagicNumber:Ui.kt:Ui$8</ID>
-    <ID>MaxLineLength:Access.kt:if (Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) return runCatching { LuckPermsAccess.has(access.player, permission) }.getOrNull()</ID>
-    <ID>MaxLineLength:Api.kt:Api$(kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds &amp;&amp; line.kind.said) &amp;&amp; said(line) &amp;&amp; (request.world == null || near(line.world, line.x, line.y, line.z))</ID>
-    <ID>MaxLineLength:Api.kt:Api$// Entries (a token each, when hidden) are made after the page is cut, not for every row before it. Stable: equal times keep their order.</ID>
-    <ID>MaxLineLength:Attribution.kt:Attribution$*</ID>
-    <ID>MaxLineLength:Attribution.kt:Attribution$val confidence = if (row.confidence == Confidence.NEARBY || row.confidence == Confidence.AGGRO) row.confidence else Confidence.INFERRED</ID>
-    <ID>MaxLineLength:Contents.kt:val back = ActionButton.create(Ui.text(tr("Back", "Назад")), null, 100, DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")))</ID>
-    <ID>MaxLineLength:CopperGolems.kt:internal</ID>
-    <ID>MaxLineLength:EntityOrigin.kt:EntityOriginListener$is Player -&gt; origins.appeared(event.entity.uniqueId, source.uniqueId, if (source === damager) Confidence.FACT else Confidence.INFERRED)</ID>
-    <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(click.player, Intent(cause, to = EntitySlot(mob.uniqueId, index), form = put.form, qty = put.count, holder = hand))</ID>
-    <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, from = takeFrom(stand, slot, taken.form), form = taken.form, qty = taken.count))</ID>
-    <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.ARMOR_STAND_SWAP, to = to, form = given.form, qty = 1, holder = capture.handSlot(player, event.hand)))</ID>
-    <ID>MaxLineLength:Holders.kt:HolderListener$capture.intend(player, Intent(Cause.PLACE_ENTITY_ITEM, to = to, form = form, qty = 1, holder = hand?.let { capture.handSlot(player, it) }))</ID>
-    <ID>MaxLineLength:Holders.kt:HolderListener$origins.expect(EntitySlot(vehicle.uniqueId, slot), Cause.CONTAINER_BREAK_DROP, encoded.key, spot, encoded.count, actor, tag = vehicle.uniqueId)</ID>
-    <ID>MaxLineLength:McpServer.kt:McpServer$if (text.length &lt;= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")</ID>
-    <ID>MaxLineLength:McpServer.kt:McpServer$return send(exchange, 400, error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"))</ID>
-    <ID>MaxLineLength:McpServer.kt:McpServer$val</ID>
-    <ID>MaxLineLength:McpServer.kt:McpServer$val granted = exchange.requestHeaders.getFirst("X-PfauProtect-Permissions")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()</ID>
-    <ID>MaxLineLength:McpTools.kt:McpTools$fun list</ID>
-    <ID>MaxLineLength:McpTools.kt:McpTools$val request = LookupRequest(spot?.world, spot?.x ?: 0, spot?.y ?: 0, spot?.z ?: 0, words(args, PREVIEW_WORDS), args.moment("since"), args.moment("until"))</ID>
-    <ID>MaxLineLength:McpTools.kt:McpTools$wait(api.actorActionsAs(LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until")), access))</ID>
-    <ID>MaxLineLength:McpTools.kt:private val LOOKUP_WORDS = setOf("users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "limit", "all", "words")</ID>
-    <ID>MaxLineLength:McpTools.kt:runCatching { it.asJsonPrimitive.asNumber.toInt().takeIf { n -&gt; n.toDouble() == it.asDouble } }.getOrNull() ?: throw BadArguments("$key must be a whole number")</ID>
-    <ID>MaxLineLength:Metrics.kt:MetricsEndpoint$GaugeWithCallback.builder().name("pfauprotect_writer_failing").help("1 while a base's writer cannot write and holds what it was handed")</ID>
-    <ID>MaxLineLength:Metrics.kt:return Files.walk(dir).use { paths -&gt; paths.filter { Files.isRegularFile(it) }.mapToLong { runCatching { Files.size(it) }.getOrDefault(0) }.sum() }</ID>
-    <ID>MaxLineLength:NestedItems.kt:for ((index, child) in NestedItems.contents(box)) unpack(if (named == null) Void else Nested(owner, index), containerAt(block, index), child)</ID>
-    <ID>MaxLineLength:NestedItems.kt:val held = forms.entries.filter { it.value.then &gt; 0 }.maxByOrNull { it.value.lastIn }?.key?.takeIf { index &lt; ItemContainerContents.MAX_SIZE }</ID>
-    <ID>MaxLineLength:PfauProtectApi.kt:ChatRequest$*</ID>
-    <ID>MaxLineLength:PfauProtectApi.kt:LookupPage$data</ID>
-    <ID>MaxLineLength:Places.kt:Places$log.severe("$file is unusable (${it.message}); places are shown as '?' to viewers who may not see coordinates. Delete the file and restart to make a new key (old tokens then stop working).")</ID>
-    <ID>MaxLineLength:Places.kt:Places$log.severe("Cannot save $file (${it.message}); places are shown as '?' to viewers who may not see coordinates until it can be written.")</ID>
-    <ID>MaxLineLength:Projectiles.kt:ProjectileListener$capture.intend(event.player, Intent(cause, from = from, form = encoded.form, qty = encoded.count, spot = arrow.location.toWorldBlock()))</ID>
-    <ID>MaxLineLength:Settings.kt:Settings$if (config.contains("chat.hidden-commands")) hiddenCommands = config.getStringList("chat.hidden-commands").map { it.lowercase() }.toSet()</ID>
-    <ID>MaxLineLength:Settings.kt:Settings$val secret = (System.getenv("PFAUPROTECT_MCP_SECRET")?.takeIf { it.isNotBlank() } ?: config.getString("mcp.gateway-secret", "")!!).trim()</ID>
-    <ID>MaxLineLength:Ui.kt:Ui$fun entity: Component</ID>
-    <ID>MaxLineLength:Ui.kt:Ui$return hover(text("$n${tr(unit.en, unit.short)}", MUTED), tr("$n ${unit.en(n)} ago", "${unit.ru(n)} назад"), DATE.format(Instant.ofEpochMilli(at)))</ID>
-    <ID>MaxLineLength:Ui.kt:Ui.AgoUnit$private enum</ID>
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
