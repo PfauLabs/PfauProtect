@@ -400,6 +400,17 @@ class LookupTest {
         for (bad in listOf("25:00", "30.02", "03.11_", "14:00_03.11", "03.11-03.11", "14:00-14:00", "1.2.3")) assertNull(span(bad), bad)
     }
 
+    // Berlin puts its clocks forward on 29.03.2026 and back on 25.10.2026: those days are 23 and 25 hours long.
+    @Test
+    fun `a date is its whole day when the clocks change`() {
+        val zone = ZoneId.of("Europe/Berlin")
+        val now = ZonedDateTime.of(2026, 11, 4, 15, 0, 0, 0, zone)
+        fun midnight(day: Int, month: Int) = ZonedDateTime.of(2026, month, day, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(TimeSpan(fromMillis = midnight(29, 3), untilMillis = midnight(30, 3) - 1), timeSpanOrNull("29.03", now))
+        assertEquals(TimeSpan(fromMillis = midnight(25, 10), untilMillis = midnight(26, 10) - 1), timeSpanOrNull("25.10", now))
+        assertEquals(TimeSpan(fromMillis = midnight(24, 10), untilMillis = midnight(26, 10) - 1), timeSpanOrNull("24.10-25.10", now))
+    }
+
     // Typed times stay put when the page buttons pin another "now".
     @Test
     fun `an absolute time window does not move with asOf`() {
@@ -437,6 +448,15 @@ class LookupTest {
         assertTrue(query.count && query.steal)
         assertEquals(false, query.rolledBack)
         assertEquals(8..Int.MAX_VALUE, query.amount)
+    }
+
+    // An empty range matched nothing and read as "nothing happened"; past the largest number it wrapped around to every row.
+    @Test
+    fun `an amount no row can have is refused`() {
+        for (bad in listOf("10-5", ">2147483647", "<0")) assertEquals(null, amountOrNull(bad), bad)
+        assertEquals(Int.MAX_VALUE..Int.MAX_VALUE, amountOrNull(">=2147483647"))
+        assertEquals(5..5, amountOrNull("5-5"))
+        assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("amount:10-5") }
     }
 
     // Newest first, as an answer is read. A run grows gap by gap, so a wall broken over two minutes at a
@@ -657,8 +677,6 @@ class LookupTest {
             "0" to 0..0,
         )
         for ((word, range) in read) assertEquals(range, amountOrNull(word), word)
-        // Bounds the wrong way round make an empty range, which keeps no row, rather than a refusal.
-        for (empty in listOf("5-3", "<0")) assertTrue(amountOrNull(empty)!!.isEmpty(), empty)
         for (bad in listOf("", "x", "-5", "5-", "1-2-3", ">=", ">=-1", "<", ">=5-6", "a-b", "1.5")) assertNull(amountOrNull(bad), bad)
     }
 

@@ -28,7 +28,6 @@ import java.util.concurrent.CompletableFuture
 
 private const val MAX_SPAN_SECONDS = Long.MAX_VALUE / MILLIS_PER_SECOND
 private const val AXES = 3
-private const val DAY_MILLIS = 24 * 3600_000L
 private const val MINUTE_MILLIS = 60_000L
 
 private val GLOBAL_WORDS = setOf("global", "none", "off", "false", "-1")
@@ -48,7 +47,7 @@ private val DURATION = Regex("(\\d+)(mo|[ymwdhs])")
 // A longer sign goes first: `>=` would otherwise read as `>`.
 private val BOUNDS: List<Pair<String, (Int) -> IntRange>> = listOf(
     ">=" to { n -> n..Int.MAX_VALUE },
-    ">" to { n -> n + 1..Int.MAX_VALUE },
+    ">" to { n -> if (n == Int.MAX_VALUE) IntRange.EMPTY else n + 1..Int.MAX_VALUE },
     "<=" to { n -> 0..n },
     "<" to { n -> 0 until n },
 )
@@ -302,7 +301,7 @@ internal fun amountOrNull(value: String): IntRange? {
         bound != null -> n(value.drop(bound.first.length))?.let(bound.second)
         '-' in value -> value.split('-').takeIf { it.size == 2 }?.map(::n)?.let { (x, y) -> if (x == null || y == null) null else x..y }
         else -> n(value)?.let { it..it }
-    }
+    }?.takeUnless { it.isEmpty() }
 }
 
 internal fun spanOrNull(value: String): Pair<Long, Long?>? {
@@ -420,11 +419,15 @@ private object Ends {
 
     // A date alone is the whole day, a time without seconds its whole minute: as the near end it stops at their last millisecond.
     private fun endOf(day: LocalDate, clock: Clock?, ofToday: Boolean, now: ZonedDateTime): End {
+        fun millis(on: LocalDate) = at(on, clock, now.zone).toInstant().toEpochMilli()
+
+        // Up to the next midnight and not for 24 hours: a day the clocks change on is an hour longer or shorter.
+        fun on(date: LocalDate, today: End? = null): End {
+            val next = clock?.let { millis(date) + it.covers } ?: millis(date.plusDays(1))
+            return End(millis(date), null, next - 1, today, wholeDay = clock == null)
+        }
         val ahead = ofToday && at(day, clock, now.zone).isAfter(now)
-        val start = at(if (ahead) day.minusDays(1) else day, clock, now.zone).toInstant().toEpochMilli()
-        val covers = clock?.covers ?: DAY_MILLIS
-        val today = at(day, clock, now.zone).toInstant().toEpochMilli().takeIf { ahead }?.let { End(it, null, it + covers - 1) }
-        return End(start, null, start + covers - 1, today, wholeDay = clock == null)
+        return if (ahead) on(day.minusDays(1), today = on(day)) else on(day)
     }
 }
 
