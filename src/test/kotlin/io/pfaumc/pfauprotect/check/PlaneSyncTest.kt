@@ -32,8 +32,12 @@ class PlaneSyncTest : BothPlanes() {
     // The store only ever clamps a stored time forward, so a row written here can never be older than
     // one written before it: within a test the calls have to run oldest first.
     private fun blockRow(x: Int, y: Int, z: Int, before: String, after: String, ts: Long = longAgo) {
-        val cause = if (after == AIR || after == SOURCE_WATER) Cause.BLK_PLAYER_BREAK else Cause.BLK_PLAYER_PLACE
-        log.submit(listOf(BlockChange(x, y, z, before, after, cause, ts, actor = alice)))
+        val gone = after == AIR || after == SOURCE_WATER
+        changed(WorldBlock(world, x, y, z), before, after, if (gone) Cause.BLK_PLAYER_BREAK else Cause.BLK_PLAYER_PLACE, ts)
+    }
+
+    private fun changed(at: WorldBlock, before: String, after: String, cause: Cause, ts: Long = longAgo) {
+        log.submit(listOf(BlockChange(at.x, at.y, at.z, before, after, cause, ts, actor = alice)))
     }
 
     private fun standAndFall(x: Int, y: Int, z: Int, ts: Long = longAgo) {
@@ -110,6 +114,40 @@ class PlaneSyncTest : BothPlanes() {
 
         assertTrue(report.overdrawn.isEmpty())
         assertEquals(1, report.unrecorded)
+    }
+
+    @Test
+    fun `a block no item was made into is not overdrawn when it goes, however it came to stand`() {
+        val causes = listOf(Cause.BLK_COMMAND, Cause.BLK_CREATIVE_PLACE, Cause.BLK_GROW, Cause.BLK_LIQUID_FORM, Cause.ROLLBACK)
+        for ((x, cause) in causes.withIndex()) {
+            changed(WorldBlock(world, x, 64, 9), AIR, STONE, cause)
+            blockRow(x, 64, 9, STONE, AIR)
+            releasedAt(x, 64, 9, stoneForm)
+        }
+        drainBoth()
+
+        val report = assertPlanesAgree(now)
+
+        assertEquals(emptyList<Overdraft>(), report.overdrawn)
+        assertEquals(causes.size, report.checked)
+    }
+
+    @Test
+    fun `a block given back by a rollback may go again, but only once`() {
+        val at = WorldBlock(world, 9, 64, 9)
+        heldAt(9, 64, 9, stoneForm)
+        standAndFall(9, 64, 9)
+        repeat(2) { releasedAt(9, 64, 9, stoneForm) }
+        changed(at, AIR, STONE, Cause.ROLLBACK)
+        blockRow(9, 64, 9, STONE, AIR)
+        drainBoth()
+
+        assertEquals(emptyList<Overdraft>(), assertPlanesAgree(now).overdrawn)
+
+        releasedAt(9, 64, 9, stoneForm)
+        drainBoth()
+
+        assertEquals(Overdraft(at, -2, 0), assertPlanesAgree(now).overdrawn.single())
     }
 
     @Test

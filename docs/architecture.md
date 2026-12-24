@@ -91,7 +91,9 @@ never rewritten after the fact.
 
 **Self-checks, scheduled from `PfauProtectPlugin`.**
 - Sweep: per-transaction invariant.
-- `PlaneSync`: item plane vs block plane, settled after `SETTLE_MILLIS`.
+- `PlaneSync`: item plane vs block plane, settled after `SETTLE_MILLIS`. A position below zero is overdrawn only past
+  the blocks that came to stand there with no item booked (a command, creative mode, growth, a rollback): taking such
+  a block writes off what was never given.
 - `Reconciliation`: live inventories vs ledger, the ledger read as of the moment the slots were. The periodic
   pass logs each difference with the slots it sits in, and looks again 5 s later. `again: matches` only says the
   new snapshot has no difference; it does not say why the first one had it, nor that capture has no gap.

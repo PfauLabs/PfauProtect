@@ -653,15 +653,8 @@ class BlockLog(
         return found
     }
 
-    /** The first row the position has, or null for none; what stood there before it is what the plane never saw. */
-    fun oldestAt(x: Int, y: Int, z: Int): BlockRow? {
-        var oldest: BlockRow? = null
-        walkPosition(x, y, z, reverse = false) { row ->
-            oldest = row
-            row == null
-        }
-        return oldest
-    }
+    /** The rows of a position, oldest first and null where one cannot be read, until [step] says stop. */
+    fun walkAt(x: Int, y: Int, z: Int, step: (BlockRow?) -> Boolean) = walkPosition(x, y, z, reverse = false, step)
 
     /**
      * The rows of a position older than `ts`, newest first, at most `limit` of them. One this build cannot

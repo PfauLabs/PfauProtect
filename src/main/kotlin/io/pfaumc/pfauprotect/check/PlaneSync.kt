@@ -3,8 +3,10 @@ package io.pfaumc.pfauprotect.check
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockPostings
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
@@ -26,6 +28,10 @@ private val BACKS_NO_ITEM = AIRS + LIQUIDS + setOf(
     // stands in holds nothing, exactly as one it moved through does.
     "minecraft:piston_head",
 )
+
+// The ways for a block to come to stand that always book the item it came from. Behind any other (a command, creative
+// mode, growth, a rollback) there may be none, and taking such a block writes off what was never given.
+private val BOOKS_ITEM = setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_PISTON_EXTEND, Cause.BLK_PISTON_RETRACT)
 
 /**
  * Whether a position holding this state emptied: what stands there is something no item was ever made
@@ -100,15 +106,10 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         if (fact == 0 && inferred == 0) return Outcome.CHECKED
         if (newest > now - SETTLE_MILLIS) return Outcome.SETTLING
         val log = blocks.get(at.world) ?: return Outcome.UNREADABLE
-        // Below zero is the opposite fault, unless a block stood there before the block plane first saw the position.
         if (fact <= 0 && inferred <= 0) {
-            val first = log.oldestAt(at.x, at.y, at.z)
-            if (first != null) {
-                val before = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, first.stateBefore) ?: return Outcome.UNREADABLE
-                if (!emptied(before)) return Outcome.UNRECORDED
-            }
-            overdrawn += Overdraft(at, fact, inferred)
-            return Outcome.OVERDRAWN
+            val outcome = overspent(log, at, -(fact + inferred))
+            if (outcome == Outcome.OVERDRAWN) overdrawn += Overdraft(at, fact, inferred)
+            return outcome
         }
         val standing = log.standingAt(at.x, at.y, at.z)
         if (standing.torn) return Outcome.UNREADABLE
@@ -120,4 +121,27 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         if (emptied(state)) gaps += PlaneGap(at, state, fact, inferred)
         return Outcome.CHECKED
     }
+
+    // Below zero is the opposite fault, unless as many blocks came to stand there with no item booked for them, or
+    // one stood there before the block plane first saw the position.
+    private fun overspent(log: BlockLog, at: WorldBlock, owed: Int): Outcome {
+        var outcome = Outcome.OVERDRAWN
+        var unbooked = 0
+        var first = true
+        log.walkAt(at.x, at.y, at.z) { row ->
+            val before = row?.let { stateOf(it.stateBefore) }
+            val after = row?.let { stateOf(it.stateAfter) }
+            when {
+                before == null || after == null -> outcome = Outcome.UNREADABLE
+                first && !emptied(before) -> outcome = Outcome.UNRECORDED
+                row.cause !in BOOKS_ITEM && !emptied(after) && blockNameOf(after) != blockNameOf(before) -> unbooked++
+            }
+            first = false
+            if (unbooked >= owed) outcome = Outcome.CHECKED
+            outcome == Outcome.OVERDRAWN
+        }
+        return outcome
+    }
+
+    private fun stateOf(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }
