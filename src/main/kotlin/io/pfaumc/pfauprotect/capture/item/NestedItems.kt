@@ -62,6 +62,9 @@ object NestedItems {
     // Asked of the item rather than of a tag: tags are bound late, and a box is a box without them.
     fun isShulkerBox(stack: ItemStack) = NmsBlock.byItem(stack.item) is ShulkerBoxBlock
 
+    /** A bundle's contents in the order given, which is what the rows number them by: each one put in goes in front. */
+    fun bundled(items: List<ItemStack>): BundleContents = BundleContents.EMPTY.copyWithContents(items.asReversed().stream())
+
     fun mark(stack: ItemStack, owner: UUID) {
         CustomData.update(DataComponents.CUSTOM_DATA, stack) { it.store(OWNER_TAG, UUIDUtil.CODEC, owner) }
     }
@@ -175,7 +178,7 @@ internal fun withContents(
     }
     if (inside.isEmpty()) return Made(stack, restock)
     if (stack.has(DataComponents.BUNDLE_CONTENTS)) {
-        stack.set(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY.copyWithContents(inside.stream().map { it.second }))
+        stack.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(inside.map { it.second }))
     } else {
         val items = MutableList(inside.last().first + 1) { ItemStack.EMPTY }
         for ((index, child) in inside) items[index] = child
