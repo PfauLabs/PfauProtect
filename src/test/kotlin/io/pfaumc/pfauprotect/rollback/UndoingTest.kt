@@ -322,6 +322,44 @@ class UndoingTest : TracedLoot() {
         assertTrue(part.owing.isEmpty() && part.again.isEmpty())
     }
 
+    // The undoing put all five back into Bob's chest and took two out again, their owner having kept them.
+    @Test
+    fun `loot left in a stash once the surplus was taken again is all asked for`() {
+        val taken = stashed()
+        undo(second, undid(first, -3), undid(first, 5, stash, taken)).done()
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 5, second + 10, reverts = listOf(taken)))
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 2, second + 20))
+        log.drain()
+
+        assertEquals(mapOf(Stored(stash) to 3), summed(undo(third, undid(second, 3)).owed))
+    }
+
+    // The first five of them are Bob's own, taken out with the loot and put back with it.
+    @Test
+    fun `one taking is taken again once, whatever else goes back into the stash`() {
+        steal(5)
+        filed(first, paid(first, 5, Party(stash, first, source = stash)))
+        val undoing = undo(0, undid(first, 5, stash), undid(first, 5, stash))
+        assertEquals(mapOf(Stored(stash) to 5), summed(undoing.owed))
+    }
+
+    // Taken away from Bob, who had it in a chest of his; undone, there is room for three in it.
+    @Test
+    fun `what did not fit into the stash of who it was taken away from goes to their hands`() {
+        steal(5)
+        val lost = posting(inBob, T0)
+        val hands = PlayerInv(bob, 0)
+        log.fileRun(RunNote(first, first + 100, alice))
+        val party = Party(hands, T0, first + 9, stash)
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, first + 10, notes = listOf(paid(first, 5, party, hands))))
+        val note = HandNote(first, hands, back = false, spot, lost)
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, first + 20, reverts = listOf(lost), notes = listOf(note)))
+        log.drain()
+
+        val back = undid(first, 3, stash, posting(his, first + 10))
+        assertEquals(2, undo(0, back, notes = listOf(note)).moves.sumOf { move -> move.owed.sumOf { it.qty } })
+    }
+
     // Bob's chest had room for three of them only.
     @Test
     fun `what did not fit into the stash goes to the thief`() {

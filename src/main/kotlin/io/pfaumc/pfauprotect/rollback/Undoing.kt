@@ -125,8 +125,11 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     /** What was settled with what this undoing puts back into a place. */
     fun takenBy(back: Undid): List<Settlement> = outOf.filter { it.party.source == back.place && it.share.qty > 0 && settles(back, it) }
 
-    /** How much of it nobody has called for, up to what is [standing] of the settlements it was taken for. */
-    fun unclaimed(back: Undid, standing: (Settlement) -> Int): Int = minOf(back.qty - pool.of(back), takenBy(back).sumOf(standing))
+    /** How much of it nobody has called for, up to what is [standing] of the settlements it was taken for, each once. */
+    fun unclaimed(back: Undid, standing: (Settlement) -> Int): Int {
+        val whole = back.qty - pool.of(back)
+        return whole - takenBy(back).fold(whole) { left, one -> left - pool.take(one, standing(one), left) }
+    }
 
     /** The postings the earlier rollback took it out by. */
     fun refsOf(one: Settlement, from: Holder): List<PostingRef> = one.party.ref?.let(::listOf) ?: run {
@@ -302,7 +305,7 @@ internal class Undoing(
 
     private fun whoHas(who: Holder, formId: Long, n: Int, since: Long): List<Owed> {
         val tracer = Tracer(Histories(ledger, since), spent)
-        // Out of nothing, as a rollback gives: its own putting it into a chest is not somebody's later deposit there.
+        // Out of nothing, as a rollback gives: its own rows at a chest are nobody's later deposit there, nor a loss.
         return tracer.trace(who, Load(formId, n), Leaving(Void, at = since)).filter { it.taker !is Vanished }.map { found ->
             val carrier = found.taker as? Carrier ?: return@map found
             Trails(ledger, tracer).pursue(carrier.player, formId, found.qty, found.since)
@@ -336,7 +339,7 @@ internal class Undoing(
                     hands.handOver(one.formId, back, Party(Void))
                     hands.handOver(one.formId, n - back, one.party)
                 }
-                back == 0 -> hands.giveUp(one)
+                back < n -> hands.giveUp(one, n - back)
             }
         }
         if (moves.size == before) marks += mark
@@ -373,9 +376,8 @@ internal class Undoing(
         /** They were to pay and never did: nothing moves, and it is on record that they were let off. */
         private fun letOff(formId: Long, n: Int) = move(player, back = true, listOf(Owed(Carrier(player), formId, n)), Party(Void))
 
-        /** What was taken away: out of the pile it was put down as, if it was, or else out of nothing. */
-        fun giveUp(one: Settlement) {
-            val n = abs(one.share.qty)
+        /** [n] of what was taken away: out of the pile it was put down as, if it was, or else out of nothing. */
+        fun giveUp(one: Settlement, n: Int) {
             if (one.share.qty < 0) {
                 move(player, back = true, whoHas(one.party.who, one.formId, n, one.party.since), one.party)
                 return

@@ -392,7 +392,8 @@ internal class Tracer(
         val rows = histories.storeRows(at, load.formId).takeIf { hops < MAX_HOPS } ?: return listOf(found(Stored(at), load))
         // What came the same way after it is part of the same load, not somebody else's.
         return outOfStore(at, load, rows, hops) {
-            it.txId > leaving.txId && (it.qty < 0 || wholeOf(it.counterparty) != leaving.from)
+            val sameLoad = if (leaving.from == Void) it.cause == Cause.ROLLBACK else it.qty > 0
+            it.txId > leaving.txId && !(sameLoad && wholeOf(it.counterparty) == leaving.from)
         }
     }
 
