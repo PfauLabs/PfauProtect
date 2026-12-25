@@ -240,6 +240,7 @@ class RepairRulesTest {
 
     private val chestState = "minecraft:chest[facing=north,type=single,waterlogged=false]"
     private val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
+    private val other = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/igloo_chest\"}"))
     private val noTable = bytesOf(CompoundTag())
 
     // One that would roll whatever table it is left with, and says who files the loot.
@@ -324,6 +325,21 @@ class RepairRulesTest {
         assertTrue(retagged(table, over))
         assertFalse(retagged(noTable, over), "its loot was rolled since")
         assertFalse(retagged(table, Step(chestState, chestState, noTable, payloadAfter = noTable)), "the table came later")
+        assertTrue(retagged(table, Step(chestState, chestState, other, payloadAfter = table)), "over one with another table")
+        assertFalse(retagged(other, over), "another table came later")
+
+        // The other one was broken first, and a rollback of one player knows how the place began.
+        val anew = listOf(Step(AIR, chestState, null, payloadAfter = table), Step(chestState, AIR, noTable))
+        fun begun(tag: ByteArray): Decision {
+            val plan = PositionPlan(WorldBlock(world, 1, 64, 1), anew, around = Around(Beginning(chestState, tag)))
+            return decide(chestState, table, { true }, plan)
+        }
+        assertTrue(begun(noTable).retagged)
+        assertFalse(begun(table).retagged, "as it was at first")
+
+        // The rollback of that is undone: nobody rolled the table it took away.
+        assertTrue(retagged(noTable, Step(chestState, chestState, table, rollback = true, payloadAfter = noTable)))
+        assertFalse(retagged(noTable, Step(chestState, chestState, table, payloadAfter = noTable)), "a hand's, and no command's")
     }
 
     @Test

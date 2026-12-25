@@ -16,7 +16,12 @@ internal fun lootWaits(holder: Any?): Boolean = when (holder) {
 }
 
 /** Whether a block's tag names a table its loot was still to be rolled from. */
-internal fun lootWaitsIn(tag: ByteArray?): Boolean = tag != null && nbtOf(tag).contains(RandomizableContainer.LOOT_TABLE_TAG)
+internal fun lootWaitsIn(tag: ByteArray?): Boolean = tableIn(tag) != null
+
+internal fun tableIn(tag: ByteArray?): String? = tag?.let { nbtOf(it).getString(RandomizableContainer.LOOT_TABLE_TAG).orElse(null) }
+
+// Told by one row at a time: a table gone between two of them was rolled by whoever opened the chest.
+internal fun tookTable(before: ByteArray?, after: ByteArray?): Boolean = after != null && lootWaitsIn(before) && !lootWaitsIn(after)
 
 // Where the server refills chests, the table stays on one that was rolled already.
 private fun unfilled(data: PaperLootableInventoryData?) = data == null || data.lastFill == -1L

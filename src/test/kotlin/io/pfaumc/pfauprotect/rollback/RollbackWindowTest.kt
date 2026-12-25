@@ -120,11 +120,22 @@ class RollbackWindowTest : PlannedRollbacks() {
         over(1, Cause.BLK_COMMAND, T0)
         over(2, Cause.BLK_PLAYER_BREAK, T0)
         over(3, Cause.BLK_COMMAND, T0)
-        log.submit(listOf(BlockChange(3, 64, 1, chest, chest, Cause.ROLLBACK, T0 + 500, payloadBefore = none, payloadAfter = table)))
+        over(4, Cause.BLK_COMMAND, T0)
+        for (x in 3..4) {
+            log.submit(listOf(BlockChange(x, 64, 1, chest, chest, Cause.ROLLBACK, T0 + 500, payloadBefore = none, payloadAfter = table)))
+        }
+        // That one was undone.
+        over(4, Cause.ROLLBACK, T0 + 600)
+        // An unopened chest where Alice had broken one.
+        val gone = BlockChange(5, 64, 1, chest, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice, payloadBefore = none)
+        log.submit(listOf(gone))
+        log.submit(listOf(BlockChange(5, 64, 1, AIR, chest, Cause.BLK_COMMAND, T0 + 1, actor = alice, payloadAfter = table)))
         log.drain()
 
         val wiped = positions(around(rollbackFilter(alice), to = T0 + 100)).associate { it.at.x to it.wiped }
-        assertEquals(mapOf(1 to true, 2 to false, 3 to false), wiped)
+        assertEquals(mapOf(1 to true, 2 to false, 3 to false, 4 to true, 5 to false), wiped)
+        val over = positions(around(rollbackFilter(alice))).single { it.at.x == 5 }
+        assertTrue(decide(chest, table, { true }, over).retagged, "the table goes with the command that brought it")
     }
 
     // A rewritten text leaves the state as it was, so the walk goes by the text. The window takes in what comes from

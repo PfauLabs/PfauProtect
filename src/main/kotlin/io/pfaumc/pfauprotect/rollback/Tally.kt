@@ -177,8 +177,7 @@ private fun settled(standing: String, payload: ByteArray?, written: Settled?, pl
 private fun retags(back: Step?, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Boolean {
     if (back?.payloadBefore?.contentEquals(payload) != false) return false
     if (!hasSlots()) return true
-    if (!lootWaitsIn(payload)) return plan.wiped && !plan.stayed && back === plan.steps.last()
-    return lootWaitsIn(plan.steps.first().payloadAfter) && !lootWaitsIn(back.payloadBefore)
+    return if (lootWaitsIn(payload)) plan.brought(payload) else plan.wiped && !plan.stayed && back === plan.steps.last()
 }
 
 internal fun decide(

@@ -9,6 +9,7 @@ import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.movedTo
 import io.pfaumc.pfauprotect.capture.block.potted
+import io.pfaumc.pfauprotect.capture.block.tookTable
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -536,11 +537,15 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
         return walkBack({ asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, it, reverse = true) }, ::puts).orEmpty()
     }
 
-    /** Where a command put another chest over one nobody had opened, and no rollback has given its loot back since. */
+    /**
+     * Where a command put another chest over one nobody had opened, and its loot is not given back: no rollback since did, or
+     * that was undone and the last one took the table away again.
+     */
     fun wiped(): Set<WorldBlock> = read.rows.groupBy { it.spot }.values.map { it.minWith(ROW_ORDER) }.filter { row ->
         row.cause == Cause.BLK_COMMAND && lootWaitsIn(row.payloadBefore?.let(ledger::payload)) &&
             asked.log.at(row.x, row.y, row.z, row.timestamp + 1, Long.MAX_VALUE, WALKS.last(), reverse = true)
-                .none { it.cause == Cause.ROLLBACK }
+                .firstOrNull { it.cause == Cause.ROLLBACK }
+                ?.let { tookTable(it.payloadBefore?.let(ledger::payload), it.payloadAfter?.let(ledger::payload)) } != false
     }.mapTo(HashSet()) { WorldBlock(asked.world, it.x, it.y, it.z) }
 
     // Whose a block is that a rollback put back: whoever had put it there before.
@@ -719,7 +724,11 @@ private class Planner(
             return null
         }
         val payload = payload(row.payloadBefore)
-        val written = payload(row.payloadAfter?.takeIf { nameOf(before) == nameOf(after) })
+        val written = if (nameOf(before) == nameOf(after)) {
+            payload(row.payloadAfter)
+        } else {
+            row.payloadAfter?.let(ledger::payload)?.takeIf(::lootWaitsIn)
+        }
         return Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written).takeUnless { primed(row, before) }
     }
 

@@ -8,6 +8,8 @@ import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.attribution.sameBlock
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.reshaped
+import io.pfaumc.pfauprotect.capture.block.tableIn
+import io.pfaumc.pfauprotect.capture.block.tookTable
 import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -39,7 +41,8 @@ class Step(
     val payloadBefore: ByteArray?,
     val timestamp: Long = 0,
     val rollback: Boolean = false,
-    // Read only where the block stayed: its name is the same whoever wrote last, and what the tag says tells.
+    // Read only where the block stayed, its name is the same whoever wrote last, and what the tag says tells; and where the
+    // block came with loot to roll.
     val payloadAfter: ByteArray? = null,
 )
 
@@ -225,7 +228,9 @@ class PositionPlan(
     val origin: String? = around.first?.state
     val originTag: ByteArray? = around.first?.tag
     val retaken: Boolean = around.retaken
-    val wiped: Boolean = around.wiped
+
+    // An earlier rollback that took a table away rolled nothing either, so the undoing of it may give the table back.
+    val wiped: Boolean = around.wiped || steps.lastOrNull()?.let { it.rollback && tookTable(it.payloadBefore, it.payloadAfter) } == true
     private val unopened = around.unopened
 
     /**
@@ -233,10 +238,7 @@ class PositionPlan(
      * took its loot table away: it held nothing before that but the table.
      */
     internal val stayed: Boolean
-        get() = steps.all { sameBlock(it.before, it.after) && !tookTable(it) }
-
-    // Told by one row at a time: a table gone between two of them was rolled by whoever opened the chest.
-    private fun tookTable(step: Step) = step.payloadAfter != null && lootWaitsIn(step.payloadBefore) && !lootWaitsIn(step.payloadAfter)
+        get() = steps.all { sameBlock(it.before, it.after) && !tookTable(it.payloadBefore, it.payloadAfter) }
 
     /**
      * Whether the block goes back to waiting for its loot, holding [contents] now: its [tag] says so, nobody rolled it since,
@@ -267,11 +269,18 @@ class PositionPlan(
         return left.values.any { it > 0 }
     }
 
-    /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */
+    /**
+     * The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank,
+     * and a chest a command put there has loot to roll.
+     */
     internal fun originFor(payload: ByteArray?): String? {
         val written = writtenIn(originTag)
-        return origin?.takeIf { written.isEmpty() || writtenIn(payload) == written }
+        val reads = written.isEmpty() || writtenIn(payload) == written
+        return origin?.takeIf { reads && (!brought(payload) || tableIn(payload) == tableIn(originTag)) }
     }
+
+    /** Whether the table in the [payload] of what stands there is the one the steps left it with. */
+    internal fun brought(payload: ByteArray?): Boolean = tableIn(payload)?.let { it == tableIn(steps.firstOrNull()?.payloadAfter) } == true
 }
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
