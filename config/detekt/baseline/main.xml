@@ -5,7 +5,6 @@
     <ID>ComplexCondition:BlockCapture.kt:block is GameMasterBlock &amp;&amp; !player.canUseGameMasterBlocks() &amp;&amp; !(block is CommandBlock &amp;&amp; player.isCreative &amp;&amp; player.bukkitEntity.hasPermission("minecraft.commandblock"))</ID>
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
-    <ID>CyclomaticComplexMethod:Api.kt:Api$fun chatAs: CompletableFuture&lt;ChatPage&gt;</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>CyclomaticComplexMethod:BlockMechanisms.kt:internal fun dispenseChanges: List&lt;SlotChange&gt;</ID>
@@ -17,13 +16,9 @@
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:internal fun useCause: Cause?</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:private fun spentElsewhere: Boolean</ID>
-    <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun run: Any</ID>
-    <ID>CyclomaticComplexMethod:McpTools.kt:McpTools$private fun words: String</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
     <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
-    <ID>CyclomaticComplexMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
-    <ID>CyclomaticComplexMethod:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>CyclomaticComplexMethod:Redstone.kt:internal fun behind: Attributed?</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
     <ID>CyclomaticComplexMethod:Verbs.kt:internal fun verb: Component</ID>
@@ -31,7 +26,6 @@
     <ID>LargeClass:BlockDestruction.kt:BlockDestructionListener : Listener</ID>
     <ID>LargeClass:PfauProtectPlugin.kt:PfauProtectPlugin : JavaPlugin</ID>
     <ID>LargeClass:Storage.kt:RocksItemLog : AutoCloseableRegistryStorePlacedForms</ID>
-    <ID>LongMethod:PfauProtectPlugin.kt:PfauProtectPlugin$private fun enable</ID>
     <ID>LongMethod:Verbs.kt:internal fun verb: Component</ID>
     <ID>LongParameterList:Api.kt:Api</ID>
     <ID>LongParameterList:BlockCodec.kt:BlockCodec$fun key: ByteArray</ID>
@@ -73,10 +67,8 @@
     <ID>LongParameterList:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>LongParameterList:PfauProtectApi.kt:PfauProtectPreLogEvent</ID>
     <ID>LongParameterList:PfauProtectPlugin.kt:Running</ID>
-    <ID>LongParameterList:Storage.kt:RocksItemLog$fun actorPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun holderPage: EntryPage</ID>
-    <ID>LongParameterList:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$private fun place: Component</ID>
@@ -390,7 +382,6 @@
     <ID>ReturnCount:NestedItems.kt:NestedItems$fun contents: List&lt;Pair&lt;Int, ItemStack&gt;&gt;</ID>
     <ID>ReturnCount:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>ReturnCount:PfauProtectPlugin.kt:PfauProtectPlugin$private fun teleportToPlayer: Int</ID>
-    <ID>ReturnCount:PlaneSync.kt:PlaneSync$private fun settle: Outcome</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onShoot</ID>
     <ID>ReturnCount:Redstone.kt:RedstoneListener$@EventHandler(priority = EventPriority.MONITOR) fun onRedstone</ID>

@@ -581,7 +581,7 @@ class Lookups(
             // A throw straight out of somebody's container touches none of their slots and names them only as its actor.
             // This world's only: another world's throws would use the read up.
             val here = { at: LedgerEntry -> (at.spot ?: at.holder.block).let { it?.world == world && inBox(it) } && keeps.keeps(at) }
-            ledger.actorPage(user, fromTs, toTs, itemDepth, here, HOLDER_STEPS)
+            ledger.actorPage(user, fromTs..toTs, itemDepth, here, HOLDER_STEPS)
         }
 
         private fun stoppedByRows(own: List<ActorRows>, pages: List<EntryPage>): Long {

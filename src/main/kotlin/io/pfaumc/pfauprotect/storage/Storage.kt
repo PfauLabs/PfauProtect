@@ -65,6 +65,31 @@ data class EntryPage(
     val walkedOut: Boolean = false,
 )
 
+// The page a walk fills: of the rows offered it takes those [keep] keeps, and it counts the ones walked for them.
+private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolean, private val steps: Int) {
+    private val found = ArrayList<LedgerEntry>()
+    private var walked = 0
+    private var undecoded = 0
+
+    // One row past the limit is what separates a walk that ended from one that was cut off, and it costs a single
+    // decode. Guessing from the size instead is wrong both ways: a range that ends exactly on the limit reads as cut
+    // off, and rows dropped by the time window read as room to spare.
+    val overflowed: Boolean get() = found.size > limit
+
+    /** Counts one more row walked; false once there were [steps] of them. */
+    fun step(): Boolean = walked++ < steps
+
+    fun offer(entry: LedgerEntry) {
+        if (keep(entry)) found += entry
+    }
+
+    fun unreadable() {
+        undecoded++
+    }
+
+    fun page() = EntryPage(found.take(limit), !overflowed && walked <= steps, undecoded, walked > steps)
+}
+
 // Raised by a change to the key layout, the set of column families or the meaning of stored numbers:
 // the record version in the value covers none of them, so without the bump an older database opens and
 // every key is parsed as something it never was. Version 4 moved menu numbers to a registry without
@@ -619,7 +644,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // filter that rarely matches would otherwise walk a holder's whole history under the read lock.
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
-        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs, toTs, reverse, limit, keep, steps)
+        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs..toTs, reverse, PageFill(limit, keep, steps))
     }
 
     /**
@@ -681,29 +706,26 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
      */
     fun actorPage(
         actor: UUID,
-        fromTs: Long,
-        toTs: Long,
+        window: LongRange,
         limit: Int,
         keep: (LedgerEntry) -> Boolean = { true },
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
         val number = registries.lookupUuid(RegistryNamespace.PLAYER, actor) ?: return EntryPage(emptyList(), true)
         val prefix = ByteWriter(Int.SIZE_BYTES).intBE(number).toByteArray()
-        val found = ArrayList<LedgerEntry>()
-        var walked = 0
-        var unreadable = 0
-        val from = seekKey(prefix, toTs, reverse = true)
+        val page = PageFill(limit, keep, steps)
+        val from = seekKey(prefix, window.last, reverse = true)
         db.forEachUnder(byActorCf, prefix, reverse = true, from = from) { index, _ ->
-            if (timeAt(index, prefix.size) < fromTs || found.size > limit) return@forEachUnder false
-            if (walked++ >= steps) return@forEachUnder false
+            if (timeAt(index, prefix.size) < window.first || page.overflowed) return@forEachUnder false
+            if (!page.step()) return@forEachUnder false
             val key = index.copyOfRange(ACTOR_HEAD_SIZE, index.size)
             // Gone with its posting: a purge by an older build leaves the entries it does not know of.
             val value = db.get(entriesCf, key) ?: return@forEachUnder true
             val entry = EntryCodec.decodeOrNull(key, value, registries)
-            if (entry == null) unreadable++ else if (keep(entry)) found += entry
+            if (entry == null) page.unreadable() else page.offer(entry)
             true
         }
-        EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable, walked > steps)
+        page.page()
     }
 
     // Once, on the first open of a base written before the index existed, and before the schema says it has
@@ -1235,35 +1257,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         action: (ByteArray, ByteArray) -> Boolean,
     ) = db.forEachUnder(entriesCf, prefix, reverse, from, action)
 
-    private fun scan(
-        prefix: ByteArray,
-        fromTs: Long,
-        toTs: Long,
-        reverse: Boolean,
-        limit: Int,
-        keep: (LedgerEntry) -> Boolean = { true },
-        steps: Int = Int.MAX_VALUE,
-    ): EntryPage {
-        val found = ArrayList<LedgerEntry>()
-        if (limit <= 0) return EntryPage(found, false)
+    private fun scan(prefix: ByteArray, window: LongRange, reverse: Boolean, page: PageFill): EntryPage {
+        if (page.limit <= 0) return EntryPage(emptyList(), false)
         // A holder's keys run straight on into the time, so its walk starts at the window and stops where it
         // ends: the rows outside it would otherwise use up `steps` before the window is reached.
-        val from = seekKey(prefix, if (reverse) toTs else fromTs, reverse)
-        var unreadable = 0
-        var walked = 0
-        // One row past the limit is what separates a scan that ended from one that was cut off, and
-        // it costs a single decode. Guessing from the size instead is wrong both ways: a range that
-        // ends exactly on the limit reads as cut off, and rows dropped by the time window read as
-        // room to spare.
+        val from = seekKey(prefix, if (reverse) window.last else window.first, reverse)
         forEachUnder(prefix, reverse, from) { key, value ->
-            if (timeAt(key, prefix.size).let { if (reverse) it < fromTs else it > toTs }) return@forEachUnder false
-            if (walked++ >= steps) return@forEachUnder false
+            if (timeAt(key, prefix.size).let { if (reverse) it < window.first else it > window.last }) return@forEachUnder false
+            if (!page.step()) return@forEachUnder false
             val entry = EntryCodec.decodeOrNull(key, value, registries)
             // A row that does not decode cannot say when it was written, so it counts whatever the window.
-            if (entry == null) unreadable++ else if (entry.timestamp in fromTs..toTs && keep(entry)) found += entry
-            found.size <= limit
+            if (entry == null) page.unreadable() else if (entry.timestamp in window) page.offer(entry)
+            !page.overflowed
         }
-        return EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable, walked > steps)
+        return page.page()
     }
 
     // An interned row must land in the same batch as the counter that named it, or a crash in between

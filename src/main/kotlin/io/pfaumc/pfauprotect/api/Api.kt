@@ -162,29 +162,10 @@ internal class Api(
         val query = queryOf(request.words, request.since, request.until, chat = true).pinned().copy(hide = hidden(access))
         lookups.requireKnown(chatPlayers(query))
         val kinds = request.kinds.map { it.lowercase() }.toSet()
-        val unknown = kinds - CHAT_KINDS
-        if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
-        if (request.radius != null && request.world == null) refuse("A radius needs a world and x/y/z.")
-        if (request.radius != null && request.radius !in 0..Settings.maxRadius) refuse("A radius is from 0 to ${Settings.maxRadius}.")
-        val worldName = request.world?.let { Ui.worldName(it) }
-        fun near(world: String, x: Int, y: Int, z: Int): Boolean {
-            val radius = request.radius ?: return worldName == null || world == worldName
-            return world == worldName && maxOf(abs(x - request.x), abs(y - request.y), abs(z - request.z)) <= radius
-        }
-        val said = lookups.chatFilter(query)
-        val read = if (kinds == setOf("death")) {
-            ChatRead(emptyList(), false)
-        } else {
-            readChat(chatLog, query) { line ->
-                // `chat` is chat whichever half, or none known.
-                (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) &&
-                    (request.world == null || near(line.world, line.x, line.y, line.z))
-            }
-        }
-        // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
-        val wantsDeaths = (kinds.isEmpty() || "death" in kinds) && query.users.isNotEmpty() && query.filter == null &&
-            query.excluded.isEmpty() && chatActionsOf(query).isEmpty()
-        val (found, deathsComplete) = if (wantsDeaths) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
+        requireReadable(request, kinds)
+        val near = areaOf(request)
+        val read = linesOf(request, query, kinds, near)
+        val (found, deathsComplete) = deathsOf(query, kinds)
         val deaths = found.filter { (world, row) -> request.world == null || near(Ui.worldName(world), row.x, row.y, row.z) }
         // Entries (a token each, when hidden) are made after the page is cut, not for every row before it.
         // Stable: equal times keep their order.
@@ -195,6 +176,43 @@ internal class Api(
         val lines = merged.drop(query.limit * (query.page - 1)).take(query.limit).map { it.second() }
         // A death read cut short may have older deaths behind it.
         ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete, query.asOf)
+    }
+
+    private fun requireReadable(request: ChatRequest, kinds: Set<String>) {
+        val unknown = kinds - CHAT_KINDS
+        if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
+        if (request.radius != null && request.world == null) refuse("A radius needs a world and x/y/z.")
+        if (request.radius != null && request.radius !in 0..Settings.maxRadius) refuse("A radius is from 0 to ${Settings.maxRadius}.")
+    }
+
+    // Whether a place of a world by its name lies within the request's radius, else in its world, else anywhere.
+    private fun areaOf(request: ChatRequest): (String, Int, Int, Int) -> Boolean {
+        val worldName = request.world?.let { Ui.worldName(it) }
+        return { world, x, y, z ->
+            val radius = request.radius
+            if (radius == null) {
+                worldName == null || world == worldName
+            } else {
+                world == worldName && maxOf(abs(x - request.x), abs(y - request.y), abs(z - request.z)) <= radius
+            }
+        }
+    }
+
+    private fun linesOf(request: ChatRequest, query: LookupQuery, kinds: Set<String>, near: (String, Int, Int, Int) -> Boolean): ChatRead {
+        val said = lookups.chatFilter(query)
+        if (kinds == setOf("death")) return ChatRead(emptyList(), false)
+        return readChat(chatLog, query) { line ->
+            // `chat` is chat whichever half, or none known.
+            (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) &&
+                (request.world == null || near(line.world, line.x, line.y, line.z))
+        }
+    }
+
+    // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
+    private fun deathsOf(query: LookupQuery, kinds: Set<String>): Pair<List<Pair<UUID, EntityRow>>, Boolean> {
+        val wanted = (kinds.isEmpty() || "death" in kinds) && query.users.isNotEmpty() && query.filter == null &&
+            query.excluded.isEmpty() && chatActionsOf(query).isEmpty()
+        return if (wanted) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
     }
 
     fun previewAs(access: Access, request: LookupRequest): CompletableFuture<PreviewResult> {

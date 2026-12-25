@@ -464,7 +464,7 @@ class RollbackReader(
     private fun bornOf(read: Collected): Refused? {
         val asked = read.asked
         for (player in asked.keeps.players) {
-            val page = ledger.actorPage(player, asked.fromTs, asked.toTs, MAX_ROLLBACK_ROWS, {
+            val page = ledger.actorPage(player, asked.fromTs..asked.toTs, MAX_ROLLBACK_ROWS, {
                 it.commanded && it.spot?.world == asked.world && read.keeps(it)
             })
             if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of what $player made by command")
@@ -504,7 +504,7 @@ class RollbackReader(
             if (!page.complete || page.unreadable > 0) return null
             page.entries.mapNotNullTo(ends) { it.counterparty.block }
         }
-        val thrown = ledger.actorPage(user, fromTs, toTs, MAX_ROLLBACK_ROWS).takeIf { it.complete && it.unreadable == 0 }
+        val thrown = ledger.actorPage(user, fromTs..toTs, MAX_ROLLBACK_ROWS).takeIf { it.complete && it.unreadable == 0 }
         return thrown?.entries?.mapNotNullTo(ends) { it.standsAt }
     }
 

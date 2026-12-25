@@ -1183,13 +1183,13 @@ class StorageTest : OneLedger() {
         log.submit(dropTransfer(T0 + 50))
         log.drain()
 
-        assertEquals(listOf(chest to -3), log.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.map { it.holder to it.qty })
-        assertTrue(log.actorPage(alice, T0 + 41, Long.MAX_VALUE, 10).entries.isEmpty())
-        assertTrue(log.actorPage(bob, 0, Long.MAX_VALUE, 10).entries.isEmpty())
+        assertEquals(listOf(chest to -3), log.actorPage(alice, 0..Long.MAX_VALUE, 10).entries.map { it.holder to it.qty })
+        assertTrue(log.actorPage(alice, T0 + 41..Long.MAX_VALUE, 10).entries.isEmpty())
+        assertTrue(log.actorPage(bob, 0..Long.MAX_VALUE, 10).entries.isEmpty())
 
         // An older build's purge knows not every index entry: one left without its row is no row that does not read.
         reopen { empty("entries") }
-        assertEquals(0 to 0, log.actorPage(alice, 0, Long.MAX_VALUE, 10).let { it.entries.size to it.unreadable })
+        assertEquals(0 to 0, log.actorPage(alice, 0..Long.MAX_VALUE, 10).let { it.entries.size to it.unreadable })
     }
 
     @Test
@@ -1199,7 +1199,7 @@ class StorageTest : OneLedger() {
         )
         log.drain()
         log.purgeBefore(T0 + 100, dryRun = false)
-        assertTrue(log.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.isEmpty())
+        assertTrue(log.actorPage(alice, 0..Long.MAX_VALUE, 10).entries.isEmpty())
         reopen { assertEquals(emptyMap<String, String>(), rawRowsOf(dir, "by_actor")) }
     }
 

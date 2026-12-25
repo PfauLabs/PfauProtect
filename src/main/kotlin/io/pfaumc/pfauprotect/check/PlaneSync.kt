@@ -108,23 +108,36 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         val fact = facts.sumOf { it.qty }
         val inferred = inferences.sumOf { it.qty }
         val newest = position.entries.maxOfOrNull { it.timestamp } ?: 0L
-        if (fact == 0 && inferred == 0) return Outcome.CHECKED
-        if (newest > now - SETTLE_MILLIS) return Outcome.SETTLING
-        val log = blocks.get(at.world) ?: return Outcome.UNREADABLE
-        if (fact <= 0 && inferred <= 0) {
-            val outcome = overspent(log, at, -(fact + inferred))
-            if (outcome == Outcome.OVERDRAWN) overdrawn += Overdraft(at, fact, inferred)
-            return outcome
+        return when {
+            fact == 0 && inferred == 0 -> Outcome.CHECKED
+            newest > now - SETTLE_MILLIS -> Outcome.SETTLING
+            fact <= 0 && inferred <= 0 -> writtenOff(Overdraft(at, fact, inferred), overdrawn)
+            else -> compare(at, fact, inferred, now, gaps)
         }
-        val standing = log.standingAt(at.x, at.y, at.z)
-        if (standing.torn) return Outcome.UNREADABLE
-        // A block placed before this plane existed, or by a path the block capture does not cover, is
-        // not this check's business, and reporting it would drown the finding that is.
-        val row = standing.row ?: return Outcome.UNRECORDED
-        if (row.timestamp > now - SETTLE_MILLIS) return Outcome.SETTLING
-        val state = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) ?: return Outcome.UNREADABLE
-        if (emptied(state)) gaps += PlaneGap(at, state, fact, inferred)
-        return Outcome.CHECKED
+    }
+
+    // Nothing is held: the item plane only wrote off, so there is no holding to compare with what stands.
+    private fun writtenOff(owed: Overdraft, overdrawn: MutableList<Overdraft>): Outcome {
+        val log = blocks.get(owed.at.world) ?: return Outcome.UNREADABLE
+        val outcome = overspent(log, owed.at, -(owed.fact + owed.inferred))
+        if (outcome == Outcome.OVERDRAWN) overdrawn += owed
+        return outcome
+    }
+
+    private fun compare(at: WorldBlock, fact: Int, inferred: Int, now: Long, gaps: MutableList<PlaneGap>): Outcome {
+        val standing = blocks.get(at.world)?.standingAt(at.x, at.y, at.z)
+        if (standing == null || standing.torn) return Outcome.UNREADABLE
+        val row = standing.row
+        return when {
+            // A block placed before this plane existed, or by a path the block capture does not cover, is
+            // not this check's business, and reporting it would drown the finding that is.
+            row == null -> Outcome.UNRECORDED
+            row.timestamp > now - SETTLE_MILLIS -> Outcome.SETTLING
+            else -> stateOf(row.stateAfter)?.let { state ->
+                if (emptied(state)) gaps += PlaneGap(at, state, fact, inferred)
+                Outcome.CHECKED
+            } ?: Outcome.UNREADABLE
+        }
     }
 
     // Below zero is the opposite fault, unless as many blocks came to stand there with no item booked for them, or
