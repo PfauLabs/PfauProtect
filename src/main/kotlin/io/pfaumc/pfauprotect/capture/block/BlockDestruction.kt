@@ -1486,7 +1486,7 @@ class BlockDestructionListener(
             file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))
             // A column comes down one block at a time, and each take-off is what the block above it
             // finds: without a note here the chain would be attributed at its first step only.
-            noteRemoval(at, becomes, by.noted())
+            noteRemoval(at, carried, becomes, by.noted())
             return
         }
         val flight = flightOf(entity)
@@ -1560,7 +1560,7 @@ class BlockDestructionListener(
         }
         val actor = by.noted()
         for (site in gone) {
-            noteRemoval(site.at, site.after, actor)
+            noteRemoval(site.at, site.beforeState, site.after, actor)
             actor?.let { attribution.felledBy(site.block, it) }
         }
         // The note saying what a position took over is cleared wherever the block it was written about
@@ -1652,9 +1652,10 @@ class BlockDestructionListener(
 
     // The state the position ends up in is taken from what was observed rather than derived: fire
     // spreading leaves fire standing there, and a note naming air would break the chain at its first step. One that
-    // names nobody is kept too, or what falls next would be on whoever dug there before, or put it up.
-    private fun noteRemoval(at: WorldBlock, after: String, actor: UUID?) {
-        attribution.removed(at, actor)
+    // names nobody is kept too, or what falls next would be on whoever dug there before, or put it up. Not where nothing
+    // stood: water run into the hole did not take away what had been dug out of it.
+    private fun noteRemoval(at: WorldBlock, before: String, after: String, actor: UUID?) {
+        if (actor != null || !emptied(before)) attribution.removed(at, actor)
         actor?.let { attribution.placed(at, after, it) }
     }
 
@@ -1709,7 +1710,7 @@ class BlockDestructionListener(
             if (alreadyFiled(at, before.asString, now)) return@onRegionOf
             val site = Site(block, before, now, payload)
             log.submit(row(site, cause, by, timestamp))
-            noteRemoval(at, now, by.noted())
+            noteRemoval(at, before.asString, now, by.noted())
             // A tick has passed, and a position something has since been put into is no longer this
             // read's to speak for: the note standing there was written by whoever filled it, and
             // clearing it would cost that block its form when it is broken in turn.

@@ -81,7 +81,7 @@ internal class Pursuit(
     private val taken: (Long, Int) -> Unit = { _, _ -> },
 ) {
     private val ledger = tools.ledger
-    private val steps = Steps(ended)
+    private val steps = Steps(order.errands, ended)
     private val stashes = Stashes(tools, order, steps, taken)
     private val waits = gone == null
     private val gone: (Long, Int) -> Unit = gone ?: { _, _ -> }
@@ -319,11 +319,12 @@ private fun goneSince(tools: Tools, order: Order, qty: Int, formId: Long) {
 }
 
 /** The steps of a [Pursuit], each on a thread of its own and many at once: the last of them to end says so. */
-private class Steps(private val ended: () -> Unit) {
+private class Steps(private val errands: Errands, private val ended: () -> Unit) {
     private val open = AtomicInteger()
     private val told = AtomicBoolean()
 
     fun begin() {
+        errands.begin()
         open.incrementAndGet()
     }
 
@@ -332,7 +333,11 @@ private class Steps(private val ended: () -> Unit) {
         try {
             work()
         } finally {
-            if (open.decrementAndGet() == 0 && told.compareAndSet(false, true)) ended()
+            try {
+                if (open.decrementAndGet() == 0 && told.compareAndSet(false, true)) ended()
+            } finally {
+                errands.end()
+            }
         }
     }
 

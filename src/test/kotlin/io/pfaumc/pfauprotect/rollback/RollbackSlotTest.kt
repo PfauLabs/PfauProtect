@@ -186,6 +186,7 @@ class RollbackSlotTest {
         val first = started("alice")
         assertTrue(slot.turn.stop())
         assertFalse(slot.turn.goesOn(first.at, reads = false))
+        assertTrue(slot.turn.stop(), "asked again, it is still stopping")
 
         slot.turn.release(first.at)
         assertTrue(slot.turn.goesOn(started("bob").at, reads = false))

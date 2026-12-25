@@ -401,6 +401,15 @@ class Runner(
         for (job in jobs) job.start(plugin, total, done)
     }
 
+    /**
+     * Lets go of the chunks once all of the taking back is through. The piles it takes back lie in them, and taking them is
+     * queued on the global region and then on the pile's own, after the rollback itself is done: let go of before, they would
+     * read as gone while they still lie there.
+     */
+    private fun held(holds: () -> List<ChunkHold>) = Errands {
+        Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { holds().forEach(ChunkHold::release) }, HOLD_LINGER_TICKS)
+    }
+
     /** One rollback from its reading on, and the tally its chunks add to. */
     private inner class Run(val ask: Ask, val found: Found, val hold: ChunkHold) {
         val sender = ask.sender
@@ -409,7 +418,7 @@ class Runner(
         private val say = Handover(sender, apply, confiscations)
 
         // On record before anything of it is, under when it began.
-        private val order = Order(actor, sender, if (apply) begun() else 0)
+        private val order = Order(actor, sender, if (apply) begun() else 0, errands = held { listOfNotNull(hold, beyond) })
 
         private fun begun(): Long = System.currentTimeMillis().also { ledger.fileRun(RunNote(it, 0, actor)) }
 
@@ -476,13 +485,7 @@ class Runner(
             val took = (System.nanoTime() - found.began) / NANOS_PER_SECOND
             Metrics.rollbacks.labelValues(if (apply) "apply" else "preview").observe(took)
             ask.release()
-            // Held through the taking back too: the piles it takes back lie in these chunks, and taking them is
-            // queued on the global region and then on the pile's own, after this returns. The chunks must stay
-            // loaded until then, or the piles read as gone while they still lie there.
-            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, {
-                hold.release()
-                beyond?.release()
-            }, HOLD_LINGER_TICKS)
+            order.errands.end()
         }
 
         // [found] is what is left to be done past the places, which are done.

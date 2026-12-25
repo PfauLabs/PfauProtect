@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 import org.bukkit.inventory.ItemStack as BukkitItemStack
@@ -282,6 +283,15 @@ class MechanismTest : OneLedger() {
         assertEquals(1, produced.qty)
         assertArrayEquals(form(Items.IRON_INGOT), produced.form)
         assertEquals(Container(world, 7, 65, -12, 2), produced.to)
+    }
+
+    @Test
+    fun `a movement that is refused does not take the others of its tick with it`() {
+        val written = ArrayList<Int>()
+        val moves = TickCoalescer { if (it.qty == 2) error("refused") else written += it.qty }
+        for (n in 1..3) moves.add(Void, Container(world, n, 65, 0, 0), Cause.HOPPER_PUSH, key("stone"), n)
+        assertThrows<IllegalStateException> { moves.flush() }
+        assertEquals(listOf(1, 3), written)
     }
 
     private fun furnaceBlock(): Block {

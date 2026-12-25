@@ -524,6 +524,31 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 7), summed(owed.trail.passed))
     }
 
+    // Let go of earlier, the chunks would be gone before Bob's own thread came to ask what lies in them.
+    @Test
+    fun `chunks are held until the last of a taking is through`() {
+        val gems = Gems()
+        val queued = ArrayDeque<() -> Unit>()
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val slow = stub(
+            EntityScheduler::class.java,
+            mapOf(
+                "run" to { a: Array<out Any?> ->
+                    stub(ScheduledTask::class.java).also { queued += { (a[1] as Consumer<Any?>).accept(it) } }
+                },
+            ),
+        )
+        gems.online = carrying(arrayOf(stackOf(Items.DIAMOND, 3)), answers = mapOf("getScheduler" to slow))
+        var over = 0
+        val order = Order(alice, sender = null, T0 + 1_000, errands = Errands { over++ })
+        Pursuit(gems.tools, gems.giving, order).take(listOf(Owed(Carrier(bob), gems.id, 3)))
+        order.errands.end()
+        assertEquals(0, over)
+        while (queued.isNotEmpty()) queued.removeFirst()()
+        assertEquals(1, over)
+    }
+
     // Bob has left, and it is a region's own task that finds it out: his debt is filed by a task of its own.
     @Test
     fun `the debt of a thief who left is not written where the rollback runs`() {

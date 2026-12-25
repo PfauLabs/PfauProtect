@@ -32,6 +32,7 @@ import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.item.Items
@@ -58,6 +59,7 @@ import org.bukkit.entity.TNTPrimed
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.entity.EntityExplodeEvent
+import org.bukkit.event.world.PortalCreateEvent
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -542,6 +544,18 @@ class BlockDestructionTest : DestructionPlanes() {
         val climbing = Blocks.POWERED_RAIL.defaultBlockState().setValue(PoweredRailBlock.SHAPE, RailShape.ASCENDING_WEST)
         val flat = listOf(Blocks.RAIL, Blocks.TORCH).map { it.defaultBlockState() }
         assertEquals(listOf(Direction.WEST, null, null), (listOf(climbing) + flat).map(::leansOn))
+    }
+
+    // Alice dug under a cactus, and a portal nobody built fills the hole before the cactus gives way.
+    @Test
+    fun `what enters a hole does not hide who dug it`() {
+        val attribution = Attribution(shared.registries, logs) { T0 }
+        attribution.removed(WorldBlock(world, 5, 63, 7), alice)
+        val hole = blockStub(world, 5, 63, 7, airData)
+        val portal = Blocks.NETHER_PORTAL.defaultBlockState().asBlockData()
+        val filled = stub(BlockState::class.java, mapOf("getBlock" to hole, "getBlockData" to portal))
+        listener(attribution).onPortalCreate(PortalCreateEvent(listOf(filled), worldStub(world), null, PortalCreateEvent.CreateReason.FIRE))
+        assertEquals(alice, attribution.supportRemoverAt(WorldBlock(world, 5, 64, 7))?.actor)
     }
 
     // Bob poured lava there once. The water a command sets beside it has no row before the command is through.

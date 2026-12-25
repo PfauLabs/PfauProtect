@@ -54,6 +54,8 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
 
 // A joining player's slots are taken as the starting point of their first pass on the join itself, and
@@ -175,12 +177,11 @@ class Confiscations(
             val hold = reach.hold(trails.values.toList())
             if (hold == null) {
                 plugin.logger.warning("what ${player.name} owes a rollback stays owed: the chunks it lies in did not load")
-            } else {
-                Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
             }
+            val errands = Errands { lettingGo(hold) }
             // What they are to get lies in no chunk.
             val owedItems = if (hold == null) all.filter { it.qty < 0 } else all
-            if (owedItems.isEmpty()) return@runNow
+            if (owedItems.isEmpty()) return@runNow errands.end()
             // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
             val failed = unnamed(ledger, owedItems).toHashSet()
             for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
@@ -189,7 +190,7 @@ class Confiscations(
             // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
             // booked against the slots as they stood before them.
             player.scheduler.runDelayed(plugin, {
-                capture.afterJoinRead(player) {
+                capture.afterJoinRead(player, retired = errands::end) {
                     // One an undoing has struck off since it was read is not here to settle.
                     val claimed = (owedItems - failed).filter(ledger::claim)
                     // After the hands and not before: a server that dies in between loses what the hands got with the rest of
@@ -208,7 +209,7 @@ class Confiscations(
                         settleEach(turns, forgive) { item ->
                             val run = item.debt.answer?.run ?: 0
                             val order = orders.getOrPut(item.actor to run) {
-                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing)
+                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing, errands)
                             }
                             val made = madeFor[item]
                             if (made == null) {
@@ -222,10 +223,17 @@ class Confiscations(
                         }
                     } catch (failure: Exception) {
                         plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
+                    } finally {
+                        errands.end()
                     }
                 }
-            }, null, delay)
+            }, errands::end, delay) ?: errands.end()
         }
+    }
+
+    // What is taken there is queued a last time after the pursuit is through.
+    private fun lettingGo(hold: ChunkHold?) {
+        if (hold != null) Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
     }
 
     fun name(formId: Long): String = tools.name(formId)
@@ -352,11 +360,31 @@ internal fun settleEach(owed: List<OwedItem>, forgive: (List<OwedItem>) -> Unit,
 /** The captures a taking back goes past: each is told of what it writes itself. */
 class Captures(internal val slots: ContainerCaptureListener, internal val items: WorldItemListener, internal val pockets: MobInventories)
 
+/** What is still on its way for one rollback or one join, itself included until its first [end]; [over] once it all is. */
+internal class Errands(private val over: () -> Unit) {
+    private val open = AtomicInteger(1)
+    private val told = AtomicBoolean()
+
+    fun begin() {
+        open.incrementAndGet()
+    }
+
+    fun end() {
+        if (open.decrementAndGet() == 0 && told.compareAndSet(false, true)) over()
+    }
+}
+
 /**
  * Whose word a take or a give goes by, and who hears of it: nobody, on the join of a player who owed it. [run] is when the
  * rollback began, under which it is all kept on record; 0 for a preview, and for a debt from before there were records.
  */
-internal class Order(val actor: UUID?, val sender: CommandSender?, val run: Long = 0, val missing: Missing = Missing()) {
+internal class Order(
+    val actor: UUID?,
+    val sender: CommandSender?,
+    val run: Long = 0,
+    val missing: Missing = Missing(),
+    val errands: Errands = Errands {},
+) {
     /**
      * The debts taken away from the joins that would settle them, for an undoing to. Once it settles them itself they are not
      * its to let go of: a join may have taken one again since.

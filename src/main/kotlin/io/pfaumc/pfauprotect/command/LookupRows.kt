@@ -227,10 +227,10 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
     // ponytail: past HOLDER_STEPS edits, of a command block's sign, it reads as standing; to say it is not known takes a third mark.
     private fun found(world: UUID, back: BlockRow): BlockRow? {
         val log = blocks.get(world) ?: return null
-        return sequenceOf(PLACER_READ, HOLDER_STEPS).firstNotNullOfOrNull { limit ->
-            log.at(back.x, back.y, back.z, 0, back.timestamp, limit, reverse = true)
-                .firstOrNull { back.isAfter(it) && fills(it) == fills(back) && putBack(back, it) }
-        }
+        fun last(limit: Int) = log.at(back.x, back.y, back.z, 0, back.timestamp, limit, reverse = true)
+        fun undone(rows: List<BlockRow>) = rows.firstOrNull { back.isAfter(it) && fills(it) == fills(back) && putBack(back, it) }
+        val near = last(PLACER_READ)
+        return undone(near) ?: if (near.size < PLACER_READ) null else undone(last(HOLDER_STEPS))
     }
 
     private fun writtenOf(payload: Long) = ledger.payload(payload)?.let(::writtenIn)

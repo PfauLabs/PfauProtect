@@ -23,7 +23,7 @@ private const val BYTES_PER_MEGABYTE = 1_048_576.0
 
 internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: String, confirm: Boolean): Int {
     val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
-    if (seconds == null || running.rollbacks.runningSince() != null) {
+    if (seconds == null || confirm && running.rollbacks.runningSince() != null) {
         sender.say(purgeRefusal(seconds))
         return 0
     }
@@ -33,8 +33,9 @@ internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: S
         "the purge failed",
         tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
     ) {
-        val alone = running.rollbacks.alone { purge(running, sender, age, seconds, confirm) }
-        if (!alone) sender.say(purgeRefusal(seconds))
+        val work = { purge(running, sender, age, seconds, confirm) }
+        // Counting deletes nothing, and a rollback may run beside it.
+        if (!confirm) work() else if (!running.rollbacks.alone(work)) sender.say(purgeRefusal(seconds))
     }
     return Command.SINGLE_SUCCESS
 }

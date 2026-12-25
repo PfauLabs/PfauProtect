@@ -135,21 +135,22 @@ class TickCoalescer(private val sink: (Transfer) -> Unit) {
         val moved = synchronized(pending) { pending.entries.map { it.key to it.value }.also { pending.clear() } }
         if (moved.isEmpty()) return
         val timestamp = System.currentTimeMillis()
-        for ((key, qty) in moved) {
-            sink(
-                Transfer(
-                    cause = key.cause,
-                    from = key.from,
-                    to = key.to,
-                    key = key.item,
-                    qty = qty,
-                    timestamp = timestamp,
-                    confidence = key.confidence,
-                    actor = key.actor,
-                    spot = key.spot,
-                ),
+        // One that is refused does not take the others with it.
+        val refused = moved.mapNotNull { (key, qty) ->
+            val row = Transfer(
+                cause = key.cause,
+                from = key.from,
+                to = key.to,
+                key = key.item,
+                qty = qty,
+                timestamp = timestamp,
+                confidence = key.confidence,
+                actor = key.actor,
+                spot = key.spot,
             )
+            runCatching { sink(row) }.exceptionOrNull()
         }
+        refused.firstOrNull()?.let { throw it }
     }
 }
 

@@ -66,8 +66,9 @@ internal class Turn(private val clock: () -> Long) {
     @Synchronized
     fun lost(startedAt: Long): Boolean = running != startedAt
 
+    /** Whether one runs that stops now, asked for the first time or again. */
     @Synchronized
-    fun stop(): Boolean = (running > 0 && !stopping).also { if (it) stopping = true }
+    fun stop(): Boolean = (running > 0).also { if (it) stopping = true }
 
     // Only its own turn: a run taken as lost that finishes after all must not free the next one's.
     @Synchronized

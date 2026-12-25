@@ -251,6 +251,8 @@ class Rollbacks(
         }
         val key = keyOf(sender)
         val asked = slot.preview(key, target, query)
+        // The one before is not to be applied any more, whether this one comes to be shown or is refused.
+        hide(sender)
         // Once: a failure after the counts were told must not take them back.
         val told = AtomicBoolean()
         val answer = { result: PreviewResult ->
