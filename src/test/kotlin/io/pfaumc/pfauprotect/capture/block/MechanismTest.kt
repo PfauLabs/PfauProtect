@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
@@ -196,6 +197,16 @@ class MechanismTest : OneLedger() {
             written.map { listOf(it.from, it.to, it.cause, String(it.form), it.qty, it.actor, it.confidence) }.toSet(),
         )
         assertEquals(7, written.size)
+    }
+
+    // A pile that takes one in and goes into another within the tick: written the other way round, that one would be on record
+    // in a pile that is gone, and a rollback would leave it lying.
+    @Test
+    fun `movements of one tick are written in the order they began`() {
+        val spawns = Spawns()
+        val piles = List(40) { ItemEntityRef(UUID.randomUUID()) }
+        for ((from, to) in piles.zipWithNext()) spawns.coalescer.add(from, to, Cause.ITEM_MERGE, key("stone"), 1)
+        assertEquals(piles.dropLast(1), spawns.rows().map { it.from })
     }
 
     private fun form(item: net.minecraft.world.item.Item, name: String? = null) = codec.encode(
