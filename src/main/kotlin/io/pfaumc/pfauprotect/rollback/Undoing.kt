@@ -496,7 +496,7 @@ internal class Undoing(
                     else -> {
                         debt.drop(site.place, n)
                         released += Owed(Carrier(debt.item.player), debt.item.formId, n)
-                        if (note.back) unhanded(debt.item.formId, n) else letOff(debt.item.formId, n)
+                        if (note.back) unhanded(debt.item.formId, n) else letOff(debt.item, n)
                     }
                 }
             }
@@ -509,9 +509,9 @@ internal class Undoing(
         }
 
         /** They were to pay and never did: nothing moves, and it is on record that they were let off. */
-        private fun letOff(formId: Long, n: Int) {
-            excused.merge(formId, n, Int::plus)
-            move(player, back = true, listOf(Owed(Carrier(player), formId, n)), Party(Void))
+        private fun letOff(debt: OwedItem, n: Int) {
+            excused.merge(debt.formId, n, Int::plus)
+            move(player, back = true, listOf(Owed(Carrier(player), debt.formId, n, since = debt.since)), Party(Void))
         }
 
         /** [n] of what was taken away: out of the pile it was put down as, if it was, or else out of nothing. */
@@ -552,10 +552,12 @@ internal class Undoing(
         /** [n] of what the player got, to whoever paid for it. */
         fun handOver(formId: Long, n: Int, party: Party) {
             // Out of their own hands and back into them: it is where it was.
-            val own = (party.who as? PlayerHolder)?.uuid == player && party.at > 0
-            if (n == 0 || own) return
+            val own = (party.who as? PlayerHolder)?.uuid == player
+            if (n == 0 || own && party.at > 0) return
             val direct = drawn(waiting, formId, n)
-            val held = if (n > direct) whoHas(note.hands, formId, n - direct, note.run) else emptyList()
+            // Let off a debt they got nothing then: what they are to pay with came to them before that.
+            val since = if (own) party.since else note.run
+            val held = if (n > direct) whoHas(note.hands, formId, n - direct, since) else emptyList()
             val all = held + listOf(Owed(Vanished(player), formId, direct)).filter { it.qty > 0 }
             val payer = (party.who as? PlayerHolder)?.uuid?.takeIf { it != player }
             move(payer ?: player, back = payer != null, all, party)

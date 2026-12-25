@@ -74,6 +74,9 @@ private const val STONE = "minecraft:cobblestone"
 // How many games are played, and how many of the last lines the moderator read are in a failure.
 private const val GAMES = 400
 private const val GAMES_ON_A_FULL_DISK = 12
+
+// Games past those that once came out wrong where none of the first did. What is changed in how a game is played makes others of them.
+private val RARE = listOf(630, 731, 1338)
 private const val TOLD = 25
 
 // What goes wrong during one rollback.
@@ -659,10 +662,10 @@ class RollbackModelTest : TracedLoot() {
         }
     }
 
-    private fun play(seeds: IntRange, troubles: List<Trouble>) = BlockLogs(dir.resolve("blocks"), log).use { logs ->
+    private fun play(seeds: Iterable<Int>, troubles: List<Trouble>) = BlockLogs(dir.resolve("blocks"), log).use { logs ->
         logs.open(world)
         val one = System.getenv("MODEL_SEED")?.toInt()
-        for (seed in if (one == null) seeds else one..one) {
+        for (seed in if (one == null) seeds else listOf(one)) {
             try {
                 Game(seed, logs, troubles).play()
             } catch (failure: Throwable) {
@@ -673,7 +676,7 @@ class RollbackModelTest : TracedLoot() {
 
     @Test
     fun `nothing is made and nothing is lost by rollbacks and their undoing`() =
-        play(1..(System.getenv("MODEL_SEEDS")?.toInt() ?: GAMES), TROUBLES)
+        play((1..(System.getenv("MODEL_SEEDS")?.toInt() ?: GAMES)).toSet() + RARE, TROUBLES)
 
     @Test
     fun `nor where the disk refuses a write halfway`() = play(1..GAMES_ON_A_FULL_DISK, listOf(Trouble.FULL_DISK))

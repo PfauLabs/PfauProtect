@@ -247,7 +247,8 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     // On record as paid for what the hands of the move got, with nothing moved now.
     private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order) {
         if (order.run == 0L) return
-        tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), Party(who, order.run))))
+        val party = Party(who, since = if (item.since > 0) item.since else order.run)
+        tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), party)))
     }
 
     /**
