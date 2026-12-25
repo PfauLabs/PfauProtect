@@ -102,6 +102,11 @@ class Tally {
     // What crossed the hands of the players `action:inventory` or `action:item` names.
     internal val hands = ArrayList<HandMove>()
 
+    internal fun count(moves: List<HandMove>) {
+        hands += moves
+        slots += moves.count { it.back && !it.unread }
+    }
+
     // Mobs brought back out of a bucket, whose bucket goes back to what it was.
     val buckets = ArrayList<Bucketed>()
 

@@ -272,6 +272,10 @@ internal class ApiTest : ApiFixture() {
         moved(10, 1, T0 + 10)
         moved(10, 2, T0 + 60_000)
         moved(11, 3, T0 + 10)
+        // Somebody's rollback close by, in the same second.
+        log.submit(listOf(BlockChange(12, 64, -3, AIR, STONE, Cause.ROLLBACK, T0 + 20, actor = bob)))
+        log.drain()
+        moved(12, 4, T0 + 10)
         shared.drain()
         val id = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 1, reverse = true).single().eventId
         val rows = api().lookup(LookupRequest(world, 500, 64, 500, "event:$id@10,64,-3@$T0"), null).answer().rows

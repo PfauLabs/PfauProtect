@@ -328,6 +328,9 @@ internal class Undoing(
         if (n == back.qty) again += listOfNotNull(back.posting)
     }
 
+    /** Whose debts it looked at, and took away from their joins meanwhile. */
+    val asked: List<UUID> get() = pending.map { it.item.player }
+
     /** What this does to the records, to be written before anything is handed out. */
     fun exchange(): Exchange {
         val touched = pending.filter { it.touched }

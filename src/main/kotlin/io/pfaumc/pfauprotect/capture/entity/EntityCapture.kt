@@ -853,8 +853,12 @@ class EntityCapture(
             by == null -> alight.remove(entity.uniqueId)
             else -> alight[entity.uniqueId] = by to System.currentTimeMillis()
         }
-        val own = Cause.ENTITY_BROKEN
-        if (isFrameOrVehicle(entity)) removed(entity, by?.let { Culprit(own, it) } ?: culpritOf(entity, own))
+        if (isFrameOrVehicle(entity)) removed(entity, Culprit(Cause.ENTITY_BROKEN, by))
+    }
+
+    /** One that goes with nothing announced: whoever is known to have had a hand in it is behind that. */
+    fun vanishing(entity: Entity) {
+        if (isFrameOrVehicle(entity)) removed(entity, culpritOf(entity, Cause.ENTITY_BROKEN))
     }
 
     // A mob let out of a bucket names no player on its spawn; the emptying that lets it out comes first, on

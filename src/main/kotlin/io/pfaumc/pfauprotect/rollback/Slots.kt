@@ -38,6 +38,13 @@ internal interface Slots {
     fun canPlace(slot: Int, stack: NmsItemStack): Boolean
     fun room(stack: NmsItemStack): Int
     fun changed()
+
+    /** How many more of the [stack] a slot takes. The [own] one held it once; any other has to take it. */
+    fun roomIn(slot: Int, stack: NmsItemStack, own: Boolean): Int {
+        val here = get(slot)
+        val fits = if (here.isEmpty) own || canPlace(slot, stack) else NmsItemStack.isSameItemSameComponents(here, stack)
+        return if (fits) maxOf(room(stack) - here.count, 0) else 0
+    }
 }
 
 internal class ContainerSlots(private val container: NmsContainer) : Slots {
@@ -119,11 +126,13 @@ private fun joiningTypeOf(state: BlockState, partner: BlockState): ChestType? {
 
 /**
  * Puts back (`qty` above zero) or takes out (below zero) one slot posting: in its own slot first, then
- * wherever else in the same block the item fits or is found. Returns how much of it moved; the rest had
- * no room or was not there.
+ * wherever else in the same block the item fits or is found. Returns how much of it moved; the rest was not there.
+ * A posting is given back or not as a whole: one there is no room for is left for the next rollback, or what did not fit
+ * would never be.
  */
 internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, same: (NmsItemStack) -> Boolean): Int {
     val order = listOf(slot).filter { it < slots.size } + (0 until slots.size).filter { it != slot }
+    if (qty > 0 && order.sumOf { slots.roomIn(it, template, own = it == slot) } < qty) return 0
     var left = abs(qty)
     for (i in order) {
         if (left == 0) break
@@ -135,10 +144,8 @@ internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, 
 
 private fun putIn(slots: Slots, i: Int, template: NmsItemStack, want: Int, own: Boolean): Int {
     val here = slots.get(i)
-    // The slot the row names held this item once; any other has to take it.
-    val fits = if (here.isEmpty) own || slots.canPlace(i, template) else NmsItemStack.isSameItemSameComponents(here, template)
-    val n = if (fits) minOf(want, slots.room(template) - here.count) else 0
-    if (n <= 0) return 0
+    val n = minOf(want, slots.roomIn(i, template, own))
+    if (n == 0) return 0
     slots.set(i, (if (here.isEmpty) template else here).copyWithCount(here.count + n))
     return n
 }

@@ -77,7 +77,12 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
     // The world has changed by then and nothing else tells of it: one that failed would be settled twice, or never.
     fun write(what: String, fill: (WriteBatch) -> Unit) = try {
         // Behind those refused before it: it may strike off what one of them has yet to put on record.
-        if (refused.isEmpty()) writeSynced(fill) else refused += fill
+        if (refused.isEmpty()) {
+            writeSynced(fill)
+        } else {
+            LOGGER.severe("$what waits with those the disk refused before it")
+            refused += fill
+        }
     } catch (failure: RocksDBException) {
         LOGGER.log(Level.SEVERE, "$what could not be written; it is kept and tried again with the ledger's rows", failure)
         refused += fill
@@ -94,7 +99,7 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
     /** The writer has stopped: what the disk still refuses is gone with this run of the server, and the log has to say so. */
     fun lose() {
         if (refused.isEmpty()) return
-        LOGGER.severe("${refused.size} records of debts and undone rollbacks are lost: each was logged as refused when it was made")
+        LOGGER.severe("${refused.size} writes of debts and undone rollbacks are lost: each was logged when the disk refused it")
     }
 }
 

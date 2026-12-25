@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.entity.LIKED
 import io.pfaumc.pfauprotect.capture.entity.OWN_KEYS
 import io.pfaumc.pfauprotect.capture.entity.TOUCHED
@@ -190,8 +191,10 @@ class EntityRollback(
         private fun takeAway(entity: Entity, plan: EntityPlan, total: Tally) {
             if (!entity.isValid) return
             val now = System.currentTimeMillis()
+            // One nobody opened yet holds nothing but the table its loot is still to be rolled from, and laying it out drops that.
+            val unopened = if (lootWaits((entity as CraftEntity).handle)) snapshotOf(entity) else null
             hold.layOut(entity, actor, now)
-            val before = snapshotOf(entity)
+            val before = unopened ?: snapshotOf(entity)
             forget(entity.uniqueId, true)
             entity.remove()
             synchronized(total) { total.undid += plan.undid }

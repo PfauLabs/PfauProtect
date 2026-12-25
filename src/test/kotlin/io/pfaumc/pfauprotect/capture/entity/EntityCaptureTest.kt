@@ -386,6 +386,23 @@ class EntityCaptureTest : BothPlanes() {
         assertTrue(tasks.isEmpty())
     }
 
+    // Alice hit it a while ago, and the frame still names her.
+    @Test
+    fun `a frame a console kills is on nobody and one that vanishes on whoever hit it`() {
+        val capture = capture()
+        fun gone(by: (Entity) -> Unit): EntityRow {
+            val frame = framed(ground, "minecraft:filled_map")
+            val hit = EntityDamageByEntityEvent(playerStub(alice), frame, DamageCause.ENTITY_ATTACK, stub(DamageSource::class.java), 1.0)
+            frame.lastDamageCause = hit
+            by(frame)
+            runTasks()
+            log.drain()
+            return rowsHere().single { it.uuid == frame.uniqueId }
+        }
+        assertNull(gone { capture.ending(it, null) }.actor)
+        assertEquals(alice, gone(capture::vanishing).actor)
+    }
+
     // What a rollback brings the mob back from; its riders are entities of their own, named by UUID
     // alone, and so is what it sat in, for the rollback to seat them again.
     @Test

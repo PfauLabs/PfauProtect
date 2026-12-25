@@ -492,7 +492,7 @@ class PfauProtectPlugin : JavaPlugin() {
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
         val creativeModes = CreativeModes(this, stash, capture)
-        val spills = SpillListener(codec, origins, loot) { entityCapture.ending(it, actor = null) }
+        val spills = SpillListener(codec, origins, loot, entityCapture::vanishing)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->

@@ -405,7 +405,9 @@ class RollbackRulesTest {
         assertEquals(64, putBack(chest, 1, diamonds, 64) { false })
         assertEquals(64, chest.get(0).count, "topped up where the same item already lay")
         assertEquals(10, chest.get(2).count, "and the rest into the free slot")
-        assertEquals(54, putBack(chest, 1, diamonds, 200) { false }, "54 more fit, the rest has no room")
+        assertEquals(0, putBack(chest, 1, diamonds, 55) { false }, "54 more fit, and a posting goes back whole or not at all")
+        assertEquals(10, chest.get(2).count)
+        assertEquals(54, putBack(chest, 1, diamonds, 54) { false })
     }
 
     @Test

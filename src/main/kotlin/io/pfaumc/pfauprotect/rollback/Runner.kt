@@ -449,8 +449,7 @@ class Runner(
 
         // [found] is what is left to be done past the places, which are done.
         private fun finish(found: Found) {
-            total.hands += found.hands.moves
-            total.slots += found.hands.moves.count { it.back && !it.unread }
+            total.count(found.hands.moves)
             // What the chunks did is read below: which postings it gave back, and what it put where.
             if (apply) ledger.drain()
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
@@ -469,8 +468,9 @@ class Runner(
             carryOut(undoing)
             // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.
             val given = Undoing(ledger, total.undid, found.hands.undone, order, spent, hands = true)
-            total.hands += given.moves
-            total.slots += given.moves.count { it.back && !it.unread }
+            total.count(given.moves)
+            // Dropped while that was read: its report and its ghosts would come after the word that it is gone.
+            if (!apply && !ask.wanted()) return ask.done(DROPPED)
             Report(ask, found, total).tell()
             say.undoing(undoing)
             if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
@@ -814,8 +814,10 @@ internal class Report(private val ask: Ask, private val found: Found, private va
         if (total.missed > 0) {
             sender.say(
                 tr(
-                    "  ${total.missed} slot postings found no room or nothing left to take out.",
-                    "  слотов без места или без того, что можно забрать: ${total.missed}.",
+                    "  ${total.missed} slot postings found no room or nothing left to take out; what found no room goes back " +
+                        "whole once there is some and the rollback is repeated.",
+                    "  слотов без места или без того, что можно забрать: ${total.missed}; не поместившееся вернётся целиком, " +
+                        "если освободить место и повторить откат.",
                 ),
             )
         }

@@ -126,7 +126,9 @@ class Confiscations(
         ledger.anyForm()?.let { form -> for ((marks, notes) in undoing.markings) tools.mark(form, order.actor, marks, notes) }
         if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
-        for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
+        // Also whoever joined while it held what they owe, and was not asked.
+        val owing = undoing.owing.map { it.first } + undoing.asked
+        for (player in owing.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
     }
 
     // Given back once more and that undone at once: the postings stand as if nothing had given them back.
