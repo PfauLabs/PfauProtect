@@ -940,7 +940,7 @@ class Lookups(
 
     // The row does not say which world it is of: the frame's own id does, and it hangs where it was hung.
     private fun hungBy(row: EntityRow): UUID? = blocks.worlds.firstNotNullOfOrNull { world ->
-        blocks.get(world)?.entitiesAt(row.x, row.y, row.z, 0, row.timestamp, PLACER_READ)?.rows
+        blocks.get(world)?.entitiesAt(row.x, row.y, row.z, 0, row.timestamp, MAX_ENTITY_WALK)?.rows
             ?.firstOrNull { it.uuid == row.uuid && it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }?.actor
     }
 
