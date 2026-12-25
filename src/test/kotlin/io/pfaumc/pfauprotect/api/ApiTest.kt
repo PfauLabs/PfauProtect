@@ -303,10 +303,10 @@ class ApiTest : BothPlanes() {
         row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0, alice, 1, 2)
         row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0 + 1_000, bob, 2, 3)
         row(EntityKind.REMOVED, Cause.ENTITY_KILLED, T0 + 2_000, bob, 3)
-        // One of before the rows said as what it was brought back: what Bob did right before went with it.
+        // One of before the rows said as what it was brought back: only the killing is known to be undone.
         row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 3_000, carol)
         log.drain()
-        assertEquals(listOf(false, true, true), marks())
+        assertEquals(listOf(false, false, true), marks())
 
         row(EntityKind.REMOVED, Cause.ROLLBACK, T0 + 4_000, carol, 2)
         log.drain()
@@ -315,6 +315,26 @@ class ApiTest : BothPlanes() {
         row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 5_000, carol, after = 1)
         log.drain()
         assertEquals(listOf(true, true, true), marks())
+    }
+
+    // Alice sheared the sheep and Bob dyed it; only the dye is undone, and asked about Alice alone the answer is the same.
+    @Test
+    fun `what somebody did to a mob is judged by its whole story whoever is asked about`() {
+        val sheep = UUID.randomUUID()
+        fun tag(sheared: Boolean, color: Int) = CompoundTag().apply {
+            putBoolean("Sheared", sheared)
+            putInt("Color", color)
+        }.let(::bytesOf)
+        fun row(cause: Cause, at: Long, by: UUID, was: ByteArray, now: ByteArray) {
+            val kind = EntityKind.CHANGED
+            log.submit(listOf(EntityChange(1, 64, 1, kind, cause, "minecraft:sheep", sheep, at, actor = by, before = was, after = now)))
+        }
+        row(Cause.ENTITY_CHANGED, T0, alice, tag(false, 1), tag(true, 1))
+        row(Cause.ENTITY_CHANGED, T0 + 1_000, bob, tag(true, 1), tag(true, 2))
+        row(Cause.ROLLBACK, T0 + 2_000, carol, tag(true, 2), tag(true, 1))
+        log.drain()
+        fun marks(who: String) = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 u:$who"), null).answer().rows.map { it.rolledBack }
+        assertEquals(listOf(false) to listOf(true), marks("Alice") to marks("Bob"))
     }
 
     // A chest with a name: the name is on every row, and tells no filling from another.
@@ -338,11 +358,11 @@ class ApiTest : BothPlanes() {
         val cart = UUID.randomUUID()
         val donkey = UUID.randomUUID()
         val found = UUID.randomUUID()
-        fun row(kind: EntityKind, uuid: UUID, by: UUID, before: ByteArray? = null) = log.submit(
-            listOf(EntityChange(1, 64, 1, kind, Cause.ENTITY_CHANGED, "minecraft:x", uuid, T0, actor = by, before = before)),
+        fun row(kind: EntityKind, uuid: UUID, by: UUID, was: ByteArray? = null, now: ByteArray? = null) = log.submit(
+            listOf(EntityChange(1, 64, 1, kind, Cause.ENTITY_CHANGED, "minecraft:x", uuid, T0, actor = by, before = was, after = now)),
         )
         row(EntityKind.CREATED, cart, alice)
-        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
+        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
         log.drain()
         fun taken(from: UUID, by: UUID, qty: Int) = shared.submit(
             Transfer(
@@ -355,13 +375,36 @@ class ApiTest : BothPlanes() {
         taken(donkey, bob, 3)
         taken(donkey, alice, 4)
         taken(found, alice, 5)
+        // Put down from an item, it says itself whose it is; one whose row a purge took says nothing.
+        val (boat, purged) = List(2) { UUID.randomUUID() }
+        shared.submit(Transfer(Cause.PLACE_ENTITY_ITEM, PlayerInv(bob, 0), EntitySlot(boat, 16), form, null, 1, T0))
+        shared.submit(Transfer(Cause.PURGE_OPENING, Void, EntitySlot(purged, 16), form, null, 1, T0))
+        taken(boat, bob, 7)
+        taken(boat, alice, 8)
+        taken(purged, alice, 9)
+        // Knocked out of a frame, it lies there: the frame's own row says whose that was.
+        shared.submit(
+            Transfer(
+                Cause.CONTAINER_REMOVE, EntitySlot(UUID.randomUUID(), 0), ItemEntityRef(UUID.randomUUID()), form, null, 10, T0 + 1_000,
+                actor = alice, spot = WorldBlock(world, 1, 64, 1),
+            ),
+        )
         // The crafting grid is a player's own.
         taken(alice, alice, 6)
         shared.drain()
         val stolen = listOf("Alice", "Bob").flatMap { name ->
             api().actorActions(LookupRequest(words = "u:$name a:steal"), null).answer().rows.map { it.amount }
         }
-        assertEquals(setOf(2, 4, 5), stolen.toSet())
+        assertEquals(setOf(2, 4, 5, 8), stolen.toSet())
+
+        // Asked for around the place: a window's click names no place, and the cart that was opened there does.
+        shared.submit(Transfer(Cause.QUICK_MOVE, EntitySlot(cart, 4), PlayerInv(bob, 0), form, null, 12, T0 + 1_000))
+        shared.drain()
+        row(EntityKind.CHANGED, cart, bob)
+        log.drain()
+        val around = api().lookup(LookupRequest(world, 1, 64, 1, "a:steal r:3 #all"), null).answer().rows.map { it.amount }
+        assertTrue(12 in around, "$around")
+        assertFalse(1 in around, "$around")
     }
 
     // Unknown to the server, `e:Stevee` would let a rollback take Steve's house with the rest.
@@ -412,6 +455,12 @@ class ApiTest : BothPlanes() {
         val rows = api().lookup(LookupRequest(world, 500, 64, 500, "event:$id@10,64,-3@$T0"), null).answer().rows
         assertEquals(setOf("blk_creeper", "container_remove"), rows.map { it.cause }.toSet())
         assertEquals(listOf(1), rows.filter { it.cause == "container_remove" }.map { it.amount })
+        for (words in listOf("a:container", "amount:1", "r:global a:container")) {
+            val narrowed = api().lookup(LookupRequest(world, 500, 64, 500, "event:$id@10,64,-3@$T0 $words"), null).answer().rows
+            assertEquals(listOf("container_remove" to 1), narrowed.map { it.cause to it.amount }, words)
+        }
+        val both = api().lookup(LookupRequest(world, 500, 64, 500, "p:Bob event:$id@10,64,-3@$T0"), null)
+        assertTrue("player:" in both.refusal().message.orEmpty())
     }
 
     // Folded, a thousand moves are one line: the next page has to read on past them, and the line counts them all.

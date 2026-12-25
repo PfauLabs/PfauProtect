@@ -123,7 +123,7 @@ class Confiscations(
     internal fun carryOut(undoing: Undoing, order: Order) {
         if (undoing.empty) return
         ledger.exchange(undoing.exchange())
-        if (undoing.marks.isNotEmpty()) ledger.anyForm()?.let { tools.mark(it, order.actor, undoing.marks, undoing.unmade) }
+        ledger.anyForm()?.let { form -> for ((marks, notes) in undoing.markings) tools.mark(form, order.actor, marks, notes) }
         if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
         for (player in undoing.owing.map { it.first }.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }

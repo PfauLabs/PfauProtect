@@ -75,9 +75,13 @@ internal val BOXED = setOf(
 internal fun boxedInto(entry: LedgerEntry): Boolean? {
     if (entry.cause !in BOXED) return null
     val (from, to) = if (entry.qty > 0) entry.counterparty to entry.holder else entry.holder to entry.counterparty
+    val (giver, taker) = handsOf(from) { false } to handsOf(to) { false }
+
+    // A cart's, a boat's or a donkey's slots are a container's as well; the hand's own are its crafting grid.
+    fun Holder.boxBeside(hand: UUID) = this is Container || this is EntitySlot && uuid != hand
     return when {
-        to is Container && handsOf(from) { false } != null -> true
-        from is Container && handsOf(to) { false } != null -> false
+        giver != null && to.boxBeside(giver) -> true
+        taker != null && from.boxBeside(taker) -> false
         else -> null
     }
 }

@@ -146,6 +146,14 @@ private val STEAL_EXCLUDED = DynamicCommandExceptionType {
 private val CHAT_ONLY_ACTION = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it' is a half of chat, which only /pp chat reads", "'$it' – половина чата, её читает только /pp chat"))
 }
+private val EVENT_AND_PLAYER = DynamicCommandExceptionType {
+    LiteralMessage(
+        tr(
+            "'$it': one event is asked for by its place, so player: is not taken beside it; use user:",
+            "'$it': событие ищут по его месту, поэтому player: рядом с ним не принимается; вместо него user:",
+        ),
+    )
+}
 private val CHAT_ONLY_FILTER = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it:' searches chat, which only /pp chat reads", "'$it:' ищет в чате, его читает только /pp chat"))
 }
@@ -286,6 +294,7 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
     private fun finished(): LookupQuery {
         // Page buttons ask again with `asof:` pinned: `t:14:00` typed at 13:59 is yesterday's, and must stay so at 14:01.
         val pinned = query.asOf?.let { Instant.ofEpochMilli(it).atZone(now.zone) } ?: now
+        query.event?.let { if (query.players.isNotEmpty()) fail(EVENT_AND_PLAYER, "$it") }
         val timed = rawTime?.let { raw -> timeSpanOrNull(raw, pinned)?.let { query.withSpan(it) } } ?: query
         return timed.userEverywhere()
     }

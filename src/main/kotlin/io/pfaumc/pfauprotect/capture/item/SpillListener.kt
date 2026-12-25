@@ -37,10 +37,11 @@ class SpillListener(
     // Writes the end of a cart as it stands now.
     private val ending: (Entity) -> Unit,
 ) : Listener {
-    private class Pile(val item: Item, val stack: NmsItemStack)
+    // Without an [item] where another plugin cancelled it: it is out of its slot all the same.
+    private class Pile(val item: Item?, val stack: NmsItemStack)
 
-    // What was left in the slots of each cart that may be the one, once the first pile had fallen.
-    private class Spill(val left: Map<UUID, List<NmsItemStack>>) {
+    // What each cart that may be the one had in its slots by then, the first pile out of it already.
+    private class Spill(val left: Map<UUID, Left>) {
         val piles = ArrayList<Pile>()
     }
 
@@ -73,26 +74,36 @@ class SpillListener(
     }
 
     // Ahead of the listener every birth is written by, which leaves these be: whose they are is known a moment later.
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR)
     fun onSpawn(event: ItemSpawnEvent) {
         val item = event.entity
-        val spill = spilling.get() ?: begun(item)?.also(spilling::set) ?: return
+        val spill = ongoing() ?: begun(item)?.also(spilling::set) ?: return
         val stack = nmsView(item.itemStack).copy()
-        spill.piles += Pile(item, stack)
-        origins.accounted(item.uniqueId, stack.count)
+        spill.piles += Pile(item.takeUnless { event.isCancelled }, stack)
+        if (!event.isCancelled) origins.accounted(item.uniqueId, stack.count)
     }
 
-    // The stack is walked only beside a cart that has not said it is going.
+    // One whose cart was never seen to go is over: what fell in it came out of nowhere known.
+    private fun ongoing(): Spill? {
+        val spill = spilling.get() ?: return null
+        if (insideSpill()) return spill
+        spilling.remove()
+        write(spill.piles, spill.piles.map { null }, null)
+        return null
+    }
+
+    // The stack is walked only beside a cart, and none of those there has said it is going: it would be that one's.
     private fun begun(item: Item): Spill? {
-        val carts = item.getNearbyEntities(1.0, 1.0, 1.0).filter {
-            it.containerEntity() != null && it.uniqueId !in told && fellFrom(item.location, it.location)
-        }
-        if (carts.isEmpty() || !insideSpill()) return null
-        return Spill(carts.associate { cart -> cart.uniqueId to checkNotNull(cart.containerEntity()).itemStacks.map { it.copy() } })
+        val carts = item.getNearbyEntities(1.0, 1.0, 1.0).filter { it.containerEntity() != null && fellFrom(item.location, it.location) }
+        if (carts.isEmpty() || carts.any { it.uniqueId in told } || !insideSpill()) return null
+        return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks) })
     }
 
+    // Inside the emptying of a cart that goes, and not of one that was refused before it ever stood in the world.
     private fun insideSpill() = StackWalker.getInstance().walk { frames ->
-        frames.anyMatch { it.className == ContainerEntity::class.java.name }
+        val callers = frames.dropWhile { it.className != ContainerEntity::class.java.name || it.methodName != EMPTYING }
+            .map { it.methodName }.toList()
+        callers.isNotEmpty() && ADDING !in callers
     }
 
     // Before the listener that writes the end of an entity: that one's snapshot would find it empty.
@@ -103,24 +114,35 @@ class SpillListener(
         told -= gone.uniqueId
         val spill = spilling.get() ?: return
         spilling.remove()
-        val left = spill.left[gone.uniqueId]
-        val held = left?.let { refilled(it, spill.piles.first().stack) }.orEmpty()
+        // Not the one that spilled, or only its chunk unloads: what is in it is its own.
+        val left = spill.left[gone.uniqueId]?.takeIf { (gone as CraftEntity).handle.removalReason?.shouldDestroy() == true }
+        if (left == null) write(spill.piles, spill.piles.map { null }, null) else emptied(gone, cart, left, spill.piles)
+    }
+
+    private fun emptied(gone: Entity, cart: ContainerEntity, left: Left, piles: List<Pile>) {
+        val held = left.refilled(piles.first().stack)
         val slots = cart.itemStacks
         held.forEachIndexed { i, stack -> slots[i] = stack.copy() }
         loot.landed(gone)
         ending(gone)
         slots.clear()
-        val from = slotsOf(held, spill.piles.map { it.stack })
-        for ((pile, slot) in spill.piles.zip(from)) {
-            val encoded = codec.encodeOrNull(pile.item.itemStack) ?: continue
-            val uuid = pile.item.uniqueId
-            val out = if (slot == null) null else EntitySlot(gone.uniqueId, slot)
-            origins.born(uuid, out, encoded.key, encoded.count, tag = gone.uniqueId)
+        write(piles, slotsOf(held, piles.map { it.stack }), gone.uniqueId)
+    }
+
+    private fun write(piles: List<Pile>, from: List<Int?>, cart: UUID?) {
+        for ((pile, slot) in piles.zip(from)) {
+            val item = pile.item ?: continue
+            val out = if (slot == null || cart == null) null else EntitySlot(cart, slot)
+            codec.encodeOrNull(item.itemStack)?.let { origins.born(item.uniqueId, out, it.key, it.count, tag = cart ?: item.uniqueId) }
         }
     }
 
     private fun Entity.containerEntity() = (this as? CraftEntity)?.handle as? ContainerEntity
 }
+
+// Where the game empties a cart or a boat that goes, and where it asks of anything new whether it may stand in the world.
+private const val EMPTYING = "chestVehicleRemoved"
+private const val ADDING = "doEntityAddEventCalling"
 
 // The fewest the game lets fall of a stack at once, unless it is the last of it.
 private const val LEAST_PILE = 10
@@ -128,18 +150,24 @@ private const val LEAST_PILE = 10
 /** The game drops a chest's piles within the block the cart stands in, each turned its own way. */
 internal fun fellFrom(pile: Location, cart: Location) = pile.toWorldBlock() == cart.toWorldBlock()
 
-/**
- * What a cart held, from what was [left] in its slots once the [first] pile had fallen. The slots before that pile's are empty
- * by now; where the whole stack went, it lay somewhere among them, and the last of them is as good as any.
- */
-internal fun refilled(left: List<NmsItemStack>, first: NmsItemStack): List<NmsItemStack> {
-    val next = left.indexOfFirst { !it.isEmpty }
-    val rest = left.getOrNull(next)?.takeIf {
-        next == 0 || NmsItemStack.isSameItemSameComponents(it, first) && first.count >= LEAST_PILE &&
-            it.count + first.count <= it.maxStackSize
+/** What was left in the [slots] of a cart once the first pile had fallen out of it. */
+internal class Left(slots: List<NmsItemStack>) {
+    private val stacks = slots.map { it.copy() }
+
+    // A stack taken whole leaves itself behind, of none, in its slot; one nothing was in holds no stack at all. The slots
+    // past the pile's own are still as they were.
+    private val emptied = slots.takeWhile { it.isEmpty }.indexOfLast { it !== NmsItemStack.EMPTY }
+
+    /** What the cart held before the [first] pile fell. */
+    fun refilled(first: NmsItemStack): List<NmsItemStack> {
+        val next = stacks.indexOfFirst { !it.isEmpty }
+        val rest = stacks.getOrNull(next)?.takeIf {
+            emptied < 0 || NmsItemStack.isSameItemSameComponents(it, first) && first.count >= LEAST_PILE &&
+                it.count + first.count <= it.maxStackSize
+        }
+        val slot = if (rest != null) next else maxOf(emptied, 0)
+        return stacks.mapIndexed { i, stack -> if (i == slot) first.copyWithCount(first.count + (rest?.count ?: 0)) else stack }
     }
-    val slot = if (rest != null) next else maxOf(next - 1, 0)
-    return left.mapIndexed { i, stack -> if (i == slot) first.copyWithCount(first.count + (rest?.count ?: 0)) else stack }
 }
 
 /** The slot each of [piles] fell out of, in the order they fell; null for one that was in none. */

@@ -128,7 +128,9 @@ class TickCoalescer(private val sink: (Transfer) -> Unit) {
         synchronized(pending) { pending.merge(Pending(from, to, cause, item, actor, confidence, spot), qty, Int::plus) }
     }
 
-    // All of it at once: a movement added while this runs waits for the next tick, and with it whatever follows from it.
+    // All of it at once: a movement added while this runs waits for the next tick, and with it whatever follows from it. One
+    // flush at a time: whoever has the ledger caught up on another thread is to find it written.
+    @Synchronized
     fun flush() {
         val moved = synchronized(pending) { pending.entries.map { it.key to it.value }.also { pending.clear() } }
         if (moved.isEmpty()) return

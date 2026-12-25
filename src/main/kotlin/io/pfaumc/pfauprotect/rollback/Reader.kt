@@ -270,6 +270,9 @@ private class Collected(val asked: WorldRead) {
     val rows = ArrayList<BlockRow>()
     val nature = ArrayList<BlockRow>()
     val foreign = ArrayList<BlockRow>()
+
+    // An item row carries no event of its own: one event's are those at the places the event changed, whatever else is asked.
+    val spots: MutableSet<Triple<Int, Int, Int>>? = keeps.event?.let { HashSet() }
     val entityRows = ArrayList<EntityRow>()
 
     // Every entity's appearance in the window, whatever the filter keeps: what was not there when it opened.
@@ -301,6 +304,8 @@ private class Collected(val asked: WorldRead) {
 
     fun add(blocks: List<BlockRow>, entities: List<EntityRow>, unreadable: Int) {
         this.unreadable += unreadable
+        spots?.addAll(blocks.filter { it.eventId == keeps.event }.map { it.spot })
+        spots?.addAll(entities.filter { it.eventId == keeps.event }.map { Triple(it.x, it.y, it.z) })
         for (row in blocks) when {
             keeps.keeps(row) -> if (row.cause != Cause.BLK_LIQUID_FLOW) {
                 rows += row
@@ -342,6 +347,15 @@ private class Collected(val asked: WorldRead) {
         val at = entry.standsAt ?: return false
         return movers[Triple(at.x, at.y, at.z) to entry.actor].orEmpty()
             .any { (ts, placed) -> placed == placing && abs(entry.timestamp - ts) <= CARRIED_LAG_MILLIS }
+    }
+
+    // Dynamite whose placing the words left out leads nowhere: what its setter had broken there goes back without it.
+    fun litTheirOwn(rows: List<BlockRow>, name: (Int) -> String): Set<BlockRow> {
+        val lit = rows.filter { primed(it, name(it.stateBefore)) }
+        val spots = lit.mapTo(HashSet()) { it.spot }
+        val set = foreign.filter { it.spot in spots && name(it.stateAfter) == BlockDestructionListener.TNT }
+            .mapTo(HashSet()) { it.spot to it.actor }
+        return lit.filterTo(HashSet()) { it.spot to it.actor in set }
     }
 
     // Each position's reads are capped on their own, so the sums are held to the cap here as around a place.
@@ -620,11 +634,6 @@ private class Planner(
 ) {
     private val world = read.asked.world
 
-    // An item row carries no event of its own: one event's are those at the places the event changed.
-    private val spots = read.asked.keeps.event?.let {
-        read.rows.mapTo(HashSet()) { row -> row.spot } + read.entityRows.map { row -> Triple(row.x, row.y, row.z) }
-    }
-
     // States, forms and payloads this build has no name for.
     private var unnamed = 0
 
@@ -692,7 +701,8 @@ private class Planner(
         return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, Aside(deaths, births), halves)
     }
 
-    private fun ofEvent(entry: LedgerEntry) = spots == null || entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots
+    private fun ofEvent(entry: LedgerEntry) =
+        read.spots?.let { spots -> entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots } != false
 
     // A death with nobody behind it is no one's to take back.
     private fun countsAsDeath(row: EntityRow) =
@@ -725,7 +735,7 @@ private class Planner(
     // but the event number is what the store promises.
     private fun stepsOf(rows: List<BlockRow>): Map<WorldBlock, List<Step>> {
         val steps = HashMap<WorldBlock, MutableList<Step>>()
-        for (row in rows.sortedWith(ROW_ORDER.reversed())) {
+        for (row in rows.sortedWith(ROW_ORDER.reversed()) - read.litTheirOwn(rows) { stateName(ledger, it) }) {
             stepOf(row)?.let { steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += it }
         }
         // Dynamite that stood there first is what its going off would lead back to.
@@ -962,16 +972,18 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
     }
 
     private fun apart(since: List<LedgerEntry>, story: List<EntityRow>): SlotMoves {
-        // How it went, everything that was in it with it, is one with its going, whoever's rows those are.
-        val went = story.filter { it.kind == EntityKind.REMOVED }.minOfOrNull { it.timestamp - GOING_MILLIS } ?: Long.MAX_VALUE
-        val (others, undone) = since.partition { it.timestamp < went && it.changesHands && !asked.keeps.keeps(it) }
+        // How it went, everything that was in it with it, is one with its going, whoever's rows those are. It may have gone,
+        // been brought back and gone again.
+        val went = story.filter { it.kind == EntityKind.REMOVED }.map { it.timestamp - GOING_MILLIS..it.timestamp + GOING_MILLIS }
+        fun going(row: LedgerEntry) = went.any { row.timestamp in it }
+        val (others, undone) = since.partition { !going(it) && it.changesHands && !asked.keeps.keeps(it) }
         // A box or a bundle cannot be made anew here with what it holds: one that fell out stays where it is by now.
-        val boxes = if (went == Long.MAX_VALUE) {
+        val boxes = if (went.isEmpty()) {
             emptySet()
         } else {
             others.groupBy { it.itemFormId }.filter { (form, all) -> all.sumOf { it.qty } > 0 && isNamed(form) }.keys
         }
-        return SlotMoves(undone.filterNot { it.itemFormId in boxes && it.timestamp >= went }, others.filterNot { it.itemFormId in boxes })
+        return SlotMoves(undone.filterNot { it.itemFormId in boxes && going(it) }, others.filterNot { it.itemFormId in boxes })
     }
 
     private fun isNamed(formId: Long) = ledger.form(formId)?.let(NestedItems::ownerIn) != null

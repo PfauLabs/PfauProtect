@@ -184,7 +184,10 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         }.mapTo(HashSet()) { it.number }
         while (ledger.chases.any(ran) && System.currentTimeMillis() <= until) Thread.sleep(JOIN_POLL_MILLIS)
         ledger.drain()
-        return read().filter { it.number in claimed }.map(::Pending)
+        // Also what one of those joins left to somebody else meanwhile.
+        return read().filter { item ->
+            item.number in claimed || ledger.claim(item).also { taken -> if (taken) order.holding += item }
+        }.map(::Pending)
     }
 
     fun recordsAt(site: Site): List<Settlement> =
@@ -273,6 +276,11 @@ internal class Undoing(
 
     /** That what commands had made or taken is as they left it again, or once more is not, for undoing this in its turn. */
     val unmade = ArrayList<HandNote>()
+
+    /** What is marked in one go: each of [unmade] in a transaction of its own, by which the next undoing tells it from the others. */
+    val markings: List<Pair<List<PostingRef>, List<HandNote>>>
+        get() = unmade.map { listOf(it.mark) to listOf(it) } +
+            listOf(marks - unmade.mapTo(HashSet()) { it.mark } to emptyList<HandNote>()).filter { it.first.isNotEmpty() }
 
     /** Whether a rollback from before these records were kept is among those undone: what it took does not go back. */
     var unrecorded = false

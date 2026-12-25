@@ -21,6 +21,7 @@ import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.storage.EntryPage
 import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.OwedItem
+import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import java.util.UUID
@@ -201,11 +202,17 @@ internal fun Owed.claim(need: Int): List<Pair<PostingRef?, Int>> {
 
 /** What a carrier made of the item: [inputs] of it became [outputs] of `made`, and where they went since. */
 class Conversion(val made: Long, private val inputs: Int, private val outputs: Int, val trail: Trail = Trail()) {
-    /** As many made ones as stand for [n] of the item. */
-    fun outOf(n: Int) = Math.ceilDiv(n * outputs, inputs)
+    /** As many made ones as stand for [n] of the item, and no more than were made: the rest are the maker's own. */
+    fun outOf(n: Int) = minOf(ratio(n, outputs, inputs), outputs)
 
     /** As many of the item as [n] made ones stand for. One of several made of one item is all that is left of it. */
-    fun standsFor(n: Int) = Math.ceilDiv(n * inputs, outputs)
+    fun standsFor(n: Int) = ratio(n, inputs, outputs)
+
+    /** All that was made so in one, [ways] of one form. */
+    constructor(ways: List<Conversion>, trail: Trail) :
+        this(ways.first().made, ways.sumOf { it.inputs }, ways.sumOf { it.outputs }, trail)
+
+    private fun ratio(n: Int, times: Int, by: Int) = Math.ceilDiv(n.toLong() * times, by.toLong()).toInt()
 }
 
 /** The same taker and form owed more than once, as one amount. */
@@ -340,9 +347,14 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
 
     /** How many of a form the ledger has in a player's hands and in the [places] they put it into. */
     fun booked(player: UUID, formId: Long, places: List<Holder>): Int {
-        val form = FormKey(ledger.form(formId) ?: return 0)
         val hands = listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player), PlayerEnder(player, 0))
-        return ledger.slotBalances(hands + places, Long.MAX_VALUE).values.sumOf { maxOf(0, it[form] ?: 0) }
+        return booked(hands + places, formId)
+    }
+
+    /** The same of [places] alone. */
+    fun booked(places: List<Holder>, formId: Long): Int {
+        val form = FormKey(ledger.form(formId) ?: return 0)
+        return ledger.slotBalances(places, Long.MAX_VALUE).values.sumOf { maxOf(0, it[form] ?: 0) }
     }
 
     /** The same, of a place somebody's loss is counted from. */
@@ -432,11 +444,12 @@ internal class Tracer(
             val spot = all.firstNotNullOfOrNull { it.spot ?: it.counterparty.block }
             if (lying > 0) add(found(Lying(pile.uuid, spot), load.of(lying).through(pile.uuid, whole)))
             // Not what was picked up before it merged in here.
-            val (before, since) = rows.partition { it.txId < leaving.txId }
+            val (before, since) = rows.sortedBy { it.txId }.partition { it.txId < leaving.txId }
             var left = load.qty - lying
             addAll(outsOf(pile, load.of(left), since, hops) { left -= it })
             // It lies here all the same, where what lies was counted for a load that came earlier: that one went earlier too.
-            addAll(outsOf(pile, load.of(minOf(left, whole)), before, hops))
+            // Of those the last: who came for it before any of it was here took none.
+            addAll(outsOf(pile, load.of(minOf(left, whole)), before.asReversed(), hops))
         }
     }
 
@@ -460,14 +473,15 @@ internal class Tracer(
         return buildList {
             // What another deposit's share of the losses already took is still in there for this one.
             var left = load.qty
-            addAll(outsOf(at, load.of(lost), later, hops) { left -= it })
+            addAll(outsOf(at, load.of(lost), later.sortedBy { it.txId }, hops) { left -= it })
             if (left > 0) add(found(Stored(at), load.of(left)))
         }
     }
 
+    // By [rows] in the order they come.
     // Each posting out of a place is spent once, however many loads went in before it. [gone] hears how much of the load left.
     private fun outsOf(from: Holder, load: Load, rows: List<LedgerEntry>, hops: Int, gone: (Int) -> Unit = {}): List<Owed> = buildList {
-        spent.share(rows.filter { it.qty < 0 }.sortedBy { it.txId }, load.qty) { out, n ->
+        spent.share(rows.filter { it.qty < 0 }, load.qty) { out, n ->
             gone(n)
             if (out.counterparty == Void && out.cause in INTO_HANDS) return@share
             if (out.counterparty == Void) {
@@ -521,6 +535,9 @@ private val MAKING = setOf(Cause.CRAFT_RESULT, Cause.SMELT, Cause.STONECUTTER, C
 // The ways a player changes one item with the help of others: what comes out stands for that one, never for the dye or the ink.
 private val CHANGING = setOf(Cause.DYE_ITEM, Cause.MAP_SCALE_LOCK, Cause.ENCHANT_APPLY) +
     setOf(Cause.GRINDSTONE, Cause.SMITHING_TRIM, Cause.LOOM, Cause.CARTOGRAPHY)
+
+// What changes its type and stays what it was: dyed, or a book enchanted.
+private val KINDS = listOf("shulker_box", "bundle", "book")
 
 // The benches whose own slots hold what goes in, and whose result comes into the hands out of nothing. What they used up is
 // in that result: no loss, or the item would be there twice.
@@ -718,14 +735,15 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // diamonds is nine that stand for it.
     private fun conversionsOf(player: UUID, load: Load, search: Search): List<Conversion> {
         if (search.since <= 0) return emptyList()
-        return madeBy(player, search.since).mapNotNull { result ->
+        val ways = madeBy(player, search.since).distinctBy { Triple(it.txId, it.itemFormId, it.cause) }.mapNotNull { result ->
             val whole = ledger.transactionEntries(result)
             val used = whole.filter { it.qty < 0 && it.itemFormId == load.formId }.sumOf { -it.qty }
             val made = whole.filter { it.qty > 0 && it.itemFormId == result.itemFormId && it.cause == result.cause }.sumOf { it.qty }
             val stands = used > 0 && (result.cause !in CHANGING || sameItem(load.formId, result.itemFormId))
-            if (!stands || !search.forms.add(result.itemFormId)) return@mapNotNull null
-            val asked = Load(result.itemFormId, Conversion(result.itemFormId, used, made).outOf(load.qty))
-            Conversion(result.itemFormId, used, made, followed(player, asked, search).trail)
+            if (stands) Conversion(result.itemFormId, used, made) else null
+        }
+        return ways.groupBy { it.made }.filterKeys(search.forms::add).map { (form, all) ->
+            Conversion(all, followed(player, Load(form, Conversion(all, Trail()).outOf(load.qty)), search).trail)
         }
     }
 
@@ -742,12 +760,14 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
             }
         }.distinctBy { it.ref }
 
-    // One and the same, changed: of the same kind, or, where the kind goes with the colour, by the name it bears.
+    // One and the same, changed: of the same kind, whatever its colour, and a book also with a charm on it.
     private fun sameItem(before: Long, after: Long): Boolean {
-        val (one, other) = listOf(before, after).map { ledger.form(it) ?: return false }
-        val name = NestedItems.ownerIn(one)
-        return itemTypeIdOf(one) == itemTypeIdOf(other) || name != null && name == NestedItems.ownerIn(other)
+        val (one, other) = listOf(before, after).map { form -> itemTypeIdOf(ledger.form(form) ?: return false) }
+        return one == other || kindOf(one).let { it != null && it == kindOf(other) }
     }
+
+    private fun kindOf(type: Int): String? = ledger.registries.keyOf(RegistryNamespace.ITEM_TYPE, type)
+        ?.let { name -> KINDS.firstOrNull { name == "minecraft:$it" || name.endsWith("_$it") } }
 }
 
 /**
@@ -803,14 +823,22 @@ private class PutAway(
     // just given back. What an earlier rollback gave back is as if it never moved, and what one took for them, [taken], as
     // if they had.
     private fun leftIn(at: Holder, taken: Set<PostingRef>): Int {
-        val rows = tracer.histories.storeRows(at, formId)?.filter { row ->
-            row.timestamp >= since && (row.counterparty.isOf(player) || row.ref in taken || row.cause in BREAKING || ofBox(row))
-        } ?: return -tracer.histories.handRows(player, formId, since).filter { wholeOf(it.counterparty) == at }.sumOf { it.qty }
+        val rows = tracer.histories.storeRows(at, formId)?.sortedBy { it.txId }
+            ?: return -tracer.histories.handRows(player, formId, since).filter { wholeOf(it.counterparty) == at }.sumOf { it.qty }
         val given = ledger.compensated(rows.map { it.ref }).keys
-        return rows.filter { it.ref !in given }.sortedBy { it.txId }.fold(0) { left, row ->
-            // What was in a place that is broken goes out of it whole.
-            if (row.cause in BREAKING && row.qty < 0) minOf(left, 0) else left + row.qty
+        var all = tracer.histories.booked(listOf(at), formId) - rows.sumOf { it.qty }
+        var left = 0
+        for (row in rows) {
+            all += row.qty
+            val theirs = row.counterparty.isOf(player) || row.ref in taken || row.cause in BREAKING || ofBox(row)
+            if (theirs && row.timestamp >= since && row.ref !in given) {
+                // What was in a place that is broken goes out of it whole.
+                left = if (row.cause in BREAKING && row.qty < 0) minOf(left, 0) else left + row.qty
+            }
+            // Others had theirs out as well: what lies there since then is not it.
+            left = minOf(left, maxOf(all, 0))
         }
+        return left
     }
 
     private fun ofBox(row: LedgerEntry) = (row.counterparty as? Nested)?.let { it.ownerId in boxes } == true

@@ -402,9 +402,10 @@ data class LookupQuery(
 
     // One event is asked for as a rollback of it reads it: around where it happened, a second either side.
     internal fun aroundEvent(): LookupQuery {
-        if (event == null || global || players.isNotEmpty()) return this
+        if (event == null) return this
         val from = maxOf(fromTs(), event.at - EVENT_MILLIS)
-        return copy(radius = radius ?: EVENT_RADIUS, fromMillis = from, untilMillis = minOf(toTs(), event.at + EVENT_MILLIS))
+        val until = minOf(toTs(), event.at + EVENT_MILLIS)
+        return copy(radius = radius?.takeUnless { global } ?: EVENT_RADIUS, fromMillis = from, untilMillis = until)
     }
 
     // CoreProtect reads `u:Name` without `r:` as everywhere; read as the one block in sight it answers "nothing recorded"

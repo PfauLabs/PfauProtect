@@ -284,6 +284,10 @@ class RollbackTest : PlannedRollbacks() {
 
         val hers = positions(around(rollbackFilter(alice), from = T0 + 50)).filter { it.at.x == 9 }
         assertTrue(hers.all { settle(AIR, it.steps, it.origin).back == null }, "Bob's dynamite is not hers to give back")
+        // The words leave out her own setting of it, and the stone she broke for it is still to come back.
+        val words = Action.EXPLOSION.causes + Cause.BLK_PLAYER_BREAK
+        val left = positions(around(rollbackFilter(alice, causes = words), from = T0 + 50)).single { it.at.x == 5 }
+        assertEquals(STONE, settle(AIR, left.steps, left.origin).back?.before)
     }
 
     // Standing near a lever someone else pulled is a fact about where a player stood, not about what
@@ -464,6 +468,11 @@ class RollbackTest : PlannedRollbacks() {
         val planned = positions(around(filter))
         assertEquals(listOf(WorldBlock(world, 5, 64, 5)), planned.map { it.at })
         assertEquals(listOf(WorldBlock(world, 5, 64, 5)), planned.filter { it.refills.isNotEmpty() }.map { it.at })
+
+        // Narrowed to the container's own rows it leaves the block out, and is the same place all the same.
+        val words = LookupQuery(event = EventRef(event, 5, 64, 5, T0), causes = Action.CONTAINER.causes)
+        val slots = positions(around(RowFilter(shared, words, emptyList(), emptyMap(), rollback = true)))
+        assertEquals(listOf(WorldBlock(world, 5, 64, 5)), slots.filter { it.refills.isNotEmpty() }.map { it.at })
     }
 
     // Bob broke Alice's shulker box and emptied her chest. `action:block` puts the box back with what its break

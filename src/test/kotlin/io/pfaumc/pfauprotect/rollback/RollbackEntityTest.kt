@@ -368,6 +368,13 @@ class RollbackEntityTest : PlannedRollbacks() {
         shared.drain()
         assertEquals(listOf(-1, 1, -3), moves().undone.map { it.qty })
         assertEquals(listOf(3, -1), moves().others.map { it.qty })
+
+        // Brought back, Bob put two more in, and she broke it again: his are his between the two as well.
+        shared.submit(Transfer(Cause.CONTAINER_ADD, inv(bob), slot, diamond, null, 2, T0 + 5_000, actor = bob))
+        shared.drain()
+        log.submit(listOf(row(EntityKind.REMOVED, Cause.ENTITY_BROKEN, T0 + 9_000)))
+        log.drain()
+        assertEquals(listOf(3, -1, 2), moves().others.map { it.qty })
     }
 
     @Test

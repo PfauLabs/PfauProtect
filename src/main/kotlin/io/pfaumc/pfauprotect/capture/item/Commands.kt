@@ -24,7 +24,10 @@ internal const val COMMAND_LINGER_TICKS = 5
 private const val GIVE_DROP_MILLIS = 5_000L
 
 // A command's name the way the server reads it: no slash, no namespace, lower case.
-internal fun commandName(line: String) = line.trim().removePrefix("/").substringBefore(' ').substringAfter(':').lowercase()
+internal fun commandName(line: String) = commandLabel(line).substringAfter(':')
+
+// As typed: `/minecraft:give` is the game's own also where another plugin has a `give`.
+private fun commandLabel(line: String) = line.trim().removePrefix("/").substringBefore(' ').lowercase()
 
 // `execute … run give …` runs the give; everything before the last `run` only changes who and where.
 internal fun commandWords(line: String): List<String> {
@@ -83,7 +86,7 @@ class CommandListener(
         val words = commandWords(line)
         // One the server is about to refuse gives nobody a reason.
         val use = commandUse(words)
-            ?.takeUnless { Bukkit.getCommandMap().getCommand(commandName(line))?.testPermissionSilent(sender) == false } ?: return
+            ?.takeUnless { Bukkit.getCommandMap().getCommand(commandLabel(line))?.testPermissionSilent(sender) == false } ?: return
         val players = targetsOf(sender, use.targets, executed(line))
         if (players.isEmpty()) return
         // /give names the item, so its gain and the ghost the server drops at the player's feet for the

@@ -270,6 +270,7 @@ class McpServerTest : BothPlanes() {
             "lookup" to """$spot,"radius":5,"actions":["-container"],"steal":true""",
             "lookup" to """$spot,"radius":5,"actions":["withdraw"],"steal":true""",
             "lookup" to """$spot,"radius":5,"actions":["drop,chest"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"words":"#all a:-container","steal":true""",
         )) {
             val response = post(
                 """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"$tool","arguments":{$arguments}}}""",

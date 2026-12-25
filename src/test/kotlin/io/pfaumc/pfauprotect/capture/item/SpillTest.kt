@@ -22,15 +22,15 @@ class SpillTest {
     private fun assertRestored(held: List<ItemStack>, pile: Int) {
         val slots = held.map { it.copy() }
         val fell = ArrayList<Pair<Int, ItemStack>>()
-        var left = emptyList<ItemStack>()
+        var left = Left(emptyList())
         for ((slot, stack) in slots.withIndex()) {
             while (!stack.isEmpty) {
                 fell += slot to stack.split(pile)
-                if (fell.size == 1) left = slots.map { it.copy() }
+                if (fell.size == 1) left = Left(slots)
             }
         }
         val piles = fell.map { it.second }
-        val again = refilled(left, piles.first())
+        val again = left.refilled(piles.first())
         assertTrue(ItemStack.listMatches(held, again), "$held came back as $again")
         assertEquals(fell.map { it.first }, slotsOf(again, piles))
     }
@@ -42,6 +42,9 @@ class SpillTest {
         assertRestored(cart(stone to 5, stone to 64, null, Items.DIAMOND_SWORD to 1), pile = 10)
         assertRestored(cart(null, null, Items.DIAMOND to 40, null, stone to 1), pile = 30)
         assertRestored(cart(Items.DIAMOND to 7), pile = 10)
+        // Alone and whole in a slot of its own, with one before it that was taken out of earlier.
+        assertRestored(cart(null, null, null, Items.DIAMOND to 7, null), pile = 10)
+        assertRestored(listOf(ItemStack(Items.STONE).also { it.shrink(1) }) + cart(null, stone to 64), pile = 30)
         // Too few to be a part of the stack beside it, however well they would fit together.
         assertRestored(cart(stone to 5, stone to 12), pile = 10)
     }

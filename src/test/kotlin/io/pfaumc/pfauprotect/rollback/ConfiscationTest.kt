@@ -390,6 +390,23 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(mapOf(Lying(fell.uuid) to 1), owed(returned(late, 1)))
     }
 
+    // Ten more came to the pile and Charlie took six; Alice had had two before that. What came last is asked of who took last.
+    @Test
+    fun `whoever took from a pile before the loot was in it took none of it`() {
+        val (mine, loot, late) = List(3) { pile() }
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(alice, 0), mine, diamond, null, 5, T0))
+        log.submit(Transfer(Cause.PICKUP, mine, PlayerInv(alice, 0), diamond, null, 2, T0 + 1))
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, loot, diamond, null, 10, T0 + 2))
+        log.submit(Transfer(Cause.ITEM_MERGE, loot, mine, diamond, null, 10, T0 + 3))
+        log.submit(Transfer(Cause.PICKUP, mine, PlayerInv(charlie, 0), diamond, null, 13, T0 + 4))
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, late, diamond, null, 1, T0 + 5))
+        log.submit(Transfer(Cause.ITEM_MERGE, late, mine, diamond, null, 1, T0 + 6))
+        log.drain()
+        val from = owed(returned(loot to 10, late to 1))
+        assertEquals(null, from[Carrier(alice)], "$from")
+        assertEquals(11, from.values.sum())
+    }
+
     // A cow the rollback brought back dropped beef when it died, and Bob ate none of it yet: the whole
     // pile it was born as is owed by whoever picked it up.
     @Test
@@ -956,6 +973,16 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(Stash(his.copy(slot = 0), 8)), follow(27).stashes)
     }
 
+    // Ten of the loot went into the common chest and Charlie had them out: the ten Dave put in after are Dave's.
+    @Test
+    fun `a chest others emptied since holds none of the thief's`() {
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 10, 1)
+        move(his, PlayerInv(charlie, 0), 10, 2, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(alice, 0), his, 10, 3)
+        assertEquals(emptyList<Stash>(), follow(10).stashes)
+    }
+
     // Bob's chest was broken with the loot in it, and somebody set another one there: what is in that is theirs.
     @Test
     fun `a chest set where the thief's was broken is not looked into`() {
@@ -1024,10 +1051,23 @@ class PutAwayTest : TracedLoot() {
         assertTrue(owedFor(log, stolen).single().trail.conversions.single().trail.conversions.isEmpty())
     }
 
+    // Of 64 stolen blocks he took three apart, in two goes, and lost the rest: past those 27 the diamonds he has are his own.
+    @Test
+    fun `no more is taken of what was made of the loot than was made`() {
+        val block = byteArrayOf(57)
+        move(block, chest to inBob, 64, 0, Cause.CONTAINER_REMOVE)
+        craft(1, block to 1, diamond, 9)
+        craft(2, block to 2, diamond, 18)
+        log.drain()
+        val stolen = Tally().apply { traces += Trace(inBob, log.forms.lookup(block)!!, 64) }.apply { since = T0 }
+        val made = owedFor(log, stolen).single().trail.conversions.single()
+        assertEquals(listOf(27, 27, 9, 3), listOf(made.outOf(64), made.outOf(3), made.outOf(1), made.standsFor(27)))
+    }
+
     // Bob dyed the stolen box: it bears its name still, and is no dye's worth.
     @Test
     fun `an item changed stands for itself and not for what changed it`() {
-        val codec = testCodec()
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
         val name = UUID.randomUUID()
         val (plain, red) = listOf(Items.SHULKER_BOX, Items.DYED_SHULKER_BOX.pick(DyeColor.RED))
             .map { box -> codec.encode(ItemStack(box).also { NestedItems.mark(it, name) }).key.form }
@@ -1043,5 +1083,21 @@ class PutAwayTest : TracedLoot() {
             .trail.conversions.map { it.made }
         assertEquals(listOf(log.forms.lookup(red)!!), madeOf(plain))
         assertEquals(emptyList<Long>(), madeOf(dye))
+
+        // A box nobody ever set down bears no name, and a book is a book with a charm on it.
+        val lapis = codec.encode(ItemStack(Items.LAPIS_LAZULI)).key.form
+        val pairs = listOf(
+            Triple(Cause.DYE_ITEM, Items.SHULKER_BOX, Items.DYED_SHULKER_BOX.pick(DyeColor.RED)),
+            Triple(Cause.ENCHANT_APPLY, Items.BOOK, Items.ENCHANTED_BOOK),
+        )
+        for ((cause, from, into) in pairs) {
+            val (was, now) = listOf(from, into).map { codec.encode(ItemStack(it)).key.form }
+            log.submit(
+                listOf(was, lapis).map { Transfer(cause, EntitySlot(bob, 1), Void, it, null, 1, T0 + 3) } +
+                    Transfer(cause, Void, PlayerInv(bob, 6), now, null, 1, T0 + 3),
+            )
+            log.drain()
+            assertEquals(listOf(log.forms.lookup(now)!!), madeOf(was), "$from")
+        }
     }
 }

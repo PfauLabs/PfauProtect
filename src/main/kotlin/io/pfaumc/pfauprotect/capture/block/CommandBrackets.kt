@@ -703,9 +703,9 @@ class CommandBrackets(
             val alone = (named?.handedTo(context) ?: context).copyFor(context.source.withCallback(CommandResultCallback.EMPTY))
             val write = { original.apply(alone).forEach { it.callback().onResult(success, result) } }
             val by = By(Writes.DATA, context.source.typedBy)
-            val watched = named?.found?.single()?.let { Edited(it, by) }
+            val watched = named?.found?.single()?.takeIf { it !is ServerPlayer }?.let { Edited(it, by) }
                 ?: block?.let { Blocks(Area.of(context.source.level, it, it), by) }
-            // One with nothing there to write to is for the command to refuse.
+            // One with nothing there to write to is for the command to refuse, and so is a player.
             if (watched == null) write() else around(watched, write)
         }
     }

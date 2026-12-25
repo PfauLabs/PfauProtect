@@ -287,6 +287,23 @@ class UndoingTest : TracedLoot() {
         assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), summed(redone.owed))
     }
 
+    // Two piles of one command: marked in one transaction, the undoing of this undoing would find but one of them.
+    @Test
+    fun `each thing a command made is marked in a transaction of its own`() {
+        val piles = List(2) { pile() }
+        for (made in piles) log.submit(Transfer(Cause.CMD_LOOT, Void, made, diamond, null, 5, T0, actor = bob, spot = spot))
+        log.drain()
+        filed(first)
+        for (made in piles) {
+            val birth = posting(made, T0)
+            val note = HandNote(first, made, back = false, spot, birth)
+            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, first + 60, reverts = listOf(birth), notes = listOf(note)))
+        }
+        log.drain()
+        val undoing = Undoing(log, emptyList(), log.handsOf(first), Order(alice, sender = null, second), Spent()).done()
+        assertEquals(listOf(1 to 1, 1 to 1), undoing.markings.map { (marks, notes) -> marks.size to notes.size })
+    }
+
     // Undone under `include:`, a giving back goes whole or not at all: what else it gave is not asked for.
     @Test
     fun `what a rollback moved is asked for by the items it moved`() {

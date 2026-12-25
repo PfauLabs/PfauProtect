@@ -354,10 +354,9 @@ class Rollbacks(
     // What there is to do; null when it was refused, and the asker told why.
     private fun read(ask: Ask, began: Long): Found? {
         val query = ask.query
-        val users = usersOf(ask) ?: return null
+        val (users, keeps) = named(ask) { lookups.idsOf(query.users) to lookups.rowFilter(query, rollback = true) } ?: return null
         val span = spanOf(ask.target, query, System.currentTimeMillis())
         Debug.log { "  users $users, window ${span.from}..${span.to}, radius ${span.radius} around ${span.at.label}" }
-        val keeps = lookups.rowFilter(query, rollback = true)
         val read = journal.read {
             val (undone, partly) = undoneHands(query, span, keeps)
             val there = lookups.rowFilter(query.forHalves(), rollback = true)
@@ -395,8 +394,9 @@ class Rollbacks(
         )
     }
 
-    private fun usersOf(ask: Ask): Set<UUID>? = try {
-        lookups.idsOf(ask.query.users)
+    // A word that names nobody and nothing is said to the asker, not run over.
+    private fun <T> named(ask: Ask, read: () -> T): T? = try {
+        read()
     } catch (unknown: PfauProtectException) {
         ask.refuse(Phrase(unknown.message.orEmpty(), unknown.ru))
         null

@@ -60,6 +60,9 @@ private const val NEIGHBOURLY_TRANSACTION = 8
 
 private const val MAX_ENTITY_WALK = 100_000
 
+// So many changes of entities in the box are looked behind for whose slots were opened there.
+private const val MAX_OPENED = 500
+
 internal const val PLACER_READ = 200
 
 internal const val GLOBAL_WALK = 4096
@@ -322,7 +325,7 @@ class Lookups(
                 log?.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }
             }
             val rows = reads.flatMap { read -> read.rows.filter { it.uuid == entity } }
-            val lines = items + marks.ofEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
+            val lines = items + marks.ofEntities(at.world, rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
             if (log == null) sender.say(Texts.blockLogClosed)
             view.answer(sender, Found(lines, slots.complete && reads.all { it.complete }, where), query, at, pages = false)
@@ -385,8 +388,7 @@ class Lookups(
         val blockSteps = Steps(BOX_STEPS)
         val (changes, planesComplete, planeCut) = blockLines(target, query, blockSteps)
         val (page, readCut) = read(target, query, itemSteps)
-        // An item row carries no event of its own: one event's are those at the places the event changed.
-        val spots = query.event?.let { changes.flatMapTo(HashSet()) { line -> line.anchor.places } }
+        val spots = query.event?.let { spotsOf(it, target, query, blockSteps) }
         val moved = if (spots == null) page.entries else page.entries.filter { it.standsAt in spots }
         val (items, itemCut) = itemLines(moved, query)
         val ranOut = itemSteps.ranOut || blockSteps.ranOut
@@ -409,6 +411,16 @@ class Lookups(
         }
         val complete = page.complete && planesComplete && !ranOut
         return Found(lines, complete, where, note, horizon = maxOf(readCut, itemCut, planeCut), walkedOut = ranOut)
+    }
+
+    // An item row carries no event of its own: one event's are those at the places the event changed, whatever else is asked.
+    private fun spotsOf(event: EventRef, target: LookupTarget, query: LookupQuery, steps: Steps): Set<WorldBlock> {
+        val box = target.box(query.radius ?: EVENT_RADIUS)
+        val found = blocks.get(target.world)?.newestInBox(
+            box, query.fromTs(), query.toTs(), MAX_FETCH, steps, { it.eventId == event.id }, { it.eventId == event.id },
+        ) ?: return emptySet()
+        return found.blocks.mapTo(HashSet()) { WorldBlock(target.world, it.x, it.y, it.z) } +
+            found.entities.map { WorldBlock(target.world, it.x, it.y, it.z) }
     }
 
     private fun heading(target: LookupTarget, query: LookupQuery): Component {
@@ -769,7 +781,7 @@ class Lookups(
 
     private fun planeLines(world: UUID, rows: List<BlockRow>, entities: List<EntityRow>, keeps: RowFilter, later: Later): List<Line> {
         val blockRows = marks.ofBlocks(world, rows, later.rows).filter { keeps.keeps(it.first) }
-        val entityRows = marks.ofEntities(entities, later.entities).filter { keeps.keeps(it.first) }
+        val entityRows = marks.ofEntities(world, entities, later.entities).filter { keeps.keeps(it.first) }
         return blockRows.map { (row, back) -> lineOf(world, row, back) } + entityRows.map { (row, back) -> lineOf(world, row, back) }
     }
 
@@ -784,7 +796,16 @@ class Lookups(
         }
         val keeps = rowFilter(query)
         val page = ledger.boxPage(target.world, target.box(radius), fromTs, toTs, boxWanted(query), steps, keeps::keeps)
-        return page to stoppedAt(page)
+        // The slots of a cart, a boat or a donkey stand nowhere, and the box holds none of their rows. Asked for by name they are
+        // read of whichever was opened there; without a word its own row says it was changed.
+        val named = query.causes.orEmpty().any { it == Cause.CONTAINER_REMOVE || it == Cause.CONTAINER_ADD }
+        val opened = blocks.get(target.world)?.takeIf { named }
+            ?.newestInBox(target.box(radius), fromTs, toTs, MAX_OPENED, steps, { false }) {
+                it.kind == EntityKind.CHANGED && it.cause == Cause.ENTITY_CHANGED
+            }
+        val (inside, cut) = pagesOf(opened?.entities.orEmpty().map { it.uuid }.distinct().map { EntitySlot(it, 0) }, query)
+        val whole = page.complete && inside.complete && opened?.complete != false
+        return EntryPage((page.entries + inside.entries).distinctBy { it.ref }, whole) to maxOf(stoppedAt(page), cut)
     }
 
     // Each holder apart: each stops at its own depth.

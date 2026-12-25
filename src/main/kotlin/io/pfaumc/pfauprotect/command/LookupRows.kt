@@ -8,7 +8,9 @@ import io.pfaumc.pfauprotect.api.LookupRow
 import io.pfaumc.pfauprotect.api.PlayerRef
 import io.pfaumc.pfauprotect.attribution.atRest
 import io.pfaumc.pfauprotect.attribution.quiet
+import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.CreativeStash
@@ -245,76 +247,91 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
         return restored && (!told || writtenOf(row.payloadBefore) == writtenOf(back.payloadAfter))
     }
 
-    /** The same of entity rows: one brought back says as what, any other way of putting back goes by the kind of change. */
-    fun ofEntities(rows: List<EntityRow>, later: List<EntityRow> = emptyList()): List<Pair<EntityRow, Boolean>> {
+    /** The same of entity rows. */
+    fun ofEntities(world: UUID, rows: List<EntityRow>, later: List<EntityRow> = emptyList()): List<Pair<EntityRow, Boolean>> {
         val newest = compareByDescending(EntityRow::timestamp).thenByDescending(EntityRow::eventId).thenByDescending(EntityRow::ordinal)
-        val stories = (rows + later).distinct().groupBy { it.uuid }.mapValues { (_, all) -> all.sortedWith(newest) }
-        val reaches = stories.mapValues { (_, story) ->
-            val rollbacks = story.filter { it.cause == Cause.ROLLBACK }
-            standing(rollbacks, EntityRow::cause) { back -> found(story.dropWhile { it != back }.drop(1), back) }
-        }
+        val asked = rows.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.uuid }
+        val reaches = (rows + later).filter { it.cause == Cause.ROLLBACK && it.uuid in asked }.distinct().groupBy { it.uuid }
+            .mapValues { (_, all) -> standing(all.sortedWith(newest), EntityRow::cause) { back -> found(world, back) } }
         return rows.map { row ->
             val undone = reaches[row.uuid].orEmpty().any { row.timestamp in it.from.timestamp..it.back.timestamp }
             row to (undone && row.cause != Cause.ROLLBACK)
         }
     }
 
-    private fun found(older: List<EntityRow>, back: EntityRow): EntityRow? {
-        val whole = back.payloadAfter?.takeIf { back.kind == EntityKind.CREATED }
-        return whole?.let { older.firstOrNull { row -> row.payloadBefore == it } } ?: run {
-            val since = older.dropWhile { !undoes(back.kind, it.kind) }
-            val last = since.firstOrNull()
-            // What the same player did to it right before went back with it.
-            val theirs = since.takeWhile { it.cause != Cause.ROLLBACK && it.actor != null && it.actor == last?.actor }
-            theirs.lastOrNull() ?: last
-        }
+    // A rollback files its row where the oldest of what it undid happened, so that one is there, whatever a filter leaves out.
+    private fun found(world: UUID, back: EntityRow): EntityRow? =
+        blocks.get(world)?.entitiesAt(back.x, back.y, back.z, 0, back.timestamp, HOLDER_STEPS)?.takeIf { it.complete }
+            ?.rows.orEmpty().asReversed().filter { it.uuid == back.uuid }.dropWhile { it != back }.drop(1).firstOrNull { putBack(back, it) }
+
+    // One brought back says as what; of one that does not, only the going itself is known to be undone.
+    private fun putBack(back: EntityRow, row: EntityRow): Boolean = when (back.kind) {
+        EntityKind.CREATED -> back.payloadAfter?.let { it == row.payloadBefore } ?: (row.kind == EntityKind.REMOVED)
+        EntityKind.REMOVED -> row.kind == EntityKind.CREATED
+        EntityKind.MOVED -> row.kind == EntityKind.MOVED
+        else -> row.kind in REWRITTEN && alike(row.payloadBefore, back.payloadAfter)
     }
 
-    private fun undoes(back: EntityKind, kind: EntityKind) = when (back) {
-        EntityKind.CREATED -> kind == EntityKind.REMOVED
-        EntityKind.REMOVED -> kind == EntityKind.CREATED
-        else -> kind == EntityKind.CHANGED || kind == EntityKind.MOVED
+    private fun alike(one: Long?, other: Long?): Boolean {
+        val (was, now) = listOf(one, other).map { id -> id?.let(ledger::payload) ?: return false }
+        return !changedBetween(was, now)
     }
 }
+
+private val REWRITTEN = setOf(EntityKind.CHANGED, EntityKind.MOVED)
 
 /** Which withdrawals took what was somebody else's. */
 internal class Thefts(private val ledger: RocksItemLog, private val blocks: BlockLogs, private val isPlayer: (UUID) -> Boolean) {
     /** To be asked of the rows of one read: whose a chest or a cart was is read once for all of them. */
     fun among(): (LedgerEntry) -> Boolean {
         val placers = HashMap<Container, Placements>()
-        val riders = HashMap<Pair<UUID, UUID>, Boolean>()
+        val theirs = HashMap<UUID, Own>()
         return { entry ->
             val ends = listOf(entry.holder, entry.counterparty)
             val chest = ends.firstNotNullOfOrNull { it as? Container }?.copy(slot = 0)
             val cart = ends.firstNotNullOfOrNull { it as? EntitySlot }?.uuid?.takeUnless(isPlayer)
-            val taker = takerOf(entry)
+            // Knocked out of a frame it went to the ground: whose the frame was, its own row is asked.
+            val taker = playerOf(entry.counterparty) ?: playerOf(entry.holder)
             when {
                 !Action.REMOVE.takes(entry) -> false
                 chest != null -> fromChest(entry, chest, placers)
                 cart == null || taker == null -> false
-                else -> riders.getOrPut(cart to taker) { notTheirs(cart, taker) }
+                else -> notTheirs(cart, taker, theirs)
             }
         }
     }
 
-    // A withdrawal names whoever took it as where it went rather than as its actor.
-    private fun takerOf(entry: LedgerEntry) = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
+    // A cart or a boat keeps the item it was put down from in a slot of its own, and that row says whose it was: unless a purge
+    // took the row and left what was in the slot. A donkey has none, nor has what stood there before the plugin.
+    private fun notTheirs(cart: UUID, taker: UUID, known: MutableMap<UUID, Own>): Boolean {
+        val put = ledger.holderPage(EntitySlot(cart, 0), 0, Long.MAX_VALUE, limit = 1, keep = {
+            (it.holder as? EntitySlot)?.slot == ENTITY_ITEM_SLOT && it.qty > 0 && it.cause != Cause.ROLLBACK
+        }, steps = HOLDER_STEPS).entries.firstOrNull()
+        if (put != null) return put.cause != Cause.PURGE_OPENING && (playerOf(put.counterparty) ?: put.actor) != taker
+        val own = known.getOrPut(taker) { ownOf(taker) }
+        return cart !in own.entities && own.complete
+    }
 
-    // A cart, a boat or a donkey the taker neither put down nor tamed. It goes about, so it is looked for among the taker's own
-    // rows; where those are too many to read, nothing is said of it.
-    private fun notTheirs(cart: UUID, taker: UUID): Boolean {
+    /** What a player put down or tamed, by their own rows: it goes about, and is found by no place. [complete], all of those read. */
+    private class Own(val entities: Set<UUID>, val complete: Boolean)
+
+    private fun ownOf(player: UUID): Own {
         val logs = blocks.worlds.map { blocks.get(it) }
+        val found = HashSet<UUID>()
         val reads = logs.mapNotNull { log ->
-            log?.byActor(taker, 0, Long.MAX_VALUE, PLACER_READ, HOLDER_STEPS, { false }) { it.uuid == cart }
+            log?.byActor(player, 0, Long.MAX_VALUE, 1, HOLDER_STEPS, { false }) { row ->
+                if (broughtIn(row) || row.kind in REWRITTEN && ownedBy(player, row)) found += row.uuid
+                false
+            }
         }
-        val theirs = reads.any { read -> read.entities.any { row -> broughtIn(row) || ownerIn(row) == taker } }
-        return !theirs && reads.size == logs.size && reads.all { it.complete }
+        return Own(found, reads.size == logs.size && reads.all { it.complete })
     }
 
     private fun broughtIn(row: EntityRow) = row.kind == EntityKind.CREATED && row.cause != Cause.ROLLBACK
 
-    private fun ownerIn(row: EntityRow): UUID? =
-        (row.payloadBefore ?: row.payloadAfter)?.let(ledger::payload)?.let { nbtOf(it).read("Owner", UUIDUtil.CODEC).orElse(null) }
+    // Before it was tamed it was nobody's.
+    private fun ownedBy(player: UUID, row: EntityRow): Boolean = listOfNotNull(row.payloadBefore, row.payloadAfter)
+        .any { id -> ledger.payload(id)?.let { nbtOf(it).read("Owner", UUIDUtil.CODEC).orElse(null) } == player }
 
     // [since], how far back they are read: what stood there earlier may have been another container.
     private class Placements(val rows: List<BlockRow>, val complete: Boolean, val since: Long) {
@@ -335,7 +352,8 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
             Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, since)
         }
         val placed = read.by(entry.timestamp)
-        val taker = takerOf(entry)
+        // It names whoever took it as where it went rather than as its actor.
+        val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
         val known = placed != null || read.complete || generated(chest, read.since..entry.timestamp)
         return known && taker != null && taker != placed?.actor
     }

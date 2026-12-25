@@ -171,7 +171,8 @@ internal class McpTools(private val api: Api, private val version: String, priva
             "rolledback" -> args.bool("rolledback")?.let { out += "rolledback:" + if (it) "yes" else "no" }
             // Beside other actions it adds the thefts to their rows, and the owner's withdrawals would read as thefts.
             "steal" -> if (args.bool("steal") == true) {
-                if (args.list("actions").any(api::takesContainers)) throw BadArguments("steal takes no container in actions")
+                val named = args.list("actions") + args.string("words").orEmpty().split(' ').map { it.substringAfter(':') }
+                if (named.any(api::takesContainers)) throw BadArguments("steal takes no container in actions")
                 out += "a:steal"
             }
             "text" -> args.string("text")?.let { out += "f:" + word(it) }

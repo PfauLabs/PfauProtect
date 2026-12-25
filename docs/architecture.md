@@ -274,8 +274,10 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.
   A row is `rolled back` when it lies between a rollback row at its place and the newest row before that which found what the
   rollback put back (`Marks`; states compared by `atRest` and `quiet`), also after the window's end when the window has one:
-  older rows stand, though they found the same. A rollback undone since marks nothing. An entity brought back says as what
-  (`payloadAfter`); any other rollback of one goes by the kind of change and what the same player did right before. The item rows of a change whose block row is on screen
+  older rows stand, though they found the same. A rollback undone since marks nothing. Of what commands filled a chest with, which no row tells
+  apart, every one before it is marked. An entity's rows are judged by its story at the place the rollback filed its row, where
+  the oldest of what it undid happened: one brought back or rewritten says as what (`payloadAfter`), and of one that does not only
+  the going itself is marked. The item rows of a change whose block row is on screen
   (the block's own item form written off or put in within `TWIN_MILLIS`, and what the same transaction dropped
   with no place of its own when it touched only that place) are no lines of their own, also when the block went into
   water or grass and its line reads `~`: the block line's hover lists
@@ -314,7 +316,10 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   placement row in a journal read to its end. Whose it is comes from that row, so nobody is
   called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
   finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it), unless
-  its loot was made in it by then (`generated`): that one is the world's.
+  its loot was made in it by then (`generated`): that one is the world's. Of a cart, a boat or a donkey it is a withdrawal into
+  a player's hands: the item it was put down from keeps whose it was in a slot of its own, and after a purge says nothing. One
+  with no such row is looked for among what the taker put down or tamed, unless they have more than `HOLDER_STEPS` rows. What
+  is knocked out of a frame goes by the frame's row.
 - A click filed as itself (`QUICK_MOVE`, `HOTBAR_SWAP`, `COLLECT_ALL` and the other `BOXED` causes) between a
   player's hands and a container is a deposit or a withdrawal by which end is the container (`boxedInto`), for the
   filters (`container`, `+container`, `-container`, `steal`) as for how its line is drawn: a shift-click into a chest is
