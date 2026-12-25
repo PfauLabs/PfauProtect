@@ -296,17 +296,20 @@ internal fun isGone(inventory: Inventory): Boolean {
 
 // Both halves of a double chest keep their own position and their own slot numbering, because a row
 // has to name the block its items can be put back into.
-internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? {
-    if (inventory is DoubleChestInventory) {
-        val left = containerAt(inventory.leftSide)
-        val right = containerAt(inventory.rightSide)
-        val leftSize = inventory.leftSide.size
-        if (left != null && right != null) {
-            return { slot ->
-                if (slot < leftSize) left.copy(slot = slot) else right.copy(slot = slot - leftSize)
-            }
-        }
+internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? =
+    (inventory as? DoubleChestInventory)?.let(::halvesHolders) ?: singleHolders(inventory)
+
+private fun halvesHolders(inventory: DoubleChestInventory): ((Int) -> Holder)? {
+    val left = containerAt(inventory.leftSide)
+    val right = containerAt(inventory.rightSide)
+    val leftSize = inventory.leftSide.size
+    if (left == null || right == null) return null
+    return { slot ->
+        if (slot < leftSize) left.copy(slot = slot) else right.copy(slot = slot - leftSize)
     }
+}
+
+private fun singleHolders(inventory: Inventory): ((Int) -> Holder)? {
     // Asking the inventory for its holder reads block state, which only the owning region thread may
     // do, and no thread does during shutdown.
     val entity = (inventory as? CraftInventory)?.inventory as? BlockEntity
@@ -323,16 +326,13 @@ internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? {
     if (container != null) return { slot -> container.copy(slot = slot) }
     // A minecart rides the rails, so only its uuid addresses it; its position is where something
     // happened, not what it is.
-    val cart = holder as? Entity
-    if (cart != null && hasMountWindow(cart)) {
-        val uuid = cart.uniqueId
-        return { slot -> EntitySlot(uuid, horseSlot(slot)) }
-    }
-    if (cart != null) {
-        val uuid = cart.uniqueId
-        return { slot -> EntitySlot(uuid, slot) }
-    }
-    return null
+    return (holder as? Entity)?.let(::entityHolders)
+}
+
+private fun entityHolders(entity: Entity): (Int) -> Holder {
+    val uuid = entity.uniqueId
+    val mounted = hasMountWindow(entity)
+    return { slot -> EntitySlot(uuid, if (mounted) horseSlot(slot) else slot) }
 }
 
 private fun containerAt(inventory: Inventory): Container? {
@@ -742,15 +742,17 @@ class ContainerCaptureListener(
         // the position took over, the tool would be handed back whole when the fire goes out, writing
         // off an item that is still in somebody's inventory.
         if (inHand.type.maxDurability > 0) return
-        // Powder snow out of its bucket is placed like a block and leaves the empty bucket, and the
-        // snow holds no item of its own.
-        if (inHand.type == Material.POWDER_SNOW_BUCKET) {
-            intend(event.player, mutation(Cause.BUCKET_EMPTY))
-            return
+        when {
+            // Powder snow out of its bucket is placed like a block and leaves the empty bucket, and the
+            // snow holds no item of its own.
+            inHand.type == Material.POWDER_SNOW_BUCKET -> intend(event.player, mutation(Cause.BUCKET_EMPTY))
+            // Wax, an eye of ender, a fire charge: the server raises a placement for what they do to a
+            // block, but they are not what the block is made of.
+            placesBlock(inHand.type) -> tookFromHand(event, inHand)
         }
-        // Wax, an eye of ender, a fire charge: the server raises a placement for what they do to a
-        // block, but they are not what the block is made of.
-        if (!placesBlock(inHand.type)) return
+    }
+
+    private fun tookFromHand(event: BlockPlaceEvent, inHand: BukkitItemStack) {
         val form = codec.encodeOrNull(inHand)?.form ?: return
         val block = event.block
         val hardened = hardened(event)
@@ -1228,7 +1230,11 @@ class ContainerCaptureListener(
         // What was in view before the pass is asked as it stood just before its rows; what came into view with it, as it is.
         backfill(baseline.seen, timestamp - 1)
         backfill(after, timestamp)
-        // Only a command leaves a reason that can wait, so most passes have nothing to ask the tick for.
+        keepLingering(player, taken, spent)
+    }
+
+    // Only a command leaves a reason that can wait, so most passes have nothing to ask the tick for.
+    private fun keepLingering(player: Player, taken: List<Intent>, spent: Set<Intent>) {
         val waiting = taken.filter { it.untilTick != null && it !in spent }
         val lingering = if (waiting.isEmpty()) waiting else currentTick().let { tick -> waiting.filter { it.lingers(tick) } }
         if (lingering.isNotEmpty()) {

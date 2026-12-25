@@ -174,6 +174,17 @@ internal class Site(
     val beforeState: String = before.asString
 }
 
+// Why positions change, who stands behind it and when: what every row and item movement of one change is
+// filed under, and how its drops are waited for.
+private class Deed(
+    val cause: Cause,
+    val by: Attributed?,
+    val timestamp: Long = System.currentTimeMillis(),
+    val dropReach: Double = SPAWN_REACH,
+    // A block the world overwrites rather than destroys drops nothing to wait for.
+    val expectsDrops: Boolean = true,
+)
+
 // How long after a break its drops are named: they spawn in the call that breaks the block, or in the
 // tick after it for a read-back.
 private const val DROPS_SETTLE_TICKS = 2L
@@ -669,23 +680,25 @@ class BlockDestructionListener(
         // A fire charge out of a dispenser somebody pressed, a burning arrow, a channeling trident's bolt: the
         // fire answers to whoever stands behind what lit it, and the whole chain off it with it.
         val entity = event.ignitingEntity
-        if (player == null && entity != null) {
-            // A fireball's fire is filed even when nobody stands behind the shot: it is where a burnt
-            // building starts, and a lookup has to show it came out of the sky.
-            val fireball = entity is Fireball
-            val by = behindChange(entity) ?: if (fireball) null else return
-            by.noted()?.let { attribution.placed(positionOf(block), lit, it) }
-            readBack(listOf(block), by?.inferred(), if (fireball) Cause.BLK_FIREBALL else Cause.BLK_FIRE_SPREAD)
-            return
-        }
-        if (player == null) {
+        when {
+            player != null -> {
+                attribution.placed(positionOf(block), lit, player.uniqueId)
+                readBack(listOf(block), player.witnessed())
+            }
+            entity != null -> litByEntity(block, lit, entity)
             // Lava sets fire on a random tick, and nothing else announces the fire it puts down.
-            if (event.cause != BlockIgniteEvent.IgniteCause.LAVA) return
-            lavaLit(block, lit, event.ignitingBlock?.let(::pouredBy))
-            return
+            event.cause == BlockIgniteEvent.IgniteCause.LAVA ->
+                lavaLit(block, lit, event.ignitingBlock?.let(::pouredBy))
         }
-        attribution.placed(positionOf(block), lit, player.uniqueId)
-        readBack(listOf(block), player.witnessed())
+    }
+
+    private fun litByEntity(block: CraftBlock, lit: String, entity: Entity) {
+        // A fireball's fire is filed even when nobody stands behind the shot: it is where a burnt
+        // building starts, and a lookup has to show it came out of the sky.
+        val fireball = entity is Fireball
+        val by = behindChange(entity) ?: if (fireball) null else return
+        by.noted()?.let { attribution.placed(positionOf(block), lit, it) }
+        readBack(listOf(block), by?.inferred(), if (fireball) Cause.BLK_FIREBALL else Cause.BLK_FIRE_SPREAD)
     }
 
     // As a fire that spread, it may take the air a block burnt away in this very tick left: the burn's read-back files
@@ -935,7 +948,7 @@ class BlockDestructionListener(
         val found = attribution.journalPlacerAt(at, standing, FLOWING_CAUSES)
             ?: sourcesOf(liquid).firstNotNullOfOrNull {
                 attribution.journalPlacerAt(positionOf(it), it.blockData.asString, POURING_CAUSES)
-            } ?: return null
+            }
         found.noted()?.let { attribution.placed(at, standing, it) }
         return found
     }
@@ -1036,7 +1049,7 @@ class BlockDestructionListener(
         }
         if (retouched.isNotEmpty()) log.submit(retouched)
         for ((filedAs, sites) in changed.groupBy({ it.first }, { it.second })) {
-            file(log, sites, filedAs, by, timestamp)
+            file(log, sites, Deed(filedAs, by, timestamp))
         }
     }
 
@@ -1070,7 +1083,10 @@ class BlockDestructionListener(
         // way down and comes back under the same name to land, so a loss written here is a loss that
         // never happened and the landing behind it credits a position nothing was ever taken for.
         if (event.cause == EntityRemoveEvent.Cause.UNLOAD) return
-        val flight = flightOf(entity) ?: return
+        flightOf(entity)?.let { endedShort(entity, it) }
+    }
+
+    private fun endedShort(entity: FallingBlock, flight: Falling) {
         val form = flight.form ?: return
         val timestamp = System.currentTimeMillis()
         val at = entity.location
@@ -1158,13 +1174,17 @@ class BlockDestructionListener(
         if (event.sourceBlock == block) watchShapes(block)
         // Every retract passes through here too, and the ones that did raise their event have filed
         // this same change already; the read-back refuses the second row.
-        retractingBase(block)?.let { base ->
-            piston(base, emptyList(), Cause.BLK_PISTON_RETRACT, extending = false)
-            return
+        val base = retractingBase(block)
+        when {
+            base != null -> piston(base, emptyList(), Cause.BLK_PISTON_RETRACT, extending = false)
+            // A portal stands as long as its frame does, which is a shape rule and not a survival one, and
+            // the whole sheet goes at once when the frame is broken.
+            block.type == Material.NETHER_PORTAL -> portalShaken(block)
+            else -> fadeIfUnsupported(block)
         }
-        // A portal stands as long as its frame does, which is a shape rule and not a survival one, and
-        // the whole sheet goes at once when the frame is broken.
-        if (block.type == Material.NETHER_PORTAL) return portalShaken(block)
+    }
+
+    private fun fadeIfUnsupported(block: CraftBlock) {
         val state = block.blockState
         if (state.isAir || !givesWay(state, block.level, block.position)) return
         // The cause dictionary has no entry of its own for a block that could no longer stand where it
@@ -1281,7 +1301,7 @@ class BlockDestructionListener(
             ?: energyAt(block, energy)
             ?: attribution.placerOrJournal(at, TNT)
         val standing = block.blockData
-        file(log, listOf(Site(block, standing, AIR)), Cause.BLK_TNT, who, expectsDrops = false)
+        file(log, listOf(Site(block, standing, AIR)), Deed(Cause.BLK_TNT, who, expectsDrops = false))
         who?.noted()?.let { attribution.placed(at, standing.asString, it) }
         // The entity carries it too: dynamite lit by a redstone block in the air fell and went off where
         // nobody had put any, and the whole crater was nobody's.
@@ -1331,7 +1351,7 @@ class BlockDestructionListener(
         val by = touches.toucher(positionOf(from))
         val left = Site(from, egg, leftBehind(egg).asString, went = positionOf(to))
         val arrived = Site(to, to.blockData, egg.asString, payload = null)
-        file(log, listOf(left), Cause.BLK_PLAYER_USE, by, carried = listOf(arrived), expectsDrops = false)
+        file(log, listOf(left), Deed(Cause.BLK_PLAYER_USE, by, expectsDrops = false), carried = listOf(arrived))
         // It may come out in the air, and falls from there.
         by?.let { attribution.placed(positionOf(to), egg.asString, it.actor) }
     }
@@ -1368,7 +1388,7 @@ class BlockDestructionListener(
             val after = state.blockData.asString
             if (before.asString == after) null else Site(block, before, after)
         }
-        if (sites.isNotEmpty()) file(log, sites, Cause.BLK_PORTAL_CREATE, by)
+        if (sites.isNotEmpty()) file(log, sites, Deed(Cause.BLK_PORTAL_CREATE, by))
     }
 
     /**
@@ -1396,7 +1416,7 @@ class BlockDestructionListener(
         // An explosion writes plain air over every position it clears, whatever the block was standing
         // in, so the after side is not derived from the fluid the way a break's is.
         val sites = hit.map { block -> cargoOf(block)?.let { Site(block, it, AIR, payload = null) } ?: Site(block, block.blockData, AIR) }
-        file(log, sites + extra, cause, by, dropReach = craterReach(hit))
+        file(log, sites + extra, Deed(cause, by, dropReach = craterReach(hit)))
     }
 
     private fun sitesOf(blocks: List<BlockState>) = blocks.map { snapshot ->
@@ -1406,12 +1426,12 @@ class BlockDestructionListener(
 
     private fun grew(sites: List<Site>, cause: Cause, by: Attributed?, timestamp: Long = System.currentTimeMillis()) {
         val log = sites.firstOrNull()?.let { logs.get(it.at.world) } ?: return
-        file(log, sites, cause, by, timestamp)
+        file(log, sites, Deed(cause, by, timestamp))
     }
 
     private fun changed(block: Block, before: BlockData, after: String, cause: Cause, by: Attributed?) {
         val log = logs.get(block.world.uid) ?: return
-        file(log, listOf(Site(block, before, after)), cause, by)
+        file(log, listOf(Site(block, before, after)), Deed(cause, by))
     }
 
     /**
@@ -1455,7 +1475,7 @@ class BlockDestructionListener(
         val idle = moving.isEmpty()
         val move = if (breaks) null else pistonMove(cause, emptied + filled, by)
         val writes = pistonCycles.move(at, extending, idle, move) {
-            logs.get(world)?.let { file(it, emptied, cause, by, timestamp, carried = filled) }
+            logs.get(world)?.let { file(it, emptied, Deed(cause, by, timestamp), carried = filled) }
         }
         for (write in writes) write()
     }
@@ -1468,27 +1488,33 @@ class BlockDestructionListener(
     private fun fell(event: EntityChangeBlockEvent, entity: FallingBlock) {
         val block = event.block
         val log = logs.get(block.world.uid) ?: return
-        val at = positionOf(block)
         val carried = entity.blockData.asString
         val becomes = event.blockData.asString
-        val timestamp = System.currentTimeMillis()
         // Which half of the fall this is. A block breaking loose leaves behind whatever it was standing in;
         // a block landing puts down the very state it has been carrying, so the two halves are told apart
         // by what the position is about to become rather than by anything about the entity.
-        if (carried != becomes) {
-            // Who took away what was holding it up, worked out here and kept under the entity: by the
-            // time it lands, the position it left holds whatever has moved in behind it.
-            val by = attribution.droppedBy(at, carried)
-            val falling = Falling(at, carried, by, takeHeldForm(at, carried))
-            attribution.tookOff(entity.uniqueId, falling)
-            carryFall(entity, falling)
-            val site = Site(block, block.blockData, becomes)
-            file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))
-            // A column comes down one block at a time, and each take-off is what the block above it
-            // finds: without a note here the chain would be attributed at its first step only.
-            noteRemoval(at, carried, becomes, by.noted())
-            return
-        }
+        if (carried != becomes) brokeLoose(log, block, entity, carried, becomes) else touchedDown(log, block, entity, carried)
+    }
+
+    private fun brokeLoose(log: BlockLog, block: Block, entity: FallingBlock, carried: String, becomes: String) {
+        val at = positionOf(block)
+        val timestamp = System.currentTimeMillis()
+        // Who took away what was holding it up, worked out here and kept under the entity: by the
+        // time it lands, the position it left holds whatever has moved in behind it.
+        val by = attribution.droppedBy(at, carried)
+        val falling = Falling(at, carried, by, takeHeldForm(at, carried))
+        attribution.tookOff(entity.uniqueId, falling)
+        carryFall(entity, falling)
+        val site = Site(block, block.blockData, becomes)
+        file(log, emptyList(), Deed(Cause.BLK_FALL_START, by, timestamp), carried = listOf(site))
+        // A column comes down one block at a time, and each take-off is what the block above it
+        // finds: without a note here the chain would be attributed at its first step only.
+        noteRemoval(at, carried, becomes, by.noted())
+    }
+
+    private fun touchedDown(log: BlockLog, block: Block, entity: FallingBlock, carried: String) {
+        val at = positionOf(block)
+        val timestamp = System.currentTimeMillis()
         val flight = flightOf(entity)
         val by = flight?.by
         val was = block.blockData
@@ -1498,9 +1524,7 @@ class BlockDestructionListener(
         file(
             log,
             listOf(Site(block, was, left.asString)),
-            Cause.BLK_FALL_LAND,
-            by,
-            timestamp,
+            Deed(Cause.BLK_FALL_LAND, by, timestamp),
             carried = listOf(Site(block, left, carried, payload = null)),
         )
         // It was put here: powder that hardens in somebody's old pool is on whoever dropped it.
@@ -1533,45 +1557,56 @@ class BlockDestructionListener(
     private fun file(
         log: BlockLog,
         sites: List<Site>,
-        cause: Cause,
-        by: Attributed?,
-        timestamp: Long = System.currentTimeMillis(),
+        deed: Deed,
         // Positions of the same event whose item side belongs to somebody else: what arrives in a
         // position is spoken for at the other end of the movement that brought it, and what leaves in
         // the hands of a falling block is spoken for where the block lands.
         carried: List<Site> = emptyList(),
-        dropReach: Double = SPAWN_REACH,
-        // A block the world overwrites rather than destroys drops nothing to wait for.
-        expectsDrops: Boolean = true,
     ) {
+        val gone = fileRows(log, sites, deed, carried)
+        if (gone.isEmpty()) return
+        awaitDrops(gone, deed)
+        noteGone(gone, deed.by.noted())
+        handOverForms(gone, deed)
+    }
+
+    // Returns the positions among `sites` whose block went away: theirs is the item side of the change.
+    private fun fileRows(log: BlockLog, sites: List<Site>, deed: Deed, carried: List<Site>): List<Site> {
         val real = sites.filter { unfiled(it) && !commanded(it.block) }
         val rows = real + carried.filter { unfiled(it) && !commanded(it.block) }
         for (site in rows) shapeFirst(log, site.at, site.block, site.before)
-        log.submit(rows.map { row(it, cause, by, timestamp) })
+        log.submit(rows.map { row(it, deed.cause, deed.by, deed.timestamp) })
         for (site in rows) readBacks.filed(site.at, site.beforeState, site.after)
-        val gone = real.filter { wentAway(it.beforeState, it.after) }
-        if (gone.isEmpty()) return
-        // A block that moved carries itself to the position it arrived in and drops nothing on the way,
-        // and a position that was empty broke nothing: what stands there now arrived, and packing it
-        // up as though it had been broken would empty a shulker box a dispenser has just put down.
+        return real.filter { wentAway(it.beforeState, it.after) }
+    }
+
+    // A block that moved carries itself to the position it arrived in and drops nothing on the way,
+    // and a position that was empty broke nothing: what stands there now arrived, and packing it
+    // up as though it had been broken would empty a shulker box a dispenser has just put down.
+    private fun awaitDrops(gone: List<Site>, deed: Deed) {
         for (site in gone) {
-            if (site.went != null || !expectsDrops || emptied(site.beforeState)) continue
-            dropsOf(site.block, cause, by, packBox(site, by, timestamp), dropReach)
+            if (site.went != null || !deed.expectsDrops || emptied(site.beforeState)) continue
+            dropsOf(site.block, deed.cause, deed.by, packBox(site, deed.by, deed.timestamp), deed.dropReach)
         }
-        val actor = by.noted()
+    }
+
+    private fun noteGone(gone: List<Site>, actor: UUID?) {
         for (site in gone) {
             noteRemoval(site.at, site.beforeState, site.after, actor)
             actor?.let { attribution.felledBy(site.block, it) }
         }
-        // The note saying what a position took over is cleared wherever the block it was written about
-        // stopped standing there: left behind, it answers for a block that is not the one there.
-        // A position that was empty released nothing, and a form noted there now belongs to whatever
-        // was just put in it: a dispenser's shulker box notes its form in the same tick this runs.
+    }
+
+    // The note saying what a position took over is cleared wherever the block it was written about
+    // stopped standing there: left behind, it answers for a block that is not the one there.
+    // A position that was empty released nothing, and a form noted there now belongs to whatever
+    // was just put in it: a dispenser's shulker box notes its form in the same tick this runs.
+    private fun handOverForms(gone: List<Site>, deed: Deed) {
         val releasing = gone.filter { !emptied(it.beforeState) }
         if (releasing.isEmpty()) return
         val positions = releasing.map { it.at }
         val remembered = placed.takeFormsAt(positions)
-        val transaction = releasing.flatMap { released(it, remembered[it.at], cause, by, timestamp) }
+        val transaction = releasing.flatMap { released(it, remembered[it.at], deed.cause, deed.by, deed.timestamp) }
         if (transaction.isEmpty()) return
         // A position that took another block on is holding that one now, and that is what a break
         // there has to give back, so the note follows the position rather than staying cleared.

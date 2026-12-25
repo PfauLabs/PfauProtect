@@ -143,19 +143,40 @@ class Made(val stack: ItemStack, val restock: List<Restock> = emptyList())
  * rows booked there since is set back to that by [Made.restock], to be written once the item is given.
  * Reads the ledger: off the region threads.
  */
-internal fun withContents(
-    ledger: RocksItemLog,
-    codec: ItemFormCodec,
-    form: ByteArray,
-    count: Int,
-    damage: Int?,
-    upTo: Long,
-    seen: Set<UUID> = emptySet(),
-): Made {
-    val stack = codec.decode(form, count, damage)
-    // A name already being filled further out would be a loop in the rows, not an item inside itself.
+internal fun withContents(ledger: RocksItemLog, codec: ItemFormCodec, form: ByteArray, damage: Int?, upTo: Long): Made =
+    refilled(ledger, codec, codec.decode(form, 1, damage), upTo, emptySet())
+
+// `seen` holds the names being filled further out: one of them again would be a loop in the rows, not an item inside itself.
+private fun refilled(ledger: RocksItemLog, codec: ItemFormCodec, stack: ItemStack, upTo: Long, seen: Set<UUID>): Made {
     val owner = NestedItems.ownerOf(stack)?.takeIf { it !in seen } ?: return Made(stack)
-    class Booked(var then: Int = 0, var now: Int = 0, var damage: Int? = null, var lastIn: Long = Long.MIN_VALUE)
+    val inside = ArrayList<Pair<Int, ItemStack>>()
+    val restock = ArrayList<Restock>()
+    for ((index, forms) in bookedUnder(ledger, owner, upTo)) {
+        // One item a slot, and only a slot the item has. Two forms left standing in one slot is a gap in the rows:
+        // what arrived there last is what it held, and the other is booked out of it below.
+        val held = forms.entries.filter { it.value.then > 0 }.maxByOrNull { it.value.lastIn }?.key
+            ?.takeIf { index < ItemContainerContents.MAX_SIZE }
+        for ((formId, booked) in forms) {
+            val child = ledger.form(formId) ?: continue
+            val kept = formId == held
+            if (kept) {
+                val made = refilled(ledger, codec, codec.decode(child, booked.then, booked.damage), upTo, seen + owner)
+                inside += index to made.stack
+                restock += made.restock
+            }
+            val gap = (if (kept) booked.then else 0) - booked.now
+            if (gap != 0) restock += Restock(Nested(owner, index), child, booked.damage, gap)
+        }
+    }
+    if (inside.isNotEmpty()) putInside(stack, inside)
+    return Made(stack, restock)
+}
+
+// What the rows under one name add up to for one form in one slot: at the asked time and now.
+private class Booked(var then: Int = 0, var now: Int = 0, var damage: Int? = null, var lastIn: Long = Long.MIN_VALUE)
+
+// By slot, then by form.
+private fun bookedUnder(ledger: RocksItemLog, owner: UUID, upTo: Long): Map<Int, Map<Long, Booked>> {
     val slots = sortedMapOf<Int, LinkedHashMap<Long, Booked>>()
     for (row in ledger.holderEntries(Nested(owner, 0), 0, Long.MAX_VALUE, limit = NESTED_ROWS)) {
         val booked = slots.getOrPut((row.holder as Nested).index) { LinkedHashMap() }.getOrPut(row.itemFormId) { Booked() }
@@ -168,26 +189,10 @@ internal fun withContents(
             booked.lastIn = row.timestamp
         }
     }
-    val inside = ArrayList<Pair<Int, ItemStack>>()
-    val restock = ArrayList<Restock>()
-    for ((index, forms) in slots) {
-        // One item a slot, and only a slot the item has. Two forms left standing in one slot is a gap in the rows:
-        // what arrived there last is what it held, and the other is booked out of it below.
-        val held = forms.entries.filter { it.value.then > 0 }.maxByOrNull { it.value.lastIn }?.key
-            ?.takeIf { index < ItemContainerContents.MAX_SIZE }
-        for ((formId, booked) in forms) {
-            val child = ledger.form(formId) ?: continue
-            val kept = formId == held
-            if (kept) {
-                val made = withContents(ledger, codec, child, booked.then, booked.damage, upTo, seen + owner)
-                inside += index to made.stack
-                restock += made.restock
-            }
-            val gap = (if (kept) booked.then else 0) - booked.now
-            if (gap != 0) restock += Restock(Nested(owner, index), child, booked.damage, gap)
-        }
-    }
-    if (inside.isEmpty()) return Made(stack, restock)
+    return slots
+}
+
+private fun putInside(stack: ItemStack, inside: List<Pair<Int, ItemStack>>) {
     if (stack.has(DataComponents.BUNDLE_CONTENTS)) {
         stack.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(inside.map { it.second }))
     } else {
@@ -195,7 +200,6 @@ internal fun withContents(
         for ((index, child) in inside) items[index] = child
         stack.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(items))
     }
-    return Made(stack, restock)
 }
 
 // While a shulker box stands as a block its contents are addressed by the block, and as an item they

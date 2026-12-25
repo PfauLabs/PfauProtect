@@ -231,7 +231,7 @@ class Rollbacks(
     private val reader = RollbackReader(
         ledger,
         journal.blocks,
-        itemOf = { form, damage, at -> withContents(ledger, codec, form, 1, damage, at) },
+        itemOf = { form, damage, at -> withContents(ledger, codec, form, damage, at) },
         formOf = { item -> ledger.forms.lookup(codec.encode(ItemStack(item)).form) },
     )
     val ghosts: Ghosts get() = runner.ghosts

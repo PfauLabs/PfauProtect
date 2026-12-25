@@ -5,20 +5,16 @@
     <ID>ComplexCondition:BlockCapture.kt:block is GameMasterBlock &amp;&amp; !player.canUseGameMasterBlocks() &amp;&amp; !(block is CommandBlock &amp;&amp; player.isCreative &amp;&amp; player.bukkitEntity.hasPermission("minecraft.commandblock"))</ID>
     <ID>ComplexCondition:BlockCapture.kt:seen.size &gt;= POUR_WALK || near in seen || !owned(near) || near.blockData.material != kind</ID>
     <ID>ComplexCondition:Redstone.kt:RedstoneListener$data is Powerable &amp;&amp; data.isPowered || data is AnaloguePowerable &amp;&amp; data.power &gt; 0</ID>
-    <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>CyclomaticComplexMethod:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>CyclomaticComplexMethod:BlockMechanisms.kt:internal fun dispenseChanges: List&lt;SlotChange&gt;</ID>
     <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onClick</ID>
-    <ID>CyclomaticComplexMethod:ContainerCapture.kt:ContainerCaptureListener$private fun pass</ID>
     <ID>CyclomaticComplexMethod:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
     <ID>CyclomaticComplexMethod:Holders.kt:HolderListener$@EventHandler(priority = EventPriority.MONITOR) fun onBlockUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:internal fun useCause: Cause?</ID>
     <ID>CyclomaticComplexMethod:ItemUse.kt:private fun spentElsewhere: Boolean</ID>
-    <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>CyclomaticComplexMethod:MobItems.kt:MobItemListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDrop</ID>
-    <ID>CyclomaticComplexMethod:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>CyclomaticComplexMethod:Redstone.kt:internal fun behind: Attributed?</ID>
     <ID>CyclomaticComplexMethod:Storage.kt:WriterProgress$fun run</ID>
     <ID>CyclomaticComplexMethod:Verbs.kt:internal fun verb: Component</ID>
@@ -30,7 +26,6 @@
     <ID>LongParameterList:Api.kt:Api</ID>
     <ID>LongParameterList:BlockCodec.kt:BlockCodec$fun key: ByteArray</ID>
     <ID>LongParameterList:BlockDestruction.kt:BlockDestructionListener</ID>
-    <ID>LongParameterList:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>LongParameterList:BlockDestruction.kt:internal fun expectDrops</ID>
     <ID>LongParameterList:BlockDestruction.kt:internal fun moved</ID>
     <ID>LongParameterList:BlockDestruction.kt:internal fun tookOver: List&lt;Transfer&gt;</ID>
@@ -50,7 +45,6 @@
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowInBox: ActorRows</ID>
     <ID>LongParameterList:CommandBrackets.kt:Area</ID>
     <ID>LongParameterList:CommandBrackets.kt:Difference</ID>
-    <ID>LongParameterList:CommandBrackets.kt:Difference$fun add</ID>
     <ID>LongParameterList:ContainerCapture.kt:ContainerCaptureListener</ID>
     <ID>LongParameterList:ContainerCapture.kt:Netting$fun diff: List&lt;Edge&gt;</ID>
     <ID>LongParameterList:EntityCapture.kt:EntityCapture</ID>
@@ -64,7 +58,6 @@
     <ID>LongParameterList:MobInventories.kt:PocketLabel</ID>
     <ID>LongParameterList:Model.kt:Transfer</ID>
     <ID>LongParameterList:Model.kt:Transfer$constructor</ID>
-    <ID>LongParameterList:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>LongParameterList:PfauProtectApi.kt:PfauProtectPreLogEvent</ID>
     <ID>LongParameterList:PfauProtectPlugin.kt:Running</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
@@ -342,16 +335,10 @@
     <ID>ReturnCount:Attribution.kt:Attribution$fun placerOrJournal: Attributed?</ID>
     <ID>ReturnCount:Attribution.kt:Attribution$fun planterAt: Attributed?</ID>
     <ID>ReturnCount:BlockCapture.kt:internal fun brokenAfter: NmsBlockState</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$@EventHandler(priority = EventPriority.MONITOR) fun onEntityRemove</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onEntityChangeBlock</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onIgnite</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPhysics</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$internal fun released: List&lt;Transfer&gt;</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun behindChange: Attributed?</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun fell</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun file</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun piston</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun pouredBy: Attributed?</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun whoSetOff: Attributed?</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR) fun onCompost</ID>
@@ -359,12 +346,9 @@
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onFurnaceBurn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$private fun smelted</ID>
-    <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onBlockPlace</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDropItem</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$private fun topHolders: ((Int) -&gt; Holder)?</ID>
-    <ID>ReturnCount:ContainerCapture.kt:internal fun containerHolders: ((Int) -&gt; Holder)?</ID>
     <ID>ReturnCount:CopperGolems.kt:CopperGolemListener$@EventHandler(priority = EventPriority.MONITOR) fun onHand</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDeath</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onHurt</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPlayerHit</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onResurrect</ID>
@@ -372,7 +356,6 @@
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onWornThrough</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun byEntity: Culprit</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun handled</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun removed</ID>
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR) fun onUse</ID>
     <ID>ReturnCount:ItemUse.kt:ItemUseListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onUseOnEntity</ID>
@@ -380,7 +363,6 @@
     <ID>ReturnCount:McpTools.kt:McpTools$private fun spotOf: Place?</ID>
     <ID>ReturnCount:MechanismCapture.kt:MechanismCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onPickup</ID>
     <ID>ReturnCount:NestedItems.kt:NestedItems$fun contents: List&lt;Pair&lt;Int, ItemStack&gt;&gt;</ID>
-    <ID>ReturnCount:NestedItems.kt:internal fun withContents: Made</ID>
     <ID>ReturnCount:PfauProtectPlugin.kt:PfauProtectPlugin$private fun teleportToPlayer: Int</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR) fun onRemove</ID>
     <ID>ReturnCount:Projectiles.kt:ProjectileListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onShoot</ID>

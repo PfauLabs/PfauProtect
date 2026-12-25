@@ -467,9 +467,7 @@ class ChunkRollback(
                 val turned = decisions[i].page != null && !decisions[i].reshaped
                 val now = standingAt(level, spots[i], codec)
                 difference.add(
-                    plan.at.x,
-                    plan.at.y,
-                    plan.at.z,
+                    spots[i],
                     if (turned) before[i].byPage() else before[i],
                     if (turned) now.byPage() else now,
                     blockRow = touched[i] || spots[i] in beside,
@@ -479,7 +477,7 @@ class ChunkRollback(
             val besides = LinkedHashMap<BlockPos, Standing>()
             val ours = spots.toHashSet()
             for ((pos, was) in paired + doused) if (pos !in ours) besides.putIfAbsent(pos, was)
-            for ((pos, was) in besides) difference.add(pos.x, pos.y, pos.z, was, standingAt(level, pos, codec), blockRow = true)
+            for ((pos, was) in besides) difference.add(pos, was, standingAt(level, pos, codec), blockRow = true)
             return difference
         }
     }

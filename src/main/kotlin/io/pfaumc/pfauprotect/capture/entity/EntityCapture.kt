@@ -576,8 +576,7 @@ class EntityCapture(
         // time this one goes.
         val crammed = entity.lastDamageCause?.cause == DamageCause.CRAMMING
         val worth = summoner != null || worthAlone(entity, touched, crammed)
-        if (!worth && around.isEmpty()) return
-        removed(entity, culprit, deathOf(event.damageSource), Doubt(around, worth))
+        if (worth || around.isNotEmpty()) removed(entity, culprit, deathOf(event.damageSource), Doubt(around, worth))
     }
 
     // Who sheared a mooshroom, for the cow it turns into a moment later.
@@ -937,8 +936,8 @@ class EntityCapture(
         val around = doubt.around
         val worth = doubt.worth
         val now = System.currentTimeMillis()
-        if (!firstSighting(entity.uniqueId, now)) return
-        val log = logs.get(entity.world.uid) ?: return
+        // Only the first sighting of a removal writes it.
+        val log = (if (firstSighting(entity.uniqueId, now)) logs.get(entity.world.uid) else null) ?: return
         val nbt = snapshot() ?: return
         val block = entity.location.block
         val uuid = entity.uniqueId

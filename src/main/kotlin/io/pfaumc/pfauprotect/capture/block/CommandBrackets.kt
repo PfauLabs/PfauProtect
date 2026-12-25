@@ -304,7 +304,10 @@ internal class Difference(
     val moved: Boolean get() = moves.isNotEmpty()
 
     /** Files how a position changed; what it holds now was brought [from] another where that is known. */
-    fun add(x: Int, y: Int, z: Int, was: Standing, now: Standing, blockRow: Boolean = true, from: WorldBlock? = null) {
+    fun add(at: BlockPos, was: Standing, now: Standing, blockRow: Boolean = true, from: WorldBlock? = null) {
+        val x = at.x
+        val y = at.y
+        val z = at.z
         val stateChanged = was.state != now.state
         val payloadChanged = !(was.payload contentEquals now.payload)
         if (blockRow && (stateChanged || payloadChanged)) {
@@ -358,7 +361,7 @@ internal class Difference(
 /** The loot just rolled into a block that held nothing else. */
 internal fun rolledRows(world: UUID, pos: BlockPos, now: Standing, timestamp: Long): List<Transfer> =
     Difference(world, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Kind.TRANSFER, null, timestamp)
-        .apply { add(pos.x, pos.y, pos.z, Standing(now.state, now.payload, null), now, blockRow = false) }
+        .apply { add(pos, Standing(now.state, now.payload, null), now, blockRow = false) }
         .transfers()
 
 /**
@@ -822,7 +825,7 @@ class CommandBrackets(
             val left = moving?.takeIf { if (source) now.state != was.state && it.carries(x, y, z) else it.leaves(x, y, z) }
             val before = if (left != null) Standing(was.state, was.payload, null) else was
             val stands = left?.leftAs(x, y, z, now) ?: now
-            difference.add(x, y, z, before, stands, from = if (source) null else moving?.cameFrom(x, y, z))
+            difference.add(BlockPos(x, y, z), before, stands, from = if (source) null else moving?.cameFrom(x, y, z))
         }
     }
 

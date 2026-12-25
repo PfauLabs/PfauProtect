@@ -371,14 +371,15 @@ class RollbackRulesTest {
         val chest = Blocks.CHEST.defaultBlockState()
         fun difference() = rollbackDifference(world, alice, T0)
 
-        val nothing = difference().apply { add(1, 64, 1, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(null))) }
+        val at = BlockPos(1, 64, 1)
+        val nothing = difference().apply { add(at, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(null))) }
         val mark = givenBackRows(nothing, back, alice).single()
         assertTrue(mark.from == Void && mark.to == Void && mark.cause == Cause.ROLLBACK, "${mark.from} -> ${mark.to}")
         assertEquals(given, mark.reverts)
         assertTrue(givenBackRows(nothing, GivenBack(), alice).isEmpty())
 
         val stack = ItemKey(diamond, null) to 7
-        val filled = difference().apply { add(1, 64, 1, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(stack))) }
+        val filled = difference().apply { add(at, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(stack))) }
         val rows = givenBackRows(filled, back, alice)
         assertEquals(listOf(Container(world, 1, 64, 1, 0)), rows.map { it.to })
         assertTrue(rows.all { it.cause == Cause.ROLLBACK && it.from == Void && it.qty == 7 }, "$rows")
@@ -386,10 +387,10 @@ class RollbackRulesTest {
 
         val stone = Standing(Blocks.STONE.defaultBlockState(), null, null)
         val air = Standing(Blocks.AIR.defaultBlockState(), null, null)
-        val dug = difference().apply { add(1, 64, 2, stone, air) }
+        val dug = difference().apply { add(BlockPos(1, 64, 2), stone, air) }
         assertEquals(listOf(Cause.ROLLBACK), dug.rows.map { it.cause })
         assertEquals(listOf(WorldBlock(world, 1, 64, 2)), dug.replaced)
-        val over = difference().apply { add(1, 64, 2, air, stone) }
+        val over = difference().apply { add(BlockPos(1, 64, 2), air, stone) }
         assertEquals(listOf(WorldBlock(world, 1, 64, 2)), over.replaced, "the note of a block another plugin took may be there")
     }
 

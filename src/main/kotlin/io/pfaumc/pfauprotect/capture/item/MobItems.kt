@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.capture.item
 import io.papermc.paper.event.entity.EntityDamageItemEvent
 import io.pfaumc.pfauprotect.capture.block.SPAWN_REACH
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.capture.block.firedBy
 import io.pfaumc.pfauprotect.capture.block.lootWaits
@@ -163,6 +164,9 @@ internal fun claimHeld(live: Map<Int, ByteArray>, gone: MutableMap<Int, ByteArra
 
 // A drop by a player, an arrow or a falling block already broken on landing is booked by another capture.
 private fun bookedElsewhere(entity: Entity) = entity is Player || entity is AbstractArrow || entity is FallingBlock && !entity.isValid
+
+// A death as its drops are expected under it: who died, where it fell and who killed it.
+private class Death(val mob: LivingEntity, val spot: Spot, val killer: UUID?)
 
 // What falls out of a living mob that is not dying, and everything that falls out of one that is. The
 // drops of a death never pass through the drop event — they are handed out after the death event — so
@@ -440,54 +444,71 @@ class MobItemListener(
         // The game clears a dying mob's equipment only after this event, so the slots still hold it.
         val holding = held.mapNotNull { (slot, form) -> codec.holding(mob, slot, form)?.let { slot to it } }.toMap()
 
-        // Takes what a drop still needs out of each slot that fits, as far as what is left in it goes,
-        // and answers what none of them covered.
-        fun spend(need: Int, key: ItemKey, left: IntArray, fits: (Int) -> Boolean, from: (Int) -> Holder): Int {
-            var rest = need
-            for (slot in left.indices) {
-                // Once nothing is needed, `fits` and `from` are no longer asked: `from` may unbook a slot.
-                if (rest > 0 && left[slot] > 0 && fits(slot)) {
-                    val qty = minOf(rest, left[slot])
-                    left[slot] -= qty
-                    rest -= qty
-                    origins.expect(from(slot), Cause.CONTAINER_BREAK_DROP, key, spot, qty, killer, DEATH_REACH, tag = mob.uniqueId)
-                }
-            }
-            return rest
-        }
+        val death = Death(mob, spot, killer)
         for ((index, dropped) in event.drops.withIndex()) {
             val encoded = drops[index] ?: continue
-            var need = spend(encoded.count, encoded.key, left, { inventory?.get(it)?.isSimilar(dropped) == true }) { slot ->
+            var need = spend(encoded.count, left, { inventory?.get(it)?.isSimilar(dropped) == true }) { slot, qty ->
                 val booked = horseSlot(slot)
                 // A saddle put on with a click is booked on the mob as well; it has fallen out here.
                 held.remove(booked)
-                EntitySlot(mob.uniqueId, booked)
+                expectFallen(death, EntitySlot(mob.uniqueId, booked), Cause.CONTAINER_BREAK_DROP, encoded.key, qty)
             }
-            need = spend(need, encoded.key, pocketLeft, { pockets[it].key.form.contentEquals(encoded.form) }) {
-                pocketSlot(mob, pockets[it].slot)
+            need = spend(need, pocketLeft, { pockets[it].key.form.contentEquals(encoded.form) }) { slot, qty ->
+                expectFallen(death, pocketSlot(mob, pockets[slot].slot), Cause.CONTAINER_BREAK_DROP, encoded.key, qty)
             }
             if (need > 0) {
                 val later = drops.subList(index + 1, drops.size)
                     .mapNotNull { it?.takeIf { d -> d.form.contentEquals(encoded.form) }?.count }
                 val slot = heldSlotOf(held, encoded.form)?.takeIf { heldDrop(need, holding[it], later) }
-                if (slot != null) {
-                    held.remove(slot)
-                    // A stand broken gives back the stand it was placed from, out of the slot that booked it.
-                    val cause = if (slot == ENTITY_ITEM_SLOT) Cause.ENTITY_BREAK_DROP else Cause.MOB_EQUIPMENT_DROP
-                    origins.expect(EntitySlot(mob.uniqueId, slot), cause, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
-                } else {
-                    origins.expect(Void, Cause.MOB_DROP, encoded.key, spot, need, killer, DEATH_REACH, tag = mob.uniqueId)
-                }
+                if (slot != null) held.remove(slot)
+                expectFromBody(death, slot, encoded.key, need)
             }
         }
-        // Equipment drops by chance; what the ledger booked and the death did not drop went with it.
+        writeOffUndropped(death, held, holding, pockets, pocketLeft)
+    }
+
+    // Takes what a drop still needs out of each slot that fits, as far as what is left in it goes,
+    // and answers what none of them covered.
+    private fun spend(need: Int, left: IntArray, fits: (Int) -> Boolean, take: (slot: Int, qty: Int) -> Unit): Int {
+        var rest = need
+        for (slot in left.indices) {
+            // Once nothing is needed, neither `fits` nor `take` is asked any more: `take` may unbook a slot.
+            if (rest > 0 && left[slot] > 0 && fits(slot)) {
+                val qty = minOf(rest, left[slot])
+                left[slot] -= qty
+                rest -= qty
+                take(slot, qty)
+            }
+        }
+        return rest
+    }
+
+    private fun expectFallen(death: Death, from: Holder, cause: Cause, key: ItemKey, qty: Int) {
+        origins.expect(from, cause, key, death.spot, qty, death.killer, DEATH_REACH, tag = death.mob.uniqueId)
+    }
+
+    // What no window and no pocket gave up came out of an equipment slot, or is the mob's own loot.
+    private fun expectFromBody(death: Death, slot: Int?, key: ItemKey, qty: Int) {
+        if (slot == null) {
+            expectFallen(death, Void, Cause.MOB_DROP, key, qty)
+        } else {
+            // A stand broken gives back the stand it was placed from, out of the slot that booked it.
+            val cause = if (slot == ENTITY_ITEM_SLOT) Cause.ENTITY_BREAK_DROP else Cause.MOB_EQUIPMENT_DROP
+            expectFallen(death, EntitySlot(death.mob.uniqueId, slot), cause, key, qty)
+        }
+    }
+
+    // Equipment drops by chance; what the ledger booked and the death did not drop went with it.
+    private fun writeOffUndropped(death: Death, held: Map<Int, ByteArray>, holding: Map<Int, Int>, pockets: List<Pocket>, left: IntArray) {
+        val mob = death.mob
         for ((slot, form) in held) {
-            pending.add(EntitySlot(mob.uniqueId, slot), Void, Cause.MOB_EQUIPMENT_LOST, ItemKey(form, null), holding[slot] ?: 1, killer)
+            val from = EntitySlot(mob.uniqueId, slot)
+            pending.add(from, Void, Cause.MOB_EQUIPMENT_LOST, ItemKey(form, null), holding[slot] ?: 1, death.killer)
         }
         for (slot in HELD_SLOTS) unbookHeld(mob, slot)
         pockets.forEachIndexed { index, pocket ->
             val from = pocketSlot(mob, pocket.slot)
-            pending.add(from, Void, Cause.MOB_EQUIPMENT_LOST, pocket.key, pocketLeft[index], killer)
+            pending.add(from, Void, Cause.MOB_EQUIPMENT_LOST, pocket.key, left[index], death.killer)
         }
         inventories.forget(mob)
     }

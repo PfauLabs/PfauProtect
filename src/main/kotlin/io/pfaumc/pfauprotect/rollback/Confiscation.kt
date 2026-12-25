@@ -540,7 +540,7 @@ internal class Giving(private val tools: Tools) {
         }
         // Only a container item waits for the ledger read; a failed one leaves it owed rather than lost.
         tools.offThread {
-            val made = readHeld(gift.formId, "owed instead") { withContents(ledger, codec, form, 1, null, gift.asOf) }
+            val made = readHeld(gift.formId, "owed instead") { withContents(ledger, codec, form, null, gift.asOf) }
             if (made == null) owe(player, gift, order) else toThem(made)
         }
     }
@@ -548,7 +548,7 @@ internal class Giving(private val tools: Tools) {
     /** What a debt to a player is given as; null, and `failed` told, when its contents could not be read. Off the region threads. */
     fun madeOwed(item: OwedItem, failed: () -> Unit): Made? = readHeld(item.formId, "still owed", failed) {
         val form = checkNotNull(ledger.form(item.formId)) { "no item form ${item.formId}" }
-        if (item.since > 0) withContents(ledger, codec, form, 1, null, item.since) else Made(codec.decode(form, 1, null))
+        if (item.since > 0) withContents(ledger, codec, form, null, item.since) else Made(codec.decode(form, 1, null))
     }
 
     // Whatever the read fails with, the item stays owed rather than being lost or given empty.
