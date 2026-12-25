@@ -179,7 +179,13 @@ private fun retags(back: Step?, payload: ByteArray?, hasSlots: () -> Boolean, pl
     return !hasSlots() || plan.wiped && !plan.stayed && back === plan.steps.last() && !lootWaitsIn(payload)
 }
 
-internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Decision {
+internal fun decide(
+    standing: String,
+    payload: ByteArray?,
+    hasSlots: () -> Boolean,
+    plan: PositionPlan,
+    contents: List<Pair<ItemKey, Int>?>? = null,
+): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
     val settled = settled(standing, payload, written, plan)
@@ -190,9 +196,8 @@ internal fun decide(standing: String, payload: ByteArray?, hasSlots: () -> Boole
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
     val page = pageBack(standing, target, settled.back, byWriting = written != null)
     val retagged = !reshaped && if (page != null) page != pageOf(payload) else retags(settled.back, payload, hasSlots, plan)
-    // Air is nobody's: what the players broke goes back whoever emptied the place after them. Where nothing would change,
-    // an earlier rollback has put the block back already, and nobody is in the way.
-    if (plan.retaken && settled.back != null && blockOf(standing) != "minecraft:air") {
+    // Where nothing would change, an earlier rollback has put the block back already, and nobody is in the way.
+    if (settled.back != null && plan.inTheWay(standing, target, contents)) {
         val stopped = Settled(null, conflict = reshaped || retagged || settled.conflict)
         return Decision(stopped, target = null, reshaped = false, retagged = false)
     }

@@ -37,6 +37,7 @@ import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.LRUCache
 import org.rocksdb.RocksDB
+import org.rocksdb.RocksIterator
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteBufferManager
 import org.rocksdb.WriteOptions
@@ -1116,10 +1117,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     private fun refKey(ref: PostingRef): ByteArray = ByteWriter(Long.SIZE_BYTES + 1).longBE(ref.txId).byte(ref.ordinal).toByteArray()
 
-    /** What gave this posting back last, whether that stands or was undone since. */
-    internal fun giverOf(ref: PostingRef): Long? = gate.reading({ null }) {
-        db.get(compensatedCf, refKey(ref))?.let { ByteReader(it).longBE() }
+    /** What gave this posting back last, whether that stands or not, what gave that back in turn, and so on to the end. */
+    internal fun giversOf(ref: PostingRef): List<Long> = gate.reading({ emptyList() }) {
+        val first = db.get(compensatedCf, refKey(ref))?.let { ByteReader(it).longBE() }
+        if (first == null) emptyList() else db.newIterator(compensatedCf).use { giversFrom(it, first) }
     }
+
+    // One link past the depth at most.
+    private fun giversFrom(iter: RocksIterator, first: Long): List<Long> = generateSequence(first) { giver ->
+        val prefix = longBytes(giver)
+        iter.seek(prefix)
+        // A chain cut short by an error flips the parity of everything after it.
+        if (!iter.isValid) iter.status()
+        if (iter.isValid && iter.key().startsWith(prefix)) ByteReader(iter.value()).longBE() else null
+    }.take(MAX_UNDO_DEPTH + 1).toList()
 
     /**
      * Which of these postings a rollback has already given back, each with the transaction that gave
@@ -1136,24 +1147,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         db.newIterator(compensatedCf).use { iter ->
             asked.forEachIndexed { index, ref ->
                 val first = by[index]?.let { ByteReader(it).longBE() } ?: return@forEachIndexed
-                var giver = first
-                var givenBack = true
-                var ended = false
-                var depth = 0
-                while (!ended && depth++ < MAX_UNDO_DEPTH) {
-                    val prefix = longBytes(giver)
-                    iter.seek(prefix)
-                    // A chain cut short by an error flips the parity of everything after it.
-                    if (!iter.isValid) iter.status()
-                    val key = if (iter.isValid) iter.key() else null
-                    if (key == null || !key.startsWith(prefix)) {
-                        ended = true
-                    } else {
-                        giver = ByteReader(iter.value()).longBE()
-                        givenBack = !givenBack
-                    }
-                }
-                if (givenBack || !ended) given[ref] = first
+                // One followed to the depth and not to its end is odd too, and taken for given back.
+                if (giversFrom(iter, first).size % 2 == 1) given[ref] = first
             }
         }
         given

@@ -151,7 +151,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     /** The note by which a giving back or a taking away stands now: itself, or that of its redoing. None where it is undone. */
     fun standing(note: HandNote): HandNote? {
         val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return null
-        val undoing = ledger.giverOf(mark)?.let { PostingRef(it, 0) } ?: return note
+        val undoing = ledger.giversOf(mark).firstOrNull()?.let { PostingRef(it, 0) } ?: return note
         return standing(listOf(note.run)).flatMap(ledger::handsOf).firstOrNull { it.mark == undoing }?.let(::standing)
     }
 

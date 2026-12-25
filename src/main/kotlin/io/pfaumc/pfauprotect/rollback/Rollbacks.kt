@@ -160,6 +160,13 @@ private fun spanOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
 internal fun LookupQuery.forHalves(): LookupQuery =
     if (event == null) this else copy(event = null, causes = causes?.takeIf { Cause.ROLLBACK in it } ?: CLONED)
 
+// A rollback files each chunk as it gets to it: of one the window cuts through, the other ends may be on the far side of the cut.
+internal fun RocksItemLog.wholeRuns(from: Long, to: Long): LongRange {
+    val cut = runsAt(from) + runsAt(to)
+    val ends = cut.map { if (it.end == 0L) Long.MAX_VALUE else it.end }
+    return (cut.map { it.start } + from).min()..(ends + to).max()
+}
+
 private fun windowOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
     val from = query.fromTs(now)
     val to = minOf(query.toTs(now), now)
@@ -343,8 +350,9 @@ class Rollbacks(
         val read = journal.read {
             val (undone, partly) = undoneHands(query, span, keeps)
             val there = lookups.rowFilter(query.forHalves(), rollback = true)
+            val within = if (query.causes?.contains(Cause.ROLLBACK) == true) ledger.wholeRuns(span.from, span.to) else span.from..span.to
             val halves = Halves { world, spots ->
-                if (world in journal.blocks.worlds) reader.at(world, spots, span.from, span.to, there) else null
+                if (world in journal.blocks.worlds) reader.at(world, spots, within.first, within.last, there) else null
             }
             Read(handsOf(query, span, users, keeps), undone, partly, halves.joined(readingsOf(query, span, users, keeps)))
         }

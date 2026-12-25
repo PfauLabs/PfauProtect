@@ -21,10 +21,13 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.RunNote
 import net.minecraft.core.UUIDUtil
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -33,6 +36,15 @@ import java.util.UUID
 /** What commands made, wiped or carried off is read into the plan with the rest of what the player did. */
 @ExtendWith(Vanilla::class)
 class CommandUndoTest : PlannedRollbacks() {
+    private val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+    private val table by lazy { bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}""")) }
+
+    // What the row of an unopened chest a clone carried off is tagged with.
+    private fun told(x: Int): ByteArray {
+        val where = UUIDUtil.uuidToIntArray(world) + intArrayOf(x, 64, 1)
+        return bytesOf(CompoundTag().apply { putIntArray("pfauprotect:moved_to", where) })
+    }
+
     // Alice ran `/setblock … destroy` over a stone, `/loot spawn` and `/setblock … destroy` with what stood there already. The
     // stone's drop goes with the stone, the rest answers for itself, once; Bob's loot is not hers. Without a radius it is all
     // found by who ran the command.
@@ -43,9 +55,7 @@ class CommandUndoTest : PlannedRollbacks() {
         }
         log.submit(listOf(BlockChange(1, 64, 1, STONE, AIR, Cause.BLK_COMMAND, T0, actor = alice)))
         // Where a chest nobody had opened went for an empty one, only the tag tells of it.
-        val table = bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}"""))
         val none = bytesOf(CompoundTag())
-        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
         log.submit(
             listOf(BlockChange(5, 64, 1, chest, chest, Cause.BLK_COMMAND, T0, actor = alice, payloadBefore = table, payloadAfter = none)),
         )
@@ -89,17 +99,11 @@ class CommandUndoTest : PlannedRollbacks() {
     // half the rollback is asked for, the other goes with it. Ten that a clone only copied stand for themselves.
     @Test
     fun `a chest a command moved goes back from both of its ends`() {
-        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
-        val table = bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}"""))
         fun spot(x: Int) = WorldBlock(world, x, 64, 1)
         fun move(from: Int, to: Int, loot: ByteArray?) {
-            val told = loot?.let {
-                val where = UUIDUtil.uuidToIntArray(world) + intArrayOf(to, 64, 1)
-                bytesOf(CompoundTag().apply { putIntArray("pfauprotect:moved_to", where) })
-            }
             // Dirt that lay beside the chest came to its place.
             val left = BlockChange(from, 64, 1, chest, if (loot == null) AIR else DIRT, Cause.BLK_COMMAND, T0, actor = alice)
-            log.submit(listOf(left.copy(payloadBefore = loot, payloadAfter = told)))
+            log.submit(listOf(left.copy(payloadBefore = loot, payloadAfter = loot?.let { told(to) })))
             log.submit(listOf(BlockChange(to, 64, 1, AIR, chest, Cause.BLK_COMMAND, T0, actor = alice, payloadAfter = loot)))
         }
         fun items(from: Holder, to: Holder) =
@@ -150,17 +154,13 @@ class CommandUndoTest : PlannedRollbacks() {
     // end, so the command's own tell it; what he put back at 5 went nowhere.
     @Test
     fun `the rollback of a moved chest is undone at both of its ends`() {
-        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
-        val table = bytesOf(TagParser.parseCompoundFully("""{LootTable:"minecraft:chests/simple_dungeon"}"""))
-        val where = UUIDUtil.uuidToIntArray(world) + intArrayOf(103, 64, 1)
-        val told = bytesOf(CompoundTag().apply { putIntArray("pfauprotect:moved_to", where) })
         fun block(x: Int, loot: ByteArray?, tag: ByteArray?) {
             val left = BlockChange(x, 64, 1, chest, AIR, Cause.BLK_COMMAND, T0, actor = alice, payloadBefore = loot, payloadAfter = tag)
             log.submit(listOf(left))
             log.submit(listOf(BlockChange(x, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 5, actor = bob, payloadAfter = loot)))
         }
         block(1, null, null)
-        block(3, table, told)
+        block(3, table, told(103))
         block(5, table, null)
         val (here, there) = Container(world, 1, 64, 1, 0) to Container(world, 101, 64, 1, 0)
         shared.submit(Transfer(Cause.CMD_CLONE_CONTAINER, here, there, byteArrayOf(7), null, 10, T0, actor = alice))
@@ -172,6 +172,65 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(setOf(WorldBlock(world, 101, 64, 1), WorldBlock(world, 103, 64, 1)), undoing.halves)
         val event = LookupQuery(event = EventRef(1, 1, 64, 1, T0), causes = setOf(Cause.ROLLBACK))
         assertEquals(setOf(Cause.ROLLBACK), event.forHalves().causes)
+    }
+
+    // Alice carried two chests off long ago, and Bob put them back. What he put back here since was stolen: undone, it leaves
+    // the places she had carried them to alone. The first rollback undone and that undoing undone still know them.
+    @Test
+    fun `an undone rollback finds only the ends of the moves it undid`() {
+        fun broke(cause: Cause, at: Long, tag: ByteArray?) {
+            val gone = BlockChange(3, 64, 1, chest, AIR, cause, at, actor = alice, payloadBefore = table, payloadAfter = tag)
+            log.submit(listOf(gone))
+            log.submit(listOf(BlockChange(3, 64, 1, AIR, chest, Cause.ROLLBACK, at + 5, actor = bob, payloadAfter = table)))
+        }
+        broke(Cause.BLK_COMMAND, T0, told(103))
+        broke(Cause.BLK_PLAYER_BREAK, T0 + 10, null)
+        val here = Container(world, 1, 64, 1, 0)
+        fun rolled(from: Holder, to: Holder, qty: Int, at: Long, undone: Long?) {
+            val back = undone?.let { listOf(shared.holderEntries(here, it, it).single().ref) }.orEmpty()
+            shared.submit(Transfer(Cause.ROLLBACK, from, to, byteArrayOf(7), null, qty, at, actor = bob, reverts = back))
+            shared.drain()
+        }
+        val there = Container(world, 101, 64, 1, 0)
+        shared.submit(Transfer(Cause.CMD_CLONE_CONTAINER, here, there, byteArrayOf(7), null, 10, T0, actor = alice))
+        drainBoth()
+        rolled(Void, here, 10, T0 + 5, undone = T0)
+        rolled(Void, here, 4, T0 + 15, undone = null)
+        fun ends(from: Long, to: Long) =
+            around(rollbackFilter(bob, causes = setOf(Cause.ROLLBACK)), from = from, to = to).halves.mapTo(HashSet()) { it.x }
+        assertEquals(setOf(101, 103), ends(T0 + 3, T0 + 8))
+        assertEquals(emptySet<Int>(), ends(T0 + 12, T0 + 17))
+        rolled(here, Void, 10, T0 + 20, undone = T0 + 5)
+        assertEquals(setOf(101), ends(T0 + 18, T0 + 23))
+    }
+
+    // Bob put back a chest and ten of what was in it. Two more were put in since, or the ten were not asked for.
+    @Test
+    fun `a chest does not go from under what its undoing leaves in it`() {
+        fun undoing(x: Int, tag: ByteArray?): PositionPlan {
+            log.submit(listOf(BlockChange(x, 64, 1, AIR, chest, Cause.ROLLBACK, T0, actor = bob, payloadAfter = tag)))
+            shared.submit(Transfer(Cause.ROLLBACK, Void, Container(world, x, 64, 1, 0), byteArrayOf(7), null, 10, T0, actor = bob))
+            drainBoth()
+            return positions(around(rollbackFilter(bob, causes = setOf(Cause.ROLLBACK)))).single { it.at.x == x }
+        }
+        fun after(plan: PositionPlan, held: Int) = decide(chest, null, { true }, plan, listOf(null, ItemKey(byteArrayOf(7), null) to held))
+        val plan = undoing(1, null)
+        assertEquals(AIR, after(plan, 10).state)
+        for (stopped in listOf(after(plan, 12), after(PositionPlan(plan.at, plan.steps, gone = plan.gone), 10))) {
+            assertTrue(stopped.settled.conflict)
+            assertNull(stopped.state)
+        }
+        assertEquals(AIR, after(undoing(3, table), 12).state, "it may be its loot, rolled since")
+    }
+
+    // A rollback files each chunk when it gets there: the other end of a move may be a while from the row that was clicked.
+    @Test
+    fun `the other ends of a rollback are looked for in the whole of its run`() {
+        shared.fileRun(RunNote(T0, T0 + 500, bob))
+        shared.fileRun(RunNote(T0 + 1000, 0, bob))
+        assertEquals(T0..T0 + 500, shared.wholeRuns(T0 + 100, T0 + 200))
+        assertEquals(T0 + 600..T0 + 700, shared.wholeRuns(T0 + 600, T0 + 700))
+        assertEquals(T0 + 900..Long.MAX_VALUE, shared.wholeRuns(T0 + 900, T0 + 1200))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Phrase
+import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.attribution.mountOf
 import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.attribution.quiet
@@ -192,9 +193,10 @@ class Beginning(val state: String, val tag: ByteArray? = null)
 /**
  * What the rows around the undone ones say of a position: how it was before the players' work, and `retaken`, whether
  * somebody else put the block here after the last of the steps. It is theirs then, also where it is the same one. `wiped`: a
- * command put another chest over one nobody had opened, whose loot went nowhere.
+ * command put another chest over one nobody had opened, whose loot went nowhere. `unopened`: an earlier rollback put the
+ * chest back with its loot still to be rolled.
  */
-class Around(val first: Beginning? = null, val retaken: Boolean = false, val wiped: Boolean = false)
+class Around(val first: Beginning? = null, val retaken: Boolean = false, val wiped: Boolean = false, val unopened: Boolean = false)
 
 /**
  * What a position gave up: the item plane's side of the breaks, whose transactions also say what fell out of it,
@@ -224,6 +226,7 @@ class PositionPlan(
     val originTag: ByteArray? = around.first?.tag
     val retaken: Boolean = around.retaken
     val wiped: Boolean = around.wiped
+    private val unopened = around.unopened
 
     /**
      * The very block stood here all along: what it holds now is what its postings speak of. Not so where a row itself
@@ -239,14 +242,29 @@ class PositionPlan(
      * Whether the block goes back to waiting for its loot, holding [contents] now: its [tag] says so, nobody rolled it since,
      * and nothing in it is left by the postings for somebody else.
      */
-    internal fun unrolls(tag: ByteArray?, contents: List<Pair<ItemKey, Int>?>?): Boolean {
-        if (stayed || !lootWaitsIn(tag)) return false
+    internal fun unrolls(tag: ByteArray?, contents: List<Pair<ItemKey, Int>?>?): Boolean =
+        !stayed && lootWaitsIn(tag) && !leavesSome(contents)
+
+    /**
+     * Whether the block [standing] there now, holding [contents], is not to make way for [target]. Air is nobody's: what the
+     * players broke goes back whoever emptied the place after them. And a chest does not go from under what is still in it.
+     */
+    internal fun inTheWay(standing: String, target: String?, contents: List<Pair<ItemKey, Int>?>?): Boolean {
+        val emptied = target != null && blockOf(target) != blockOf(standing) && strands(contents)
+        return emptied || retaken && blockOf(standing) != "minecraft:air"
+    }
+
+    // Whether undoing an earlier rollback would take the block away with something in it that is not taken out: put there
+    // since, or left out by the filter. Not told of one whose loot was still to be rolled: what is in it now may be the loot.
+    private fun strands(contents: List<Pair<ItemKey, Int>?>?): Boolean = gone.undoes != null && !unopened && leavesSome(contents)
+
+    private fun leavesSome(contents: List<Pair<ItemKey, Int>?>?): Boolean {
         val left = HashMap<ItemKey, Int>()
         for (refill in refills) left.merge(ItemKey(refill.form, null), refill.qty, Int::plus)
         // More went out than came in: that is what fell out of the first one.
         left.replaceAll { _, qty -> minOf(qty, 0) }
         for ((key, count) in contents.orEmpty().filterNotNull()) left.merge(ItemKey(key.form, null), count, Int::plus)
-        return left.values.none { it > 0 }
+        return left.values.any { it > 0 }
     }
 
     /** The state the players first found, unless what stands there now reads otherwise than it did: a sign put anew is blank. */

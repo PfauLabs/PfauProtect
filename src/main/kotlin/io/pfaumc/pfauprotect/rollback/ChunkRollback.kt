@@ -134,7 +134,7 @@ class ChunkRollback(
         protected val before = spots.map { standingAt(level, it, codec) }
         protected val states = before.map { it.state.asBlockData().asString }
         protected val decisions = positions.mapIndexed { i, plan ->
-            decide(states[i], before[i].payload, { slotsOf(level.getBlockEntity(spots[i])) != null }, plan)
+            decide(states[i], before[i].payload, { slotsOf(level.getBlockEntity(spots[i])) != null }, plan, before[i].contents)
         }
 
         abstract fun run()
