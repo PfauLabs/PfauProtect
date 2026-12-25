@@ -354,8 +354,8 @@ private class Collected(val asked: WorldRead) {
         val lit = rows.filter { primed(it, name(it.stateBefore)) }
         val spots = lit.mapTo(HashSet()) { it.spot }
         val set = foreign.filter { it.spot in spots && name(it.stateAfter) == BlockDestructionListener.TNT }
-            .mapTo(HashSet()) { it.spot to it.actor }
-        return lit.filterTo(HashSet()) { it.spot to it.actor in set }
+            .groupBy({ it.spot }, { it.actor })
+        return lit.filterTo(HashSet()) { row -> set[row.spot].orEmpty().any { it != null && (it == row.actor || keeps.names(it)) } }
     }
 
     // Each position's reads are capped on their own, so the sums are held to the cap here as around a place.

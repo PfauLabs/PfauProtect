@@ -389,7 +389,8 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
             false -> Cause.CONTAINER_REMOVE
         }
         val act = act(if (gained) "+" else "-", entry.cause, inPlace, worded)
-        val flow = if (into != null) {
+        // A cart or a donkey stands nowhere a line could name: it is said which.
+        val flow = if (into != null && from !is EntitySlot && to !is EntitySlot) {
             null
         } else {
             Component.text().append(names.holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(names.holder(to, hide)).build()

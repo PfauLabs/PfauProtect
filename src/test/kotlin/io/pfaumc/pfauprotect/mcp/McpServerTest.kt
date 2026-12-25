@@ -263,7 +263,7 @@ class McpServerTest : BothPlanes() {
     fun `bad arguments are an error of the protocol`() {
         val spot = """"world":"world","x":0,"y":0,"z":0"""
         for ((tool, arguments) in listOf(
-            "lookup" to """"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5""",
+            "lookup" to """"world":"nowhere","x":0,"y":0,"z":0,"time":"1h"""",
             "lookup" to """$spot,"radius":-1""",
             "container_history" to """$spot,"radius":-1""",
             "chat_pvp_log" to """$spot,"radius":-1""",
@@ -279,6 +279,14 @@ class McpServerTest : BothPlanes() {
             val error = JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error")
             assertEquals(-32602, error?.get("code")?.asInt, arguments)
         }
+    }
+
+    // `chest` goes for the action as well, and here it is the thing looked for.
+    @Test
+    fun `thefts are asked for by what was stolen`() {
+        val reader = gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup")
+        val answer = call("lookup", """{"world":"world","x":0,"y":0,"z":0,"radius":5,"words":"i:chest","steal":true}""", *reader)
+        assertFalse(answer.get("isError")?.asBoolean == true, "$answer")
     }
 
     // Nobody is online here to be shown one.

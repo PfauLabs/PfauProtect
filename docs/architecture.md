@@ -273,7 +273,7 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.
   A row is `rolled back` when it lies between a rollback row at its place and the newest row before that which found what the
-  rollback put back (`Marks`; states compared by `atRest` and `quiet`), also after the window's end when the window has one:
+  rollback put back (`Marks`, `MobMarks`; states compared by `atRest` and `quiet`), also after the window's end when the window has one:
   older rows stand, though they found the same. A rollback undone since marks nothing. Of what commands filled a chest with, which no row tells
   apart, every one before it is marked. An entity's rows are judged by its story at the place the rollback filed its row, where
   the oldest of what it undid happened: one brought back or rewritten says as what (`payloadAfter`), and of one that does not only

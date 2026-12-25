@@ -230,7 +230,7 @@ internal class Pursuit(
             if (item.taker !is Stored) gone(item.formId, left)
             // Their hands were looked into before all the rest was, and may have got some of it back meanwhile.
             val player = (item.taker as? Carrier)?.takeIf { waits }?.let { tools.plugin.server.getPlayer(it.player) }
-            val again = Owed(item.taker, item.formId, left, Trail(), item.since, item.shares)
+            val again = Owed(item.taker, item.formId, left, Trail(inside = item.trail.inside), item.since, item.shares)
             if (player != null) steps.onPlayer(tools, player, {}) { fromPlayer(player, listOf(again)) }
         }
         take(next)

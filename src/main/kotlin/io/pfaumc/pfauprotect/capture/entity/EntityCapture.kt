@@ -847,7 +847,12 @@ class EntityCapture(
      */
     fun ending(entity: Entity, actor: UUID?) {
         val by = actor?.let { Attributed(it, Confidence.FACT) }
-        if (entity is LivingEntity && by != null) alight[entity.uniqueId] = by to System.currentTimeMillis()
+        // A console's is nobody's: whoever had set it alight before is not behind it.
+        when {
+            entity !is LivingEntity -> Unit
+            by == null -> alight.remove(entity.uniqueId)
+            else -> alight[entity.uniqueId] = by to System.currentTimeMillis()
+        }
         val own = Cause.ENTITY_BROKEN
         if (isFrameOrVehicle(entity)) removed(entity, by?.let { Culprit(own, it) } ?: culpritOf(entity, own))
     }
@@ -985,9 +990,10 @@ class EntityCapture(
         val damager = (damage as? EntityDamageByEntityEvent)?.damager
         val fresh = lit?.takeIf { System.currentTimeMillis() - it.second <= BURN_MILLIS }?.first
         return when {
+            // Ahead of the last to have hit it, whom the game still names.
+            damage?.cause == DamageCause.KILL -> Culprit(own, fresh)
             killer != null -> Culprit(own, killer.witnessed())
             damager != null -> byEntity(damager, own)
-            damage?.cause == DamageCause.KILL -> Culprit(own, fresh)
             else -> Culprit(own, attribution.burntBy(damage, entity, fresh)?.inferred())
         }
     }

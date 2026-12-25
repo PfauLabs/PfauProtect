@@ -59,7 +59,7 @@ internal class Api(
 ) : PfauProtectApi {
     // The newest preview asked through the API, per player. Two asked within one millisecond share a time, so each
     // gets its own id to tell whose entry it is.
-    private class Asked(val id: Long, val at: Long, val result: PreviewResult)
+    private class Asked(val id: Long, val at: Long, @Volatile var result: PreviewResult = PreviewResult("running"))
     private val previews = ConcurrentHashMap<UUID, Asked>()
     private val asks = AtomicLong()
 
@@ -201,7 +201,8 @@ internal class Api(
         val result = CompletableFuture<PreviewResult>()
         val id = asks.incrementAndGet()
         // Before its turn comes: with every thread busy, the status would still tell of the one before.
-        val before = previews.put(access.player, Asked(id, System.currentTimeMillis(), PreviewResult("running")))
+        val mine = Asked(id, System.currentTimeMillis())
+        val before = previews.put(access.player, mine)
         off {
             require(access, ROLLBACK_PERMISSION, ask)
             // No `hide` here: the sender is the online player themselves, whom Rollbacks.preview asks for coordinates.
@@ -209,9 +210,9 @@ internal class Api(
             val player = playerOf(access.player)
                 ?: throw PfauProtectException(PfauProtectException.OFFLINE, "A preview is shown in the game, and the player is not online.")
 
-            // Only this preview's own entry: a newer one asked meanwhile is not this one's to drop or overwrite.
-            fun settle(to: PreviewResult?) = previews.computeIfPresent(access.player) { _, current ->
-                if (current.id != id) current else to?.let { Asked(id, current.at, it) }
+            // Its own entry alone, also while a newer one hides it: refused, that one leaves this to be told of again.
+            fun settle(to: PreviewResult?) {
+                mine.result = to ?: NONE
             }
             val left = {
                 settle(null)
@@ -233,6 +234,7 @@ internal class Api(
         }.whenComplete { _, failure ->
             if (failure != null) {
                 // Never begun, it took nothing from the one before.
+                mine.result = before?.result ?: NONE
                 previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
                 result.completeExceptionally(failure.cause ?: failure)
             }

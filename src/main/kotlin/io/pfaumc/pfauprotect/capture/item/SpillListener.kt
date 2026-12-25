@@ -96,7 +96,8 @@ class SpillListener(
     private fun begun(item: Item): Spill? {
         val carts = item.getNearbyEntities(1.0, 1.0, 1.0).filter { it.containerEntity() != null && fellFrom(item.location, it.location) }
         if (carts.isEmpty() || carts.any { it.uniqueId in told } || !insideSpill()) return null
-        return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks) })
+        val first = nmsView(item.itemStack)
+        return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks, first) })
     }
 
     // Inside the emptying of a cart that goes, and not of one that was refused before it ever stood in the world.
@@ -120,7 +121,7 @@ class SpillListener(
     }
 
     private fun emptied(gone: Entity, cart: ContainerEntity, left: Left, piles: List<Pile>) {
-        val held = left.refilled(piles.first().stack)
+        val held = left.refilled()
         val slots = cart.itemStacks
         held.forEachIndexed { i, stack -> slots[i] = stack.copy() }
         loot.landed(gone)
@@ -144,29 +145,29 @@ class SpillListener(
 private const val EMPTYING = "chestVehicleRemoved"
 private const val ADDING = "doEntityAddEventCalling"
 
-// The fewest the game lets fall of a stack at once, unless it is the last of it.
-private const val LEAST_PILE = 10
-
 /** The game drops a chest's piles within the block the cart stands in, each turned its own way. */
 internal fun fellFrom(pile: Location, cart: Location) = pile.toWorldBlock() == cart.toWorldBlock()
 
-/** What was left in the [slots] of a cart once the first pile had fallen out of it. */
-internal class Left(slots: List<NmsItemStack>) {
+/** What was left in the [slots] of a cart once the [first] pile had fallen out of it. */
+internal class Left(slots: List<NmsItemStack>, first: NmsItemStack) {
     private val stacks = slots.map { it.copy() }
+    private val first = first.copy()
 
-    // A stack taken whole leaves itself behind, of none, in its slot; one nothing was in holds no stack at all. The slots
-    // past the pile's own are still as they were.
-    private val emptied = slots.takeWhile { it.isEmpty }.indexOfLast { it !== NmsItemStack.EMPTY }
+    // A stack that went whole leaves itself behind, of none, in its slot. One a player had out earlier does as well: of the
+    // same thing it is taken for this one, and only the slot is wrong then.
+    private val emptied = slots.takeWhile { it.isEmpty }.indexOfLast { NmsItemStack.isSameItemSameComponents(asOne(it), first) }
 
-    /** What the cart held before the [first] pile fell. */
-    fun refilled(first: NmsItemStack): List<NmsItemStack> {
-        val next = stacks.indexOfFirst { !it.isEmpty }
-        val rest = stacks.getOrNull(next)?.takeIf {
-            emptied < 0 || NmsItemStack.isSameItemSameComponents(it, first) && first.count >= LEAST_PILE &&
-                it.count + first.count <= it.maxStackSize
-        }
-        val slot = if (rest != null) next else maxOf(emptied, 0)
-        return stacks.mapIndexed { i, stack -> if (i == slot) first.copyWithCount(first.count + (rest?.count ?: 0)) else stack }
+    // What it was a stack of is told only while it counts for something.
+    private fun asOne(stack: NmsItemStack): NmsItemStack {
+        if (stack === NmsItemStack.EMPTY) return stack
+        stack.count = 1
+        return stack.copy().also { stack.count = 0 }
+    }
+
+    /** What the cart held before that pile fell. */
+    fun refilled(): List<NmsItemStack> {
+        val slot = if (emptied >= 0) emptied else maxOf(stacks.indexOfFirst { !it.isEmpty }, 0)
+        return stacks.mapIndexed { i, stack -> if (i == slot) first.copyWithCount(first.count + stack.count) else stack }
     }
 }
 

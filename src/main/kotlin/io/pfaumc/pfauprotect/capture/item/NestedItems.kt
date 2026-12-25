@@ -33,7 +33,9 @@ import kotlin.math.abs
 import net.minecraft.world.level.block.Block as NmsBlock
 
 private const val OWNER_TAG = "pfauprotect_owner"
-private val OWNER_BYTES = OWNER_TAG.toByteArray()
+
+// With its length after it, of four numbers: a name typed on an anvil holds no such bytes.
+private val OWNER_BYTES = OWNER_TAG.toByteArray() + byteArrayOf(0, 0, 0, 4)
 
 // Items inside a container item are filed under the container rather than under the slot it happens
 // to sit in, so carrying it around moves nothing. That needs a name the container keeps wherever it
@@ -61,9 +63,9 @@ object NestedItems {
 
     /** The name a form as the ledger keeps it bears, read without making the item: the tag's own name, a length, the number. */
     fun ownerIn(form: ByteArray): UUID? {
-        val last = form.size - OWNER_BYTES.size - Int.SIZE_BYTES - 2 * Long.SIZE_BYTES
+        val last = form.size - OWNER_BYTES.size - 2 * Long.SIZE_BYTES
         val at = (0..last).firstOrNull { i -> OWNER_BYTES.indices.all { form[i + it] == OWNER_BYTES[it] } } ?: return null
-        return ByteBuffer.wrap(form, at + OWNER_BYTES.size + Int.SIZE_BYTES, 2 * Long.SIZE_BYTES).let { UUID(it.long, it.long) }
+        return ByteBuffer.wrap(form, at + OWNER_BYTES.size, 2 * Long.SIZE_BYTES).let { UUID(it.long, it.long) }
     }
 
     fun own(stack: ItemStack): UUID = ownerOf(stack) ?: UUID.randomUUID().also { mark(stack, it) }

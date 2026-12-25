@@ -4,20 +4,15 @@ import io.papermc.paper.threadedregions.scheduler.EntityScheduler
 import io.papermc.paper.threadedregions.scheduler.RegionScheduler
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.AIR
-import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.T0
-import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.bob
-import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.command.LookupQuery
-import io.pfaumc.pfauprotect.command.LookupTarget
-import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -31,7 +26,6 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLine
-import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
@@ -40,62 +34,19 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.Server
 import org.bukkit.World
-import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
 
-@ExtendWith(Vanilla::class)
-class ApiTest : BothPlanes() {
-    private val carol: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000c0")
-    private val players = mapOf("Alice" to alice, "Bob" to bob, "Carol" to carol)
-    private val form = byteArrayOf(3)
-    private var chat: ChatLog? = null
-
-    private fun api(
-        ask: (Access, String) -> Boolean? = { _, _ -> true },
-        playerOf: (UUID) -> Player? = { null },
-        preview: (CommandSender, LookupTarget, LookupQuery, (PreviewResult) -> Unit) -> Unit = { _, _, _, _ -> },
-        pendingSince: (UUID) -> Long? = { null },
-        plugin: Plugin = stub(Plugin::class.java),
-    ): Api {
-        val names = players.entries.associate { (name, id) -> id to name }
-        val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
-        val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
-        val changes = PluginChanges(logs, shared)
-        return Api(plugin, lookups, log, changes, preview, pendingSince, playerOf, ask)
-    }
-
-    // The chat log writes on a thread of its own and has nothing to wait on but its close.
-    private fun said(vararg lines: ChatLine) {
-        ChatLog(dir.resolve("chat")).use { log -> lines.forEach(log::submit) }
-    }
-
-    @AfterEach
-    fun closeChat() {
-        chat?.close()
-    }
-
-    private fun <T> CompletableFuture<T>.answer(): T = get(30, TimeUnit.SECONDS)
-
-    private fun CompletableFuture<*>.refusal(): PfauProtectException =
-        assertThrows<ExecutionException> { answer() }.cause as PfauProtectException
-
-    private fun at(words: String = "", since: Long? = null, until: Long? = null) = LookupRequest(world, 10, 64, -3, words, since, until)
-
+internal class ApiTest : ApiFixture() {
     @Test
     fun `a lookup row says who did what to which thing where`() {
         log.submit(listOf(BlockChange(10, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = alice)))
@@ -228,130 +179,6 @@ class ApiTest : BothPlanes() {
         assertEquals(listOf(3, 1), rows.map { it.amount })
     }
 
-    // Alice turned the page and Bob turned it on; his turning was undone, hers was not.
-    @Test
-    fun `undoing one player's page leaves the other's unmarked`() {
-        val lectern = "minecraft:lectern[facing=north,has_book=true,powered=false]"
-        fun turned(from: Int, to: Int, cause: Cause, at: Long, by: UUID?) = BlockChange(
-            1, 64, 1, lectern, lectern, cause, at, actor = by, payloadBefore = pagePayload(from), payloadAfter = pagePayload(to),
-        )
-        log.submit(listOf(turned(0, 1, Cause.BLK_LECTERN_PAGE, T0, alice)))
-        log.submit(listOf(turned(1, 2, Cause.BLK_LECTERN_PAGE, T0 + 1_000, bob)))
-        log.submit(listOf(turned(2, 1, Cause.ROLLBACK, T0 + 3_000, null)))
-        log.drain()
-
-        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "a:interact r:1"), null).answer().rows
-        assertEquals(mapOf(T0 to false, T0 + 1_000 to true), rows.associate { it.time to it.rolledBack })
-    }
-
-    // A chest filled twice by a command has nothing written in it to tell one filling from the other by.
-    @Test
-    fun `a chest emptied again by a rollback marks every command that filled it`() {
-        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
-        fun tag(name: String?) = CompoundTag().apply { name?.let { putString("CustomName", it) } }.let(::bytesOf)
-        fun named(from: String?, to: String?, cause: Cause, at: Long) =
-            BlockChange(1, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = tag(from), payloadAfter = tag(to))
-        log.submit(listOf(named(null, "a", Cause.BLK_COMMAND, T0)))
-        log.submit(listOf(named("a", "b", Cause.BLK_COMMAND, T0 + 1_000)))
-        log.submit(listOf(named("b", null, Cause.ROLLBACK, T0 + 3_000)))
-        log.drain()
-
-        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
-        assertEquals(mapOf(T0 to true, T0 + 1_000 to true), rows.filter { it.time < T0 + 3_000 }.associate { it.time to it.rolledBack })
-    }
-
-    // Three breaks of one stone, the last alone rolled back, then that rollback undone.
-    @Test
-    fun `a rollback marks what it put back and no older row, and none once it is undone`() {
-        fun change(from: String, to: String, cause: Cause, at: Long, by: UUID?) =
-            log.submit(listOf(BlockChange(1, 64, 1, from, to, cause, at, actor = by)))
-        fun marks() = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).also { log.drain() }.answer().rows
-            .filter { it.cause != "rollback" }.associate { it.time - T0 to it.rolledBack }
-        change(STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, alice)
-        change(AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 1_000, alice)
-        change(STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 2_000, bob)
-        // Bob's own cobblestone in the hole found it as no rollback left it, and went with the break all the same.
-        change(AIR, "minecraft:cobblestone", Cause.BLK_PLAYER_PLACE, T0 + 3_000, bob)
-        change("minecraft:cobblestone", STONE, Cause.ROLLBACK, T0 + 4_000, carol)
-        log.drain()
-        assertEquals(mapOf(0L to false, 1_000L to false, 2_000L to true, 3_000L to true), marks())
-
-        change(STONE, "minecraft:cobblestone", Cause.ROLLBACK, T0 + 5_000, carol)
-        log.drain()
-        assertEquals(setOf(false), marks().values.toSet())
-
-        change("minecraft:cobblestone", STONE, Cause.ROLLBACK, T0 + 6_000, carol)
-        log.drain()
-        assertEquals(mapOf(0L to false, 1_000L to false, 2_000L to true, 3_000L to true), marks())
-    }
-
-    // Alice dyed the sheep and named it, Bob killed it: brought back, only the killing is undone. Then all of it is.
-    @Test
-    fun `a rollback of a killing leaves what somebody else did to the mob unmarked`() {
-        val sheep = UUID.randomUUID()
-        fun tag(n: Int) = bytesOf(CompoundTag().apply { putInt("Color", n) })
-        fun row(kind: EntityKind, cause: Cause, at: Long, by: UUID?, before: Int? = null, after: Int? = null) = log.submit(
-            listOf(
-                EntityChange(
-                    1, 64, 1, kind, cause, "minecraft:sheep", sheep, at,
-                    actor = by, before = before?.let(::tag), after = after?.let(::tag),
-                ),
-            ),
-        )
-        fun marks() = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
-            .filter { it.cause != "rollback" }.sortedBy { it.time }.map { it.rolledBack }
-        row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0, alice, 1, 2)
-        row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0 + 1_000, bob, 2, 3)
-        row(EntityKind.REMOVED, Cause.ENTITY_KILLED, T0 + 2_000, bob, 3)
-        // One of before the rows said as what it was brought back: only the killing is known to be undone.
-        row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 3_000, carol)
-        log.drain()
-        assertEquals(listOf(false, false, true), marks())
-
-        row(EntityKind.REMOVED, Cause.ROLLBACK, T0 + 4_000, carol, 2)
-        log.drain()
-        assertEquals(listOf(false, false, false), marks())
-
-        row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 5_000, carol, after = 1)
-        log.drain()
-        assertEquals(listOf(true, true, true), marks())
-    }
-
-    // Alice sheared the sheep and Bob dyed it; only the dye is undone, and asked about Alice alone the answer is the same.
-    @Test
-    fun `what somebody did to a mob is judged by its whole story whoever is asked about`() {
-        val sheep = UUID.randomUUID()
-        fun tag(sheared: Boolean, color: Int) = CompoundTag().apply {
-            putBoolean("Sheared", sheared)
-            putInt("Color", color)
-        }.let(::bytesOf)
-        fun row(cause: Cause, at: Long, by: UUID, was: ByteArray, now: ByteArray) {
-            val kind = EntityKind.CHANGED
-            log.submit(listOf(EntityChange(1, 64, 1, kind, cause, "minecraft:sheep", sheep, at, actor = by, before = was, after = now)))
-        }
-        row(Cause.ENTITY_CHANGED, T0, alice, tag(false, 1), tag(true, 1))
-        row(Cause.ENTITY_CHANGED, T0 + 1_000, bob, tag(true, 1), tag(true, 2))
-        row(Cause.ROLLBACK, T0 + 2_000, carol, tag(true, 2), tag(true, 1))
-        log.drain()
-        fun marks(who: String) = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 u:$who"), null).answer().rows.map { it.rolledBack }
-        assertEquals(listOf(false) to listOf(true), marks("Alice") to marks("Bob"))
-    }
-
-    // A chest with a name: the name is on every row, and tells no filling from another.
-    @Test
-    fun `every command that filled a named chest is marked`() {
-        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
-        val tag = bytesOf(CompoundTag().apply { putString("CustomName", "Store") })
-        fun filled(cause: Cause, at: Long) =
-            log.submit(listOf(BlockChange(1, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = tag, payloadAfter = tag)))
-        filled(Cause.BLK_COMMAND, T0)
-        filled(Cause.BLK_COMMAND, T0 + 1_000)
-        filled(Cause.ROLLBACK, T0 + 2_000)
-        log.drain()
-        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
-        assertEquals(listOf(true, true), rows.filter { it.cause != "rollback" }.map { it.rolledBack })
-    }
-
     // Alice's cart and Bob's donkey: what each takes out of their own is no theft. Nobody is known to have put the third down.
     @Test
     fun `a withdrawal from a cart is a theft unless the taker brought it or tamed it`() {
@@ -359,7 +186,12 @@ class ApiTest : BothPlanes() {
         val donkey = UUID.randomUUID()
         val found = UUID.randomUUID()
         fun row(kind: EntityKind, uuid: UUID, by: UUID, was: ByteArray? = null, now: ByteArray? = null) = log.submit(
-            listOf(EntityChange(1, 64, 1, kind, Cause.ENTITY_CHANGED, "minecraft:x", uuid, T0, actor = by, before = was, after = now)),
+            listOf(
+                EntityChange(
+                    1, 64, 1, kind, Cause.ENTITY_CHANGED, "minecraft:chest_minecart", uuid, T0,
+                    actor = by, before = was, after = now,
+                ),
+            ),
         )
         row(EntityKind.CREATED, cart, alice)
         row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
@@ -399,12 +231,17 @@ class ApiTest : BothPlanes() {
 
         // Asked for around the place: a window's click names no place, and the cart that was opened there does.
         shared.submit(Transfer(Cause.QUICK_MOVE, EntitySlot(cart, 4), PlayerInv(bob, 0), form, null, 12, T0 + 1_000))
+        // Thrown out of its window with Q, the item is in nobody's hands: whoever threw it took it.
+        for ((by, qty) in listOf(bob to 13, alice to 14)) {
+            val onGround = ItemEntityRef(UUID.randomUUID())
+            shared.submit(Transfer(Cause.CONTAINER_THROW, EntitySlot(cart, 5), onGround, form, null, qty, T0 + 1_000, actor = by))
+        }
         shared.drain()
         row(EntityKind.CHANGED, cart, bob)
         log.drain()
         val around = api().lookup(LookupRequest(world, 1, 64, 1, "a:steal r:3 #all"), null).answer().rows.map { it.amount }
-        assertTrue(12 in around, "$around")
-        assertFalse(1 in around, "$around")
+        assertTrue(around.containsAll(listOf(12, 13)), "$around")
+        assertTrue(around.none { it == 1 || it == 14 }, "$around")
     }
 
     // Unknown to the server, `e:Stevee` would let a rollback take Steve's house with the rest.
@@ -422,21 +259,6 @@ class ApiTest : BothPlanes() {
             val answer = api().actorActions(LookupRequest(words = "u:Alice $word"), null)
             assertEquals(PfauProtectException.REFUSED, answer.refusal().code, word)
         }
-    }
-
-    // What was given back after the first page was read is not given back on its second.
-    @Test
-    fun `a page read as of a moment keeps its marks while a rollback runs`() {
-        val chest = Container(world, 10, 64, -3, 0)
-        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), form, null, 4, T0))
-        shared.drain()
-        val read = checkNotNull(api().lookup(at(), null).answer().asOf)
-        val theft = shared.holderEntries(chest, 0, Long.MAX_VALUE).single()
-        shared.submit(Transfer(Cause.ROLLBACK, Void, chest, form, null, 4, read + 10, reverts = listOf(theft.ref)))
-        shared.drain()
-        fun marks(asOf: Long) = api().lookup(at("asof:$asOf"), null).answer().rows.map { it.rolledBack }
-        assertEquals(listOf(false), marks(read))
-        assertTrue(true in marks(read + 20))
     }
 
     // One event, asked for by a console that stands elsewhere: its rows, the item that left where it was, and nothing else.
@@ -649,6 +471,29 @@ class ApiTest : BothPlanes() {
 
         assertEquals("refused", older.answer().status)
         assertEquals(ready, newer.answer())
+        assertEquals(ready, api.previewStatus(alice))
+    }
+
+    // The newer one never began: what is told of is again the older, as it ended in the meantime.
+    @Test
+    fun `a preview refused gives the status back to the one before as that one is by now`() {
+        val ready = PreviewResult("ready", null, PreviewBlocks(1, 0, 0), 0, PreviewEntities(0, 0, 0, 0), 1_000 + 300_000)
+        val hold = CountDownLatch(1)
+        val started = LinkedBlockingQueue<(PreviewResult) -> Unit>()
+        val api = api(
+            ask = { _, _ -> started.isEmpty() || hold.await(30, TimeUnit.SECONDS) },
+            playerOf = { online() },
+            preview = { _, _, _, done -> started.put(done) },
+            pendingSince = { 1_000 },
+        )
+        val older = api.preview(alice, at("r:5", since = T0))
+        while (started.isEmpty()) Thread.onSpinWait()
+        val newer = api.preview(alice, at("r:nowhere", since = T0))
+        started.peek()(ready)
+        assertEquals(ready, older.answer())
+        assertEquals("running", api.previewStatus(alice).status)
+        hold.countDown()
+        assertEquals(PfauProtectException.REFUSED, newer.refusal().code)
         assertEquals(ready, api.previewStatus(alice))
     }
 

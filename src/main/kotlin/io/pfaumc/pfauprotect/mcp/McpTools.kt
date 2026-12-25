@@ -171,7 +171,8 @@ internal class McpTools(private val api: Api, private val version: String, priva
             "rolledback" -> args.bool("rolledback")?.let { out += "rolledback:" + if (it) "yes" else "no" }
             // Beside other actions it adds the thefts to their rows, and the owner's withdrawals would read as thefts.
             "steal" -> if (args.bool("steal") == true) {
-                val named = args.list("actions") + args.string("words").orEmpty().split(' ').map { it.substringAfter(':') }
+                val named = args.list("actions") + args.string("words").orEmpty().split(' ')
+                    .filter { it.substringBefore(':').lowercase() in ACTION_KEYS }.map { it.substringAfter(':') }
                 if (named.any(api::takesContainers)) throw BadArguments("steal takes no container in actions")
                 out += "a:steal"
             }
@@ -238,6 +239,7 @@ private fun resource(path: String): String = McpTools::class.java.getResource(pa
 
 internal const val FAILED = "failed"
 
+private val ACTION_KEYS = setOf("a", "action")
 private const val MCP_PERMISSION = "pfauprotect.mcp"
 
 private const val CALL_SECONDS = 18L

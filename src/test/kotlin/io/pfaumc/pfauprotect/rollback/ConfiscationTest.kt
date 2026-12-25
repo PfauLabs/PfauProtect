@@ -45,6 +45,8 @@ import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import net.minecraft.core.component.DataComponents
+import net.minecraft.network.chat.Component
 import net.minecraft.world.item.DyeColor
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
@@ -983,6 +985,29 @@ class PutAwayTest : TracedLoot() {
         assertEquals(emptyList<Stash>(), follow(10).stashes)
     }
 
+    // Charlie took the stack up and laid it into another slot of the chest.
+    @Test
+    fun `loot moved about in a chest by others is still the thief's`() {
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 10, 1)
+        move(his, PlayerCursor(charlie), 10, 2, cause = Cause.CURSOR_TAKE)
+        move(PlayerCursor(charlie), his.copy(slot = 9), 10, 3, cause = Cause.CURSOR_PLACE)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 10)), follow(10).stashes)
+    }
+
+    // Taken out by a rollback and laid back by the undoing of it, the loot is there for a rollback made anew.
+    @Test
+    fun `what an undoing laid back into a chest is taken out of it again`() {
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 10, 1)
+        val paid = Settlement(T0 + 5, 0, Share(chest, 10), Party(inBob, source = his.copy(slot = 0)))
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 10, T0 + 5, notes = listOf(paid)))
+        log.drain()
+        val out = log.holderEntries(his, T0 + 5, T0 + 5).single()
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 10, T0 + 9, reverts = listOf(out.ref)))
+        assertEquals(listOf(Stash(his.copy(slot = 0), 10)), follow(10).stashes)
+    }
+
     // Bob's chest was broken with the loot in it, and somebody set another one there: what is in that is theirs.
     @Test
     fun `a chest set where the thief's was broken is not looked into`() {
@@ -1011,6 +1036,12 @@ class PutAwayTest : TracedLoot() {
         val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).key.form
         assertEquals(name, NestedItems.ownerIn(bundle))
         assertEquals(null, NestedItems.ownerIn(diamond))
+        // The tag's words typed on an anvil name nobody's bundle, nor hide the name of one that has it.
+        val typed = ItemStack(Items.BUNDLE)
+        typed.set(DataComponents.CUSTOM_NAME, Component.literal("pfauprotect_owner and sixteen more"))
+        assertEquals(null, NestedItems.ownerIn(testCodec().encode(typed).key.form))
+        NestedItems.mark(typed, name)
+        assertEquals(name, NestedItems.ownerIn(testCodec().encode(typed).key.form))
         move(chest, inBob, 7, 0, cause = Cause.CONTAINER_REMOVE)
         move(inBob, Nested(name, 0), 7, 1, cause = Cause.BUNDLE_INSERT)
         assertEquals(emptyList<Stash>(), follow(7).stashes, "in his hands still")
@@ -1062,6 +1093,27 @@ class PutAwayTest : TracedLoot() {
         val stolen = Tally().apply { traces += Trace(inBob, log.forms.lookup(block)!!, 64) }.apply { since = T0 }
         val made = owedFor(log, stolen).single().trail.conversions.single()
         assertEquals(listOf(27, 27, 9, 3), listOf(made.outOf(64), made.outOf(3), made.outOf(1), made.standsFor(27)))
+    }
+
+    // A furnace files each smelting apart, and he took all the ingots out in one go.
+    @Test
+    fun `everything smelted of the loot is counted`() {
+        val (ore, ingot) = byteArrayOf(57) to byteArrayOf(58)
+        val furnace = Container(world, 9, 64, 9, 0)
+        move(ore, chest to inBob, 64, 0, Cause.CONTAINER_REMOVE)
+        move(ore, inBob to furnace, 64, 1)
+        for (n in 1L..64) {
+            log.submit(
+                listOf(
+                    Transfer(Cause.SMELT, furnace, Void, ore, null, 1, T0 + 1 + n),
+                    Transfer(Cause.SMELT, Void, furnace.copy(slot = 2), ingot, null, 1, T0 + 1 + n),
+                ),
+            )
+        }
+        move(ingot, furnace.copy(slot = 2) to inBob, 64, 100, Cause.CONTAINER_REMOVE)
+        log.drain()
+        val stolen = Tally().apply { traces += Trace(inBob, log.forms.lookup(ore)!!, 64) }.apply { since = T0 }
+        assertEquals(64, owedFor(log, stolen).single().trail.conversions.single().outOf(64))
     }
 
     // Bob dyed the stolen box: it bears its name still, and is no dye's worth.

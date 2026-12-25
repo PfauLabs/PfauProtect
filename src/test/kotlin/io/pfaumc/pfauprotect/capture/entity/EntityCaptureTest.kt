@@ -431,15 +431,22 @@ class EntityCaptureTest : BothPlanes() {
     // A command kills with no blow and no killer: whoever typed it is told ahead, and only for a death by it.
     @Test
     fun `a mob a kill command takes is written on whoever typed it`() {
-        fun diesOf(cause: DamageCause) = capture().let { capture ->
+        fun diesOf(cause: DamageCause, by: UUID? = alice, hitter: Player? = null) = capture().let { capture ->
             val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
+            mob.hitter = hitter
             capture.touch(mob)
+            // Set alight before that, which a console's command has nothing to do with.
             capture.ending(mob, alice)
+            capture.ending(mob, by)
             die(capture, mob)
             rowsHere().single { it.uuid == mob.uniqueId }
         }
         assertEquals(alice, diesOf(DamageCause.KILL).actor)
         assertNull(diesOf(DamageCause.FALL).actor)
+        // The game still names whoever hit it last, who did not kill it.
+        val hitter = playerStub(UUID.randomUUID())
+        assertEquals(alice, diesOf(DamageCause.KILL, hitter = hitter).actor)
+        assertNull(diesOf(DamageCause.KILL, by = null, hitter = hitter).actor)
     }
 
     // The game hands a mob's things to what it turns into before it says so: the one brought back has to wear them.
@@ -538,6 +545,7 @@ private class Dying(server: CraftServer, handle: NmsLivingEntity) : CraftLivingE
     lateinit var saved: NmsLivingEntity
     lateinit var damage: EntityDamageEvent
     var fell = 0f
+    var hitter: Player? = null
 
     override fun getHandle(): NmsLivingEntity = saved
     override fun getUniqueId(): UUID = id
@@ -545,7 +553,7 @@ private class Dying(server: CraftServer, handle: NmsLivingEntity) : CraftLivingE
     override fun getLocation(): Location = Location(ground, 3.5, 64.0, 3.5)
     override fun getFallDistance(): Float = fell
     override fun getLastDamageCause(): EntityDamageEvent = damage
-    override fun getKiller(): Player? = null
+    override fun getKiller(): Player? = hitter
     override fun getPersistentDataContainer() = CraftPersistentDataContainer(CraftPersistentDataTypeRegistry())
 }
 

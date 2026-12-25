@@ -201,18 +201,31 @@ internal fun Owed.claim(need: Int): List<Pair<PostingRef?, Int>> {
 }
 
 /** What a carrier made of the item: [inputs] of it became [outputs] of `made`, and where they went since. */
-class Conversion(val made: Long, private val inputs: Int, private val outputs: Int, val trail: Trail = Trail()) {
+class Conversion(
+    val made: Long,
+    private val inputs: Int,
+    private val outputs: Int,
+    val trail: Trail = Trail(),
+    // All that is known to have been made; more than anybody has, where the rows were too many to read them all.
+    internal val most: Int = outputs,
+) {
     /** As many made ones as stand for [n] of the item, and no more than were made: the rest are the maker's own. */
-    fun outOf(n: Int) = minOf(ratio(n, outputs, inputs), outputs)
+    fun outOf(n: Int) = minOf(ratio(n, outputs, inputs), most)
 
     /** As many of the item as [n] made ones stand for. One of several made of one item is all that is left of it. */
     fun standsFor(n: Int) = ratio(n, inputs, outputs)
 
     /** All that was made so in one, [ways] of one form. */
-    constructor(ways: List<Conversion>, trail: Trail) :
-        this(ways.first().made, ways.sumOf { it.inputs }, ways.sumOf { it.outputs }, trail)
+    constructor(ways: List<Conversion>, trail: Trail, whole: Boolean) : this(
+        ways.first().made,
+        ways.sumOf { it.inputs },
+        ways.sumOf { it.outputs },
+        trail,
+        most = if (whole) ways.sumOf { it.outputs } else Int.MAX_VALUE,
+    )
 
-    private fun ratio(n: Int, times: Int, by: Int) = Math.ceilDiv(n.toLong() * times, by.toLong()).toInt()
+    private fun ratio(n: Int, times: Int, by: Int): Int =
+        Math.ceilDiv(n.toLong() * times, by.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }
 
 /** The same taker and form owed more than once, as one amount. */
@@ -220,7 +233,7 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { Triple(it.tak
     val trails = all.map { it.trail }
     val trail = Trail(
         trails.flatMap { it.stashes }.groupBy { it.at to it.inside }.map { (_, same) -> same.maxBy { it.most } },
-        trails.flatMap { it.conversions }.distinctBy { it.made },
+        trails.flatMap { it.conversions }.groupBy { it.made }.map { (_, same) -> same.maxBy { it.most } },
         trails.flatMap { it.boxes }.distinct(),
         trails.flatMap { it.passed },
         trails.flatMap { it.ways },
@@ -341,9 +354,13 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
 
     /** What went through a player's hands of whatever form, but for the ender chest, hand by hand. */
     fun anyHandRows(player: UUID, from: Long): List<LedgerEntry> = hands.getOrPut(player) {
-        listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player))
-            .flatMap { ledger.holderEntries(it, since, Long.MAX_VALUE, limit = STASH_ROWS) }
+        listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player)).flatMap { hand ->
+            ledger.holderPage(hand, since, Long.MAX_VALUE, limit = STASH_ROWS).also { if (!it.complete) busy += player }.entries
+        }
     }.filter { it.timestamp >= from }
+
+    /** The players whose hands [anyHandRows] did not read to the end. */
+    val busy = HashSet<UUID>()
 
     /** How many of a form the ledger has in a player's hands and in the [places] they put it into. */
     fun booked(player: UUID, formId: Long, places: List<Holder>): Int {
@@ -735,30 +752,35 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     // diamonds is nine that stand for it.
     private fun conversionsOf(player: UUID, load: Load, search: Search): List<Conversion> {
         if (search.since <= 0) return emptyList()
-        val ways = madeBy(player, search.since).distinctBy { Triple(it.txId, it.itemFormId, it.cause) }.mapNotNull { result ->
-            val whole = ledger.transactionEntries(result)
-            val used = whole.filter { it.qty < 0 && it.itemFormId == load.formId }.sumOf { -it.qty }
-            val made = whole.filter { it.qty > 0 && it.itemFormId == result.itemFormId && it.cause == result.cause }.sumOf { it.qty }
+        val (results, whole) = madeBy(player, search.since)
+        val ways = results.distinctBy { Triple(it.txId, it.itemFormId, it.cause) }.mapNotNull { result ->
+            val all = ledger.transactionEntries(result)
+            val used = all.filter { it.qty < 0 && it.itemFormId == load.formId }.sumOf { -it.qty }
+            val made = all.filter { it.qty > 0 && it.itemFormId == result.itemFormId && it.cause == result.cause }.sumOf { it.qty }
             val stands = used > 0 && (result.cause !in CHANGING || sameItem(load.formId, result.itemFormId))
             if (stands) Conversion(result.itemFormId, used, made) else null
         }
         return ways.groupBy { it.made }.filterKeys(search.forms::add).map { (form, all) ->
-            Conversion(all, followed(player, Load(form, Conversion(all, Trail()).outOf(load.qty)), search).trail)
+            Conversion(all, followed(player, Load(form, Conversion(all, Trail(), whole).outOf(load.qty)), search).trail, whole)
         }
     }
 
-    private fun madeBy(player: UUID, since: Long): List<LedgerEntry> =
-        tracer.histories.anyHandRows(player, since).filter { it.qty > 0 }.flatMap { gain ->
-            when {
-                gain.cause in MAKING || gain.cause in CHANGING -> listOf(gain)
-                // Taken out of the result slot afterwards: the making is that slot's row. A menu nobody owns
-                // (a plugin's window) and the void keep no rows of their own to look in.
-                gain.counterparty !is PlayerHolder && gain.counterparty.addressable ->
-                    ledger.holderEntries(gain.counterparty, since, gain.timestamp, limit = 100)
-                        .filter { (it.cause in MAKING || it.cause in CHANGING) && it.qty > 0 && it.itemFormId == gain.itemFormId }
-                else -> emptyList()
+    // And whether that is all of it.
+    private fun madeBy(player: UUID, since: Long): Pair<List<LedgerEntry>, Boolean> {
+        fun making(row: LedgerEntry) = row.cause in MAKING || row.cause in CHANGING
+        val (made, had) = tracer.histories.anyHandRows(player, since).filter { it.qty > 0 }.partition(::making)
+        // Taken out of the result slot afterwards: the making is that slot's row. A menu nobody owns (a plugin's window) and
+        // the void keep no rows of their own to look in.
+        val pages = had.filter { it.counterparty !is PlayerHolder && it.counterparty.addressable }
+            .groupBy { it.counterparty to it.itemFormId }.map { (from, gains) ->
+                val (station, form) = from
+                ledger.holderPage(station, since, gains.maxOf { it.timestamp }, limit = STORE_ROWS, keep = {
+                    making(it) && it.qty > 0 && it.itemFormId == form
+                }, steps = STORE_STEPS)
             }
-        }.distinctBy { it.ref }
+        return (made + pages.flatMap { it.entries }).distinctBy { it.ref } to
+            (player !in tracer.histories.busy && pages.all { it.complete })
+    }
 
     // One and the same, changed: of the same kind, whatever its colour, and a book also with a charm on it.
     private fun sameItem(before: Long, after: Long): Boolean {
@@ -825,11 +847,12 @@ private class PutAway(
     private fun leftIn(at: Holder, taken: Set<PostingRef>): Int {
         val rows = tracer.histories.storeRows(at, formId)?.sortedBy { it.txId }
             ?: return -tracer.histories.handRows(player, formId, since).filter { wholeOf(it.counterparty) == at }.sumOf { it.qty }
-        val given = ledger.compensated(rows.map { it.ref }).keys
+        val given = ledger.compensated(rows.map { it.ref })
         var all = tracer.histories.booked(listOf(at), formId) - rows.sumOf { it.qty }
         var left = 0
-        for (row in rows) {
-            all += row.qty
+        for ((row, n) in lasting(rows)) {
+            // What was given back, and what gave it, are to the rest of what lay there as if they never were.
+            if (row.ref !in given && row.txId !in given.values) all += n
             val theirs = row.counterparty.isOf(player) || row.ref in taken || row.cause in BREAKING || ofBox(row)
             if (theirs && row.timestamp >= since && row.ref !in given) {
                 // What was in a place that is broken goes out of it whole.
@@ -839,6 +862,25 @@ private class PutAway(
             left = minOf(left, maxOf(all, 0))
         }
         return left
+    }
+
+    // What somebody else had out and put back has never left: a stack taken up and laid into another slot.
+    private fun lasting(rows: List<LedgerEntry>): List<Pair<LedgerEntry, Int>> {
+        val left = rows.mapTo(ArrayList()) { it.qty }
+        val outs = HashMap<UUID, ArrayDeque<Int>>()
+        for ((i, row) in rows.withIndex()) {
+            val who = (row.counterparty as? PlayerHolder)?.uuid?.takeIf { it != player } ?: continue
+            val earlier = outs.getOrPut(who, ::ArrayDeque)
+            if (row.qty < 0) earlier += i
+            while (left[i] > 0 && earlier.isNotEmpty()) {
+                val out = earlier.last()
+                val n = minOf(left[i], -left[out])
+                left[i] -= n
+                left[out] += n
+                if (left[out] == 0) earlier.removeLast()
+            }
+        }
+        return rows.zip(left)
     }
 
     private fun ofBox(row: LedgerEntry) = (row.counterparty as? Nested)?.let { it.ownerId in boxes } == true
