@@ -354,20 +354,25 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     private fun ownOf(player: UUID): Own {
         val logs = blocks.worlds.map { blocks.get(it) }
         val found = HashSet<UUID>()
+        var unread = false
         val reads = logs.mapNotNull { log ->
             log?.byActor(player, 0, Long.MAX_VALUE, 1, HOLDER_STEPS, { false }) { row ->
-                if (broughtIn(row) || row.kind in REWRITTEN && ownedBy(player, row)) found += row.uuid
+                val owned = broughtIn(row) || row.kind in REWRITTEN && (ownedBy(player, row) ?: false.also { unread = true })
+                if (owned) found += row.uuid
                 false
             }
         }
-        return Own(found, reads.size == logs.size && reads.all { it.complete })
+        return Own(found, !unread && reads.size == logs.size && reads.all { it.complete })
     }
 
     private fun broughtIn(row: EntityRow) = row.kind == EntityKind.CREATED && row.cause != Cause.ROLLBACK
 
-    // Before it was tamed it was nobody's.
-    private fun ownedBy(player: UUID, row: EntityRow): Boolean = listOfNotNull(row.payloadBefore, row.payloadAfter)
-        .any { ledger.tagOf(it)?.read("Owner", UUIDUtil.CODEC)?.orElse(null) == player }
+    // Before it was tamed it was nobody's. Null where a snapshot that may say so does not read.
+    private fun ownedBy(player: UUID, row: EntityRow): Boolean? {
+        val tags = listOfNotNull(row.payloadBefore, row.payloadAfter).map { ledger.tagOf(it) }
+        val theirs = tags.any { it?.read("Owner", UUIDUtil.CODEC)?.orElse(null) == player }
+        return theirs.takeIf { it || null !in tags }
+    }
 
     // [looted]: when loot was first made in it since the oldest of the rows; what stood there earlier may have been another
     // container.

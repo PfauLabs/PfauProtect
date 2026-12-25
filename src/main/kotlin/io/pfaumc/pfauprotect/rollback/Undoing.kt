@@ -169,25 +169,23 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
 
     // An apply takes the debts it may strike off away from any join, which would settle them meanwhile; one being settled
     // this moment is waited for, to the last chest it is looked for in, and is then on record as settled.
-    fun debts(ran: List<Long>): List<Pending> {
+    fun debts(ran: List<Long>, late: MutableSet<UUID>): List<Pending> {
         fun read() = ledger.allOwed().filter { item -> item.debt.answer?.let { it.run in ran } == true }
         val found = read()
         if (order.run == 0L || found.isEmpty() && !ledger.chases.any(ran)) return found.map(::Pending)
         val until = System.currentTimeMillis() + JOIN_MILLIS
         val claimed = found.filter { item ->
             while (!ledger.claim(item)) {
-                if (System.currentTimeMillis() > until || !ledger.stands(item)) return@filter false
+                if (!ledger.stands(item)) return@filter false
+                if (System.currentTimeMillis() > until) return@filter false.also { late += item.player }
                 Thread.sleep(JOIN_POLL_MILLIS)
             }
-            order.holding += item
-            true
+            order.holding.add(item)
         }.mapTo(HashSet()) { it.number }
         while (ledger.chases.any(ran) && System.currentTimeMillis() <= until) Thread.sleep(JOIN_POLL_MILLIS)
         ledger.drain()
         // Also what one of those joins left to somebody else meanwhile.
-        return read().filter { item ->
-            item.number in claimed || ledger.claim(item).also { taken -> if (taken) order.holding += item }
-        }.map(::Pending)
+        return read().filter { it.number in claimed || ledger.claim(it) && order.holding.add(it) }.map(::Pending)
     }
 
     fun recordsAt(site: Site): List<Settlement> =
@@ -254,7 +252,10 @@ internal class Undoing(
     private val mine = notes.filter { (it.hands is ItemEntityRef) != hands }
     private val undone = LinkedHashMap<Settlement, Int>()
     private val filed = ArrayList<Settlement>()
-    private val pending: List<Pending> = earlier.debts((if (hands) emptyList() else earlier.ran) + mine.map { it.run })
+
+    /** Whose debt was being settled all that time, and is not struck off. */
+    val late = HashSet<UUID>()
+    private val pending: List<Pending> = earlier.debts((if (hands) emptyList() else earlier.ran) + mine.map { it.run }, late)
 
     /** What is owed to players from now on, for them to get at once or on their next join. */
     val owing = ArrayList<Pair<UUID, Debt>>()

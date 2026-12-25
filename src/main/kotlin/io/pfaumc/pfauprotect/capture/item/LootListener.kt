@@ -55,7 +55,7 @@ class LootListener(
         } else if (holder is Entity) {
             // A chest that rides: a cart's or a boat's.
             rolled[holder.uniqueId] = Rolled(generated, actor)
-            holder.scheduler.run(plugin, { landed(holder) }, null)
+            holder.scheduler.run(plugin, { landed(holder) }, { landed(holder) })
         }
     }
 

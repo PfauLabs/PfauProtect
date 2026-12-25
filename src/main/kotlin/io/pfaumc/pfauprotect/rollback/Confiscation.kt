@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Phrase
+import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -531,34 +532,44 @@ internal class Giving(private val tools: Tools) {
         return shares.rest.takeIf { it.isNotEmpty() }?.let { Answer(answer.run, answer.formId, it) }
     }
 
-    /** Puts items down where they lay when they were taken: nobody is there to hand them to. [failed] where that was not to be. */
+    /**
+     * Puts items down where they lay when they were taken: nobody is there to hand them to. [failed] where none of it was to be;
+     * whoever asked is told how many are theirs to hand out.
+     */
     fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) = tools.offThread {
         val gift = laid.gift
-        val lost = { why: Throwable? ->
-            val where = "${laid.at.x} ${laid.at.y} ${laid.at.z}"
-            tools.plugin.logger.log(Level.SEVERE, "${gift.qty} ${tools.name(gift.formId)} could not be put down at $where", why)
-            failed()
+        val lost = { n: Int, why: Throwable? ->
+            val what = "$n ${tools.name(gift.formId)}"
+            val place = { hide: Boolean -> laid.at.let { placeText(it.world, it.x, it.y, it.z, hide) } }
+            tools.plugin.logger.log(Level.SEVERE, "$what could not be put down at ${place(false)}", why)
+            order.sender?.let { sender ->
+                val at = place(Places.hidden(sender))
+                sender.sayNamed(tr("  $what could not be put down at $at.", "  не удалось положить $what на $at."))
+            }
+            if (n == gift.qty) failed()
         }
         val owed = OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
-        val made = madeOwed(owed) {} ?: return@offThread lost(null)
-        val world = Bukkit.getWorld(laid.at.world) ?: return@offThread lost(null)
+        val made = madeOwed(owed) {} ?: return@offThread lost(gift.qty, null)
+        val world = Bukkit.getWorld(laid.at.world) ?: return@offThread lost(gift.qty, null)
         val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
         world.getChunkAtAsync(at).whenComplete { _, failure ->
-            if (failure != null) return@whenComplete lost(failure)
-            Bukkit.getRegionScheduler().execute(tools.plugin, at) { drop(at, laid, made, order) }
+            if (failure != null) return@whenComplete lost(gift.qty, failure)
+            Bukkit.getRegionScheduler().execute(tools.plugin, at) { drop(at, laid, made, order) { n -> lost(n, null) } }
         }
     }
 
-    private fun drop(at: Location, laid: Laid, made: Made, order: Order) {
+    private fun drop(at: Location, laid: Laid, made: Made, order: Order, lost: (Int) -> Unit) {
         val form = ledger.form(laid.gift.formId) ?: return
         val now = System.currentTimeMillis()
         val shares = Shares(laid.gift.answer?.shares.orEmpty())
         var left = laid.gift.qty
         while (left > 0) {
             val n = minOf(left, made.stack.maxStackSize)
-            left -= n
             val stack = CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n))
             val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
+            // Another plugin would not have it there.
+            if (!pile.isInWorld) return lost(left)
+            left -= n
             val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out)
             val notes = shares.take(n).map { Settlement(order.run, laid.gift.formId, it, party) }
             tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), form, n, order, notes)))

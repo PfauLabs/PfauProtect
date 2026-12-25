@@ -225,13 +225,14 @@ internal class Pursuit(
             if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since, Shares(item.shares.take(n)).along(claimed)) else null
         }
         if (left > 0) {
-            val name = tools.name(item.formId)
-            order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы."))
             if (item.taker !is Stored) gone(item.formId, left)
-            // Their hands were looked into before all the rest was, and may have got some of it back meanwhile.
+            // Their hands were looked into before all the rest was, and may have got some of it back meanwhile. What is not in
+            // them then is said by that look.
             val player = (item.taker as? Carrier)?.takeIf { waits }?.let { tools.plugin.server.getPlayer(it.player) }
             val again = Owed(item.taker, item.formId, left, Trail(inside = item.trail.inside), item.since, item.shares)
-            if (player != null) steps.onPlayer(tools, player, {}) { fromPlayer(player, listOf(again)) }
+            val name = tools.name(item.formId)
+            val lost = { order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы.")) }
+            if (player == null) lost() else steps.onPlayer(tools, player, { lost() }) { fromPlayer(player, listOf(again)) }
         }
         take(next)
     }
@@ -524,17 +525,20 @@ class EntityHold(
             // What it came into the world wearing is its own, and on no record.
             val encoded = codec.encodeOrNull(stack)?.takeIf { !place.pocket.worn || place.under.slot in booked }
             if (stack == null || encoded == null) return@mapNotNull null
+            // Where nothing may lie it goes with the entity, and comes back with it.
+            val pile = lay(entity, stack) ?: return@mapNotNull null
             place.stack = null
-            val pile = lay(entity, stack)
             Transfer(Cause.CONTAINER_BREAK_DROP, place.under, pile, encoded.form, encoded.damage, encoded.count, at, actor = actor)
         }
         captures.pockets.forget(entity)
         if (rows.isNotEmpty()) sink(rows)
     }
 
-    private fun lay(entity: Entity, stack: ItemStack): ItemEntityRef {
+    // Null where another plugin would not have it there.
+    private fun lay(entity: Entity, stack: ItemStack): ItemEntityRef? {
         val n = stack.amount
-        return ItemEntityRef(entity.world.dropItem(entity.location, stack) { captures.items.forgetBirth(it.uniqueId, n) }.uniqueId)
+        val pile = entity.world.dropItem(entity.location, stack) { captures.items.forgetBirth(it.uniqueId, n) }
+        return ItemEntityRef(pile.uniqueId).takeIf { pile.isInWorld }
     }
 
     // So many of a form more, or below zero less, in a slot by what others did.
@@ -589,7 +593,7 @@ class EntityHold(
     private fun putIn(entity: Entity, net: Net, stack: ItemStack): List<Pair<Holder, Int>> {
         val places = placesIn(entity)
         val own = places.firstOrNull { it.under == net.under }
-        val beside = if (own == null || own.pocket.worn) emptyList() else places.filter { it.pocket === own.pocket && it.stack == null }
+        val beside = if (own?.pocket?.worn != false) emptyList() else places.filter { it.pocket === own.pocket && it.stack == null }
         val went = ArrayList<Pair<Holder, Int>>()
         var left = stack.amount
         for (place in listOfNotNull(own) + beside) {
@@ -602,7 +606,7 @@ class EntityHold(
             if (place.pocket.worn) bookHeld(entity, place.under.slot, net.form)
             went += place.under to n
         }
-        if (left > 0) went += lay(entity, stack.clone().apply { amount = left }) to left
+        if (left > 0) went += (lay(entity, stack.clone().apply { amount = left }) ?: Void) to left
         return went
     }
 }

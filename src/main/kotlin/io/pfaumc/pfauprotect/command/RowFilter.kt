@@ -23,7 +23,9 @@ import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import java.util.Optional
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val VANILLA_NAMESPACE = "minecraft"
@@ -118,8 +120,12 @@ internal fun stateOf(ledger: RocksItemLog, id: Int): String =
 
 /** What a filter asks of others: whether an id is a player's, and who hung the frame of a row, null where no row tells. */
 internal class Known(val isPlayer: (UUID) -> Boolean = { false }, private val hungBy: (EntityRow) -> UUID? = { null }) {
+    // A frame's story is walked once, however often its item went.
+    private val hung = ConcurrentHashMap<UUID, Optional<UUID>>()
+
     /** Out of a frame somebody else had hung. One nobody is known to have hung may be the taker's own. */
-    fun stolen(row: EntityRow): Boolean = row.actor != null && hungBy(row)?.let { it != row.actor } == true
+    fun stolen(row: EntityRow): Boolean = row.actor != null &&
+        hung.computeIfAbsent(row.uuid) { Optional.ofNullable(hungBy(row)) }.map { it != row.actor }.orElse(false)
 }
 
 // A rollback reads `user:` as what they did, never as standing near it, and leaves alone the rows of [NOT_DONE_THEN]: of its

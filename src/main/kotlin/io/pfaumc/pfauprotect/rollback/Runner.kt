@@ -582,6 +582,17 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
             val what = confiscations.describe(undoing.released, hide)
             sender.sayNamed(tr("  debts to the undone rollback struck off: $what", "  снимаются долги по отменяемому откату: $what"))
         }
+        if (undoing.late.isNotEmpty()) {
+            val who = undoing.late.joinToString(", ", transform = ::nameOrId)
+            sender.say(
+                tr(
+                    "  $who was paying a debt to the undone rollback at this moment, and it could not be struck off: what was taken " +
+                        "from them just now is to be handed back.",
+                    "  $who: долг по отменяемому откату отдавался в этот самый миг, снять его не удалось. Взятое у них сейчас " +
+                        "верни вручную.",
+                ),
+            )
+        }
         if (undoing.unrecorded) {
             sender.say(
                 tr(
