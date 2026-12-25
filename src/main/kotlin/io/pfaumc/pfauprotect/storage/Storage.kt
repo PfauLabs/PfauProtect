@@ -845,7 +845,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     fun owe(player: UUID, debt: Debt) = debts.owe(player, debt)
 
-    fun owedBy(player: UUID): List<OwedItem> = debts.owedBy(player)
+    fun owedBy(player: UUID, unclaimed: Boolean = false): List<OwedItem> = debts.owedBy(player, unclaimed)
 
     /** A form for a row that moves nothing to be written under, whichever; null in a ledger that has none. */
     internal fun anyForm(): ByteArray? = forms.any()

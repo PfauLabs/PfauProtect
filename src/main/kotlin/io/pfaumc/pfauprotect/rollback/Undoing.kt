@@ -439,7 +439,7 @@ internal class Undoing(
 
     /**
      * A giving back to a player, or a taking away, undone: it stands for as long as what it marked counts as given back.
-     * What a player got is taken from them and goes to whoever paid; what was taken away goes back to them.
+     * What a player got is taken from them and goes to whoever paid; what was taken away goes back to whoever it was taken from.
      */
     private fun undoHands(note: HandNote, mark: PostingRef) {
         val hands = Hands(note, listOf(mark))
@@ -448,7 +448,8 @@ internal class Undoing(
         hands.unpaid(site)
         val settled = earlier.recordsAt(site)
         settled.associateWithTo(undone) { abs(it.share.qty) }
-        for (one in settled) {
+        // What was put down comes first: out of that the others get theirs.
+        for (one in settled.sortedBy { it.share.qty }) {
             val from = one.party.source?.let(::storeOf)
             val n = abs(one.share.qty)
             val there = if (from == null) 0 else earlier.undidAt(from, one, n, put = true)
@@ -464,6 +465,7 @@ internal class Undoing(
                 back < n -> hands.giveUp(one, n - back)
             }
         }
+        hands.giveRest()
         if (moves.size == before) marks += mark
     }
 
@@ -479,6 +481,9 @@ internal class Undoing(
 
         // What was put down in place of what they did pay, by form.
         private val laid = HashMap<Long, Int>()
+
+        // The piles of that, still to go to whoever paid.
+        private val lying = HashMap<Long, Pair<Party, List<Owed>>>()
 
         // First what the player was to get and never got: that goes on without them.
         fun unpaid(site: Site) {
@@ -513,14 +518,29 @@ internal class Undoing(
         fun giveUp(one: Settlement, n: Int) {
             if (one.share.qty < 0) {
                 val free = drawn(excused, one.formId, n)
-                val lying = { part: Int -> if (part == 0) emptyList() else whoHas(one.party.who, one.formId, part, one.party.since) }
-                move(player, back = false, lying(free), Party(Void))
-                move(player, back = true, lying(n - free), one.party)
+                val there = { part: Int -> if (part == 0) emptyList() else whoHas(one.party.who, one.formId, part, one.party.since) }
+                move(player, back = false, there(free), Party(Void))
+                lying[one.formId] = one.party to lying[one.formId]?.second.orEmpty() + there(n - free)
                 return
             }
-            val rest = n - drawn(laid, one.formId, n)
-            if (rest > 0) move(player, back = true, listOf(Owed(Vanished(player), one.formId, rest)), one.party)
+            val put = drawn(laid, one.formId, n)
+            val (party, piles) = lying[one.formId] ?: (one.party to emptyList())
+            var left = put
+            val (mine, others) = piles.flatMap { pile ->
+                val part = minOf(left, pile.qty).also { left -= it }
+                listOf(true to pile.of(part), false to pile.of(pile.qty - part)).filter { it.second.qty > 0 }
+            }.partition { it.first }
+            lying[one.formId] = party to others.map { it.second }
+            // Off the ground it was taken, and there it goes; what came out of nothing, to nobody.
+            val nobodys = one.party.who == Void
+            val ground = one.party.who is ItemEntityRef && one.party.source is WorldBlock
+            val rest = Owed(Vanished(if (ground) NOBODY else player), one.formId, if (nobodys) 0 else n - put)
+            val all = mine.map { it.second } + listOf(rest).filter { it.qty > 0 }
+            move((one.party.who as? PlayerHolder)?.uuid ?: player, back = !ground && !nobodys, all, one.party)
         }
+
+        /** What was put down and nobody on record paid for. */
+        fun giveRest() = lying.values.forEach { (party, piles) -> move(player, back = true, piles, party) }
 
         // How much of [n] there still is of it there, which is then used up.
         private fun drawn(from: MutableMap<Long, Int>, formId: Long, n: Int): Int {
@@ -531,7 +551,9 @@ internal class Undoing(
 
         /** [n] of what the player got, to whoever paid for it. */
         fun handOver(formId: Long, n: Int, party: Party) {
-            if (n == 0) return
+            // Out of their own hands and back into them: it is where it was.
+            val own = (party.who as? PlayerHolder)?.uuid == player && party.at > 0
+            if (n == 0 || own) return
             val direct = drawn(waiting, formId, n)
             val held = if (n > direct) whoHas(note.hands, formId, n - direct, note.run) else emptyList()
             val all = held + listOf(Owed(Vanished(player), formId, direct)).filter { it.qty > 0 }

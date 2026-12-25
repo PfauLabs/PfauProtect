@@ -89,7 +89,15 @@ internal class Pursuit(
     fun take(owed: List<Owed>) = steps.now {
         for ((taker, all) in owed.groupBy { it.taker }) {
             when (taker) {
-                is Carrier -> fromCarrier(taker.player, all)
+                is Carrier -> {
+                    val oweAll = { all.forEach { owe(taker.player, it) } }
+                    val player = tools.plugin.server.getPlayer(taker.player)
+                    if (player == null) {
+                        tools.offThread(steps.one(oweAll))
+                    } else {
+                        steps.onPlayer(tools, player, { tools.offThread(steps.one(oweAll)) }) { fromPlayer(player, all) }
+                    }
+                }
                 is Lying -> fromLying(taker.entity, all)
                 is Stored -> for (item in all) {
                     val there = Trail(stashes = listOf(Stash(taker.at, item.qty, item.trail.inside)))
@@ -98,12 +106,6 @@ internal class Pursuit(
                 is Vanished -> Unit
             }
         }
-    }
-
-    private fun fromCarrier(carrier: UUID, all: List<Owed>) {
-        val oweAll = { all.forEach { owe(carrier, it) } }
-        val player = tools.plugin.server.getPlayer(carrier) ?: return tools.offThread(steps.one(oweAll))
-        steps.onPlayer(tools, player, { tools.offThread(steps.one(oweAll)) }) { fromPlayer(player, all) }
     }
 
     /** Leaves it to be taken on their next join. Off the region threads. */
@@ -137,14 +139,31 @@ internal class Pursuit(
             when {
                 haul.left == 0 -> Unit
                 item.trail.leads -> fromStashes(item, haul.left)
-                waits -> {
-                    val later = order.missing.short(player.uniqueId, Missed(this, item.of(haul.left)))
-                    if (later > 0) tools.offThread { owe(player.uniqueId, item.of(later)) }
-                }
-                else -> gone(item.formId, haul.left)
+                else -> lacks(player.uniqueId, item.of(haul.left))
             }
         }
         if (direct.isNotEmpty()) tools.sink(direct)
+    }
+
+    // A player has no more of it, but may still have to get some, with this rollback or for want of room with one before it:
+    // that is taken once they have it.
+    private fun lacks(player: UUID, item: Owed) {
+        val later = if (waits) order.missing.short(player, Missed(this, item)) else 0
+        tools.offThread(
+            steps.one {
+                if (later > 0) owe(player, item.of(later))
+                val due = -ledger.owedBy(player, unclaimed = true)
+                    .filter { it.formId == item.formId && it.debt.answer?.run != order.run }
+                    .sumOf { it.qty }
+                val n = minOf(maxOf(due, 0), item.qty)
+                if (waits) {
+                    for (missed in order.missing.claim(player, item.formId, n)) missed.pursuit.owe(player, missed.item)
+                } else {
+                    if (n > 0) owe(player, item.of(n))
+                    if (n < item.qty) gone(item.formId, item.qty - n)
+                }
+            },
+        )
     }
 
     // Out of the places a carrier put it into since, newest first, each on its own thread.
@@ -224,11 +243,14 @@ internal class Pursuit(
             left -= n
             if (n > 0) Owed(one.taker, one.formId, n, one.trail, one.since, Shares(item.shares.take(n)).along(claimed)) else null
         }
-        if (left > 0) {
+        val carrier = (item.taker as? Carrier)?.player
+        if (left > 0 && carrier != null && !waits) {
+            lacks(carrier, item.of(left))
+        } else if (left > 0) {
             if (item.taker !is Stored) gone(item.formId, left)
             // Their hands were looked into before all the rest was, and may have got some of it back meanwhile. What is not in
             // them then is said by that look.
-            val player = (item.taker as? Carrier)?.takeIf { waits }?.let { tools.plugin.server.getPlayer(it.player) }
+            val player = carrier?.let(tools.plugin.server::getPlayer)
             val again = Owed(item.taker, item.formId, left, Trail(inside = item.trail.inside), item.since, item.shares)
             val name = tools.name(item.formId)
             val lost = { order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы.")) }

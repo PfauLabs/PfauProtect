@@ -66,7 +66,10 @@ import org.bukkit.inventory.ItemStack as BukkitItemStack
 private const val CHEST_OF_BOB = "u:Bob r:3"
 private const val ALL_OF_BOB = "u:Bob r:20"
 private const val HANDS_OF_ALICE = "u:Alice a:item"
+private const val HANDS_OF_BOB = "u:Bob a:item"
 private const val UNDO = "a:rollback r:20"
+private const val AIR = "minecraft:air"
+private const val STONE = "minecraft:cobblestone"
 
 // How many games are played, and how many of the last lines the moderator read are in a failure.
 private const val GAMES = 400
@@ -184,7 +187,7 @@ class RollbackModelTest : TracedLoot() {
         private val console = consoleOf()
         private val confiscations: Confiscations
         private val rollbacks: Rollbacks
-        private val start: Long
+        private var start: Long
         private val total: Map<Goods, Int>
 
         // Not there and told of, or told to have been given out of nothing.
@@ -193,11 +196,21 @@ class RollbackModelTest : TracedLoot() {
 
         // Set while a rollback stands that the moderator was told has failed halfway.
         private var halfway = false
+
+        // Set once a rollback was undone whose records a purge took: its blocks change, and nothing else does.
+        private var unrecorded = false
         private val placed = ArrayList<BlockPos>()
+
+        // Alice's, for Bob to break.
+        private val wall = List(3) { BlockPos(west + 1 + it, 64, 2) }
 
         // What Bob put into his chest, which a rollback of that takes out of it again, and to nobody.
         private val hoarded = HashMap<Goods, Int>()
         private var emptied = false
+
+        // What came into his hands, which a rollback of those takes away, and to nobody.
+        private val got = HashMap<Goods, Int>()
+        private var stripped = false
 
         // How much there was of everything right before each rollback, but for what a purge has let go of since.
         private val sums = HashMap<Long, Map<Goods, Int>>()
@@ -282,7 +295,12 @@ class RollbackModelTest : TracedLoot() {
             for ((at, owner) in listOf(chest to hers, stash to thief)) {
                 val pos = BlockPos(at.x, at.y, at.z)
                 ground.put(pos, Blocks.CHEST.defaultBlockState())
-                filed(pos, ground.level.getBlockState(pos).asBlockData().asString, owner)
+                filed(pos, AIR to ground.level.getBlockState(pos).asBlockData().asString, owner)
+            }
+            for (pos in wall) {
+                ground.put(pos, Blocks.COBBLESTONE.defaultBlockState())
+                filed(pos, AIR to STONE, hers)
+                file(Cause.BLOCK_PLACE, Void to placeOf(pos), Some(Goods.STONE.item, 1), hers.id)
             }
             for ((i, some) in listOf(Some(Items.ENDER_PEARL, 16), Some(Items.ENDER_PEARL, 16), Some(Items.COBBLESTONE, 40)).withIndex()) {
                 ground.slotsAt(chest).set(i, ItemStack(some.item, some.n))
@@ -295,9 +313,13 @@ class RollbackModelTest : TracedLoot() {
             pass(Cause.INVENTORY_LOAD)
         }
 
-        private fun filed(pos: BlockPos, after: String, by: Person) = checkNotNull(logs.get(world)).submit(
-            BlockChange(pos.x, pos.y, pos.z, "minecraft:air", after, Cause.BLK_PLAYER_PLACE, System.currentTimeMillis(), actor = by.id),
-        )
+        private fun filed(pos: BlockPos, turned: Pair<String, String>, by: Person) {
+            val cause = if (turned.second == AIR) Cause.BLK_PLAYER_BREAK else Cause.BLK_PLAYER_PLACE
+            val row = BlockChange(pos.x, pos.y, pos.z, turned.first, turned.second, cause, System.currentTimeMillis(), actor = by.id)
+            checkNotNull(logs.get(world)).submit(row)
+        }
+
+        private fun placeOf(pos: BlockPos) = WorldBlock(world, pos.x, pos.y, pos.z)
 
         private fun file(cause: Cause, way: Pair<Holder, Holder>, some: Some, by: UUID? = null, spot: WorldBlock? = null) {
             val form = codec.encode(some.item.defaultInstance).form
@@ -370,6 +392,7 @@ class RollbackModelTest : TracedLoot() {
             val n = random.nextInt(1, minOf(held, 9) + 1)
             val to = thief.give(goods, n) ?: return
             slots.set(i, slots.get(i).copyWithCount(held - n))
+            got.merge(goods, n, Int::plus)
             moved(Cause.CONTAINER_REMOVE, chest.copy(slot = i) to PlayerInv(thief.id, to), Some(goods.item, n), thief)
             steps += "Bob takes $n $goods from the chest"
         }
@@ -402,19 +425,36 @@ class RollbackModelTest : TracedLoot() {
             val n = pile.stack.amount
             val to = who.give(goods, n) ?: return
             ground.piles.remove(pile.id)
-            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), Some(goods.item, n), who)
+            if (who == thief) got.merge(goods, n, Int::plus)
+            val spot = pile.item.location.let { WorldBlock(world, it.blockX, it.blockY, it.blockZ) }
+            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), Some(goods.item, n), who, spot)
             steps += "${who.name} picks up $n $goods"
         }
 
         private fun place() {
-            val pos = (0..5).map { BlockPos(west + 5 + it, 64, 5) }.firstOrNull { ground.level.getBlockState(it).isAir } ?: return
+            // Never twice in one place: one that a rollback took away is to be counted.
+            val pos = BlockPos(west + 5 + placed.size, 64, 5)
             val from = thief.take(Goods.STONE, 1) ?: return
             placed += pos
             ground.put(pos, Blocks.COBBLESTONE.defaultBlockState())
-            filed(pos, "minecraft:cobblestone", thief)
-            val at = WorldBlock(world, pos.x, pos.y, pos.z)
-            moved(Cause.BLOCK_PLACE, PlayerInv(thief.id, from) to at, Some(Goods.STONE.item, 1), thief)
+            filed(pos, AIR to STONE, thief)
+            moved(Cause.BLOCK_PLACE, PlayerInv(thief.id, from) to placeOf(pos), Some(Goods.STONE.item, 1), thief)
             steps += "Bob sets a block"
+        }
+
+        private fun mine() {
+            val pos = (wall + placed).filterNot { ground.level.getBlockState(it).isAir }.randomOrNull(random) ?: return
+            ground.put(pos, Blocks.AIR.defaultBlockState())
+            filed(pos, STONE to AIR, thief)
+            val pile = ground.lay(Location(ground.bukkit, pos.x + 0.5, 64.5, pos.z + 0.5), stackOf(Goods.STONE.item, 1))
+            val form = codec.encode(Goods.STONE.item.defaultInstance).form
+            unwritten = true
+            log.submit(
+                listOf(placeOf(pos) to Void, Void to ItemEntityRef(pile.id)).map { (from, to) ->
+                    Transfer(Cause.BLOCK_DROP, from, to, form, null, 1, System.currentTimeMillis(), actor = thief.id)
+                },
+            )
+            steps += "Bob breaks the block at ${pos.x - west}"
         }
 
         private fun connect(who: Person) {
@@ -427,14 +467,18 @@ class RollbackModelTest : TracedLoot() {
         private fun purge() {
             steps += "/pp purge"
             sums.clear()
-            log.purgeBefore(System.currentTimeMillis(), dryRun = false)
-            checkNotNull(logs.get(world)).purgeBefore(System.currentTimeMillis(), dryRun = false)
+            // What is older is not rolled back any more: the newest row of a block stays, and nothing of what fell out of it.
+            val until = tick()
+            start = until
+            log.purgeBefore(until, dryRun = false)
+            checkNotNull(logs.get(world)).purgeBefore(until, dryRun = false)
         }
 
         // Whether there was anything to do.
         private fun rollback(words: String, since: Long): Boolean {
             steps += "/pp rollback $words"
             emptied = emptied || words == ALL_OF_BOB
+            stripped = stripped || words == HANDS_OF_BOB
             val query = parseLookupQuery("$words t:1h").copy(secondsBack = null, fromMillis = since)
             val runs = log.runs().size
             rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
@@ -462,6 +506,7 @@ class RollbackModelTest : TracedLoot() {
         }
 
         private fun told(line: String) {
+            unrecorded = unrecorded || "an undone rollback has no records" in line
             halfway = halfway || line.startsWith("Taking back what the rollback gave back failed")
             for (goods in Goods.entries) {
                 val n = Regex("^\\s*(\\d+) ${goods.said} (.*)").find(line)?.groupValues ?: continue
@@ -495,10 +540,10 @@ class RollbackModelTest : TracedLoot() {
             tick()
             assertEquals(emptyList<String>(), failures, ::story)
             for (goods in Goods.entries) {
-                // A block taken away again is nobody's.
-                val blocks = if (goods == Goods.STONE) placed.count { ground.level.getBlockState(it).isAir } else 0
-                val gone = blocks + (lost[goods] ?: 0) + if (emptied) hoarded[goods] ?: 0 else 0
-                val bounds = total.getValue(goods) - gone..total.getValue(goods) + (extra[goods] ?: 0)
+                val blocks = if (goods == Goods.STONE) blocksGone() else 0
+                val taken = (if (emptied) hoarded[goods] ?: 0 else 0) + if (stripped) got[goods] ?: 0 else 0
+                val gone = blocks + (lost[goods] ?: 0) + taken
+                val bounds = total.getValue(goods) - gone..total.getValue(goods) + (extra[goods] ?: 0) + if (unrecorded) blocks else 0
                 assertTrue(halfway || sum(goods) in bounds) { "$goods: ${sum(goods)} and not $bounds${story()}" }
             }
             val places = listOf(chest, stash)
@@ -511,18 +556,26 @@ class RollbackModelTest : TracedLoot() {
             }
         }
 
+        // A block taken away again is nobody's.
+        private fun blocksGone() = if (unrecorded) (placed + wall).size else placed.count { ground.level.getBlockState(it).isAir }
+
         // What players do, whoever of them is there.
         private fun act() {
             val goods = Goods.entries.random(random)
-            when (random.nextInt(11)) {
-                0, 1, 2 -> if (thief.online) steal(goods)
-                3 -> if (thief.online) hoard(goods)
-                4 -> if (thief.online) drop(thief, goods)
-                5 -> pick(people[2])
-                6 -> if (thief.online) place()
-                7, 8, 9 -> if (hers.online) drop(hers, goods)
-                else -> if (thief.online) pick(thief)
+            when (random.nextInt(14)) {
+                0 -> pick(people[2])
+                1, 2, 3 -> if (hers.online) drop(hers, goods)
+                else -> if (thief.online) grief(goods)
             }
+        }
+
+        private fun grief(goods: Goods) = when (random.nextInt(10)) {
+            0, 1, 2 -> steal(goods)
+            3 -> hoard(goods)
+            4 -> drop(thief, goods)
+            5 -> place()
+            6, 7 -> mine()
+            else -> pick(thief)
         }
 
         fun play() {
@@ -530,15 +583,16 @@ class RollbackModelTest : TracedLoot() {
                 act()
                 check()
             }
-            var last = rolledBack(if (random.nextBoolean()) CHEST_OF_BOB else HANDS_OF_ALICE, start, start)
+            var last = rolledBack(listOf(CHEST_OF_BOB, HANDS_OF_ALICE, HANDS_OF_BOB).random(random), start, start)
             repeat(random.nextInt(1, 7)) {
-                when (random.nextInt(18)) {
+                when (random.nextInt(20)) {
                     0, 1 -> last = rolledBack(if (random.nextBoolean()) ALL_OF_BOB else CHEST_OF_BOB, start, last)
-                    2 -> last = rolledBack(HANDS_OF_ALICE, start, last)
+                    2 -> last = rolledBack(if (random.nextBoolean()) HANDS_OF_ALICE else HANDS_OF_BOB, start, last)
                     in 3..9 -> last = rolledBack(UNDO, last, last)
                     10 -> connect(thief)
                     11, 12 -> connect(hers)
                     13 -> purge()
+                    14, 15 -> last = undoneScattered(last)
                     else -> act()
                 }
                 check()
@@ -547,15 +601,26 @@ class RollbackModelTest : TracedLoot() {
             check()
         }
 
+        // What Alice got back she lets go of again, some of it, and is then to give up from more places than one, maybe once
+        // she is there again; not all of it lands.
+        private fun undoneScattered(last: Long): Long {
+            val got = rolledBack(HANDS_OF_ALICE, start, last, Trouble.NONE)
+            if (hers.online) for (goods in Goods.entries) drop(hers, goods)
+            if (random.nextBoolean()) pick(people.drop(1).filter { it.online }.random(random))
+            if (random.nextInt(3) == 0) connect(hers)
+            val undone = rolledBack(UNDO, got, got, listOf(Trouble.NONE, Trouble.FEW_PILES).filter { it in troubles }.randomOrNull(random))
+            return if (random.nextInt(3) == 0) undone else rolledBack(UNDO, undone, undone, Trouble.NONE)
+        }
+
         // The moment before the last rollback that did anything: undone is what came after it. With something going wrong now
         // and then; what went smoothly is run once more or undone at once.
-        private fun rolledBack(words: String, since: Long, last: Long): Long {
+        private fun rolledBack(words: String, since: Long, last: Long, wrong: Trouble? = null): Long {
             val before = tick()
             sums[before] = sumOfAll()
             val (was, talk) = picture() to said.size
-            trouble = if (random.nextBoolean()) Trouble.NONE else troubles.random(random)
+            trouble = wrong ?: if (random.nextBoolean()) Trouble.NONE else troubles.random(random)
             if (trouble != Trouble.NONE) steps += "with $trouble:"
-            ground.stays = placed.randomOrNull(random).takeIf { trouble == Trouble.BLOCK_STAYS }
+            ground.stays = (wall + placed).randomOrNull(random).takeIf { trouble == Trouble.BLOCK_STAYS }
             val ran = rollback(words, since)
             val smooth = trouble == Trouble.NONE && said.drop(talk).none { "beyond" in it || "gone since" in it }
             trouble = Trouble.NONE

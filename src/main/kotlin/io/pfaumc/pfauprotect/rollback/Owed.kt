@@ -60,8 +60,9 @@ data class Lying(val entity: UUID) : Taker {
 }
 
 // Nobody: the pile burned, despawned or fell out of the world. Nothing can be taken back from it, and what a
-// player is owed of it can only be given out of nothing, as it exists nowhere any more.
-data class Vanished(val entity: UUID) : Taker
+// player is owed of it can only be given out of nothing, as it exists nowhere any more. [paidFor]: a rollback took it for what
+// this player was to give up.
+data class Vanished(val entity: UUID, val paidFor: UUID? = null) : Taker
 
 // The container or the entity it went into, at slot 0: a chest, a hopper, a donkey, a mob that picked it up. Taken out of
 // there, and what is no longer there is beyond reach.
@@ -326,6 +327,26 @@ internal class Histories(
     /** What was settled so far, by the place it came out of: every item followed asks. */
     val settled by settled
 
+    private val dues by lazy {
+        val notes = ledger.runs().flatMap { ledger.handsOf(it.start) }.filter { it.hands is PlayerInv }
+        val filed = notes.associateBy { it.txId }
+        // A giving back takes away from who had got it each time it is undone, whoever gets it then; a taking away, each time
+        // it stands again.
+        val debtors = notes.associate { note ->
+            val chain = generateSequence(note) { filed[it.mark.txId] }.toList()
+            (note.run to note.hands) to chain.last().takeIf { it.back == (chain.size % 2 == 0) }
+        }
+        this.settled.values.flatten().filter { it.share.qty > 0 }
+            .mapNotNull { one -> debtors[one.run to one.share.place]?.let { one.party.ref to it.player } }.toMap()
+    }
+
+    /** Whose hands were to give up what [out] took, or, where it was put down again since, what took it then. */
+    fun paidFor(out: LedgerEntry): UUID? {
+        if (out.cause != Cause.ROLLBACK) return null
+        val later = laid[out.ref].orEmpty().flatMap { rowsOf(it.party.who as ItemEntityRef) }.filter { it.qty < 0 }
+        return dues[out.ref] ?: later.firstNotNullOfOrNull(::paidFor)
+    }
+
     /**
      * As much as [need] of what an earlier rollback, or a command, had taken off the ground by [out], as the piles the undoing
      * of that put down for it.
@@ -338,8 +359,12 @@ internal class Histories(
             val pile = again.party.who as ItemEntityRef
             val n = minOf(left(), -again.share.qty)
             if (n > 0) found += pile to n
-            // The rest was taken from there by the undoing of that, and put down anew where this was undone in its turn.
-            for (row in rowsOf(pile)) if (row.qty < 0 && left() > 0) found += laidAgain(row, left())
+            // The rest was taken from there by the undoing of that, and put down anew where this was undone in its turn; or
+            // somebody had picked it up, got it back with that, and has it still.
+            for (row in rowsOf(pile)) if (row.qty < 0 && left() > 0) {
+                val taken = row.cause == Cause.ROLLBACK || row.commandTaken
+                if (taken) found += laidAgain(row, left()) else if (n == 0) found += pile to minOf(left(), -row.qty)
+            }
         }
         return found
     }
@@ -525,7 +550,8 @@ internal class Tracer(
                 val last = (from as? ItemEntityRef)?.uuid ?: (from as? EntitySlot)?.uuid ?: NOBODY
                 // What a command took can come back: whoever answers for it says so along the way it went.
                 val lost = if (out.commandTaken) load.of(rest).through(out.ref, -out.qty) else null
-                if (rest > 0) add(if (lost != null) found(Vanished(last), lost) else Owed(Vanished(last), load.formId, rest))
+                val nobody = Vanished(last, histories.paidFor(out))
+                if (rest > 0) add(if (lost != null) found(nobody, lost) else Owed(nobody, load.formId, rest))
             } else {
                 val leaving = Leaving(from, out.txId, out.timestamp)
                 addAll(trace(out.counterparty, load.of(n).through(out.ref, -out.qty), leaving, hops + 1))
@@ -552,8 +578,9 @@ internal class Tracer(
     }
 }
 
-// Whose loss it was when a container's own use of it made an end of it: fuel burnt, a potion brewed.
-private val NOBODY = UUID(0, 0)
+// Whose loss it was when a container's own use of it made an end of it, fuel burnt or a potion brewed; whose a debt is that only
+// stands for what lies in the world, or what an undoing puts there out of nothing.
+internal val NOBODY = UUID(0, 0)
 
 internal fun birthsOf(rows: List<LedgerEntry>) = rows.filter { it.qty > 0 && it.cause != Cause.ITEM_MERGE }
 
@@ -703,15 +730,17 @@ private fun undoneHops(takenBack: List<Trace>): Map<Hop, Int> {
 /**
  * What a player who was offline owes, followed as a rollback run while they were online would follow it,
  * from when its window opened; only what is nowhere to be found is forgiven. What somebody else has back already is looked
- * for past what they passed on as well; what was only taken away from them, or no record says which, is not.
+ * for past what they passed on as well, and so is what an undoing takes: it was put back where it lay, or was given to who
+ * had paid, for the debt. What was only taken away from them, or no record says which, is not.
  */
 internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>): Map<OwedItem, Owed> {
     val debts = owed.filter { it.qty > 0 }
     val since = debts.minOfOrNull { it.since } ?: 0
     val trails = Trails(ledger, Tracer(Histories(ledger, since), Spent(ledger.askedSince(since))))
+    val undoings = ledger.runs().filter { it.undid.isNotEmpty() }.mapTo(HashSet()) { it.start }
     return debts.associateWith { item ->
         val shares = item.debt.answer?.shares.orEmpty()
-        val returned = shares.any { (it.place as? PlayerHolder)?.uuid != player }
+        val returned = item.debt.answer?.run in undoings || shares.any { (it.place as? PlayerHolder)?.uuid != player }
         val followed = if (returned) trails::pursue else trails::follow
         followed(player, item.formId, item.qty, item.since).answering(Shares(shares))
     }

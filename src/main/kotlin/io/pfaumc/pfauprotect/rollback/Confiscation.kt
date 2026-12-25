@@ -62,9 +62,6 @@ private const val JOIN_DELAY_TICKS = 2L
 // The middle of a block.
 private const val HALF = 0.5
 
-// Whose a debt is that only stands for what lies in the world.
-private val NOBODYS = UUID(0, 0)
-
 /**
  * Takes back what a rollback put back from whoever carried it off. A player's slots are
  * written only by their pass, so what is taken from them leaves a reason for it, the way a `/clear`
@@ -194,10 +191,11 @@ class Confiscations(
                         // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
                         val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
                         val orders = HashMap<Pair<UUID?, Long>, Order>()
+                        val missing = Missing()
                         settleEach(turns, forgive) { item ->
                             val run = item.debt.answer?.run ?: 0
                             val order = orders.getOrPut(item.actor to run) {
-                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: Missing())
+                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing)
                             }
                             val made = madeFor[item]
                             if (made == null) {
@@ -237,7 +235,8 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         // What they were to get and never got is as good as taken.
         for (item in move.owed.filter { it.taker is Vanished }) {
             taken(item.formId, item.qty)
-            paidBy(PlayerInv(move.player, 0), item, hands, order)
+            val payer = (item.taker as Vanished).entity
+            paidBy(if (payer == NOBODY) Void else PlayerInv(payer, 0), item, hands, order)
         }
         mark(move, hands, order)
     }
@@ -550,7 +549,7 @@ internal class Giving(private val tools: Tools) {
             }
             if (n == gift.qty) failed()
         }
-        val owed = OwedItem(NOBODYS, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
+        val owed = OwedItem(NOBODY, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
         val made = madeOwed(owed) {} ?: return@offThread lost(gift.qty, null)
         val world = Bukkit.getWorld(laid.at.world) ?: return@offThread lost(gift.qty, null)
         val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)

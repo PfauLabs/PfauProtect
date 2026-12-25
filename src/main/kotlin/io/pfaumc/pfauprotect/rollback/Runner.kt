@@ -547,7 +547,7 @@ class Runner(
                 say.unread(player, moves.filter { it.unread }.flatMap { move -> move.owed.map { it.formId } })
                 val (back, away) = moves.filterNot { it.unread }.partition { it.back }
                 if (back.isNotEmpty()) say.givingBack(player, merged(back.flatMap { it.owed }))
-                if (away.isNotEmpty()) say.takingBack(merged(away.flatMap { it.owed }))
+                say.takingAway(away)
                 if (!apply) continue
                 for (move in back) confiscations.hands.restore(move, handsOf(player), order)
                 for (move in away) confiscations.hands.takeAway(move, handsOf(player), order)
@@ -583,16 +583,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
         val hide = Places.hidden(sender)
         val back = undoing.owing.map { (player, debt) -> Owed(Carrier(player), debt.formId, abs(debt.qty)) } +
             undoing.laid.map(::lying)
-        if (back.isNotEmpty()) {
-            val what = confiscations.describe(back, hide)
-            sender.sayNamed(
-                if (apply) {
-                    tr("  giving back what the undone rollback took: $what", "  возвращаю изъятое отменённым откатом: $what")
-                } else {
-                    tr("  would give back what the undone rollback took: $what", "  будет возвращено изъятое отменяемым откатом: $what")
-                },
-            )
-        }
+        returning(back)
         if (undoing.released.isNotEmpty()) {
             val what = confiscations.describe(undoing.released, hide)
             sender.sayNamed(tr("  debts to the undone rollback struck off: $what", "  снимаются долги по отменяемому откату: $what"))
@@ -611,11 +602,31 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
         if (undoing.unrecorded) {
             sender.say(
                 tr(
-                    "  an undone rollback was run by an older version: what it took and what is owed to it do not go back.",
-                    "  отменяемый откат выполнен прежней версией: изъятое им и долги не возвращаются.",
+                    "  an undone rollback has no records (an older version ran it, or a purge took them): what it took does not go back.",
+                    "  у отменяемого отката нет записей (его выполнила прежняя версия или их удалила очистка): изъятое им не возвращается.",
                 ),
             )
         }
+    }
+
+    private fun returning(back: List<Owed>) {
+        if (back.isEmpty()) return
+        val what = confiscations.describe(back, Places.hidden(sender))
+        sender.sayNamed(
+            if (apply) {
+                tr("  giving back what the undone rollback took: $what", "  возвращаю изъятое отменённым откатом: $what")
+            } else {
+                tr("  would give back what the undone rollback took: $what", "  будет возвращено изъятое отменяемым откатом: $what")
+            },
+        )
+    }
+
+    /** What came into players' hands is taken away; what an undone rollback took off the ground and nobody has goes there again. */
+    fun takingAway(moves: List<HandMove>) {
+        val (laid, owed) = moves.flatMap { move -> move.owed.map { move to it } }
+            .partition { (move, item) -> move.origin.lay != null && item.taker is Vanished }
+        takingBack(merged(owed.map { it.second }))
+        returning(laid.map { (_, item) -> Owed(Lying(UUID.randomUUID()), item.formId, item.qty) })
     }
 
     /** What of an earlier rollback the words of this one part. */

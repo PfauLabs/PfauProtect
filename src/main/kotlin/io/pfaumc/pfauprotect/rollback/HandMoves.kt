@@ -257,9 +257,10 @@ private class Losses(
         }
     }
 
-    // What the player has again is not lost. A pile whose rows name no place fell where the loss was.
+    // What the player has again is not lost, nor what was taken in place of what they were to give up and did not have.
+    // A pile whose rows name no place fell where the loss was.
     private fun onward(owed: List<Owed>, since: Long, spot: WorldBlock?): List<Owed> =
-        owed.filter { it.taker != Carrier(player) }.flatMap { item ->
+        owed.filter { it.taker != Carrier(player) && (it.taker as? Vanished)?.paidFor != player }.flatMap { item ->
             val lying = item.taker as? Lying
             when {
                 item.taker is Carrier -> passedOn(item.taker, item, maxOf(since, item.since))

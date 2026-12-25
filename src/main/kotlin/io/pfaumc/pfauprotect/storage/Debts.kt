@@ -155,7 +155,9 @@ internal class Debts(
         batch.put(cf, key, value.toByteArray())
     }
 
-    fun owedBy(player: UUID): List<OwedItem> = under(ByteWriter(UUID_SIZE).uuid(player).toByteArray())
+    /** [unclaimed]: without what is being settled right now. */
+    fun owedBy(player: UUID, unclaimed: Boolean): List<OwedItem> =
+        under(ByteWriter(UUID_SIZE).uuid(player).toByteArray()).filterNot { unclaimed && it.number in claimed }
 
     /** What everybody owes and is owed: as few as are offline between a rollback and their next join. */
     fun all(): List<OwedItem> = under(ByteArray(0))
