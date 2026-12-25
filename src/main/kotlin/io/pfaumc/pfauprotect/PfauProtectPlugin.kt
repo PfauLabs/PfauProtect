@@ -45,6 +45,7 @@ import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.MobItemListener
 import io.pfaumc.pfauprotect.capture.item.NestedCaptureListener
 import io.pfaumc.pfauprotect.capture.item.ProjectileListener
+import io.pfaumc.pfauprotect.capture.item.SpillListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
@@ -491,7 +492,7 @@ class PfauProtectPlugin : JavaPlugin() {
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
         val creativeModes = CreativeModes(this, stash, capture)
-        val holders = HolderListener(capture, codec, origins, ::onBlock)
+        val spills = SpillListener(codec, origins, loot) { entityCapture.ending(it, actor = null) }
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
@@ -499,7 +500,8 @@ class PfauProtectPlugin : JavaPlugin() {
             },
             MobItemListener(codec, mechanisms, origins, inventories, ::onRegion),
             CommandListener(capture, codec, origins, ::onEntity),
-            holders,
+            HolderListener(capture, codec, origins, ::onBlock),
+            spills,
             MechanismCaptureListener(codec, mechanisms),
             // Breaking a shulker box, the nested capture writes the owner mark onto the stack that was
             // just dropped and the block capture then reads the form of that same stack. Handlers of equal
@@ -569,7 +571,7 @@ class PfauProtectPlugin : JavaPlugin() {
             val spilling = entity is Vehicle && entity !is LivingEntity
             if (spilling) loot.rolls(entity, actor)
             entityCapture.ending(entity, actor)
-            if (spilling) holders.spills(entity, actor)
+            if (spilling) spills.spills(entity, actor)
             return {}
         }
 

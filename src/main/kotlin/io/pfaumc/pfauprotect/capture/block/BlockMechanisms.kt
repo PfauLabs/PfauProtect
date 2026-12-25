@@ -259,6 +259,13 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         notes += Thrown(thrower, Booking(from, cause, null, null), key, qty, until)
     }
 
+    /** Writes a birth that was [accounted] for at first: out of [from], or for null as one nothing explains. */
+    fun born(entity: UUID, from: Holder?, key: ItemKey, qty: Int, tag: Any) {
+        val sure = if (from == null) Confidence.INFERRED else Confidence.FACT
+        expect(entity, from ?: Void, if (from == null) Cause.ITEM_SPAWN else Cause.CONTAINER_BREAK_DROP, key, qty, null, sure, tag)
+        take(ItemEntityRef(entity), key, qty) { it is OfEntity && it.entity == entity }
+    }
+
     /** The birth of this entity is written by its own transaction, so the spawn must stay silent. */
     fun accounted(entity: UUID, qty: Int) {
         if (qty <= 0) return

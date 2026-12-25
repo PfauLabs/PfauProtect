@@ -19,8 +19,8 @@ class HandlersTest {
     )
 
     // The chat plugin rewrites a message before the capture can read it: this one only notes what it was. A broken cart
-    // rolls its loot before the handlers that read what it held.
-    private val early = setOf("ChatCapture.onChatPrefix", "LootListener.onVehicleBreaks")
+    // rolls its loot, and one gone unannounced is filled again, before the handlers that read what it held.
+    private val early = setOf("ChatCapture.onChatPrefix", "LootListener.onVehicleBreaks", "SpillListener.onGone")
 
     // Attribution hears the same player actions the capture writes, and a refused one names nobody.
     private fun listeners(): List<Class<*>> = listOf("capture", "attribution").flatMap { listeners("io/pfaumc/pfauprotect/$it") }

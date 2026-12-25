@@ -70,6 +70,8 @@ batch of block rows, just before it, and are read from disk rather than kept in 
 - Player slots are written only by the recompute pass. Events leave an `Intent` (`Intents.kt`), and the pass
   diffs the inventory and assigns causes. An item swapped into the hand and used up before the pass ran never shows in
   the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
+- A chest cart or boat struck, blown up or killed by command says so before its chest falls out. One that goes any other way
+  spills first and is heard of after (`SpillListener`): the piles wait, within that one call, until the removal names the cart.
 - The form a placed block was built from is a note against its position (`PlacedForms`, `PlacedNotes.kt`): in memory at
   once, in the base through the ledger's writer. What needs the form in the event reads it there (`takeFormsAt`: a blast,
   a piston, a falling block). A command, a rollback and `logChange` only file what they replaced, so they leave a `writeOff` in the

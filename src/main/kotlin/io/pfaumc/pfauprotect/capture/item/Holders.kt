@@ -31,10 +31,8 @@ import org.bukkit.event.player.PlayerArmorStandManipulateEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
-import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.EquipmentSlot
-import org.bukkit.inventory.InventoryHolder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import org.bukkit.inventory.ItemStack as BukkitItemStack
@@ -262,29 +260,6 @@ class HolderListener(
                 val from = takeFrom(mob, index, removed.form)
                 capture.intend(click.player, Intent(Cause.CONTAINER_REMOVE, from = from, form = removed.form, qty = removed.count))
             }
-        }
-    }
-
-    // What falls out of a chest boat or a chest minecart falls straight out of its slots, with no drop
-    // event of its own, right after this one.
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onVehicleDestroy(event: VehicleDestroyEvent) = spills(event.vehicle, (event.attacker as? Player)?.uniqueId)
-
-    /** A cart or a boat goes, and its chest falls out of it the moment it does. */
-    fun spills(vehicle: Entity, actor: UUID?) {
-        val contents = (vehicle as? InventoryHolder)?.inventory?.contents ?: return
-        val spot = spotOf(vehicle.location)
-        for ((slot, stack) in contents.withIndex()) {
-            val encoded = codec.encodeOrNull(stack) ?: continue
-            origins.expect(
-                EntitySlot(vehicle.uniqueId, slot),
-                Cause.CONTAINER_BREAK_DROP,
-                encoded.key,
-                spot,
-                encoded.count,
-                actor,
-                tag = vehicle.uniqueId,
-            )
         }
     }
 

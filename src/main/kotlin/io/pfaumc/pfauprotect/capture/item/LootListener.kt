@@ -23,6 +23,7 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryHolder
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Files what a loot table brought into a chest, a pot or a cart. */
 class LootListener(
@@ -53,8 +54,21 @@ class LootListener(
             }
         } else if (holder is Entity) {
             // A chest that rides: a cart's or a boat's.
-            holder.scheduler.run(plugin, { recordLoot(holder.inventory, generated, actor, containerHolders(holder.inventory)) }, null)
+            rolled[holder.uniqueId] = Rolled(generated, actor)
+            holder.scheduler.run(plugin, { landed(holder) }, null)
         }
+    }
+
+    private class Rolled(val loot: List<Stack>, val actor: UUID?)
+
+    // What was rolled into a cart and is not in its slots yet.
+    private val rolled = ConcurrentHashMap<UUID, Rolled>()
+
+    /** What was last rolled into a cart is in its slots by now: a tick later, or as it goes before that. */
+    internal fun landed(cart: Entity) {
+        val got = rolled.remove(cart.uniqueId) ?: return
+        val inventory = (cart as InventoryHolder).inventory
+        recordLoot(inventory, got.loot, got.actor, containerHolders(inventory))
     }
 
     internal fun recordLoot(inventory: Inventory, generated: List<Stack>, actor: UUID?, at: ((slot: Int) -> Holder)?) {
