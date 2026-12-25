@@ -284,8 +284,8 @@ class Rollbacks(
             )
             Taking.Busy -> sender.say(
                 tr(
-                    "Another rollback is still running; apply again once it has reported.",
-                    "Другой откат ещё идёт; примени снова, когда он отчитается.",
+                    "Another rollback or a purge is still running; apply again once it has reported.",
+                    "Ещё идёт другой откат или очистка; примени снова, когда они отчитаются.",
                 ),
             )
             is Taking.Started -> {
@@ -293,7 +293,7 @@ class Rollbacks(
                 // The permission may have been taken away since the preview: the place and filters stay, the heading is drawn again.
                 val (query, target) = previewAsk(sender, taken.asked.target, taken.asked.query)
                 val release: () -> Unit = {
-                    slot.release(taken.at)
+                    slot.turn.release(taken.at)
                     tellReal?.invoke()
                 }
                 run(Ask(sender, target, query, apply = true, Ends(release)))
@@ -301,14 +301,25 @@ class Rollbacks(
         }
     }
 
-    fun runningSince(): Long? = slot.runningSince()
+    fun runningSince(): Long? = slot.turn.runningSince()
+
+    /** [work] with no rollback beside it; false, and nothing done, while one runs. */
+    fun alone(work: () -> Unit): Boolean {
+        val held = slot.turn.hold() ?: return false
+        try {
+            work()
+        } finally {
+            slot.turn.release(held)
+        }
+        return true
+    }
 
     fun cancelPreview(sender: CommandSender) {
         if (slot.drop(keyOf(sender))) {
             hide(sender)
             return sender.say(tr("Rollback preview dropped.", "Предпросмотр отката сброшен."))
         }
-        if (slot.stop()) {
+        if (slot.turn.stop()) {
             return sender.say(
                 tr(
                     "Stopping the rollback that runs now: the chunks it has not reached yet stay as they are.",
@@ -329,7 +340,7 @@ class Rollbacks(
             Debug.log { "rollback ${if (ask.apply) "apply" else "preview"} by ${ask.sender.name} at ${target.label}: ${ask.query}" }
             var handed = false
             try {
-                read(ask, began)?.let { runner.start(ask, it) { slot.stopRequested } }
+                read(ask, began)?.let { runner.start(ask, it) { slot.turn.stopRequested } }
                 handed = true
             } finally {
                 if (!handed) {

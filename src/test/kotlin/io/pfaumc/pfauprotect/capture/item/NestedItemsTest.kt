@@ -185,6 +185,20 @@ class NestedItemsTest : OneLedger() {
         assertTrue(now.restock.isEmpty())
     }
 
+    // A debt was made of the box long before the purge that folded its rows into openings.
+    @Test
+    fun `a box owed since before a purge comes with what it held`() {
+        val box = shulker()
+        val owner = NestedItems.own(box)
+        log.submit(Transfer(Cause.BUNDLE_INSERT, Void, Nested(owner, 3), form(ItemStack(Items.DIAMOND)), null, 5, T0))
+        log.drain()
+        log.purgeBefore(T0 + 5_000, dryRun = false)
+
+        val made = withContents(log, codec, form(box), 1, null, T0 + 10)
+        assertEquals(5, NestedItems.contents(made.stack).single().second.count)
+        assertTrue(made.restock.isEmpty())
+    }
+
     // Two forms left standing in one slot is a gap in the rows: the box holds what arrived there last, and the
     // other is booked out, so the rows agree with what is given back.
     @Test

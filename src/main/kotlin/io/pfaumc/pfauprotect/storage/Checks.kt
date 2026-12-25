@@ -26,7 +26,13 @@ private val META_BLOCK_CURSOR = "block_cursor".toByteArray()
 
 private val WORLD_BLOCK_PREFIX = byteArrayOf(HolderType.WORLD_BLOCK.toByte())
 
-/** The sweeps over the whole ledger, a bounded stretch at a time, each resuming from its own stored cursor. */
+/** Where a sweep of the caller's own has got to: kept apart from the stored cursor, which the periodic pass moves on. */
+class Walk {
+    @Volatile
+    internal var at: ByteArray? = null
+}
+
+/** The sweeps over the whole ledger, a bounded stretch at a time, each resuming from its own stored cursor or the caller's. */
 internal class LedgerChecks(
     private val db: RocksDB,
     private val entriesCf: ColumnFamilyHandle,
@@ -38,7 +44,7 @@ internal class LedgerChecks(
     // Every posting that doesn't face the void needs its opposite half; a missing half is a hole in the
     // capture. Each pass resumes from a stored cursor, so the whole ledger is covered at a fixed cost per
     // pass.
-    fun sweep(limit: Int): SweepReport = gate.reading({ SweepReport(0, 0, emptyList(), false) }) {
+    fun sweep(limit: Int, own: Walk? = null): SweepReport = gate.reading({ SweepReport(0, 0, emptyList(), false) }) {
         val gaps = ArrayList<String>()
         var checked = 0
         var unreadable = 0
@@ -63,13 +69,13 @@ internal class LedgerChecks(
             last = key
             true
         }
-        val cursor = db.get(metaCf, META_SWEEP_CURSOR)
+        val cursor = cursor(META_SWEEP_CURSOR, own)
         // A trailing zero byte makes the first key after the cursor itself.
         walk(cursor?.let { it.copyOf(it.size + 1) })
         // The walk throws on an error rather than end, so this never wraps round past damage to restart
         // every pass at the first key.
         if (cursor != null && !found) walk(null)
-        if (reachedEnd || last == null) db.delete(metaCf, META_SWEEP_CURSOR) else db.put(metaCf, META_SWEEP_CURSOR, last)
+        park(META_SWEEP_CURSOR, own, last.takeUnless { reachedEnd })
         SweepReport(checked, unreadable, gaps, reachedEnd)
     }
 
@@ -82,9 +88,9 @@ internal class LedgerChecks(
      * The budget is counted in rows but spent at a position boundary: half of a position's postings
      * balance to something the position never held.
      */
-    fun blockPostings(limit: Int): BlockPostingsPage = gate.reading({ BlockPostingsPage(emptyList(), false) }) {
+    fun blockPostings(limit: Int, own: Walk? = null): BlockPostingsPage = gate.reading({ BlockPostingsPage(emptyList(), false) }) {
         if (limit <= 0) return BlockPostingsPage(emptyList(), false)
-        val cursor = db.get(metaCf, META_BLOCK_CURSOR)
+        val cursor = cursor(META_BLOCK_CURSOR, own)
         val positions = ArrayList<BlockPostings>()
         val entries = ArrayList<LedgerEntry>()
         var unreadable = 0
@@ -118,9 +124,16 @@ internal class LedgerChecks(
         if (reachedEnd && position != null) {
             positions += BlockPostings(entries.firstOrNull()?.holder as? WorldBlock, entries, unreadable)
         }
-        val end = settled
-        if (reachedEnd || end == null) db.delete(metaCf, META_BLOCK_CURSOR) else db.put(metaCf, META_BLOCK_CURSOR, end)
+        park(META_BLOCK_CURSOR, own, settled.takeUnless { reachedEnd })
         BlockPostingsPage(positions, reachedEnd)
+    }
+
+    private fun cursor(key: ByteArray, own: Walk?): ByteArray? = if (own != null) own.at else db.get(metaCf, key)
+
+    private fun park(key: ByteArray, own: Walk?, at: ByteArray?) = when {
+        own != null -> own.at = at
+        at == null -> db.delete(metaCf, key)
+        else -> db.put(metaCf, key, at)
     }
 
     private fun gapOf(entry: LedgerEntry): String? {

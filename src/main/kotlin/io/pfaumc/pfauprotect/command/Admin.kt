@@ -33,20 +33,25 @@ internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: S
         "the purge failed",
         tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
     ) {
-        val cutoff = System.currentTimeMillis() - seconds * MILLIS_PER_SECOND
-        running.drainAll()
-        val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
-        var rows = 0
-        var entities = 0
-        for (world in running.blocks.worlds) {
-            val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
-            rows += r
-            entities += e
-        }
-        val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
-        sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
+        val alone = running.rollbacks.alone { purge(running, sender, age, seconds, confirm) }
+        if (!alone) sender.say(purgeRefusal(seconds))
     }
     return Command.SINGLE_SUCCESS
+}
+
+private fun purge(running: Running, sender: CommandSender, age: String, seconds: Long, confirm: Boolean) {
+    val cutoff = System.currentTimeMillis() - seconds * MILLIS_PER_SECOND
+    running.drainAll()
+    val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
+    var rows = 0
+    var entities = 0
+    for (world in running.blocks.worlds) {
+        val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
+        rows += r
+        entities += e
+    }
+    val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
+    sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
 }
 
 // A task that dies off the region threads would leave the sender staring at a command that answered nothing, so any
@@ -70,7 +75,7 @@ private fun purgeRefusal(seconds: Long?) = if (seconds == null) {
         "Очистка отклонена: укажи возраст не меньше дня, например 90d.",
     )
 } else {
-    tr("Purge refused: a rollback is running.", "Очистка отклонена: идёт откат.")
+    tr("Purge refused: a rollback or another purge is running.", "Очистка отклонена: идёт откат или другая очистка.")
 }
 
 private fun purgeStarting(age: String, confirm: Boolean) = if (confirm) {

@@ -44,9 +44,25 @@ class RollbackSlotTest {
             slot.ready("alice", slot.preview("alice", here, parseLookupQuery(words)))
             now += 240_000
             val taken = slot.take("alice") as Taking.Started
-            slot.release(taken.at)
+            slot.turn.release(taken.at)
             assertEquals(span, taken.asked.query.fromTs(now) to taken.asked.query.toTs(now), words)
         }
+    }
+
+    // The ledger takes no rows while a purge walks it, an hour on a big one.
+    @Test
+    fun `no rollback starts beside a purge, however long it takes`() {
+        val held = slot.turn.hold()!!
+        now += STALE_MILLIS + 1
+        shown("alice")
+        assertSame(Taking.Busy, slot.take("alice"))
+        assertNull(slot.turn.hold(), "nor another purge")
+        assertNull(slot.turn.runningSince())
+        assertFalse(slot.turn.stop(), "nothing for /pp cancel to stop")
+        slot.turn.release(held)
+        assertTrue(slot.take("alice") is Taking.Started)
+        assertNull(slot.turn.hold(), "and none beside a rollback")
+        assertTrue(slot.turn.stop())
     }
 
     // A wide window reads for minutes; the wait for apply starts once it is shown.
@@ -102,7 +118,7 @@ class RollbackSlotTest {
         shown("bob")
         assertSame(Taking.Busy, slot.take("bob"))
 
-        slot.release(first.at)
+        slot.turn.release(first.at)
         assertTrue(slot.take("bob") is Taking.Started, "the preview waited for the slot")
     }
 
@@ -112,21 +128,21 @@ class RollbackSlotTest {
         now += STALE_MILLIS
         val next = started("bob")
 
-        slot.release(lost.at)
-        assertEquals(next.at, slot.runningSince())
-        slot.release(next.at)
-        assertNull(slot.runningSince())
+        slot.turn.release(lost.at)
+        assertEquals(next.at, slot.turn.runningSince())
+        slot.turn.release(next.at)
+        assertNull(slot.turn.runningSince())
     }
 
     @Test
     fun `a cancel while the rollback still reads holds until the next one starts`() {
-        assertFalse(slot.stop(), "nothing runs to stop")
+        assertFalse(slot.turn.stop(), "nothing runs to stop")
         val first = started("alice")
-        assertTrue(slot.stop())
-        assertTrue(slot.stopRequested)
+        assertTrue(slot.turn.stop())
+        assertTrue(slot.turn.stopRequested)
 
-        slot.release(first.at)
+        slot.turn.release(first.at)
         started("bob")
-        assertFalse(slot.stopRequested)
+        assertFalse(slot.turn.stopRequested)
     }
 }

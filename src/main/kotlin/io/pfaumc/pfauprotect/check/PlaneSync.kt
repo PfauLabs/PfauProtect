@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockPostings
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.Walk
 
 // The states that can stand in a position without an item ever having been made into one. A block row
 // stores a number standing for the whole state string, and the check has to be answerable against a
@@ -83,8 +84,8 @@ private enum class Outcome { CHECKED, SETTLING, UNREADABLE, UNRECORDED, OVERDRAW
  */
 class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs) {
 
-    fun pass(limit: Int, now: Long): PlaneReport {
-        val page = ledger.blockPostings(limit)
+    fun pass(limit: Int, now: Long, own: Walk? = null): PlaneReport {
+        val page = ledger.blockPostings(limit, own)
         val gaps = ArrayList<PlaneGap>()
         val overdrawn = ArrayList<Overdraft>()
         val counts = page.positions.groupingBy { settle(it, now, gaps, overdrawn) }.eachCount()

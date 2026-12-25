@@ -126,7 +126,7 @@ private const val BY_ACTOR_FAMILY = 12
 
 // Rows that name their player only as the actor, with none of the player's own slots at either end, so the player's
 // holders never lead to them: a throw straight out of somebody's container, and CoreProtect's deposits and
-// withdrawals, which face the void.
+// withdrawals, which face the void. Indexed beside them is what a command did to a pile ([LedgerEntry.commanded]).
 private val ACTOR_INDEXED = setOf(Cause.CONTAINER_THROW, Cause.CP_CONTAINER_ADD, Cause.CP_CONTAINER_REMOVE)
 
 private val IMPORTED_MOVES = setOf(Cause.CP_CONTAINER_ADD, Cause.CP_CONTAINER_REMOVE)
@@ -416,8 +416,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // ordinal as the key, the compensating tx_id as the value.
     private val compensatedCf: ColumnFamilyHandle
 
-    // What a rollback took back from a player who was offline, kept until they join: the player and an
-    // ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
+    // What a rollback is to take from a player who was offline or, below zero, to give them, kept until they join: see [Debts].
     private val confiscationsCf: ColumnFamilyHandle
 
     // Every posting of a container or a block position again, by world, chunk and time: see [ChunkTime].
@@ -533,7 +532,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private val checks = LedgerChecks(db, entriesCf, metaCf, gate, registries) { transactionEntries(it) }
     private val undo = UndoBook(db, metaCf, gate, registries)
     private val settlements = Settlements(db, metaCf, gate, registries)
-    private val debts = Debts(db, confiscationsCf, gate, registries, undo, ::writeSynced)
+    private val debts = Debts(db, confiscationsCf, gate, registries, undo) { fill ->
+        beforeWrite()
+        writeSynced(fill)
+    }
 
     init {
         failClosed {
@@ -659,8 +661,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     }
 
     /**
-     * The rows [ACTOR_INDEXED] holds that name [actor], newest first, as many as [keep] keeps up to [limit], stepping
-     * over at most [steps] of them before the page says it was cut short.
+     * The rows the actor index holds that name [actor] ([ACTOR_INDEXED] and commands on piles), newest first, as many as
+     * [keep] keeps up to [limit], stepping over at most [steps] of them before the page says it was cut short.
      */
     fun actorPage(
         actor: UUID,
@@ -725,6 +727,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             WriteBatch().use { batch ->
                 val held = HashMap<Triple<Holder, Long, Int?>, Int>()
                 val broken = HashSet<Long>()
+                val ended = undo.endedBefore(cutoff)
+                val carried = settlements.carriedBy(ended)
+                val standing = HashSet<Long>()
                 var deleted = 0
                 // A posting whose form cannot be read has no opening to stand for it, and deleting it would
                 // take its holder's balance with it: it stays.
@@ -742,6 +747,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                         }
                         deleted++
                         if (!dryRun) deletePosting(batch, key, entry, broken)
+                    } else if (entry != null && entry.txId in carried) {
+                        standing += entry.txId
                     }
                 }
                 val openings = held.filterValues { it != 0 }.map { (key, qty) ->
@@ -754,7 +761,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 }
                 if (!dryRun) {
                     for (opening in openings) writeTransaction(batch, listOf(opening))
-                    undo.purge(batch, cutoff)
+                    undo.purge(batch, ended, standing)
                     batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                     db.write(writeOptions, batch)
                 }
@@ -822,9 +829,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         totals
     }
 
-    fun sweep(limit: Int): SweepReport = checks.sweep(limit)
+    fun sweep(limit: Int, own: Walk? = null): SweepReport = checks.sweep(limit, own)
 
-    fun blockPostings(limit: Int): BlockPostingsPage = checks.blockPostings(limit)
+    fun blockPostings(limit: Int, own: Walk? = null): BlockPostingsPage = checks.blockPostings(limit, own)
 
     fun owe(player: UUID, debt: Debt) = debts.owe(player, debt)
 
@@ -951,7 +958,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         stopping = { !running },
         // The transaction queue too: one queued between the writer's last poll and the stop is still to be written.
         idle = { overlay.isEmpty && queue.isEmpty() },
-        beforeEach = overlay::writePending,
+        beforeEach = {
+            overlay.writePending()
+            debts.kept.retry()
+        },
     ) { batch ->
         writing.withLock { writeAll(batch) }
         transactionsWritten.addAndGet(batch.size.toLong())

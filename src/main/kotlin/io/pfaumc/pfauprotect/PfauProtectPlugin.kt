@@ -327,7 +327,7 @@ internal class Running(
     var tokens: Tokens? = null,
     var api: Api? = null,
     // The one CoreProtect import of this run, if one was started, with the thread that runs it.
-    var cpImport: Pair<CoreProtectImport, Thread>? = null,
+    @Volatile var cpImport: Pair<CoreProtectImport, Thread>? = null,
 ) {
     fun drainAll() {
         ledger.drain()
@@ -1121,6 +1121,15 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun importStart(source: CommandSourceStack, until: String, from: String, path: String): Int = withRunning(
         source,
     ) { running, sender ->
+        // Where the journal begins is read from the base.
+        offThread(
+            sender,
+            "the import did not start",
+            tr("The import did not start; the server log has the details.", "Импорт не начался; подробности в логе сервера."),
+        ) { synchronized(running) { startImport(running, sender, until, from, path) } }
+    }
+
+    private fun startImport(running: Running, sender: CommandSender, until: String, from: String, path: String) {
         if (running.cpImport?.second?.isAlive == true) {
             sender.say(
                 tr(
@@ -1128,7 +1137,7 @@ class PfauProtectPlugin : JavaPlugin() {
                     "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл.",
                 ),
             )
-            return 0
+            return
         }
         val moment = runCatching { Instant.parse(until).toEpochMilli() }.getOrNull()
         if (moment == null) {
@@ -1138,13 +1147,13 @@ class PfauProtectPlugin : JavaPlugin() {
                     "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z.",
                 ),
             )
-            return 0
+            return
         }
         val file = Path.of(path)
         val refusal = importRefusal(moment, running.ledger.journalStart(), from, path)
         if (refusal != null) {
             sender.say(refusal)
-            return 0
+            return
         }
         val job = CoreProtectImport(
             file,

@@ -149,7 +149,8 @@ internal fun withContents(
     for (row in ledger.holderEntries(Nested(owner, 0), 0, Long.MAX_VALUE, limit = NESTED_ROWS)) {
         val booked = slots.getOrPut((row.holder as Nested).index) { LinkedHashMap() }.getOrPut(row.itemFormId) { Booked() }
         booked.now += row.qty
-        if (row.timestamp > upTo) continue
+        // A purge's opening stands for what was put in before it, however late it is dated.
+        if (row.timestamp > upTo && row.cause != Cause.PURGE_OPENING) continue
         booked.then += row.qty
         if (row.qty > 0) {
             booked.damage = row.damage

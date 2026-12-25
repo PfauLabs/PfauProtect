@@ -40,6 +40,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class StorageTest : OneLedger() {
@@ -180,6 +181,21 @@ class StorageTest : OneLedger() {
 
         assertEquals(6, sweptInSteps(100), "the rest of the seeded rows plus the one written since the pause")
         assertEquals(1, log.holderEntries(position, 0, Long.MAX_VALUE).size)
+    }
+
+    // The periodic pass stopped half way; a check run by hand reads from the first row and leaves its place alone.
+    @Test
+    fun `a walk of one's own starts at the first row and moves nobody else's`() {
+        val whole = sweptInSteps(100)
+        val blocks = log.blockPostings(1_000).positions.size
+        log.sweep(2)
+        log.blockPostings(1)
+        assertEquals(whole, log.sweep(1_000, Walk()).checked)
+        assertEquals(blocks, log.blockPostings(1_000, Walk()).positions.size)
+        val own = Walk()
+        assertFalse(log.sweep(3, own).reachedEnd)
+        assertEquals(whole - 3, log.sweep(1_000, own).checked)
+        assertEquals(whole - 2, sweptInSteps(100), "the stored one goes on from where it stood")
     }
 
     private fun sweptInSteps(step: Int): Int {
@@ -384,6 +400,60 @@ class StorageTest : OneLedger() {
         assertTrue(log.settled(T0, chest).isEmpty())
         assertEquals(listOf(5), log.settled(T0 + 1_000, chest).map { it.share.qty })
         assertEquals(listOf(T0 + 5_000), log.runsAt(T0 + 9_000).map { it.start })
+    }
+
+    // Bob joined long after the rollback, and what he had stashed was taken out of his chest then: its row outlives the run.
+    @Test
+    fun `a purge leaves what a late join settled for as long as the row it came out by`() {
+        val form = byteArrayOf(1)
+        val stash = Container(world, 5, 64, 5, 0)
+        log.fileRun(RunNote(T0, T0 + 100, bob))
+        fun late(at: Long) = log.submit(
+            Transfer(
+                Cause.ROLLBACK,
+                stash,
+                Void,
+                form,
+                null,
+                1,
+                at,
+                notes = listOf(Settlement(T0, 7, Share(chest, 1), Party(PlayerInv(bob, 0), T0 - 1, source = stash))),
+            ),
+        )
+        late(T0 + 5_000)
+        late(T0 + 9_000)
+        log.drain()
+        assertEquals(2, log.settledOutOf(setOf(stash)).size)
+
+        log.purgeBefore(T0 + 7_000, dryRun = false)
+        assertEquals(1, log.settledOutOf(setOf(stash)).size)
+        log.purgeBefore(T0 + 10_000, dryRun = false)
+        assertTrue(log.settledOutOf(setOf(stash)).isEmpty())
+    }
+
+    // The disk is full while Bob joins and pays: struck off, his debt is not asked for again, and a new one is not lost.
+    @Test
+    fun `a debt the disk refused is written once it can be`() {
+        log.owe(bob, Debt(7, 3, alice))
+        val paid = log.owedBy(bob)
+        val full = AtomicBoolean(true)
+        log.beforeWrite = { if (full.get()) throw RocksDBException("No space left on device") }
+        assertTrue(paid.all(log::claim))
+        log.forgive(paid)
+        log.release(paid)
+        assertTrue(log.owedBy(bob).isEmpty())
+        assertFalse(log.stands(paid.single()))
+        log.owe(alice, Debt(8, 2, bob))
+
+        full.set(false)
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (log.owedBy(alice).isEmpty()) {
+            check(System.nanoTime() < deadline) { "the refused debt was not written again" }
+            Thread.sleep(5)
+        }
+        reopen()
+        assertTrue(log.owedBy(bob).isEmpty())
+        assertEquals(listOf(2), log.owedBy(alice).map { it.qty })
     }
 
     // A box changed in the pass that first sees it: its rows are still with the writer when the question comes.

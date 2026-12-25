@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.check
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.SweepReport
+import io.pfaumc.pfauprotect.storage.Walk
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Level
@@ -66,6 +67,10 @@ internal class Passes(
     // names each overdraft once a start: what it names after the first cycle is news.
     private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
 
+    // Of a pass run by hand: from the first row on, and after the round limit from where the last one stopped.
+    private val ledgerWalk = Walk()
+    private val planeWalk = Walk()
+
     fun logLedgerPass() = logPass { checkLedger(1, it) }
 
     fun logPlanePass() = logPass { checkPlanes(1, false, it) }
@@ -82,8 +87,8 @@ internal class Passes(
     // rather than once the ledger is already being read in anger; /pp verify runs rounds to the end.
     // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
     fun checkLedger(rounds: Int, report: (String, String) -> Unit, hide: Boolean = false): Boolean {
-        val totals = LedgerTotals(inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES) })
         val whole = rounds > 1
+        val totals = LedgerTotals(inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES, ledgerWalk.takeIf { whole }) })
         if (!whole && !totals.found && !totals.cameRound) return false
         report(
             "Transaction invariant: ${totals.checked} entries, ${totals.gaps.size} gaps, ${totals.unreadable} unreadable.",
@@ -105,8 +110,8 @@ internal class Passes(
         // Reading as though a settle window's worth of time had already passed is what lets a position
         // touched a moment ago be judged at all.
         val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
-        val totals = PlaneTotals(inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now) })
         val whole = rounds > 1
+        val totals = PlaneTotals(inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now, planeWalk.takeIf { whole }) })
         if (!whole && !totals.found && !totals.cameRound) return false
         reportPlaneTotals(totals, report)
         reportAll(totals.gaps, report) { gapLine(it, hide) }

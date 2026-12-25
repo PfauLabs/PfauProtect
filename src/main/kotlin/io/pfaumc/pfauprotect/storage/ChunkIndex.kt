@@ -60,8 +60,8 @@ internal const val ROW_TAIL_SIZE = 8 + 8 + 1
  * or holder type the row is in, and the rest of the position. Inside a chunk the rows then sort by time,
  * where the rows themselves sort by position first, and a radius reads the newest of a chunk without stepping
  * through the history of every position in it. The value is empty, except under [HolderType.SPOT_TAG]: that
- * entry stands for a player's posting that has a spot instead of a position of its own, and its value is the
- * key of that posting in the entries family.
+ * entry stands for a posting of a player's, or of a command's on a pile or an entity, that has a spot instead of a
+ * position of its own, and its value is the key of that posting in the entries family.
  */
 internal object ChunkTime {
     private const val POSITION_REST = Zcode.SIZE - Zcode.CHUNK_PREFIX_SIZE

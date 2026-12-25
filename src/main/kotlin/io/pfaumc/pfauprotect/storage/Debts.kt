@@ -13,10 +13,13 @@ import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
+import org.rocksdb.RocksDBException
 import org.rocksdb.WriteBatch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
+import java.util.logging.Level
 import kotlin.math.abs
 
 /**
@@ -65,6 +68,29 @@ private const val DEBT_SIZE = 34
 internal const val VAR_INT_SIZE = 5
 private const val NOTE_SIZE = 48
 
+/** Writes that go down at once, each on its own; one the disk refuses is kept for [retry]. */
+internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Unit) {
+    // In order.
+    private val refused = ConcurrentLinkedQueue<(WriteBatch) -> Unit>()
+
+    // The world has changed by then and nothing else tells of it: one that failed would be settled twice, or never.
+    fun write(fill: (WriteBatch) -> Unit) = try {
+        // Behind those refused before it: it may strike off what one of them has yet to put on record.
+        if (refused.isEmpty()) writeSynced(fill) else refused += fill
+    } catch (failure: RocksDBException) {
+        LOGGER.log(Level.SEVERE, "a debt could not be written; it is kept and tried again with the ledger's rows", failure)
+        refused += fill
+    }
+
+    /** Writes what the disk refused before; throws while it still refuses. On the ledger's writer. */
+    fun retry() {
+        while (true) {
+            writeSynced(refused.peek() ?: return)
+            refused.remove()
+        }
+    }
+}
+
 // What rollbacks owe players who were not there to give it back, kept until they join: the player and an
 // ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
 internal class Debts(
@@ -73,8 +99,13 @@ internal class Debts(
     private val gate: BaseGate,
     private val registries: Registries,
     private val book: UndoBook,
-    private val writeSynced: ((WriteBatch) -> Unit) -> Unit,
+    writeSynced: ((WriteBatch) -> Unit) -> Unit,
 ) {
+    val kept = KeptWrites(writeSynced)
+
+    // Struck off, on disk or still among the kept.
+    private val struck = ConcurrentHashMap.newKeySet<Long>()
+
     private val nextOwed = AtomicLong(System.currentTimeMillis() * 1000)
 
     // Those being settled, and those an undoing took off the record while a join may have them read already.
@@ -85,7 +116,7 @@ internal class Debts(
      * and fsynced, because the rollback has already put the items back where they came from and the
      * only other record of the debt is in memory.
      */
-    fun owe(player: UUID, debt: Debt) = writeSynced { put(it, player, debt) }
+    fun owe(player: UUID, debt: Debt) = kept.write { put(it, player, debt) }
 
     // `since`, the slots and the answer each trail what was kept before them, so an older debt reads as one without, and an
     // older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
@@ -127,7 +158,7 @@ internal class Debts(
             found += OwedItem(ByteReader(key).uuid(), key, Debt(formId, qty, actor, since, slots, answer))
             true
         }
-        found
+        if (struck.isEmpty()) found else found.filterNot { it.number in struck }
     }
 
     private fun answerIn(value: ByteReader): Answer {
@@ -144,18 +175,23 @@ internal class Debts(
     fun release(items: List<OwedItem>) = items.filter(::stands).forEach { claimed.remove(it.number) }
 
     /** Whether it is on record still. */
-    fun stands(item: OwedItem): Boolean = gate.reading({ false }) { db.get(cf, item.key) != null }
+    fun stands(item: OwedItem): Boolean = gate.reading({ false }) { item.number !in struck && db.get(cf, item.key) != null }
 
     fun forgive(owed: List<OwedItem>) {
         if (owed.isEmpty()) return
-        gate.reading({}) { writeSynced { batch -> for (item in owed) batch.delete(cf, item.key) } }
+        // Also where the disk refuses it: they stand no more.
+        owed.mapTo(struck) { it.number }
+        gate.reading({}) { kept.write { batch -> for (item in owed) batch.delete(cf, item.key) } }
     }
 
-    fun exchange(all: Exchange) = writeSynced { batch ->
-        for (item in all.forgiven) batch.delete(cf, item.key)
-        for ((player, debt) in all.owed) put(batch, player, debt)
-        for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
-        for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
+    fun exchange(all: Exchange) {
+        all.forgiven.mapTo(struck) { it.number }
+        kept.write { batch ->
+            for (item in all.forgiven) batch.delete(cf, item.key)
+            for ((player, debt) in all.owed) put(batch, player, debt)
+            for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
+            for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
+        }
     }
 }
 
@@ -178,6 +214,22 @@ private const val OVERLAPS = 4
 
 private fun runKey(kind: ByteArray, run: Long) = ByteWriter(kind.size + Long.SIZE_BYTES).bytes(kind).longBE(run)
 
+private fun settlement(key: ByteArray, value: ByteReader, registries: Registries): Settlement {
+    val at = ByteReader(key.copyOfRange(SETTLED.size, key.size))
+    val run = at.longBE()
+    val place = at.holder(registries)
+    val formId = value.varLong()
+    val qty = value.zigZagInt()
+    val who = value.holder(registries)
+    val since = value.varLong()
+    val asItWas = value.varLong()
+    val swap = value.swap()
+    val got = value.ref()
+    val source = if (value.remaining > 0) value.holder(registries) else null
+    val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
+    return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref), swap, key)
+}
+
 /** Reads the settlements [UndoBook] files. */
 internal class Settlements(
     private val db: RocksDB,
@@ -194,29 +246,16 @@ internal class Settlements(
     /** What the rollbacks begun at [since] or later settled. */
     fun since(since: Long): List<Settlement> = read(SETTLED, runKey(SETTLED, since).toByteArray())
 
+    /** The postings by which what the rollbacks of [runs] settled left where it was; a late join's come long after the run. */
+    fun carriedBy(runs: (Long) -> Boolean): Set<Long> = since(0).filter { runs(it.run) }.mapNotNullTo(HashSet()) { it.party.ref?.txId }
+
     private fun read(prefix: ByteArray, from: ByteArray?): List<Settlement> = gate.reading({ emptyList() }) {
         val found = ArrayList<Settlement>()
         db.forEachUnder(cf, prefix, reverse = false, from = from) { key, bytes ->
-            found += settlement(key, ByteReader(bytes))
+            found += settlement(key, ByteReader(bytes), registries)
             true
         }
         found
-    }
-
-    private fun settlement(key: ByteArray, value: ByteReader): Settlement {
-        val at = ByteReader(key.copyOfRange(SETTLED.size, key.size))
-        val run = at.longBE()
-        val place = at.holder(registries)
-        val formId = value.varLong()
-        val qty = value.zigZagInt()
-        val who = value.holder(registries)
-        val since = value.varLong()
-        val asItWas = value.varLong()
-        val swap = value.swap()
-        val got = value.ref()
-        val source = if (value.remaining > 0) value.holder(registries) else null
-        val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
-        return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref), swap, key)
     }
 }
 
@@ -323,16 +362,23 @@ internal class UndoBook(
         return RunNote(ByteReader(key.copyOfRange(RUNS.size, key.size)).longBE(), end, actor, List(value.varInt()) { value.longBE() })
     }
 
-    /**
-     * Lets go of the rollbacks whose every row is older than [cutoff]: not before, the rows would find nothing to undo by.
-     * With them goes what a late join settled for one let go of already.
-     */
-    fun purge(batch: WriteBatch, cutoff: Long) {
+    /** Which rollbacks a purge up to [cutoff] lets go of: those that ended before it. */
+    fun endedBefore(cutoff: Long): (Long) -> Boolean {
         val kept = runs().filter { it.end == 0L || it.end >= cutoff }.mapTo(HashSet()) { it.start }
+        return { run -> run < cutoff && run !in kept }
+    }
+
+    /**
+     * Lets go of the rollbacks of [gone] with every row of theirs: not before, the rows would find nothing to undo by. What a
+     * late join settled for one stays while the posting it left by does, one of [standing].
+     */
+    fun purge(batch: WriteBatch, gone: (Long) -> Boolean, standing: Set<Long>) {
         for (kind in listOf(RUNS, SETTLED, HANDS)) {
-            db.forEachUnder(cf, kind, reverse = false) { key, _ ->
+            db.forEachUnder(cf, kind, reverse = false) { key, bytes ->
                 val run = ByteReader(key.copyOfRange(kind.size, kind.size + Long.SIZE_BYTES)).longBE()
-                if (run < cutoff && run !in kept) batch.delete(cf, key)
+                val stays = kind === SETTLED && standing.isNotEmpty() &&
+                    settlement(key, ByteReader(bytes), registries).party.ref?.txId in standing
+                if (gone(run) && !stays) batch.delete(cf, key)
                 true
             }
         }
