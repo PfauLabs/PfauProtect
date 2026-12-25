@@ -293,6 +293,9 @@ class PositionPlan(
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>) {
     // What stood where the rollback changed the world, for its neighbours to be told of once every chunk is done.
     internal val changed = LinkedHashMap<BlockPos, BlockState>()
+
+    // The copper bulbs there and beside, as they stood once every chunk was back and nothing had been told yet.
+    internal val lamps = HashMap<BlockPos, BlockState>()
 }
 
 sealed interface Reading

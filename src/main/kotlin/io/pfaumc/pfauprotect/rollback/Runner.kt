@@ -38,6 +38,7 @@ import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -388,7 +389,8 @@ class Runner(
             val settled = { entityJobs(total, ::finishing) }
             // A chunk a /pp cancel kept the rollback from is left as it was, its water too.
             val begun = ConcurrentLinkedQueue<Pair<ServerLevel, ChunkPlan>>()
-            val planned = work.flatMapTo(HashSet()) { (_, chunk) -> chunk.positions.map { it.at } }
+            // Of two chunks side by side, one region's and so one after the other, the later finds the first one's blocks back.
+            val planned = work.flatMapTo(ConcurrentHashMap.newKeySet()) { (_, chunk) -> chunk.positions.map { it.at } }
             eachChunk(work, { if (apply) settle(begun.toList(), settled) else settled() }) { level, chunk ->
                 if (apply && stopped()) {
                     total.add(Tally().apply { skipped = chunk.positions.size })
@@ -398,6 +400,7 @@ class Runner(
                     guarded(Level.SEVERE, "a rollback chunk at ${chunk.chunkX} ${chunk.chunkZ} failed", failed) {
                         total.add(chunks.run(level, chunk, actor, apply, planned))
                     }
+                    if (apply) chunk.positions.forEach { planned -= it.at }
                 }
                 progress.step()
             }

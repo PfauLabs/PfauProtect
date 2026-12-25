@@ -38,7 +38,9 @@ import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.Direction
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.PoweredRailBlock
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.block.state.properties.RailShape
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
@@ -640,6 +642,23 @@ class BlockDestructionTest : BothPlanes() {
 
         val quiet = listOf(Blocks.POWERED_RAIL, Blocks.REDSTONE_WIRE, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.TORCH, Blocks.CACTUS)
         assertEquals(listOf(true, true, true, true, false, false), quiet.map(::goesUnannounced))
+        val climbing = Blocks.POWERED_RAIL.defaultBlockState().setValue(PoweredRailBlock.SHAPE, RailShape.ASCENDING_WEST)
+        val flat = listOf(Blocks.RAIL, Blocks.TORCH).map { it.defaultBlockState() }
+        assertEquals(listOf(Direction.WEST, null, null), (listOf(climbing) + flat).map(::leansOn))
+    }
+
+    // Bob poured lava there once. The water a command sets beside it has no row before the command is through.
+    @Test
+    fun `what hardens while a command runs is the command's`() {
+        val lava = Blocks.LAVA.defaultBlockState().asBlockData()
+        val attribution = Attribution(shared.registries, logs) { T0 }.apply { placed(WorldBlock(world, 5, 64, 7), lava.asString, bob) }
+        val block = blockStub(world, 5, 64, 7, lava)
+        fun hardened(by: UUID?) = CommandBirths.during(
+            listOf(CommandBirths.Area(world, BoundingBox(6, 64, 7, 6, 64, 7), Cause.CMD_SETBLOCK_FILL_FILL, by)),
+        ) { listener(attribution).formedBy(block, lava.asString) }
+        assertEquals(alice, hardened(alice)?.actor)
+        assertNull(hardened(null), "the console's")
+        assertEquals(bob, listener(attribution).formedBy(block, lava.asString)?.actor)
     }
 
     // Lava lights the air a plank burnt away in this tick left: the burn's own read is on its way and files the plank to

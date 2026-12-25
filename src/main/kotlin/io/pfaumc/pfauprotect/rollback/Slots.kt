@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.pagePayload
 import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.util.ProblemReporter
@@ -74,11 +75,10 @@ internal fun slotsOf(entity: BlockEntity?): Slots? = when (entity) {
 /**
  * What the chest halves among [put] need to stand as a pair again. Each half is put back from its own rows, and
  * the plan may hold only one of them: a radius that takes in one half, a filter or a later change that keeps the
- * other where it stands, left single by the break. Applied, the world reshapes a neighbour outside the plan; a
- * preview's ghost has nothing to reshape it, and the client drew half a chest beside a single one. A half that
- * names a partner which is no half of it is drawn so and taken apart at the next update. So a single chest it can
- * join becomes its other half, and with none it is single itself. Two chests put side by side as singles name no
- * partner and stay as they are.
+ * other where it stands, left single by the break. Nothing else reshapes them, in the world or in a preview. A half
+ * that names a partner which is no half of it is drawn so and taken apart at the next update. So a single chest it can
+ * join becomes its other half, whichever of the two is among [put], and with none it is single itself. Two chests put
+ * side by side as singles name no partner and stay as they are.
  */
 internal fun pairChests(
     put: Collection<BlockPos>,
@@ -86,10 +86,17 @@ internal fun pairChests(
     reachable: (BlockPos) -> Boolean,
 ): Map<BlockPos, BlockState> {
     val fixes = LinkedHashMap<BlockPos, BlockState>()
-    for (pos in put) {
+    fun partnerOf(pos: BlockPos, state: BlockState): BlockPos? {
+        val half = state.block is ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+        return if (half) ChestBlock.getConnectedBlockPos(pos, state) else null
+    }
+    // And the halves beside that name one of them.
+    val halves = put + put.flatMap { pos ->
+        Direction.Plane.HORIZONTAL.map(pos::relative).filter { reachable(it) && partnerOf(it, stateAt(it)) == pos }
+    }
+    for (pos in halves) {
         val state = fixes[pos] ?: stateAt(pos)
-        if (state.block !is ChestBlock || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) continue
-        val at = ChestBlock.getConnectedBlockPos(pos, state)
+        val at = partnerOf(pos, state) ?: continue
         if (reachable(at)) {
             val partner = fixes[at] ?: stateAt(at)
             val other = state.getValue(ChestBlock.TYPE).opposite

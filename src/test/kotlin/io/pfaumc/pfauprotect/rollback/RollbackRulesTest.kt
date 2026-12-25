@@ -560,6 +560,16 @@ class RollbackRulesTest {
             pairChests(put, { world[it] ?: Blocks.AIR.defaultBlockState() }) { true }
 
         assertEquals(mapOf(right to chest(ChestType.RIGHT)), pair(mapOf(left to chest(ChestType.LEFT), right to chest(ChestType.SINGLE))))
+        assertEquals(
+            mapOf(right to chest(ChestType.RIGHT)),
+            pair(mapOf(left to chest(ChestType.LEFT), right to chest(ChestType.SINGLE)), put = listOf(right)),
+            "the other half is back already, from another chunk",
+        )
+        assertEquals(
+            mapOf(left to chest(ChestType.SINGLE)),
+            pair(mapOf(left to chest(ChestType.LEFT)), put = listOf(right)),
+            "and that one never came",
+        )
         assertEquals(mapOf(left to chest(ChestType.SINGLE)), pair(mapOf(left to chest(ChestType.LEFT))))
         assertEquals(
             mapOf(left to chest(ChestType.SINGLE)),

@@ -44,6 +44,7 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
+import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.BucketItem
@@ -59,6 +60,7 @@ import net.minecraft.world.level.block.LiquidBlockContainer
 import net.minecraft.world.level.block.RedstoneWireBlock
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
+import net.minecraft.world.level.block.state.properties.RailShape
 import net.minecraft.world.level.material.FlowingFluid
 import org.bukkit.Bukkit
 import org.bukkit.ExplosionResult
@@ -134,6 +136,17 @@ import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // These drop themselves and leave with no destroy event, so their drops are expected from the shake that takes them.
 internal fun goesUnannounced(block: NmsBlock) = block is BaseRailBlock || block is RedstoneWireBlock || block is DiodeBlock
+
+/** The side a climbing rail leans on. It falls without it, though it says it can stand on what is below. */
+internal fun leansOn(state: NmsBlockState): Direction? = when ((state.block as? BaseRailBlock)?.let { state.getValue(it.shapeProperty) }) {
+    RailShape.ASCENDING_EAST -> Direction.EAST
+    RailShape.ASCENDING_WEST -> Direction.WEST
+    RailShape.ASCENDING_NORTH -> Direction.NORTH
+    RailShape.ASCENDING_SOUTH -> Direction.SOUTH
+    else -> null
+}
+
+private fun holds(block: CraftBlock, side: Direction) = NmsBlock.canSupportRigidBlock(block.level, block.position.relative(side))
 
 // Only these two take blocks away. A wind charge raises the same event with `TRIGGER_BLOCK` and moves
 // nothing, and a plugin can turn any explosion into `KEEP`.
@@ -876,12 +889,18 @@ class BlockDestructionListener(
         }
     }
 
+    // Who hardened this. While a command runs it is the command's: the liquid it set down has no row yet.
+    internal fun formedBy(block: Block, before: String): Attributed? {
+        val command = CommandBirths.behind(block.world.uid) ?: return metBy(block, before)
+        return command.actor?.let(::Attributed)
+    }
+
     /**
      * Who let the liquid run that turned into stone here, or hardened the concrete powder: the block put
      * down a moment ago first, then the liquids that met, by the tracker and then by the bucket behind
      * them. A lava cast is somebody's wall, and a rollback of them has to take it down with their lava.
      */
-    private fun formedBy(block: Block, before: String): Attributed? {
+    private fun metBy(block: Block, before: String): Attributed? {
         attribution.placerAt(positionOf(block), before)?.let { return it }
         val liquids = (listOf(block) + SIX_FACES.map(block::getRelative)).filter { isLiquid(it.type) }
         return liquids.firstNotNullOfOrNull { attribution.placerAt(positionOf(it), it) }
@@ -1120,7 +1139,7 @@ class BlockDestructionListener(
         // the whole sheet goes at once when the frame is broken.
         if (block.type == Material.NETHER_PORTAL) return portalShaken(block)
         val state = block.blockState
-        if (state.isAir || state.canSurvive(block.level, block.position)) return
+        if (state.isAir || state.canSurvive(block.level, block.position) && leansOn(state)?.let { holds(block, it) } != false) return
         // The cause dictionary has no entry of its own for a block that could no longer stand where it
         // stood, and this is the one that says the world took the block away by its own rules.
         // Most of what gives way under physics is destroyed through `Level.destroyBlock`, and its drops are
@@ -1355,6 +1374,7 @@ class BlockDestructionListener(
     }
 
     private fun changed(block: Block, before: BlockData, after: String, cause: Cause, by: Attributed?) {
+        if (commanded(block)) return
         val log = logs.get(block.world.uid) ?: return
         file(log, listOf(Site(block, before, after)), cause, by)
     }
