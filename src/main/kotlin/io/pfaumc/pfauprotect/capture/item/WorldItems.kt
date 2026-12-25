@@ -178,7 +178,7 @@ class WorldItemListener(
         val at = entity.location
         val spot = spotOf(at)
         val encoded = codec.encodeOrNull(nameBox(entity, entity.itemStack, spot)) ?: return
-        val unexplained = encoded.count - origins.claim(entity.uniqueId, spot, encoded.key, encoded.count, entity.thrower)
+        val unexplained = encoded.count - origins.claim(entity.uniqueId, spot, encoded.key, encoded.count, entity.thrower ?: entity.owner)
         // What a block command broke while it ran, or an item a command summoned outright. Neither came from
         // a place the ledger names, so the row says where.
         val command = CommandBirths.at(entity.world.uid, at.x, at.y, at.z)

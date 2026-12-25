@@ -1216,7 +1216,9 @@ class ContainerCaptureListener(
                 holder.heldBy(player.uniqueId) && stack.key.form.contentEquals(form)
             }?.key
         }
-        for (group in transactions(withoutForeignEnds(moves, shift, after.aside), shift)) {
+        // A command changes the player's own slots alone.
+        val atWork = taken.firstOrNull { it.shift != null && it.untilTick == null }?.shift
+        for (group in transactions(withoutForeignEnds(moves, atWork, after.aside), shift)) {
             val kind = if (shift != null && group.size > 1) shift.kind else Kind.TRANSFER
             sink(group.map { transferOf(it, timestamp, kind) })
         }

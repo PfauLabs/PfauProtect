@@ -341,6 +341,19 @@ class ForeignSlotTest {
         assertEquals(Cause.DIRECT_NEW_ITEM, lastCause(clicker, 5))
     }
 
+    // `/enchant` changes what the player holds: what the furnace they stand at smelts by the same pass is its own.
+    @Test
+    fun `a command's change leaves the slots of the block alone`() {
+        val slots = arrayOfNulls<BukkitItemStack>(3)
+        val (clicker, view) = atFurnace(slots)
+        listener.onOpen(InventoryOpenEvent(view))
+        listener.intend(clicker, mutation(Cause.CMD_ENCHANT, untilTick = 105))
+        slots[2] = BukkitItemStack(Material.IRON_INGOT)
+        listener.recompute(clicker)
+
+        assertEquals(emptyList<List<Transfer>>(), written)
+    }
+
     @ParameterizedTest
     @CsvSource("105, CMD_GIVE", "106, DIRECT_NEW_ITEM")
     fun `a command's reason waits through its last tick and no further`(lastPass: Int, explained: Cause) {

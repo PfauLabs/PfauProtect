@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.capture.block
 
 import com.mojang.brigadier.Command
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.RedirectModifier
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.tree.CommandNode
 import io.papermc.paper.brigadier.NullCommandSender
@@ -20,6 +21,7 @@ import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.world
 import net.minecraft.commands.CommandBuildContext
+import net.minecraft.commands.CommandResultCallback
 import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -65,6 +67,8 @@ private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { is
 
 private val COMMAND = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
 
+private val MODIFIER = CommandNode::class.java.getDeclaredField("modifier").apply { isAccessible = true }
+
 class CommandBracketsTest : BothPlanes() {
     private val filing: (UUID, List<BlockChange>) -> Unit = { world, rows -> logs.get(world)?.submit(rows) }
 
@@ -78,7 +82,8 @@ class CommandBracketsTest : BothPlanes() {
             true,
         )
         val brackets = CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }) {}
-        fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot").flatMap { listOf(it, "minecraft:$it") }
+        fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant")
+            .flatMap { listOf(it, "minecraft:$it") }
             .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
 
         val vanilla = executors()
@@ -187,6 +192,35 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(emptyList<Any>(), CommandBirths.awaited.toList(), "thrown")
     }
 
+    private fun sentBy(entity: Entity): CommandSourceStack {
+        val level = bareLevel()
+        return CommandSourceStack(
+            Heard(accepts = true),
+            Vec3.ZERO,
+            Vec2.ZERO,
+            level,
+            PermissionSet.ALL_PERMISSIONS,
+            level.server,
+            entity,
+        )
+    }
+
+    // Parsed as the server parses it, which alone lets `@s` through, and handed the sender the way the server does.
+    private fun parsed(commands: Commands, words: String, source: CommandSourceStack): CommandContext<CommandSourceStack> {
+        // Not `ParseContext.of`: that asks the server for its features and its loot tables.
+        val asking = ParseContext.Simple(
+            source.permissions(),
+            PlaceholderRegistries.create(RegistryDataLoader.allKnownRegistries(), PlaceholderBehavior.ACCEPT_ALL),
+            FeatureFlags.VANILLA_SET,
+            ValidationWrapper.Provider.LAZY,
+            source,
+        )
+        val parsed = commands.parseBox().parse(words, asking).parseResults.context.build(words)
+
+        @Suppress("UNCHECKED_CAST") // whatever the tree is parsed with, its executors take a CommandSourceStack
+        return (parsed as CommandContext<CommandSourceStack>).copyFor(source)
+    }
+
     // What `/data` and `/loot replace` write on an entity is read before the command and filed once it says it wrote.
     @Test
     fun `an entity a command writes to is read before it and filed only on a success`() {
@@ -197,7 +231,15 @@ class CommandBracketsTest : BothPlanes() {
         val merge = executed.getChild("data").getChild("merge").getChild("entity").getChild("target").getChild("nbt")
         val replace = executed.getChild("loot").getChild("replace").getChild("entity").getChild("entities")
             .getChild("slot").getChild("loot").getChild("loot_table")
+        val store = listOf("execute", "store", "result", "entity", "target", "path", "float", "scale")
+            .fold(executed as CommandNode<*>) { node, word -> node.getChild(word) }
         val seen = ArrayList<String>()
+        MODIFIER.set(
+            store,
+            RedirectModifier<CommandSourceStack> { context ->
+                listOf(context.source.withCallback({ _, result -> seen += "stored $result" }, CommandResultCallback::chain))
+            },
+        )
         var fails = false
         // Named by the selector for whoever runs it; nothing of it is asked but by the faked reading.
         val picked = unsafe.allocateInstance(ArmorStand::class.java) as ArmorStand
@@ -228,32 +270,12 @@ class CommandBracketsTest : BothPlanes() {
         }
         CommandBrackets(filing, codec, NoPlacedForms, reads, OtherRegion()) {}.wrap(commands)
 
-        val level = bareLevel()
-        val source = CommandSourceStack(
-            Heard(accepts = true),
-            Vec3.ZERO,
-            Vec2.ZERO,
-            level,
-            PermissionSet.ALL_PERMISSIONS,
-            level.server,
-            picked,
-        )
+        val source = sentBy(picked)
 
-        // Parsed as the server parses it, which alone lets `@s` through, and handed the sender the way the server does.
+        @Suppress("UNCHECKED_CAST") // whatever the tree is parsed with, its executors take a CommandSourceStack
         fun run(words: String, node: CommandNode<*>) {
             seen.clear()
-            // Not `ParseContext.of`: that asks the server for its features and its loot tables.
-            val asking = ParseContext.Simple(
-                source.permissions(),
-                PlaceholderRegistries.create(RegistryDataLoader.allKnownRegistries(), PlaceholderBehavior.ACCEPT_ALL),
-                FeatureFlags.VANILLA_SET,
-                ValidationWrapper.Provider.LAZY,
-                source,
-            )
-            val parsed = commands.parseBox().parse(words, asking).parseResults.context.build(words)
-
-            @Suppress("UNCHECKED_CAST") // whatever the tree is parsed with, its executors take a CommandSourceStack
-            (node.command as Command<CommandSourceStack>).run((parsed as CommandContext<CommandSourceStack>).copyFor(source))
+            (node.command as Command<CommandSourceStack>).run(parsed(commands, words, source))
         }
 
         run("data merge entity @s {Silent:1b}", merge)
@@ -263,6 +285,39 @@ class CommandBracketsTest : BothPlanes() {
         fails = true
         run("data merge entity @s {Silent:1b}", merge)
         assertEquals(listOf("read CMD_DATA_MERGE", "ran"), seen)
+
+        // `/execute store` writes when the command behind it has answered, and the stores ahead of it answer once.
+        seen.clear()
+        val ahead = source.withCallback { _, result -> seen += "ahead $result" }
+        val words = parsed(commands, "execute store result entity @s Health float 1", ahead)
+
+        @Suppress("UNCHECKED_CAST") // as above
+        val behind = (store.redirectModifier as RedirectModifier<CommandSourceStack>).apply(words).single()
+        assertEquals(emptyList<String>(), seen)
+        behind.callback().onResult(true, 7)
+        assertEquals(listOf("ahead 7", "read CMD_DATA_MERGE", "stored 7", "filed CMD_DATA_MERGE"), seen)
+    }
+
+    // On another's region the write waits in line, and what others do ahead of it or behind it is theirs.
+    @Test
+    fun `what writes with no answer is read right ahead of it and right behind it`() {
+        val seen = ArrayList<String>()
+        val line = ArrayDeque<() -> Unit>()
+        val watched = object : Watched {
+            override fun owned() = false
+            override fun hop(task: () -> Unit) = queue(task)
+            override fun queue(task: () -> Unit) = line.addLast(task)
+            override fun read(): () -> Unit {
+                seen += "read"
+                return { seen += "filed" }
+            }
+            override fun answered(failed: Boolean, file: () -> Unit) = file()
+        }
+        line.addLast { seen += "others" }
+        around(watched) { line.addLast { seen += "written" } }
+        line.addLast { seen += "others" }
+        while (line.isNotEmpty()) line.removeFirst()()
+        assertEquals(listOf("others", "read", "written", "filed", "others"), seen)
     }
 
     // Of two mobs in different regions the near one is written within the call, and the answer comes ticks later: read once

@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.capture.block
 import ca.spottedleaf.concurrentutil.util.Priority
 import ca.spottedleaf.moonrise.common.util.TickThread
 import com.mojang.brigadier.Command
+import com.mojang.brigadier.RedirectModifier
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.context.ParsedArgument
 import com.mojang.brigadier.exceptions.CommandSyntaxException
@@ -23,6 +24,7 @@ import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
+import net.minecraft.commands.CommandResultCallback
 import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -45,6 +47,7 @@ import net.minecraft.world.level.gamerules.GameRules
 import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.phys.Vec3
 import org.bukkit.command.CommandSender
+import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -54,7 +57,10 @@ import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
-private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon")
+private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant")
+
+// Of `/execute`, only where it stores what the command behind it answers.
+private val STORES = listOf("result", "success").flatMap { kind -> listOf("block", "entity").map { listOf("store", kind, it) } }
 
 private val DATA_WRITES = setOf("merge", "remove", "modify")
 
@@ -68,6 +74,9 @@ private const val HOP_BUFFER_CHUNKS = 2
 // Beyond this an area is not read: a structure placed with the bounds guessed at can reach it, and
 // holding millions of states to compare would cost the tick more than the command did.
 private const val MAX_BRACKET_BLOCKS = 4_000_000L
+
+// Whoever typed the command: `execute as` makes another its entity, and the doing is not theirs.
+private val CommandSourceStack.typedBy: UUID? get() = (bukkitSender as? Player)?.uniqueId
 
 // How long a command may be away: `/loot` and `/data` hop to what they take from and then to what they write, loading both,
 // and go without a word where the entity they take from is gone by then.
@@ -88,6 +97,20 @@ private const val PLACE_TEMPLATE_REACH = 48
 private const val PLACE_STRUCTURE_REACH = 64
 
 private val COMMAND_FIELD = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
+
+private val MODIFIER_FIELD = CommandNode::class.java.getDeclaredField("modifier").apply { isAccessible = true }
+
+private fun CommandNode<*>.under(label: String, path: List<String>): CommandNode<*>? =
+    path.fold(getChild(label) as CommandNode<*>?) { node, word -> node?.getChild(word) }
+
+// An optional argument the command did not give, or one the parser would have refused.
+private inline fun <T> argumentOrNull(read: () -> T): T? = try {
+    read()
+} catch (_: CommandSyntaxException) {
+    null
+} catch (_: IllegalArgumentException) {
+    null
+}
 
 private val ARGUMENTS_FIELD = CommandContext::class.java.getDeclaredField("arguments").apply { isAccessible = true }
 
@@ -122,6 +145,18 @@ internal interface Watched {
 
     /** The command answers, on the thread it wrote on. */
     fun answered(failed: Boolean, file: () -> Unit)
+}
+
+/**
+ * What writes with no answer of its own: read right ahead of it and filed right behind it, the way the write itself goes, which
+ * is at once where the thread is the right one.
+ */
+internal fun around(watched: Watched, write: () -> Unit) {
+    if (watched.owned()) return watched.read().let { file -> write().also { file() } }
+    var file: (() -> Unit)? = null
+    watched.queue { file = watched.read() }
+    write()
+    watched.queue { file?.invoke() }
 }
 
 /** A box of blocks in one level, both corners included. */
@@ -409,6 +444,7 @@ class CommandBrackets(
         CLONE(Cause.CMD_CLONE_CONTAINER, Cause.CMD_CLONE_MOVE_VOID, Kind.CLONE),
         DATA(Cause.CMD_DATA_MERGE, Cause.CMD_DATA_MERGE),
         LOOT(Cause.CMD_LOOT, Cause.CMD_LOOT),
+        ENCHANT(Cause.CMD_ENCHANT, Cause.CMD_ENCHANT),
         ;
 
         companion object {
@@ -526,10 +562,10 @@ class CommandBrackets(
 
     private inner class Bracketed(val original: Command<CommandSourceStack>, val name: String) : Command<CommandSourceStack> {
         override fun run(context: CommandContext<CommandSourceStack>): Int {
-            val named = runCatching { entitiesWritten(context) }
+            val named = runCatching { entitiesWritten(name, context) }
                 .onFailure { Debug.log { "/$name is not bracketed: ${it.message}" } }
                 .getOrNull()
-            // Players are not `/data`'s to change, and what `/loot` puts in their slots is read by their own capture.
+            // Players are not `/data`'s to change, and what `/loot` or `/enchant` does in their slots is read by their own capture.
             val entities = named?.found.orEmpty().filterNot { it is ServerPlayer }
             return when {
                 name == "loot" && context.nodes.getOrNull(1)?.node?.name == "spawn" ->
@@ -546,7 +582,7 @@ class CommandBrackets(
             }
         }
 
-        private fun by(context: CommandContext<CommandSourceStack>) = By(Writes.of(name), (context.source.entity as? ServerPlayer)?.uuid)
+        private fun by(context: CommandContext<CommandSourceStack>) = By(Writes.of(name), context.source.typedBy)
 
         private fun overBlocks(context: CommandContext<CommandSourceStack>): Int {
             // Whatever goes wrong while the area is worked out, the command itself still has to run.
@@ -572,7 +608,7 @@ class CommandBrackets(
                 context.source.level.world.uid,
                 BoundingBox(BlockPos.containing(at)),
                 cause,
-                (context.source.entity as? ServerPlayer)?.uuid,
+                context.source.typedBy,
                 command.name,
                 PATIENCE_NANOS,
             )
@@ -642,16 +678,26 @@ class CommandBrackets(
         }
     }
 
-    private fun birthsIn(area: Area, by: By) = CommandBirths.Area(area.level.world.uid, area.box, by.kind.filled, by.actor)
+    /** `/execute store` into a block or an entity, which writes once the command behind it has answered. */
+    private inner class Stored(val original: RedirectModifier<CommandSourceStack>) : RedirectModifier<CommandSourceStack> {
+        override fun apply(context: CommandContext<CommandSourceStack>): Collection<CommandSourceStack> =
+            listOf(context.source.withCallback({ success, result -> store(context, success, result) }, CommandResultCallback::chain))
 
-    // An optional argument the command did not give, or one the parser would have refused.
-    private inline fun <T> argumentOrNull(read: () -> T): T? = try {
-        read()
-    } catch (_: CommandSyntaxException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
+        private fun store(context: CommandContext<CommandSourceStack>, success: Boolean, result: Int) {
+            val named = argumentOrNull { Named("target", listOf(EntityArgument.getEntity(context, "target"))) }
+            val block = if (named == null) argumentOrNull { BlockPosArgument.getLoadedBlockPos(context, "target") } else null
+            // Alone, without the stores ahead of it: each of those answers for itself.
+            val alone = (named?.handedTo(context) ?: context).copyFor(context.source.withCallback(CommandResultCallback.EMPTY))
+            val write = { original.apply(alone).forEach { it.callback().onResult(success, result) } }
+            val by = By(Writes.DATA, context.source.typedBy)
+            val watched = named?.found?.single()?.let { Edited(it, by) }
+                ?: block?.let { Blocks(Area.of(context.source.level, it, it), by) }
+            // One with nothing there to write to is for the command to refuse.
+            if (watched == null) write() else around(watched, write)
+        }
     }
+
+    private fun birthsIn(area: Area, by: By) = CommandBirths.Area(area.level.world.uid, area.box, by.kind.filled, by.actor)
 
     private fun areasOf(name: String, context: CommandContext<CommandSourceStack>): List<Area>? {
         val level = context.source.level
@@ -668,8 +714,9 @@ class CommandBrackets(
         }
     }
 
-    // The entities a `/data` or a `/loot replace` writes to.
-    private fun entitiesWritten(context: CommandContext<CommandSourceStack>): Named? {
+    // The entities a `/data`, a `/loot replace` or an `/enchant` writes to.
+    private fun entitiesWritten(name: String, context: CommandContext<CommandSourceStack>): Named? {
+        if (name == "enchant") return Named("targets", EntityArgument.getEntities(context, "targets").toList())
         val words = context.nodes.drop(1).map { it.node.name }
         if (words.getOrNull(1) != "entity") return null
         return when (words.first()) {
@@ -775,11 +822,11 @@ class CommandBrackets(
         val executed = commands.parseBox().dispatcher.root
         val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<CommandNode<*>, Boolean>())
         val missed = ArrayList<String>()
-        for (name in BLOCK_COMMANDS) {
+        for ((name, path) in BLOCK_COMMANDS.map { it to emptyList<String>() } + STORES.map { "execute" to it }) {
             for (label in listOf(name, "minecraft:$name")) {
-                val literal = shown.getChild(label) ?: continue
+                val literal = shown.under(label, path) ?: continue
                 walk(literal, seen, name)
-                executed.getChild(label)?.let { walk(it, seen, name) } ?: missed.add(label)
+                executed.under(label, path)?.let { walk(it, seen, name) } ?: missed.add(label)
             }
         }
         return missed
@@ -791,6 +838,9 @@ class CommandBrackets(
         @Suppress("UNCHECKED_CAST")
         val command = node.command as Command<CommandSourceStack>?
         if (command != null && command !is Bracketed) COMMAND_FIELD.set(node, Bracketed(command, name))
+        @Suppress("UNCHECKED_CAST") // As above.
+        val modifier = node.redirectModifier as RedirectModifier<CommandSourceStack>?
+        if (modifier != null && name == "execute" && modifier !is Stored) MODIFIER_FIELD.set(node, Stored(modifier))
         for (child in node.children) walk(child, seen, name)
     }
 }
