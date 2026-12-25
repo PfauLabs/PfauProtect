@@ -1,0 +1,615 @@
+package io.pfaumc.pfauprotect.rollback
+
+import io.papermc.paper.threadedregions.scheduler.AsyncScheduler
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler
+import io.papermc.paper.threadedregions.scheduler.RegionScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
+import io.pfaumc.pfauprotect.NoPlacedForms
+import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.attribution.Attribution
+import io.pfaumc.pfauprotect.capture.item.MobInventories
+import io.pfaumc.pfauprotect.capture.item.WorldItemListener
+import io.pfaumc.pfauprotect.captureListener
+import io.pfaumc.pfauprotect.command.LookupTarget
+import io.pfaumc.pfauprotect.command.parseLookupQuery
+import io.pfaumc.pfauprotect.lookupsOf
+import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.FormKey
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.RunNote
+import io.pfaumc.pfauprotect.stub
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+import net.minecraft.core.BlockPos
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.Blocks
+import org.bukkit.Bukkit
+import org.bukkit.Location
+import org.bukkit.OfflinePlayer
+import org.bukkit.Server
+import org.bukkit.command.ConsoleCommandSender
+import org.bukkit.craftbukkit.block.data.CraftBlockData
+import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Player
+import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.plugin.Plugin
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.rocksdb.RocksDBException
+import java.util.TreeMap
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
+import kotlin.random.Random
+import org.bukkit.inventory.ItemStack as BukkitItemStack
+
+private const val CHEST_OF_BOB = "u:Bob r:3"
+private const val ALL_OF_BOB = "u:Bob r:20"
+private const val HANDS_OF_ALICE = "u:Alice a:item"
+private const val UNDO = "a:rollback r:20"
+
+// How many games are played, and how many of the last lines the moderator read are in a failure.
+private const val GAMES = 400
+private const val GAMES_ON_A_FULL_DISK = 12
+private const val TOLD = 25
+
+// What goes wrong during one rollback.
+private enum class Trouble { NONE, NO_PILES, FEW_PILES, UNLOADED, BLOCK_STAYS, FULL_DISK }
+
+// FULL_DISK has a test of its own: a refused write is tried again a second later.
+private val TROUBLES = listOf(Trouble.NO_PILES, Trouble.FEW_PILES, Trouble.FEW_PILES, Trouble.UNLOADED, Trouble.BLOCK_STAYS)
+
+private enum class Goods(val item: Item, val said: String) {
+    PEARL(Items.ENDER_PEARL, "Ender Pearl"),
+    STONE(Items.COBBLESTONE, "Cobblestone"),
+}
+
+// So many of an item.
+private data class Some(val item: Item, val n: Int)
+
+private class Person(val id: UUID, val name: String) {
+    lateinit var player: Player
+    val slots = arrayOfNulls<BukkitItemStack>(4)
+    var online = true
+
+    // What the ledger has of each slot.
+    val booked = HashMap<Int, Some>()
+
+    fun count(goods: Goods) = slots.sumOf { countOf(it, goods) }
+
+    /** Which slot so many went into, or null with no room for them. */
+    fun give(goods: Goods, n: Int): Int? {
+        val most = goods.item.defaultMaxStackSize
+        val slot = slots.indices.firstOrNull { countOf(slots[it], goods) in 1..most - n } ?: slots.indexOfFirst { it == null || it.isEmpty }
+        if (slot >= 0) put(slot, goods, countOf(slots[slot], goods) + n)
+        return slot.takeIf { it >= 0 }
+    }
+
+    /** Which slot so many came out of, or null where none has them. */
+    fun take(goods: Goods, n: Int): Int? {
+        val slot = slots.indices.firstOrNull { countOf(slots[it], goods) >= n } ?: return null
+        put(slot, goods, countOf(slots[slot], goods) - n)
+        return slot
+    }
+
+    fun put(slot: Int, goods: Goods, n: Int) {
+        slots[slot] = if (n == 0) null else CraftItemStack.asBukkitCopy(ItemStack(goods.item, n))
+    }
+
+    fun holds(slot: Int): Some? = slots[slot]?.takeIf { !it.isEmpty }?.let { Some(CraftItemStack.asNMSCopy(it).item, it.amount) }
+}
+
+private fun countOf(stack: BukkitItemStack?, goods: Goods) =
+    if (stack == null || stack.isEmpty || CraftItemStack.asNMSCopy(stack).item != goods.item) 0 else stack.amount
+
+private fun Slots.all() = (0 until size).map(::get)
+
+private fun Slots.count(goods: Goods) = all().sumOf { if (it.item == goods.item) it.count else 0 }
+
+/**
+ * Thefts, rollbacks, their undoings and the undoings of those, one after another as a seed has them, through the very code
+ * of the plugin: only the world, the players and the threads are stood in for. Nothing may come out of nothing or be lost
+ * but what the moderator is told of, and the ledger is to say what is where. `MODEL_SEED` plays one game, `MODEL_SEEDS` as many.
+ */
+@ExtendWith(Vanilla::class)
+class RollbackModelTest : TracedLoot() {
+    companion object {
+        private val server = Bukkit::class.java.getDeclaredField("server").apply { isAccessible = true }
+        private lateinit var now: Game
+
+        @JvmStatic
+        @BeforeAll
+        fun serve() {
+            val asked = "getWorld getPlayer getEntity getAsyncScheduler getGlobalRegionScheduler getRegionScheduler " +
+                "isOwnedByCurrentRegion createBlockData getOfflinePlayer getCurrentTick"
+            val answers = asked.split(' ').associateWith { name -> { a: Array<out Any?> -> now.answer(name, a) } }
+            server.set(null, stub(Server::class.java, answers))
+            ChunkSystem.onRegion = { _, _, task -> now.queue("region", task) }
+            ChunkSystem.loads = { work -> now.trouble != Trouble.UNLOADED || work.none { (_, chunk) -> chunk.chunkX % 100 == 1 } }
+        }
+
+        @JvmStatic
+        @AfterAll
+        fun noServer() {
+            server.set(null, null)
+            ChunkSystem.loads = null
+        }
+    }
+
+    // One ledger and one world for all of the games, each at a place and with players of its own.
+    private inner class Game(seed: Int, private val logs: BlockLogs, private val troubles: List<Trouble>) {
+        private val random = Random(seed)
+        private val west = seed * 1600
+        private val chest = Container(world, west + 1, 64, 1, 0)
+
+        // Bob's own, too far from the one he steals from for some of the rollbacks.
+        private val stash = Container(world, west + 15, 64, 15, 0)
+        private val ground = Ground(world)
+        private val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+
+        // By thread: each runs its own in order, and which of them is next is up to the seed.
+        private val tasks = TreeMap<String, ArrayDeque<() -> Unit>>()
+        var trouble = Trouble.NONE
+        private var unwritten = false
+        private val steps = ArrayList<String>()
+        private val said = ArrayList<String>()
+        private val failures = ArrayList<String>()
+
+        private val people = listOf("Alice", "Bob", "Carol").mapIndexed { i, name ->
+            Person(UUID(seed.toLong(), 2L + i), name).also { it.player = playerOf(it) }
+        }
+        private val hers = people[0]
+        private val thief = people[1]
+        private val plugin = pluginOf()
+        private val console = consoleOf()
+        private val confiscations: Confiscations
+        private val rollbacks: Rollbacks
+        private val start: Long
+        private val total: Map<Goods, Int>
+
+        // Not there and told of, or told to have been given out of nothing.
+        private val lost = HashMap<Goods, Int>()
+        private val extra = HashMap<Goods, Int>()
+
+        // Set while a rollback stands that the moderator was told has failed halfway.
+        private var halfway = false
+        private val placed = ArrayList<BlockPos>()
+
+        // What Bob put into his chest, which a rollback of that takes out of it again, and to nobody.
+        private val hoarded = HashMap<Goods, Int>()
+        private var emptied = false
+
+        // How much there was of everything right before each rollback, but for what a purge has let go of since.
+        private val sums = HashMap<Long, Map<Goods, Int>>()
+
+        init {
+            now = this
+            var landed = 0
+            ground.turnsAway = { trouble == Trouble.NO_PILES || trouble == Trouble.FEW_PILES && landed++ % 2 == 1 }
+            ground.unloaded = { trouble == Trouble.UNLOADED }
+            val spawns = Spawns()
+            val capture = captureListener(codec, spawns.origins)
+            val captures = Captures(
+                capture,
+                WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, Attribution(log.registries, logs)),
+                MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> },
+            )
+            val sink = { rows: List<Transfer> -> log.submit(rows).also { unwritten = true } }
+            val journal = Journal(log, logs, { true }, {})
+            confiscations = Confiscations(plugin, journal, codec, captures, sink)
+            val hold = EntityHold(codec, captures, log::form, sink)
+            val chunks = ChunkRollback(plugin, codec, logs, log, sink, EntityRollback(plugin, logs, sink, log::form, hold) { _, _ -> })
+            val ids = { name: String -> people.firstOrNull { it.name == name }?.id }
+            val lookups = lookupsOf(log, logs, codec, ids) { id -> people.firstOrNull { it.id == id }?.name }
+            rollbacks = Rollbacks(plugin, journal, lookups, Runner(plugin, log, chunks, confiscations), codec)
+            furnish()
+            start = tick()
+            total = sumOfAll()
+        }
+
+        fun answer(name: String, a: Array<out Any?>): Any? = when (name) {
+            "getWorld" -> ground.bukkit.takeIf { a[0] == world }
+            "getPlayer" -> people.firstOrNull { it.id == a[0] && it.online }?.player
+            "getEntity" -> ground.piles[a[0]]?.item
+            "getAsyncScheduler" -> stub(AsyncScheduler::class.java, mapOf("runNow" to later("async")))
+            "getGlobalRegionScheduler" -> stub(GlobalRegionScheduler::class.java, mapOf("execute" to ::runLast))
+            "getRegionScheduler" -> stub(RegionScheduler::class.java, mapOf("execute" to ::runOnRegion))
+            "isOwnedByCurrentRegion" -> true
+            "createBlockData" -> CraftBlockData.fromString(null, a[0] as String)
+            "getOfflinePlayer" -> stub(OfflinePlayer::class.java, mapOf("getName" to people.firstOrNull { it.id == a[0] }?.name))
+            else -> 0
+        }
+
+        private fun runLast(a: Array<out Any?>) = (a.last() as Runnable).run()
+
+        private fun runOnRegion(a: Array<out Any?>) = queue("region") { runLast(a) }
+
+        fun queue(thread: String, task: () -> Unit) {
+            tasks.getOrPut(thread, ::ArrayDeque) += task
+        }
+
+        private fun later(thread: String) = { a: Array<out Any?> -> stub(ScheduledTask::class.java).also { queue(thread) { done(a[1]) } } }
+
+        private fun playerOf(one: Person): Player {
+            val scheduler = stub(EntityScheduler::class.java, mapOf("run" to later(one.name), "runDelayed" to later(one.name)))
+            return carrying(one.slots, answers = mapOf("getUniqueId" to one.id, "getName" to one.name, "getScheduler" to scheduler))
+        }
+
+        private fun pluginOf(): Plugin {
+            val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+            logger.addHandler(object : Handler() {
+                override fun publish(record: LogRecord) {
+                    // The neighbours a block is told of are not here.
+                    val expected = "settle" in record.message || trouble != Trouble.NONE
+                    if (record.thrown != null && !expected) failures += "${record.message}: ${record.thrown.stackTraceToString()}"
+                }
+
+                override fun flush() = Unit
+                override fun close() = Unit
+            })
+            val answers = mapOf("isEnabled" to true, "getLogger" to logger, "getServer" to { _: Array<out Any?> -> Bukkit.getServer() })
+            return stub(Plugin::class.java, answers)
+        }
+
+        private fun consoleOf(): ConsoleCommandSender {
+            val hear = { a: Array<out Any?> ->
+                said += (a[0] as? Component)?.let(PlainTextComponentSerializer.plainText()::serialize) ?: "${a[0]}"
+            }
+            return stub(ConsoleCommandSender::class.java, mapOf("getName" to "Console", "hasPermission" to true, "sendMessage" to hear))
+        }
+
+        private fun furnish() {
+            for ((at, owner) in listOf(chest to hers, stash to thief)) {
+                val pos = BlockPos(at.x, at.y, at.z)
+                ground.put(pos, Blocks.CHEST.defaultBlockState())
+                filed(pos, ground.level.getBlockState(pos).asBlockData().asString, owner)
+            }
+            for ((i, some) in listOf(Some(Items.ENDER_PEARL, 16), Some(Items.ENDER_PEARL, 16), Some(Items.COBBLESTONE, 40)).withIndex()) {
+                ground.slotsAt(chest).set(i, ItemStack(some.item, some.n))
+                file(Cause.INVENTORY_LOAD, Void to chest.copy(slot = i), some)
+            }
+            for (one in people) {
+                one.put(0, Goods.PEARL, 5)
+                one.put(1, Goods.STONE, 9)
+            }
+            pass(Cause.INVENTORY_LOAD)
+        }
+
+        private fun filed(pos: BlockPos, after: String, by: Person) = checkNotNull(logs.get(world)).submit(
+            BlockChange(pos.x, pos.y, pos.z, "minecraft:air", after, Cause.BLK_PLAYER_PLACE, System.currentTimeMillis(), actor = by.id),
+        )
+
+        private fun file(cause: Cause, way: Pair<Holder, Holder>, some: Some, by: UUID? = null, spot: WorldBlock? = null) {
+            val form = codec.encode(some.item.defaultInstance).form
+            unwritten = true
+            log.submit(Transfer(cause, way.first, way.second, form, null, some.n, System.currentTimeMillis(), actor = by, spot = spot))
+        }
+
+        // A disk that refused a row is asked for it again a second later.
+        private fun drain() {
+            val until = System.nanoTime() + 20_000_000_000L
+            while (runCatching(log::drain).isFailure) {
+                check(trouble == Trouble.FULL_DISK && System.nanoTime() < until) { "not written" }
+                Thread.sleep(20)
+            }
+            unwritten = false
+        }
+
+        // A later moment than any so far.
+        private fun tick(): Long {
+            drain()
+            logs.drain()
+            val before = System.currentTimeMillis()
+            while (System.currentTimeMillis() <= before + 1) Thread.onSpinWait()
+            return System.currentTimeMillis()
+        }
+
+        // What the slots of the players came to since is filed, as their pass files it.
+        private fun pass(cause: Cause) {
+            for (one in people) for (slot in one.slots.indices) {
+                val (has, had) = one.holds(slot) to one.booked[slot]
+                if (has == had) continue
+                val at = PlayerInv(one.id, slot)
+                if (had != null) file(cause, at to Void, had)
+                if (has != null) file(cause, Void to at, has)
+                book(one, slot)
+            }
+        }
+
+        private fun book(one: Person, slot: Int) {
+            val has = one.holds(slot)
+            if (has == null) one.booked.remove(slot) else one.booked[slot] = has
+        }
+
+        // An event of the game knows both ends of what it moved, and the pass has nothing to add.
+        private fun moved(cause: Cause, way: Pair<Holder, Holder>, some: Some, who: Person, spot: WorldBlock? = null) {
+            file(cause, way, some, who.id, spot)
+            for (slot in who.slots.indices) book(who, slot)
+        }
+
+        private fun owed(one: Person, goods: Goods): Int {
+            val id = log.forms.lookup(codec.encode(goods.item.defaultInstance).form)
+            return log.owedBy(one.id).filter { it.formId == id }.sumOf { it.qty }
+        }
+
+        // What there is of it anywhere, with what is still to be given, and without what is still to be taken.
+        private fun sum(goods: Goods): Int {
+            val chests = listOf(chest, stash).sumOf { ground.slotsAt(it).count(goods) }
+            val hands = people.sumOf { it.count(goods) - owed(it, goods) }
+            val blocks = if (goods == Goods.STONE) ground.states.values.count { it.block == Blocks.COBBLESTONE } else 0
+            return chests + hands + blocks + ground.piles.values.sumOf { countOf(it.stack, goods) }
+        }
+
+        private fun sumOfAll() = Goods.entries.associateWith(::sum)
+
+        private fun steal(goods: Goods) {
+            val slots = ground.slotsAt(chest)
+            val i = slots.all().indexOfFirst { it.item == goods.item }
+            if (i < 0) return
+            val held = slots.get(i).count
+            val n = random.nextInt(1, minOf(held, 9) + 1)
+            val to = thief.give(goods, n) ?: return
+            slots.set(i, slots.get(i).copyWithCount(held - n))
+            moved(Cause.CONTAINER_REMOVE, chest.copy(slot = i) to PlayerInv(thief.id, to), Some(goods.item, n), thief)
+            steps += "Bob takes $n $goods from the chest"
+        }
+
+        private fun hoard(goods: Goods) {
+            val slots = ground.slotsAt(stash)
+            val n = random.nextInt(1, 6)
+            val most = goods.item.defaultMaxStackSize - n
+            val i = slots.all().indexOfFirst { it.isEmpty || it.item == goods.item && it.count <= most }
+            val from = thief.take(goods, n) ?: return
+            slots.set(i, ItemStack(goods.item, slots.get(i).count + n))
+            hoarded.merge(goods, n, Int::plus)
+            moved(Cause.CONTAINER_ADD, PlayerInv(thief.id, from) to stash.copy(slot = i), Some(goods.item, n), thief)
+            steps += "Bob puts $n $goods into his chest"
+        }
+
+        private fun drop(who: Person, goods: Goods) {
+            val spot = WorldBlock(world, west + if (random.nextInt(4) == 0) 18 else 3, 64, 3)
+            val n = random.nextInt(1, 9)
+            val from = who.take(goods, n) ?: return
+            val at = Location(ground.bukkit, spot.x + 0.5, 64.5, 3.5)
+            val pile = ground.lay(at, stackOf(goods.item, n))
+            moved(Cause.DROP_FROM_HAND, PlayerInv(who.id, from) to ItemEntityRef(pile.id), Some(goods.item, n), who, spot)
+            steps += "${who.name} drops $n $goods"
+        }
+
+        private fun pick(who: Person) {
+            val pile = ground.piles.values.randomOrNull(random) ?: return
+            val goods = Goods.entries.single { countOf(pile.stack, it) > 0 }
+            val n = pile.stack.amount
+            val to = who.give(goods, n) ?: return
+            ground.piles.remove(pile.id)
+            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), Some(goods.item, n), who)
+            steps += "${who.name} picks up $n $goods"
+        }
+
+        private fun place() {
+            val pos = (0..5).map { BlockPos(west + 5 + it, 64, 5) }.firstOrNull { ground.level.getBlockState(it).isAir } ?: return
+            val from = thief.take(Goods.STONE, 1) ?: return
+            placed += pos
+            ground.put(pos, Blocks.COBBLESTONE.defaultBlockState())
+            filed(pos, "minecraft:cobblestone", thief)
+            val at = WorldBlock(world, pos.x, pos.y, pos.z)
+            moved(Cause.BLOCK_PLACE, PlayerInv(thief.id, from) to at, Some(Goods.STONE.item, 1), thief)
+            steps += "Bob sets a block"
+        }
+
+        private fun connect(who: Person) {
+            who.online = !who.online
+            steps += "${who.name} ${if (who.online) "joins" else "leaves"}"
+            if (who.online) confiscations.onJoin(PlayerJoinEvent(who.player, Component.empty()))
+            settle()
+        }
+
+        private fun purge() {
+            steps += "/pp purge"
+            sums.clear()
+            log.purgeBefore(System.currentTimeMillis(), dryRun = false)
+            checkNotNull(logs.get(world)).purgeBefore(System.currentTimeMillis(), dryRun = false)
+        }
+
+        // Whether there was anything to do.
+        private fun rollback(words: String, since: Long): Boolean {
+            steps += "/pp rollback $words"
+            emptied = emptied || words == ALL_OF_BOB
+            val query = parseLookupQuery("$words t:1h").copy(secondsBack = null, fromMillis = since)
+            val runs = log.runs().size
+            rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
+            settle()
+            val first = said.size
+            if (trouble == Trouble.FULL_DISK) refuseOne()
+            rollbacks.applyPreview(console)
+            settle()
+            if (trouble == Trouble.FULL_DISK) {
+                log.beforeWrite = {}
+                // Written after all that was refused before it.
+                file(Cause.INVENTORY_LOAD, Void to Void, Some(Items.ENDER_PEARL, 1))
+            }
+            drain()
+            // Over by now, and not a second later, as it is put down for what may be late.
+            val run = log.runs().lastOrNull().takeIf { log.runs().size > runs }
+            if (run != null) log.fileRun(RunNote(run.start, System.currentTimeMillis(), run.actor, run.undid))
+            said.drop(first).forEach(::told)
+            return run != null
+        }
+
+        private fun refuseOne() {
+            val left = AtomicInteger(random.nextInt(8))
+            log.beforeWrite = { if (left.getAndDecrement() == 0) throw RocksDBException("No space left on device") }
+        }
+
+        private fun told(line: String) {
+            halfway = halfway || line.startsWith("Taking back what the rollback gave back failed")
+            for (goods in Goods.entries) {
+                val n = Regex("^\\s*(\\d+) ${goods.said} (.*)").find(line)?.groupValues ?: continue
+                if (n[2].startsWith("are beyond") || n[2].startsWith("were lying")) extra.merge(goods, n[1].toInt(), Int::plus)
+                if (n[2].startsWith("could not be put down")) lost.merge(goods, n[1].toInt(), Int::plus)
+            }
+        }
+
+        private fun settle() {
+            var ran = 0
+            while (true) {
+                val thread = tasks.filterValues { it.isNotEmpty() }.keys.randomOrNull(random) ?: return
+                tasks.getValue(thread).removeFirst()()
+                pass(Cause.ROLLBACK)
+                if (unwritten) drain()
+                check(ran++ < 5_000) { "it goes on for ever" }
+            }
+        }
+
+        private fun picture(): List<String> = Goods.entries.flatMap { goods ->
+            val hands = people.map { "${it.name} ${it.count(goods)} owes ${owed(it, goods)}" }
+            val lying = ground.piles.values.sumOf { countOf(it.stack, goods) }
+            val stored = "chest ${ground.slotsAt(chest).count(goods)}, Bob's ${ground.slotsAt(stash).count(goods)}"
+            listOf("$goods: $stored, ground $lying") + hands
+        } + "blocks ${ground.states.filterValues { it.block == Blocks.COBBLESTONE }.keys.map { it.x - west }.sorted()}"
+
+        private fun story() = (listOf("") + steps + picture() + said.takeLast(TOLD)).joinToString("\n")
+
+        private fun check() {
+            pass(Cause.ROLLBACK)
+            tick()
+            assertEquals(emptyList<String>(), failures, ::story)
+            for (goods in Goods.entries) {
+                // A block taken away again is nobody's.
+                val blocks = if (goods == Goods.STONE) placed.count { ground.level.getBlockState(it).isAir } else 0
+                val gone = blocks + (lost[goods] ?: 0) + if (emptied) hoarded[goods] ?: 0 else 0
+                val bounds = total.getValue(goods) - gone..total.getValue(goods) + (extra[goods] ?: 0)
+                assertTrue(halfway || sum(goods) in bounds) { "$goods: ${sum(goods)} and not $bounds${story()}" }
+            }
+            val places = listOf(chest, stash)
+                .flatMap { at -> ground.slotsAt(at).all().mapIndexed { i, stack -> at.copy(slot = i) to stack } }
+            val lying = ground.piles.values.map { ItemEntityRef(it.id) to CraftItemStack.asNMSCopy(it.stack) }
+            for ((at, stack) in places + lying) {
+                val booked = log.slotBalances(listOf(at), Long.MAX_VALUE)[at].orEmpty().filterValues { it != 0 }
+                val has = if (stack.isEmpty) emptyMap() else mapOf(FormKey(codec.encode(stack).form) to stack.count)
+                assertEquals(has, booked) { "$at holds $stack${story()}" }
+            }
+        }
+
+        // What players do, whoever of them is there.
+        private fun act() {
+            val goods = Goods.entries.random(random)
+            when (random.nextInt(11)) {
+                0, 1, 2 -> if (thief.online) steal(goods)
+                3 -> if (thief.online) hoard(goods)
+                4 -> if (thief.online) drop(thief, goods)
+                5 -> pick(people[2])
+                6 -> if (thief.online) place()
+                7, 8, 9 -> if (hers.online) drop(hers, goods)
+                else -> if (thief.online) pick(thief)
+            }
+        }
+
+        fun play() {
+            repeat(random.nextInt(2, 6)) {
+                act()
+                check()
+            }
+            var last = rolledBack(if (random.nextBoolean()) CHEST_OF_BOB else HANDS_OF_ALICE, start, start)
+            repeat(random.nextInt(1, 7)) {
+                when (random.nextInt(18)) {
+                    0, 1 -> last = rolledBack(if (random.nextBoolean()) ALL_OF_BOB else CHEST_OF_BOB, start, last)
+                    2 -> last = rolledBack(HANDS_OF_ALICE, start, last)
+                    in 3..9 -> last = rolledBack(UNDO, last, last)
+                    10 -> connect(thief)
+                    11, 12 -> connect(hers)
+                    13 -> purge()
+                    else -> act()
+                }
+                check()
+            }
+            for (one in people) if (!one.online) connect(one)
+            check()
+        }
+
+        // The moment before the last rollback that did anything: undone is what came after it. With something going wrong now
+        // and then; what went smoothly is run once more or undone at once.
+        private fun rolledBack(words: String, since: Long, last: Long): Long {
+            val before = tick()
+            sums[before] = sumOfAll()
+            val (was, talk) = picture() to said.size
+            trouble = if (random.nextBoolean()) Trouble.NONE else troubles.random(random)
+            if (trouble != Trouble.NONE) steps += "with $trouble:"
+            ground.stays = placed.randomOrNull(random).takeIf { trouble == Trouble.BLOCK_STAYS }
+            val ran = rollback(words, since)
+            val smooth = trouble == Trouble.NONE && said.drop(talk).none { "beyond" in it || "gone since" in it }
+            trouble = Trouble.NONE
+            ground.stays = null
+            if (smooth && ran && words == UNDO) undone(since)
+            check()
+            return if (!ran) last else if (smooth) againOrBack(words, since, before, was) else before
+        }
+
+        // Whatever went wrong with what is undone, all of it is there again.
+        private fun undone(since: Long) {
+            sums[since]?.let { assertEquals(it, sumOfAll()) { "not all is back${story()}" } }
+            halfway = false
+        }
+
+        // Run once more it is to change nothing, and undone at once to leave all as it [was].
+        private fun againOrBack(words: String, since: Long, before: Long, was: List<String>): Long {
+            val then = picture()
+            val owing = { of: List<String> -> of.any { "owes" in it && !it.endsWith(" 0") } }
+            val now = tick()
+            sums[now] = sumOfAll()
+            return when (random.nextInt(9)) {
+                0, 1 -> {
+                    val anew = rollback(words, since)
+                    assertEquals(then, picture()) { "run once more it changes something${story()}" }
+                    if (anew) now else before
+                }
+                2, 3 -> {
+                    if (owing(then) || people.any { !it.online }) return before
+                    rollback(UNDO, before)
+                    if (!owing(picture())) assertEquals(was, picture()) { "undone it is not as it was${story()}" }
+                    now
+                }
+                else -> before
+            }
+        }
+    }
+
+    private fun play(seeds: IntRange, troubles: List<Trouble>) = BlockLogs(dir.resolve("blocks"), log).use { logs ->
+        logs.open(world)
+        val one = System.getenv("MODEL_SEED")?.toInt()
+        for (seed in if (one == null) seeds else one..one) {
+            try {
+                Game(seed, logs, troubles).play()
+            } catch (failure: Throwable) {
+                throw AssertionError("MODEL_SEED=$seed: ${failure.message}", failure)
+            }
+        }
+    }
+
+    @Test
+    fun `nothing is made and nothing is lost by rollbacks and their undoing`() =
+        play(1..(System.getenv("MODEL_SEEDS")?.toInt() ?: GAMES), TROUBLES)
+
+    @Test
+    fun `nor where the disk refuses a write halfway`() = play(1..GAMES_ON_A_FULL_DISK, listOf(Trouble.FULL_DISK))
+}

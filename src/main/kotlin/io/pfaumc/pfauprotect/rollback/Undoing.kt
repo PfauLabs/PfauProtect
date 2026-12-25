@@ -150,7 +150,8 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
 
     /**
      * What there is to undo of the givings back and takings away [seen]. One loss may have been given back, that undone, and
-     * given back again: all of it is the last of them, and nothing where the loss stands now as it did before the first one seen.
+     * given back again: all of it is the last of them, in however many hand-overs, and nothing where the loss stands now as
+     * it did before the first one seen.
      */
     fun lastOf(seen: List<HandNote>): List<HandNote> {
         if (seen.isEmpty()) return emptyList()
@@ -158,12 +159,13 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         val filed = notes.associateBy { it.txId }
         // Itself and what it undid, down to the first giving back.
         val chain = { note: HandNote -> generateSequence(note) { filed[it.mark.txId] }.toList() }
-        val last = notes.associateBy { chain(it).last().mark }
+        val last = notes.groupBy { chain(it).last().mark }
+            .mapValues { (_, all) -> all.maxOf { it.run }.let { run -> all.filter { it.run == run } } }
         val losses = seen.groupBy { chain(it).last().mark }
         val given = ledger.compensated(losses.keys)
-        return losses.mapNotNull { (loss, some) ->
+        return losses.flatMap { (loss, some) ->
             val before = chain(some.minBy { it.run }).size % 2 == 0
-            last[loss].takeIf { before != loss in given }
+            last[loss].orEmpty().takeIf { before != loss in given }.orEmpty()
         }
     }
 
