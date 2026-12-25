@@ -33,7 +33,6 @@ class RollbackSlotTest {
         assertTrue(slot.take("bob") is Taking.Started)
     }
 
-    // A wide window reads for minutes; the wait for apply starts once it is shown.
     // Four minutes between the two, and the griefer began at the very edge of the hour.
     @Test
     fun `apply takes the span the preview showed`() {
@@ -50,6 +49,7 @@ class RollbackSlotTest {
         }
     }
 
+    // A wide window reads for minutes; the wait for apply starts once it is shown.
     @Test
     fun `a preview read longer than the wait gets the whole wait once ready`() {
         val asked = slot.preview("alice", here, LookupQuery())
