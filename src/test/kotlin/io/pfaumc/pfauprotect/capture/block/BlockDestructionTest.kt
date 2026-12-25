@@ -320,6 +320,22 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(emptyList<String>(), shared.sweep(100).gaps)
     }
 
+    // A blast with nobody behind it took what Alice's sand stood on.
+    @Test
+    fun `what falls after a blast of nobody's is nobody's`() {
+        val (attribution, listener) = watched()
+        val sand = Blocks.SAND.defaultBlockState().asBlockData()
+        attribution.placed(WorldBlock(world, 5, 71, 5), sand.asString, alice)
+        val stone = Blocks.STONE.defaultBlockState().asBlockData()
+        val gone = mutableListOf(blockStub(world, 5, 70, 5, stone))
+        val source = stub(BlockState::class.java, mapOf("getBlockData" to stone))
+        listener.onBlockExplode(BlockExplodeEvent(blockStub(world, 5, 68, 5, airData), source, gone, 1f, ExplosionResult.DESTROY))
+        val falling = stub(FallingBlock::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getBlockData" to sand))
+        listener.onEntityChangeBlock(EntityChangeBlockEvent(falling, blockStub(world, 5, 71, 5, sand), airData))
+        drainBoth()
+        assertNull(rowsAt(5, 71, 5).single().actor)
+    }
+
     // Alice had just put the two up, and a console took what they stood on.
     @Test
     fun `a column nobody undermined falls on nobody to its top`() {

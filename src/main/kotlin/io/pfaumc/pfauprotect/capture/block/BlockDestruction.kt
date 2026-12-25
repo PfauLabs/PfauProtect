@@ -1277,6 +1277,8 @@ class BlockDestructionListener(
         val left = Site(from, egg, leftBehind(egg).asString, went = positionOf(to))
         val arrived = Site(to, to.blockData, egg.asString, payload = null)
         file(log, listOf(left), Cause.BLK_PLAYER_USE, by, carried = listOf(arrived), expectsDrops = false)
+        // It may come out in the air, and falls from there.
+        by?.let { attribution.placed(positionOf(to), egg.asString, it.actor) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1426,10 +1428,8 @@ class BlockDestructionListener(
             val site = Site(block, block.blockData, becomes)
             file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))
             // A column comes down one block at a time, and each take-off is what the block above it
-            // finds: without a note here the chain would be attributed at its first step only, or where nobody is
-            // behind that one, to whoever put the block above there.
-            attribution.removed(at, by?.actor)
-            by?.let { attribution.placed(at, becomes, it.actor) }
+            // finds: without a note here the chain would be attributed at its first step only.
+            noteRemoval(at, becomes, by.noted())
             return
         }
         val flight = attribution.landed(entity.uniqueId)
@@ -1496,11 +1496,10 @@ class BlockDestructionListener(
             if (site.went != null || !expectsDrops || emptied(site.beforeState)) continue
             dropsOf(site.block, cause, by, packBox(site, by, timestamp), dropReach)
         }
-        by.noted()?.let { actor ->
-            for (site in gone) {
-                noteRemoval(site.at, site.after, actor)
-                attribution.felledBy(site.block, actor)
-            }
+        val actor = by.noted()
+        for (site in gone) {
+            noteRemoval(site.at, site.after, actor)
+            actor?.let { attribution.felledBy(site.block, it) }
         }
         // The note saying what a position took over is cleared wherever the block it was written about
         // stopped standing there: left behind, it answers for a block that is not the one there.
@@ -1590,10 +1589,11 @@ class BlockDestructionListener(
     }
 
     // The state the position ends up in is taken from what was observed rather than derived: fire
-    // spreading leaves fire standing there, and a note naming air would break the chain at its first step.
-    private fun noteRemoval(at: WorldBlock, after: String, actor: UUID) {
+    // spreading leaves fire standing there, and a note naming air would break the chain at its first step. One that
+    // names nobody is kept too, or what falls next would be on whoever dug there before, or put it up.
+    private fun noteRemoval(at: WorldBlock, after: String, actor: UUID?) {
         attribution.removed(at, actor)
-        attribution.placed(at, after, actor)
+        actor?.let { attribution.placed(at, after, it) }
     }
 
     /**
@@ -1647,7 +1647,7 @@ class BlockDestructionListener(
             if (alreadyFiled(at, before.asString, now)) return@onRegionOf
             val site = Site(block, before, now, payload)
             log.submit(row(site, cause, by, timestamp))
-            by.noted()?.let { noteRemoval(at, now, it) }
+            noteRemoval(at, now, by.noted())
             // A tick has passed, and a position something has since been put into is no longer this
             // read's to speak for: the note standing there was written by whoever filled it, and
             // clearing it would cost that block its form when it is broken in turn.
