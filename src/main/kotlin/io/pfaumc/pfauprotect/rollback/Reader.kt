@@ -248,7 +248,7 @@ private val ON_BREAK = setOf(Cause.BLOCK_DROP, Cause.CONTAINER_BREAK_DROP, Cause
 private val BREAKING = setOf(Cause.CMD_SETBLOCK_FILL_FILL, Cause.CMD_CLONE_CONTAINER)
 
 // Where a posting's place is in the world: its holder's own, or for a pile the spot it was made at.
-private val LedgerEntry.standsAt get() = holder.block ?: spot
+internal val LedgerEntry.standsAt get() = holder.block ?: spot
 
 // A break's own block row is written at once, what it moved out of the slots at the end of the tick.
 private const val CARRIED_LAG_MILLIS = 1_000L

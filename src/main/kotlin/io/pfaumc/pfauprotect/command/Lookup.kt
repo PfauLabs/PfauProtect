@@ -8,8 +8,6 @@ import io.pfaumc.pfauprotect.ROLLBACK_PERMISSION
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.api.PfauProtectException
-import io.pfaumc.pfauprotect.attribution.atRest
-import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.connectedChestPos
 import io.pfaumc.pfauprotect.model.BLOCK_CAUSES
 import io.pfaumc.pfauprotect.model.Cause
@@ -31,8 +29,7 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.model.ownHolders
-import io.pfaumc.pfauprotect.rollback.spot
-import io.pfaumc.pfauprotect.rollback.writtenIn
+import io.pfaumc.pfauprotect.rollback.standsAt
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.storage.ActorRows
 import io.pfaumc.pfauprotect.storage.BlockLog
@@ -50,8 +47,6 @@ import net.minecraft.commands.arguments.blocks.BlockStateParser
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
-import net.minecraft.resources.Identifier
-import net.minecraft.world.level.block.EntityBlock
 import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -65,11 +60,11 @@ private const val NEIGHBOURLY_TRANSACTION = 8
 
 private const val MAX_ENTITY_WALK = 100_000
 
-private const val PLACER_READ = 200
+internal const val PLACER_READ = 200
 
 internal const val GLOBAL_WALK = 4096
 
-private const val HOLDER_STEPS = 50_000
+internal const val HOLDER_STEPS = 50_000
 
 private const val BOX_STEPS = 250_000
 
@@ -138,7 +133,7 @@ internal data class Found(
     val where: Component,
     val note: String? = null,
     val horizon: Long = Long.MIN_VALUE,
-    // A box's read of the players' index ran out of its steps, which a deeper read would too.
+    // A read ran out of its steps, which a deeper read would too.
     val walkedOut: Boolean = false,
     // The LookupQuery.reach the lines were read with, which the page is cut by.
     val reach: Int? = null,
@@ -291,6 +286,8 @@ class Lookups(
     private val nameView = Names(ledger, codec, ::knownName)
     private val rowView = RowView(ledger, nameView)
     private val view = LookupView(nameView)
+    private val marks = Marks(ledger, blocks)
+    private val thefts = Thefts(ledger, blocks) { knownName(it) != null }
     internal val rows = LookupRows(ledger, nameView, rowView, ::knownName, ::entryLines)
 
     fun run(sender: CommandSender, target: LookupTarget, query: LookupQuery) {
@@ -325,7 +322,7 @@ class Lookups(
                 log?.entitiesInChunk(cx, cz, 0, Long.MAX_VALUE, MAX_ENTITY_WALK) { _, _, _ -> true }
             }
             val rows = reads.flatMap { read -> read.rows.filter { it.uuid == entity } }
-            val lines = items + markedEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
+            val lines = items + marks.ofEntities(rows).map { (row, back) -> lineOf(at.world, row, back) }
             val where = Component.text().append(Ui.entity(type)).append(Ui.text(" $short", Ui.MUTED)).build()
             if (log == null) sender.say(Texts.blockLogClosed)
             view.answer(sender, Found(lines, slots.complete && reads.all { it.complete }, where), query, at, pages = false)
@@ -340,12 +337,14 @@ class Lookups(
             return sender.say(refused.chatText())
         }
         if (found.note != null) sender.say(Texts.blockLogClosed)
-        view.answer(sender, found, query.copy(reach = found.reach), target)
+        view.answer(sender, found, query.aroundEvent().copy(reach = found.reach), target)
     }
 
-    internal fun find(target: LookupTarget, query: LookupQuery): Found {
-        if (query.players.isNotEmpty()) return findPlayers(query)
-        if (!query.global) return deepened(target, query)
+    internal fun find(target: LookupTarget, asked: LookupQuery): Found {
+        val query = asked.aroundEvent()
+        if (query.players.isNotEmpty() || !query.global) {
+            return deepened(query) { if (it.players.isNotEmpty()) findPlayers(it) else findAt(target, it, idsOf(it.users)) }
+        }
         val users = idsOf(query.users)
         val broken = brokenStates(ledger.registries, query)
         if (users.isEmpty() && broken == null) refuse(WORLD_WIDE)
@@ -358,14 +357,10 @@ class Lookups(
     // its runs past the cut.
     // ponytail: each pass reads again from the newest row with steps of its own, so an area whose page stays short
     // walks up to five times BOX_STEPS; a cursor kept between passes if that costs too much.
-    private fun deepened(target: LookupTarget, query: LookupQuery): Found {
-        val users = idsOf(query.users)
+    private fun deepened(query: LookupQuery, read: (LookupQuery) -> Found): Found {
         var asked = query
         while (true) {
-            // A budget each: a busy item history that spends them all would leave the block log of the box unread.
-            val itemSteps = Steps(BOX_STEPS)
-            val blockSteps = Steps(BOX_STEPS)
-            val found = findAt(target, asked, users, itemSteps, blockSteps).copy(reach = asked.reach)
+            val found = read(asked).copy(reach = asked.reach)
             // Strictly newer, and newer by the reach of withTwins too: an item line just above where a read stopped may
             // belong to a block row just below it, which a deeper read takes it into, moving every run after it.
             val lines = found.lines.filter { it.timestamp > found.horizon + TWIN_MILLIS }
@@ -374,7 +369,7 @@ class Lookups(
             val answer = when {
                 // A count is of what the read saw; a read that stopped nowhere short saw everything. A walk out of steps
                 // ends the loop: deeper it runs out at the same row.
-                asked.count || found.horizon == Long.MIN_VALUE || itemSteps.ranOut || blockSteps.ranOut -> found
+                asked.count || found.horizon == Long.MIN_VALUE || found.walkedOut -> found
                 folded(shownOf(lines, asked), asked.all).size > asked.limit * asked.page -> found.copy(lines = lines)
                 deeper <= now -> found.copy(complete = false)
                 else -> null
@@ -384,10 +379,16 @@ class Lookups(
         }
     }
 
-    private fun findAt(target: LookupTarget, query: LookupQuery, users: Set<UUID>, itemSteps: Steps, blockSteps: Steps): Found {
-        val (page, readCut) = read(target, query, itemSteps)
-        val (items, itemCut) = itemLines(page.entries, query)
+    private fun findAt(target: LookupTarget, query: LookupQuery, users: Set<UUID>): Found {
+        // A budget each: a busy item history that spends them all would leave the block log of the box unread.
+        val itemSteps = Steps(BOX_STEPS)
+        val blockSteps = Steps(BOX_STEPS)
         val (changes, planesComplete, planeCut) = blockLines(target, query, blockSteps)
+        val (page, readCut) = read(target, query, itemSteps)
+        // An item row carries no event of its own: one event's are those at the places the event changed.
+        val spots = query.event?.let { changes.flatMapTo(HashSet()) { line -> line.anchor.places } }
+        val moved = if (spots == null) page.entries else page.entries.filter { it.standsAt in spots }
+        val (items, itemCut) = itemLines(moved, query)
         val ranOut = itemSteps.ranOut || blockSteps.ranOut
         Debug.log {
             "  ${page.entries.size} postings (complete ${page.complete}), ${items.size} item and ${changes.size} block lines " +
@@ -407,7 +408,7 @@ class Lookups(
             return besideIndex(own, lines, where)
         }
         val complete = page.complete && planesComplete && !ranOut
-        return Found(lines, complete, where, note, horizon = maxOf(readCut, itemCut, planeCut))
+        return Found(lines, complete, where, note, horizon = maxOf(readCut, itemCut, planeCut), walkedOut = ranOut)
     }
 
     private fun heading(target: LookupTarget, query: LookupQuery): Component {
@@ -525,7 +526,7 @@ class Lookups(
             val kept = keptItems(slots + thrown, rows)
             val items = if (query.count) kept else kept.take(depth)
             val planes = planeLines(world, rows, entities, keeps, Later(undoes, entityUndoes))
-            val lines = withTwins(entryLines(wholeTransactions(ledger, items)), planes, query.rolledBack) + planes
+            val lines = withTwins(entryLines(wholeTransactions(ledger, items), query.asOf), planes, query.rolledBack) + planes
             val complete = own.all { it.complete } && slots.all { it.complete } && thrown.all { it.complete } && undoesComplete
             val stop = maxOf(
                 stoppedByRows(own, slots + thrown),
@@ -630,7 +631,7 @@ class Lookups(
         val players = idsOf(query.players)
         requireKnown(query.users)
         val holders = players.flatMap { ownHolders(it) }
-        val page = holderRows(holders, query.fromTs()..query.toTs(), query)
+        val (page, readCut) = pagesOf(holders, query)
         fun owner(holder: Holder) = playerOf(holder) ?: (holder as? EntitySlot)?.uuid
         val groups = groupsOf(query.players)
         val between = page.entries.filter { entry ->
@@ -645,15 +646,19 @@ class Lookups(
         val died = { victim: UUID, row: EntityRow ->
             (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED) && row.uuid == victim && keeps.keeps(row)
         }
-        val (deaths, walked) = if (wantsDeaths) {
+        val deaths = if (wantsDeaths) {
             deathsOf(players, query, died) { world, rows -> planeLines(world, emptyList(), rows, keeps, Later()) }
         } else {
-            emptyList<Line>() to true
+            Deaths(emptyList<Line>(), complete = true)
         }
-        val complete = page.complete && walked
-        val items = itemLines(between, query).first + deaths
+        val (items, itemCut) = itemLines(between, query)
         val who = query.players.joinToString(", ")
-        return Found(items, complete, Ui.text(tr("what $who carried", "вещи $who")))
+        return Found(
+            items + deaths.found,
+            page.complete && deaths.complete,
+            Ui.text(tr("what $who carried", "вещи $who")),
+            horizon = maxOf(readCut, itemCut, deaths.cut),
+        )
     }
 
     internal fun resolveAll(sender: CommandSender, names: List<String>): Set<UUID>? = try {
@@ -684,11 +689,13 @@ class Lookups(
         val kept = filter(entries, query)
         val reachable = if (query.count) kept else kept.sortedByDescending { it.timestamp }.take(query.wanted + 1)
         val cut = if (reachable.size < kept.size) reachable.last().timestamp else Long.MIN_VALUE
-        return entryLines(wholeTransactions(ledger, reachable)) to cut
+        return entryLines(wholeTransactions(ledger, reachable), query.asOf) to cut
     }
 
-    private fun entryLines(entries: List<LedgerEntry>): List<Line> {
-        val given = ledger.compensated(entries.map { it.ref }).keys
+    // A pinned page is marked by what was given back up to its moment, as its block rows are: marked apart since, they would
+    // fold otherwise than on the page before.
+    private fun entryLines(entries: List<LedgerEntry>, asOf: Long? = null): List<Line> {
+        val given = ledger.compensated(entries.map { it.ref }, asOf ?: Long.MAX_VALUE).keys
         return entries.map { entry ->
             val who = whoOf(entry)
             val ends = "${slotless(entry.holder)} ${slotless(entry.counterparty)}"
@@ -761,54 +768,9 @@ class Lookups(
     private class Later(val rows: List<BlockRow> = emptyList(), val entities: List<EntityRow> = emptyList())
 
     private fun planeLines(world: UUID, rows: List<BlockRow>, entities: List<EntityRow>, keeps: RowFilter, later: Later): List<Line> {
-        val blockLines = marked(world, rows, later.rows).filter { keeps.keeps(it.first) }.map { (row, back) -> lineOf(world, row, back) }
-        val entityRows = markedEntities(entities, later.entities).filter { keeps.keeps(it.first) }
-        return blockLines + entityRows.map { (row, back) -> lineOf(world, row, back) }
-    }
-
-    // Read among the rows at hand and the later ones, and before the filter, which under action: would drop the rollback rows.
-    private fun marked(world: UUID, rows: List<BlockRow>, later: List<BlockRow>): List<Pair<BlockRow, Boolean>> {
-        val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.spot }
-        val reach = HashMap<BlockRow, Long>()
-
-        // Whatever the window, the page or a filter leaves out, the newest edit that found it so is in the journal:
-        // mostly among the last ones there.
-        // ponytail: past HOLDER_STEPS edits, of a command block's sign, it reads as standing; to say it is not known takes a third mark.
-        fun foundSo(rollback: BlockRow): Long {
-            val back = writtenIn(rollback.payloadAfter?.let(ledger::payload))
-            val log = blocks.get(world) ?: return Long.MAX_VALUE
-            return sequenceOf(PLACER_READ, HOLDER_STEPS).firstNotNullOfOrNull { limit ->
-                log.at(rollback.x, rollback.y, rollback.z, 0, rollback.timestamp, limit, reverse = true)
-                    .firstOrNull { it.cause != Cause.ROLLBACK && it.payloadBefore?.let(ledger::payload)?.let(::writtenIn) == back }
-            }?.timestamp ?: Long.MAX_VALUE
-        }
-        return rows.map { row ->
-            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.spot].orEmpty().any { back ->
-                putsBack(back, row) { reach.getOrPut(back) { foundSo(back) } }
-            }
-            row to undone
-        }
-    }
-
-    private fun rewritten(row: BlockRow) = row.stateBefore == row.stateAfter && row.payloadBefore != null && row.payloadAfter != null
-
-    // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written, and
-    // reaches from the newest edit that [foundSo]. The edits before that one, somebody else's perhaps, stand. A chest a
-    // command filled has nothing written in it, and goes by its state.
-    private fun putsBack(rollback: BlockRow, row: BlockRow, foundSo: () -> Long): Boolean {
-        val told = rewritten(row) && writtenIn(rollback.payloadAfter?.let(ledger::payload)).isNotEmpty()
-        if (told) return row.timestamp in foundSo()..rollback.timestamp
-        val restored = rollback.stateAfter == row.stateBefore ||
-            quiet(stateOf(ledger, rollback.stateAfter)) == quiet(atRest(stateOf(ledger, row.stateBefore)))
-        return rollback.timestamp >= row.timestamp && restored
-    }
-
-    private fun markedEntities(rows: List<EntityRow>, later: List<EntityRow> = emptyList()): List<Pair<EntityRow, Boolean>> {
-        val rollbacks = (rows + later).filter { it.cause == Cause.ROLLBACK }.groupBy { it.uuid }
-        return rows.map { row ->
-            val undone = row.cause != Cause.ROLLBACK && rollbacks[row.uuid].orEmpty().any { it.timestamp >= row.timestamp }
-            row to undone
-        }
+        val blockRows = marks.ofBlocks(world, rows, later.rows).filter { keeps.keeps(it.first) }
+        val entityRows = marks.ofEntities(entities, later.entities).filter { keeps.keeps(it.first) }
+        return blockRows.map { (row, back) -> lineOf(world, row, back) } + entityRows.map { (row, back) -> lineOf(world, row, back) }
     }
 
     private fun read(target: LookupTarget, query: LookupQuery, steps: Steps): Pair<EntryPage, Long> {
@@ -818,13 +780,18 @@ class Lookups(
         if (radius == null) {
             val holders = holdersAt(target.world, target.x, target.y, target.z, query.part) +
                 listOfNotNull(target.twin?.takeIf { query.part != Part.BLOCK }?.let { Container(it.world, it.x, it.y, it.z, 0) })
-            // Each holder apart: each stops at its own depth.
-            val pages = holders.map { holderRows(listOf(it), fromTs..toTs, query) }
-            return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }) to (pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE)
+            return pagesOf(holders, query)
         }
         val keeps = rowFilter(query)
         val page = ledger.boxPage(target.world, target.box(radius), fromTs, toTs, boxWanted(query), steps, keeps::keeps)
         return page to stoppedAt(page)
+    }
+
+    // Each holder apart: each stops at its own depth.
+    private fun pagesOf(holders: List<Holder>, query: LookupQuery): Pair<EntryPage, Long> {
+        val pages = holders.map { holderRows(listOf(it), query.fromTs()..query.toTs(), query) }
+        val all = EntryPage(pages.flatMap { it.entries }, pages.all { it.complete })
+        return all to (pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE)
     }
 
     private fun stoppedAt(page: EntryPage) =
@@ -857,9 +824,9 @@ class Lookups(
         // `steal` is one element of the list like any other: a row another element takes stays, stolen or not.
         // It takes withdrawals only, so any other row `keeps` let through came from another element.
         val rest = if (query.steal) withoutSteal(query)?.let(::rowFilter) else null
-        val placers = HashMap<Container, Placements>()
+        val stolen = thefts.among()
         return entries.filter {
-            keeps.keeps(it) && (!query.steal || !Action.REMOVE.takes(it) || rest?.keeps(it) == true || stolen(it, placers))
+            keeps.keeps(it) && (!query.steal || !Action.REMOVE.takes(it) || rest?.keeps(it) == true || stolen(it))
         }
     }
 
@@ -875,45 +842,22 @@ class Lookups(
         )
     }
 
-    // Of two in one millisecond the event says which came first; the halves put in one event are of one moment.
-    private fun BlockRow.isAfter(other: BlockRow) = compareValuesBy(this, other, BlockRow::timestamp, BlockRow::eventId) > 0
-
-    // [since], how far back they are read: what stood there earlier may have been another container.
-    private class Placements(val rows: List<BlockRow>, val complete: Boolean, val since: Long) {
-        fun by(at: Long): BlockRow? = rows.firstOrNull { it.timestamp <= at && it.cause in PLACED_BY_PLAYER }
+    // Passed over, a mistyped player would have what they built rolled back with the rest.
+    private fun requireNamed(words: List<String>) {
+        val unknown = words.filterNot { Action.of(it) != null || namesThing(ledger, it) }
+        if (unknown.isEmpty()) return
+        val listed = unknown.joinToString(", ")
+        refuse(
+            Phrase(
+                "exclude: names no player, item, block, entity or action: $listed",
+                "exclude: – нет такого игрока, предмета, блока, сущности или действия: $listed",
+            ),
+        )
     }
-
-    // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
-    // A position whose placement may have been missed says nothing either way, and its withdrawals are not counted as
-    // theft, the owner's own would be: one too busy for the read, one of a world whose log is closed, and one whose
-    // oldest row found a container there already, which is how a purge leaves a chest whose placement it took. Unless its
-    // loot was made in it by then: that is a chest of the world's own, broken since.
-    private fun stolen(entry: LedgerEntry, placers: MutableMap<Container, Placements>): Boolean {
-        if (!Action.REMOVE.takes(entry)) return false
-        val chest = ((entry.holder as? Container) ?: (entry.counterparty as? Container))?.copy(slot = 0) ?: return false
-        val read = placers.getOrPut(chest) {
-            val log = blocks.get(chest.world)
-            val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
-            val whole = log != null && rows.size < PLACER_READ
-            val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
-            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, since)
-        }
-        val placed = read.by(entry.timestamp)
-        // A withdrawal names whoever took it as where it went rather than as its actor.
-        val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
-        val known = placed != null || read.complete || generated(chest, read.since..entry.timestamp)
-        return known && taker != null && taker != placed?.actor
-    }
-
-    private fun generated(chest: Container, within: LongRange): Boolean = ledger
-        .holderPage(chest, within.first, within.last, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS)
-        .entries.isNotEmpty()
-
-    private fun foundContainer(row: BlockRow): Boolean =
-        BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock
 
     internal fun rowFilter(query: LookupQuery, rollback: Boolean = false): RowFilter {
         val excluded = query.excluded.flatMap(::allOf).mapNotNull { word -> idOf(word)?.let { word.lowercase() to it } }.toMap()
+        requireNamed(query.excluded.flatMap(::allOf).filterNot { it.lowercase() in excluded })
         val seen = ConcurrentHashMap<UUID, Boolean>()
         return RowFilter(
             ledger,
@@ -964,28 +908,33 @@ class Lookups(
         val groups = groupsOf(query.users)
         fun died(row: EntityRow) = row.kind == EntityKind.PLAYER_DIED && groups.any { g -> g.all { it == row.uuid || it == row.actor } }
         val everyone = groups.flatten().toSet()
-        val (found, complete) = deathsOf(everyone, query, { _, row -> died(row) }) { world, rows -> rows.map { world to it } }
-        return found.distinctBy { (_, row) -> row.eventId to row.uuid }.sortedByDescending { it.second.timestamp } to complete
+        val read = deathsOf(everyone, query, { _, row -> died(row) }) { world, rows -> rows.map { world to it } }
+        return read.found.distinctBy { (_, row) -> row.eventId to row.uuid }.sortedByDescending { it.second.timestamp } to read.complete
     }
+
+    // [cut] is where the first of the reads stopped, Long.MIN_VALUE where all of them went to the end.
+    private class Deaths<T>(val found: List<T>, val complete: Boolean, val cut: Long = Long.MIN_VALUE)
 
     private fun <T> deathsOf(
         players: Collection<UUID>,
         query: LookupQuery,
         keep: (UUID, EntityRow) -> Boolean,
         lines: (UUID, List<EntityRow>) -> List<T>,
-    ): Pair<List<T>, Boolean> {
+    ): Deaths<T> {
         val fromTs = query.fromTs()
         val toTs = query.toTs()
         var complete = true
+        var cut = Long.MIN_VALUE
         val found = blocks.worlds.flatMap { world ->
             val log = blocks.get(world) ?: return@flatMap emptyList()
             players.flatMap { player ->
                 val read = log.byActor(player, fromTs, toTs, query.wanted + 1, GLOBAL_WALK, { false }) { keep(player, it) }
                 complete = complete && read.complete
+                if (read.entities.size > query.wanted) cut = maxOf(cut, read.entities.minOf { it.timestamp })
                 lines(world, read.entities)
             }
         }
-        return found to complete
+        return Deaths(found, complete, cut)
     }
 
     private fun groupsOf(names: List<String>): List<Set<UUID>> = names.map { group -> allOf(group).mapNotNullTo(HashSet(), idOf) }

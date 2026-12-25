@@ -10,6 +10,8 @@ import io.pfaumc.pfauprotect.api.PfauProtectException
 import io.pfaumc.pfauprotect.api.PreviewResult
 import io.pfaumc.pfauprotect.capture.item.withContents
 import io.pfaumc.pfauprotect.command.Action
+import io.pfaumc.pfauprotect.command.EVENT_MILLIS
+import io.pfaumc.pfauprotect.command.EVENT_RADIUS
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import io.pfaumc.pfauprotect.command.Lookups
@@ -48,8 +50,6 @@ internal const val PENDING_MILLIS = 5 * 60_000L
 internal fun nameOrId(uuid: UUID): String = offlineName(uuid) ?: uuid.toString()
 
 // How far around an event's own position and either side of its time a rollback of it reads.
-private const val EVENT_RADIUS = 8
-private const val EVENT_MILLIS = 1_000L
 
 private val CLONED = setOf(Cause.BLK_COMMAND, Cause.CMD_CLONE_CONTAINER)
 

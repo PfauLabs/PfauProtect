@@ -171,7 +171,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
             "rolledback" -> args.bool("rolledback")?.let { out += "rolledback:" + if (it) "yes" else "no" }
             // Beside other actions it adds the thefts to their rows, and the owner's withdrawals would read as thefts.
             "steal" -> if (args.bool("steal") == true) {
-                if (args.list("actions").any { it.contains("container") }) throw BadArguments("steal takes no container in actions")
+                if (args.list("actions").any(api::takesContainers)) throw BadArguments("steal takes no container in actions")
                 out += "a:steal"
             }
             "text" -> args.string("text")?.let { out += "f:" + word(it) }
@@ -180,6 +180,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
             "local" -> if (args.bool("local") == true) out += "a:local"
             "page" -> args.int("page")?.let { out += "page:$it" }
             "limit" -> args.int("limit")?.let { out += "limit:$it" }
+            "as_of" -> args.moment("as_of")?.let { out += "asof:$it" }
             "all" -> if (args.bool("all") == true) out += "#all"
             "words" -> args.string("words")?.let { out += it }
         }
@@ -242,8 +243,13 @@ private const val CALL_SECONDS = 18L
 private const val PREVIEW_SECONDS = 15L
 
 private val LOOKUP_WORDS =
-    setOf("users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "limit", "all", "words")
-private val CONTAINER_WORDS = setOf("users", "time", "page", "limit", "all")
-private val ACTOR_WORDS = setOf("users", "time", "actions", "include", "exclude", "amount", "rolledback", "page", "limit", "all")
-private val CHAT_WORDS = setOf("users", "time", "text", "pvp", "global", "local", "exclude", "page", "limit", "all")
+    setOf(
+        "users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "as_of", "limit", "all",
+        "words",
+    )
+private val CONTAINER_WORDS = setOf("users", "time", "page", "as_of", "limit", "all")
+private val ACTOR_WORDS =
+    setOf("users", "time", "actions", "include", "exclude", "amount", "rolledback", "page", "as_of", "limit", "all")
+private val CHAT_WORDS =
+    setOf("users", "time", "text", "pvp", "global", "local", "exclude", "page", "as_of", "limit", "all")
 private val PREVIEW_WORDS = setOf("users", "time", "radius", "actions", "include", "exclude", "words")

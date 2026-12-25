@@ -507,13 +507,24 @@ class LookupTest {
     }
 
     @Test
-    fun `a page button asks the same question about the same place`() {
-        // Asked at a moment, which the next page keeps: rows written since would shift every page.
+    fun `a page button asks the same question about the same place`() = withTokens { world ->
+        // Asked at a moment, which the next page keeps: rows written since would shift every page. The place is a token, as
+        // its reader may stand in another world by the click.
         val query = parseLookupQuery("u:Bob t:1h page:2 at:1,2,3").copy(asOf = 1_700_000_000_000L)
         assertEquals(Triple(1, 2, 3), query.at)
-        val command = query.pageCommand(LookupTarget(UUID(0, 0), 7, 64, -3, ""), 3)!!
+        val command = query.pageCommand(LookupTarget(world, 7, 64, -3, ""), 3)!!
         val asked = parseLookupQuery(command.removePrefix("/pp l "))
-        assertEquals(query.copy(page = 3, at = Triple(7, 64, -3), words = asked.words), asked)
+        assertEquals(query.copy(page = 3, at = Triple(7, 64, -3), atWorld = world, words = asked.words), asked)
+    }
+
+    // Taken and passed over, they would leave an answer wider than what was asked.
+    @Test
+    fun `a word that says nothing of chat is refused there`() {
+        for (word in listOf("r:5", "i:tnt", "amount:3", "rolledback:yes", "at:1,2,3", "p:Bob", "part:block", "#count")) {
+            assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(word, chat = true) }, word)
+            parseLookupQuery(word)
+        }
+        assertEquals(7, parseLookupQuery("u:Bob limit:7 asof:9 #all", chat = true).limit)
     }
 
     @Test

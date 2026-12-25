@@ -30,7 +30,7 @@ internal fun Plugin.chatLookup(lookups: Lookups, log: ChatLog, sender: CommandSe
         val read = readChat(log, asked, lookups.chatFilter(asked))
         val runs = read.runs
         val lines = runs.drop(asked.limit * (asked.page - 1)).take(asked.limit)
-        if (lines.isEmpty()) return@offThread sender.say(Texts.nothingSaid)
+        if (lines.isEmpty()) return@offThread sender.say(if (read.cut) Texts.chatReadCut else Texts.nothingSaid)
         val page = ShownPage(
             Ui.text(tr("chat and commands", "чат и команды")),
             lines.map { ChatLines.draw(it, asked) },

@@ -6,9 +6,13 @@ import io.pfaumc.pfauprotect.api.HolderRef
 import io.pfaumc.pfauprotect.api.LookupPage
 import io.pfaumc.pfauprotect.api.LookupRow
 import io.pfaumc.pfauprotect.api.PlayerRef
+import io.pfaumc.pfauprotect.attribution.atRest
+import io.pfaumc.pfauprotect.attribution.quiet
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.CreativeStash
+import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
@@ -23,9 +27,16 @@ import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.rollback.spot
+import io.pfaumc.pfauprotect.rollback.writtenIn
+import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import net.minecraft.core.UUIDUtil
+import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
+import net.minecraft.world.level.block.EntityBlock
 import java.util.UUID
 
 private const val PLAYER_TYPE = "minecraft:player"
@@ -35,17 +46,17 @@ internal class LookupRows(
     private val names: Names,
     private val rowView: RowView,
     private val knownName: (UUID) -> String?,
-    private val entryLines: (List<LedgerEntry>) -> List<Line>,
+    private val entryLines: (List<LedgerEntry>, Long?) -> List<Line>,
 ) {
     /** A page of [found] as the API's rows, folded and cut as a player's page is. */
     fun pageOf(found: Found, query: LookupQuery): LookupPage {
         val page = paged(found.lines, query.copy(reach = found.reach))
         // A caller reads rows, not hovers: what a block line took into its hover follows it as rows again.
         val rows = page.runs.flatMap { run ->
-            val twins = entryLines(told(run.twins)).map { Folded(it, 1, it.fold.amount, it.timestamp) }
+            val twins = entryLines(told(run.twins), query.asOf).map { Folded(it, 1, it.fold.amount, it.timestamp) }
             (listOf(run) + twins).map { rowOf(it, query.hide) }
         }
-        return LookupPage(rows, query.page, page.more, found.complete, listOfNotNull(found.note))
+        return LookupPage(rows, query.page, page.more, found.complete, listOfNotNull(found.note), query.asOf)
     }
 
     private fun rowOf(run: Folded, hide: Boolean): LookupRow {
@@ -169,4 +180,170 @@ internal class LookupRows(
     } else {
         HolderRef("block", null, Ui.worldName(holder.world), holder.x, holder.y, holder.z)
     }
+}
+
+// Of two in one millisecond the event says which came first; the halves put in one event are of one moment.
+internal fun BlockRow.isAfter(other: BlockRow) = compareValuesBy(this, other, BlockRow::timestamp, BlockRow::eventId) > 0
+
+/**
+ * Which rows a rollback has put back. Its own row does not name them, but says what it put back: they are those from the
+ * newest that found it so, down to the rollback. The ones before that, somebody else's perhaps, stand. A rollback undone
+ * since, whose own row is that newest, has put back nothing.
+ */
+internal class Marks(private val ledger: RocksItemLog, private val blocks: BlockLogs) {
+    private class Reach<R>(val back: R, val from: R)
+
+    /** Read among the [rows] at hand and the [later] ones, before a filter, which under action: would drop the rollback rows. */
+    fun ofBlocks(world: UUID, rows: List<BlockRow>, later: List<BlockRow>): List<Pair<BlockRow, Boolean>> {
+        val asked = rows.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.spot }
+        val newest = compareByDescending(BlockRow::timestamp).thenByDescending(BlockRow::eventId)
+        val reaches = (rows + later).filter { it.cause == Cause.ROLLBACK && it.spot in asked }.distinct().groupBy { it.spot }
+            .mapValues { (_, all) -> standing(all.sortedWith(newest), BlockRow::cause) { back -> found(world, back) } }
+        return rows.map { row -> row to (row.cause != Cause.ROLLBACK && reaches[row.spot].orEmpty().any { covers(it, row) }) }
+    }
+
+    // Newest first, so one undone is known by the time it is come to.
+    private fun <R : Any> standing(rollbacks: List<R>, cause: (R) -> Cause, found: (R) -> R?): List<Reach<R>> {
+        val undone = HashSet<R>()
+        return rollbacks.mapNotNull { back ->
+            val from = if (back in undone) null else found(back)
+            if (from != null && cause(from) == Cause.ROLLBACK) undone += from
+            from?.takeIf { cause(it) != Cause.ROLLBACK }?.let { Reach(back, it) }
+        }
+    }
+
+    // What a command filled a chest with is not on its row: one filling is told from the next by nothing.
+    private fun covers(reach: Reach<BlockRow>, row: BlockRow): Boolean {
+        val within = row.timestamp <= reach.back.timestamp
+        return within && if (fills(row)) fills(reach.back) && putBack(reach.back, row) else row.timestamp >= reach.from.timestamp
+    }
+
+    // Whatever the window, the page or a filter leaves out, the newest row that found it so is in the journal: mostly among
+    // the last ones there.
+    // ponytail: past HOLDER_STEPS edits, of a command block's sign, it reads as standing; to say it is not known takes a third mark.
+    private fun found(world: UUID, back: BlockRow): BlockRow? {
+        val log = blocks.get(world) ?: return null
+        return sequenceOf(PLACER_READ, HOLDER_STEPS).firstNotNullOfOrNull { limit ->
+            log.at(back.x, back.y, back.z, 0, back.timestamp, limit, reverse = true)
+                .firstOrNull { back.isAfter(it) && fills(it) == fills(back) && putBack(back, it) }
+        }
+    }
+
+    private fun writtenOf(payload: Long) = ledger.payload(payload)?.let(::writtenIn)
+
+    // The state and what is written stay as they were: only what is in it changed.
+    private fun fills(row: BlockRow): Boolean {
+        val after = row.payloadAfter?.takeIf { row.stateBefore == row.stateAfter }
+        return row.payloadBefore != null && after != null && writtenOf(row.payloadBefore) == writtenOf(after)
+    }
+
+    // A sign rewritten or a page turned leaves the state as it was: what was put back is then told by what is written.
+    private fun putBack(back: BlockRow, row: BlockRow): Boolean {
+        val restored = back.stateAfter == row.stateBefore ||
+            quiet(stateOf(ledger, back.stateAfter)) == quiet(atRest(stateOf(ledger, row.stateBefore)))
+        val told = row.payloadBefore != null && back.payloadAfter != null
+        return restored && (!told || writtenOf(row.payloadBefore) == writtenOf(back.payloadAfter))
+    }
+
+    /** The same of entity rows: one brought back says as what, any other way of putting back goes by the kind of change. */
+    fun ofEntities(rows: List<EntityRow>, later: List<EntityRow> = emptyList()): List<Pair<EntityRow, Boolean>> {
+        val newest = compareByDescending(EntityRow::timestamp).thenByDescending(EntityRow::eventId).thenByDescending(EntityRow::ordinal)
+        val stories = (rows + later).distinct().groupBy { it.uuid }.mapValues { (_, all) -> all.sortedWith(newest) }
+        val reaches = stories.mapValues { (_, story) ->
+            val rollbacks = story.filter { it.cause == Cause.ROLLBACK }
+            standing(rollbacks, EntityRow::cause) { back -> found(story.dropWhile { it != back }.drop(1), back) }
+        }
+        return rows.map { row ->
+            val undone = reaches[row.uuid].orEmpty().any { row.timestamp in it.from.timestamp..it.back.timestamp }
+            row to (undone && row.cause != Cause.ROLLBACK)
+        }
+    }
+
+    private fun found(older: List<EntityRow>, back: EntityRow): EntityRow? {
+        val whole = back.payloadAfter?.takeIf { back.kind == EntityKind.CREATED }
+        return whole?.let { older.firstOrNull { row -> row.payloadBefore == it } } ?: run {
+            val since = older.dropWhile { !undoes(back.kind, it.kind) }
+            val last = since.firstOrNull()
+            // What the same player did to it right before went back with it.
+            val theirs = since.takeWhile { it.cause != Cause.ROLLBACK && it.actor != null && it.actor == last?.actor }
+            theirs.lastOrNull() ?: last
+        }
+    }
+
+    private fun undoes(back: EntityKind, kind: EntityKind) = when (back) {
+        EntityKind.CREATED -> kind == EntityKind.REMOVED
+        EntityKind.REMOVED -> kind == EntityKind.CREATED
+        else -> kind == EntityKind.CHANGED || kind == EntityKind.MOVED
+    }
+}
+
+/** Which withdrawals took what was somebody else's. */
+internal class Thefts(private val ledger: RocksItemLog, private val blocks: BlockLogs, private val isPlayer: (UUID) -> Boolean) {
+    /** To be asked of the rows of one read: whose a chest or a cart was is read once for all of them. */
+    fun among(): (LedgerEntry) -> Boolean {
+        val placers = HashMap<Container, Placements>()
+        val riders = HashMap<Pair<UUID, UUID>, Boolean>()
+        return { entry ->
+            val ends = listOf(entry.holder, entry.counterparty)
+            val chest = ends.firstNotNullOfOrNull { it as? Container }?.copy(slot = 0)
+            val cart = ends.firstNotNullOfOrNull { it as? EntitySlot }?.uuid?.takeUnless(isPlayer)
+            val taker = takerOf(entry)
+            when {
+                !Action.REMOVE.takes(entry) -> false
+                chest != null -> fromChest(entry, chest, placers)
+                cart == null || taker == null -> false
+                else -> riders.getOrPut(cart to taker) { notTheirs(cart, taker) }
+            }
+        }
+    }
+
+    // A withdrawal names whoever took it as where it went rather than as its actor.
+    private fun takerOf(entry: LedgerEntry) = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
+
+    // A cart, a boat or a donkey the taker neither put down nor tamed. It goes about, so it is looked for among the taker's own
+    // rows; where those are too many to read, nothing is said of it.
+    private fun notTheirs(cart: UUID, taker: UUID): Boolean {
+        val logs = blocks.worlds.map { blocks.get(it) }
+        val reads = logs.mapNotNull { log ->
+            log?.byActor(taker, 0, Long.MAX_VALUE, PLACER_READ, HOLDER_STEPS, { false }) { it.uuid == cart }
+        }
+        val theirs = reads.any { read -> read.entities.any { row -> broughtIn(row) || ownerIn(row) == taker } }
+        return !theirs && reads.size == logs.size && reads.all { it.complete }
+    }
+
+    private fun broughtIn(row: EntityRow) = row.kind == EntityKind.CREATED && row.cause != Cause.ROLLBACK
+
+    private fun ownerIn(row: EntityRow): UUID? =
+        (row.payloadBefore ?: row.payloadAfter)?.let(ledger::payload)?.let { nbtOf(it).read("Owner", UUIDUtil.CODEC).orElse(null) }
+
+    // [since], how far back they are read: what stood there earlier may have been another container.
+    private class Placements(val rows: List<BlockRow>, val complete: Boolean, val since: Long) {
+        fun by(at: Long): BlockRow? = rows.firstOrNull { it.timestamp <= at && it.cause in PLACED_BY_PLAYER }
+    }
+
+    // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
+    // A position whose placement may have been missed says nothing either way, and its withdrawals are not counted as
+    // theft, the owner's own would be: one too busy for the read, one of a world whose log is closed, and one whose
+    // oldest row found a container there already, which is how a purge leaves a chest whose placement it took. Unless its
+    // loot was made in it by then: that is a chest of the world's own, broken since.
+    private fun fromChest(entry: LedgerEntry, chest: Container, placers: MutableMap<Container, Placements>): Boolean {
+        val read = placers.getOrPut(chest) {
+            val log = blocks.get(chest.world)
+            val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
+            val whole = log != null && rows.size < PLACER_READ
+            val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
+            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, since)
+        }
+        val placed = read.by(entry.timestamp)
+        val taker = takerOf(entry)
+        val known = placed != null || read.complete || generated(chest, read.since..entry.timestamp)
+        return known && taker != null && taker != placed?.actor
+    }
+
+    private fun generated(chest: Container, within: LongRange): Boolean = ledger
+        .holderPage(chest, within.first, within.last, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS)
+        .entries.isNotEmpty()
+
+    private fun foundContainer(row: BlockRow): Boolean =
+        BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock
 }

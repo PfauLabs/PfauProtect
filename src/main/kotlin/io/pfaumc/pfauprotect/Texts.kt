@@ -37,6 +37,10 @@ object Texts {
 
     fun slot(slot: Int) = tr("slot $slot", "слот $slot")
 
+    val chatReadCut get() = tr(
+        "No such page in what was read, and the read stopped before the whole log was seen; narrow it with time: or user:.",
+        "В прочитанном такой страницы нет, а чтение остановилось раньше, чем увидело весь журнал; сузь его через time: или user:.",
+    )
     val nothingSaid get() = tr("Nothing said or run matches.", "Ничего сказанного или выполненного не найдено.")
     val teleportSpectatorOnly get() = tr("Teleport only works in spectator mode.", "Телепорт работает только в режиме наблюдателя.")
     val creativeRefused get() = tr("That is not available in creative mode.", "Это недоступно в творческом режиме.")

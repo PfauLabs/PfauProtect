@@ -267,13 +267,15 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   edge or corner), ranked by veins per 1000 rock. `time:` takes a span
   (`2h-1h`) whose ends are durations or moments (`14:00`, `03.11`, `03.11_14:00`, in the system zone; a date
   alone is its whole day). Moments are kept as epoch millis (`fromMillis`/`untilMillis`) so the page buttons
-  keep the same window while `asOf` moves. `page:` pages through the answer, `at:x,y,z` pins the place (the page buttons add it). Runs of
+  keep the same window while `asOf` moves. `page:` pages through the answer, `at:` pins the place, by a token where one can be made, as the reader may be in another world by the click (the page buttons add it). Runs of
   the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser or crafter), fold into one `×N` line; `#all` shows each. `action:steal`, `amount:`,
   `rolledback:`, `#count`/`#sum` narrow it. Pages are cut by folded runs, so a page is only as good as the lines
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.
-  A row is `rolled back` when a later rollback row at its place put back its state as a rollback puts it (`atRest`, compared by `quiet`),
-  also after the window's end when the window has one. The item rows of a change whose block row is on screen
+  A row is `rolled back` when it lies between a rollback row at its place and the newest row before that which found what the
+  rollback put back (`Marks`; states compared by `atRest` and `quiet`), also after the window's end when the window has one:
+  older rows stand, though they found the same. A rollback undone since marks nothing. An entity brought back says as what
+  (`payloadAfter`); any other rollback of one goes by the kind of change and what the same player did right before. The item rows of a change whose block row is on screen
   (the block's own item form written off or put in within `TWIN_MILLIS`, and what the same transaction dropped
   with no place of its own when it touched only that place) are no lines of their own, also when the block went into
   water or grass and its line reads `~`: the block line's hover lists
@@ -287,7 +289,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   checked per row against each action's causes and kinds; `causes`/`kinds` stay the union for everything else.
   An `exclude:` word is a player if one goes by it, an item, block or entity either way, and an action only when
   it names none of those (`THING_NAMES`): `e:tnt` must not drop every explosion from a rollback, `e:explosion`
-  does. `steal` is refused there, being worked out per withdrawal. In `/pp chat` it takes players and `pvp`.
+  does. A word that is none of these is refused: passed over, a mistyped player would have what they built rolled back with the
+  rest. `steal` is refused there, being worked out per withdrawal. In `/pp chat` it takes players and `pvp`.
 - `inventory` and `item` (each with `+`/`-`) are crossing actions: a direction across a player's hands, decided per
   row from both ends (`crosses`, `Action.crossing`) rather than by cause, so they work in `p:`, `r:`, the inspector and `u:`
   (which also keeps a player's rows that left their own slots with no position: drops, pickups, eating). `item`

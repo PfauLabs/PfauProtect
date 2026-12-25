@@ -149,6 +149,9 @@ private val CHAT_ONLY_ACTION = DynamicCommandExceptionType {
 private val CHAT_ONLY_FILTER = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it:' searches chat, which only /pp chat reads", "'$it:' ищет в чате, его читает только /pp chat"))
 }
+private val NOT_IN_CHAT = DynamicCommandExceptionType {
+    LiteralMessage(tr("'$it' says nothing of chat lines", "'$it' к строкам чата не относится"))
+}
 private val BAD_LIMIT = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it' is not a row count between 1 and $MAX_LIMIT", "'$it' – не число строк от 1 до $MAX_LIMIT"))
 }
@@ -212,7 +215,7 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
     }
 
     private fun flag(token: String, start: Int): LookupQuery = when (token.lowercase()) {
-        "#count", "#sum", "#summary" -> query.copy(count = true)
+        "#count", "#sum", "#summary" -> if (chat) fail(NOT_IN_CHAT, token, start) else query.copy(count = true)
         "#all", "#nogroup" -> query.copy(all = true)
         else -> fail(UNKNOWN_FLAG, token, start)
     }
@@ -224,6 +227,7 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
         val param = Param.of(key) ?: fail(UNKNOWN_PARAMETER, key, start)
         // Taken and passed over, it would leave a rollback undoing more than was asked.
         if (param == Param.FILTER && !chat) fail(CHAT_ONLY_FILTER, key, start)
+        if (chat && param !in CHAT_READS) fail(NOT_IN_CHAT, "$key:", start)
         val valueStart = start + colon + 1
         // Separators alone are no value: `u:&` read as no list would leave a rollback every row of its radius. A `filter:` comma is text.
         val terms = if (param == Param.FILTER) allOf(value) else value.split(',', '&').filter { it.isNotBlank() }
@@ -531,6 +535,9 @@ private object OfflineNames {
 }
 
 private val CHAT_PARAMS = listOf(Param.USER, Param.TIME, Param.FILTER, Param.ACTION, Param.EXCLUDE, Param.PAGE)
+
+// With what the page buttons add.
+private val CHAT_READS = CHAT_PARAMS + Param.LIMIT + Param.ASOF
 
 // An `exclude:` word that is also an item, block or entity is the thing, so each action is offered under its first name no thing has.
 private val EXCLUDABLE: List<String> by lazy {

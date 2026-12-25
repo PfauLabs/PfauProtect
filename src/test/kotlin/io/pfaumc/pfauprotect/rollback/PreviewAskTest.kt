@@ -77,7 +77,11 @@ class PreviewAskTest {
     fun `the rows of a preview are read in its own window`() {
         val asked = parseLookupQuery("r:5 t:2h-1h").spanFrom(10_000_000)
         val link = checkNotNull(asked.pageCommand(LookupTarget(world, 1, 64, 1, "1 64 1"), 1))
+        // Another test of this process may have given the places a key, and then the link carries a token.
+        val loaded = Places.loaded
+        Places.loaded = { listOf(world) }
         val read = parseLookupQuery(link.substringAfter("/pp l "))
+        Places.loaded = loaded
         assertEquals(asked.fromTs() to asked.toTs(), read.fromTs() to read.toTs())
         assertTrue(asked.spanInWords && LookupQuery().spanInWords)
         assertFalse(parseLookupQuery("r:5").copy(fromMillis = 1_000, untilMillis = 2_000).spanInWords)

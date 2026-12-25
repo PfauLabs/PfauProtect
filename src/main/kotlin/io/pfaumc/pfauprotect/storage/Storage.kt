@@ -47,6 +47,7 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -70,6 +71,9 @@ private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
 
 // The widened schemas from before the chunk-time index, which is built from their rows on the first open.
 private val WITHOUT_CHUNK_INDEX = 4L..6L
+
+// How many of the last givings back are told apart by when they ran.
+private const val GIVINGS = 4096
 
 // How many times a giving back is followed to the giving back of itself: a rollback, its undo, the
 // undo of that. Past this a posting is taken as given back, which is the side that cannot mint items.
@@ -455,6 +459,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private val writing = java.util.concurrent.locks.ReentrantLock()
 
     private var nextTxId: Long = 0
+
+    // When which transaction gave something back, for a page of a lookup to hold still while a rollback runs. Since the start
+    // and of late only: no page is turned longer than that.
+    private val givings = ConcurrentSkipListMap<Long, Long>()
     private val registryCounters = ConcurrentHashMap<RegistryNamespace, Long>()
 
     // The schema the base carried when it was opened, null for a new one.
@@ -1123,9 +1131,14 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (transaction.size > 1) batch.put(txCf, longBytes(txId), packKeys(keys))
         // In the batch that gives them back, so a crash cannot leave the items returned and the
         // postings still waiting to be returned a second time.
-        for (transfer in transaction) {
-            for (ref in transfer.reverts) batch.put(compensatedCf, refKey(ref), longBytes(txId))
-        }
+        givingBack(batch, transaction.flatMap { it.reverts }, txId)
+    }
+
+    private fun givingBack(batch: WriteBatch, refs: List<PostingRef>, txId: Long) {
+        if (refs.isEmpty()) return
+        givings.putIfAbsent(System.currentTimeMillis(), txId)
+        if (givings.size > GIVINGS) givings.pollFirstEntry()
+        for (ref in refs) batch.put(compensatedCf, refKey(ref), longBytes(txId))
     }
 
     private fun refKey(ref: PostingRef): ByteArray = ByteWriter(Long.SIZE_BYTES + 1).longBE(ref.txId).byte(ref.ordinal).toByteArray()
@@ -1150,10 +1163,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
      * it back. A giving back can be given back in turn — a rollback undone by rolling back its own rows
      * — and then the posting is owed again, so the chain is followed to its end: an odd number of links
      * is given back, an even one is not. A compensating transaction counts as undone when any of its
-     * postings was given back.
+     * postings was given back. [asOf], what was given back from that moment on is left out.
      */
-    fun compensated(refs: Collection<PostingRef>): Map<PostingRef, Long> = gate.reading({ emptyMap() }) {
+    fun compensated(refs: Collection<PostingRef>, asOf: Long = Long.MAX_VALUE): Map<PostingRef, Long> = gate.reading({ emptyMap() }) {
         if (refs.isEmpty()) return emptyMap()
+        val since = givings.ceilingEntry(asOf)?.value ?: Long.MAX_VALUE
         val asked = refs.toList()
         val by = db.multiGetAsList(List(asked.size) { compensatedCf }, asked.map(::refKey))
         val given = HashMap<PostingRef, Long>()
@@ -1161,7 +1175,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             asked.forEachIndexed { index, ref ->
                 val first = by[index]?.let { ByteReader(it).longBE() } ?: return@forEachIndexed
                 // One followed to the depth and not to its end is odd too, and taken for given back.
-                if (giversFrom(iter, first).size % 2 == 1) given[ref] = first
+                if (giversFrom(iter, first).takeWhile { it < since }.size % 2 == 1) given[ref] = first
             }
         }
         given

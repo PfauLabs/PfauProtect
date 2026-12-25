@@ -33,7 +33,7 @@ interface PfauProtectApi {
 
     /**
      * Everything the players `user:` names did in every world, as `user: radius:global` reads one world.
-     * The request's place is not read. Needs `pfauprotect.lookup`.
+     * The request's place is not read, and words of one place or player's hands are refused. Needs `pfauprotect.lookup`.
      */
     fun actorActions(request: LookupRequest, asPlayer: UUID?): CompletableFuture<LookupPage>
 
@@ -153,13 +153,17 @@ data class LookupRow(
     val place: String? = null,
 )
 
-/** A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. */
+/**
+ * A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. [asOf] is the
+ * moment it was read at: given back as the word `asof:` with the next page, it keeps the pages from shifting under new rows.
+ */
 data class LookupPage(
     val rows: List<LookupRow>,
     val page: Int,
     val more: Boolean,
     val complete: Boolean,
     val notes: List<String> = emptyList(),
+    val asOf: Long? = null,
 )
 
 /**
@@ -197,7 +201,7 @@ data class ChatEntry(
     val place: String? = null,
 )
 
-data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean)
+data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean, val asOf: Long? = null)
 
 data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
 

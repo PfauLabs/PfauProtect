@@ -22,6 +22,8 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
@@ -33,6 +35,7 @@ import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.core.UUIDUtil
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.Server
@@ -255,6 +258,176 @@ class ApiTest : BothPlanes() {
 
         val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
         assertEquals(mapOf(T0 to true, T0 + 1_000 to true), rows.filter { it.time < T0 + 3_000 }.associate { it.time to it.rolledBack })
+    }
+
+    // Three breaks of one stone, the last alone rolled back, then that rollback undone.
+    @Test
+    fun `a rollback marks what it put back and no older row, and none once it is undone`() {
+        fun change(from: String, to: String, cause: Cause, at: Long, by: UUID?) =
+            log.submit(listOf(BlockChange(1, 64, 1, from, to, cause, at, actor = by)))
+        fun marks() = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).also { log.drain() }.answer().rows
+            .filter { it.cause != "rollback" }.associate { it.time - T0 to it.rolledBack }
+        change(STONE, AIR, Cause.BLK_PLAYER_BREAK, T0, alice)
+        change(AIR, STONE, Cause.BLK_PLAYER_PLACE, T0 + 1_000, alice)
+        change(STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 2_000, bob)
+        // Bob's own cobblestone in the hole found it as no rollback left it, and went with the break all the same.
+        change(AIR, "minecraft:cobblestone", Cause.BLK_PLAYER_PLACE, T0 + 3_000, bob)
+        change("minecraft:cobblestone", STONE, Cause.ROLLBACK, T0 + 4_000, carol)
+        log.drain()
+        assertEquals(mapOf(0L to false, 1_000L to false, 2_000L to true, 3_000L to true), marks())
+
+        change(STONE, "minecraft:cobblestone", Cause.ROLLBACK, T0 + 5_000, carol)
+        log.drain()
+        assertEquals(setOf(false), marks().values.toSet())
+
+        change("minecraft:cobblestone", STONE, Cause.ROLLBACK, T0 + 6_000, carol)
+        log.drain()
+        assertEquals(mapOf(0L to false, 1_000L to false, 2_000L to true, 3_000L to true), marks())
+    }
+
+    // Alice dyed the sheep and named it, Bob killed it: brought back, only the killing is undone. Then all of it is.
+    @Test
+    fun `a rollback of a killing leaves what somebody else did to the mob unmarked`() {
+        val sheep = UUID.randomUUID()
+        fun tag(n: Int) = bytesOf(CompoundTag().apply { putInt("Color", n) })
+        fun row(kind: EntityKind, cause: Cause, at: Long, by: UUID?, before: Int? = null, after: Int? = null) = log.submit(
+            listOf(
+                EntityChange(
+                    1, 64, 1, kind, cause, "minecraft:sheep", sheep, at,
+                    actor = by, before = before?.let(::tag), after = after?.let(::tag),
+                ),
+            ),
+        )
+        fun marks() = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
+            .filter { it.cause != "rollback" }.sortedBy { it.time }.map { it.rolledBack }
+        row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0, alice, 1, 2)
+        row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0 + 1_000, bob, 2, 3)
+        row(EntityKind.REMOVED, Cause.ENTITY_KILLED, T0 + 2_000, bob, 3)
+        // One of before the rows said as what it was brought back: what Bob did right before went with it.
+        row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 3_000, carol)
+        log.drain()
+        assertEquals(listOf(false, true, true), marks())
+
+        row(EntityKind.REMOVED, Cause.ROLLBACK, T0 + 4_000, carol, 2)
+        log.drain()
+        assertEquals(listOf(false, false, false), marks())
+
+        row(EntityKind.CREATED, Cause.ROLLBACK, T0 + 5_000, carol, after = 1)
+        log.drain()
+        assertEquals(listOf(true, true, true), marks())
+    }
+
+    // A chest with a name: the name is on every row, and tells no filling from another.
+    @Test
+    fun `every command that filled a named chest is marked`() {
+        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        val tag = bytesOf(CompoundTag().apply { putString("CustomName", "Store") })
+        fun filled(cause: Cause, at: Long) =
+            log.submit(listOf(BlockChange(1, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = tag, payloadAfter = tag)))
+        filled(Cause.BLK_COMMAND, T0)
+        filled(Cause.BLK_COMMAND, T0 + 1_000)
+        filled(Cause.ROLLBACK, T0 + 2_000)
+        log.drain()
+        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
+        assertEquals(listOf(true, true), rows.filter { it.cause != "rollback" }.map { it.rolledBack })
+    }
+
+    // Alice's cart and Bob's donkey: what each takes out of their own is no theft. Nobody is known to have put the third down.
+    @Test
+    fun `a withdrawal from a cart is a theft unless the taker brought it or tamed it`() {
+        val cart = UUID.randomUUID()
+        val donkey = UUID.randomUUID()
+        val found = UUID.randomUUID()
+        fun row(kind: EntityKind, uuid: UUID, by: UUID, before: ByteArray? = null) = log.submit(
+            listOf(EntityChange(1, 64, 1, kind, Cause.ENTITY_CHANGED, "minecraft:x", uuid, T0, actor = by, before = before)),
+        )
+        row(EntityKind.CREATED, cart, alice)
+        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
+        log.drain()
+        fun taken(from: UUID, by: UUID, qty: Int) = shared.submit(
+            Transfer(
+                Cause.CONTAINER_REMOVE, EntitySlot(from, 3), PlayerInv(by, 0), form, null, qty, T0 + 1_000,
+                actor = by, spot = WorldBlock(world, 1, 64, 1),
+            ),
+        )
+        taken(cart, alice, 1)
+        taken(cart, bob, 2)
+        taken(donkey, bob, 3)
+        taken(donkey, alice, 4)
+        taken(found, alice, 5)
+        // The crafting grid is a player's own.
+        taken(alice, alice, 6)
+        shared.drain()
+        val stolen = listOf("Alice", "Bob").flatMap { name ->
+            api().actorActions(LookupRequest(words = "u:$name a:steal"), null).answer().rows.map { it.amount }
+        }
+        assertEquals(setOf(2, 4, 5), stolen.toSet())
+    }
+
+    // Unknown to the server, `e:Stevee` would let a rollback take Steve's house with the rest.
+    @Test
+    fun `an exclude word that names nothing is refused`() {
+        for (word in listOf("Stevee", "stnoe", "minecraft:stnoe")) {
+            assertTrue(word in api().lookup(at("e:$word"), null).refusal().message.orEmpty(), word)
+        }
+        api().lookup(at("e:Alice,stone,creeper,minecraft:tnt,explosion"), null).answer()
+    }
+
+    @Test
+    fun `a player's actions refuse words of one place`() {
+        for (word in listOf("r:5", "at:1,2,3", "part:block", "p:Bob")) {
+            val answer = api().actorActions(LookupRequest(words = "u:Alice $word"), null)
+            assertEquals(PfauProtectException.REFUSED, answer.refusal().code, word)
+        }
+    }
+
+    // What was given back after the first page was read is not given back on its second.
+    @Test
+    fun `a page read as of a moment keeps its marks while a rollback runs`() {
+        val chest = Container(world, 10, 64, -3, 0)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), form, null, 4, T0))
+        shared.drain()
+        val read = checkNotNull(api().lookup(at(), null).answer().asOf)
+        val theft = shared.holderEntries(chest, 0, Long.MAX_VALUE).single()
+        shared.submit(Transfer(Cause.ROLLBACK, Void, chest, form, null, 4, read + 10, reverts = listOf(theft.ref)))
+        shared.drain()
+        fun marks(asOf: Long) = api().lookup(at("asof:$asOf"), null).answer().rows.map { it.rolledBack }
+        assertEquals(listOf(false), marks(read))
+        assertTrue(true in marks(read + 20))
+    }
+
+    // One event, asked for by a console that stands elsewhere: its rows, the item that left where it was, and nothing else.
+    @Test
+    fun `an event is read where and when it was`() {
+        log.submit(listOf(BlockChange(10, 64, -3, "minecraft:chest", AIR, Cause.BLK_CREEPER, T0, actor = alice)))
+        log.submit(listOf(BlockChange(11, 64, -3, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = bob)))
+        log.drain()
+        fun moved(x: Int, qty: Int, at: Long) =
+            shared.submit(Transfer(Cause.CONTAINER_REMOVE, Container(world, x, 64, -3, 0), PlayerInv(bob, 0), form, null, qty, at))
+        moved(10, 1, T0 + 10)
+        moved(10, 2, T0 + 60_000)
+        moved(11, 3, T0 + 10)
+        shared.drain()
+        val id = log.at(10, 64, -3, 0, Long.MAX_VALUE, limit = 1, reverse = true).single().eventId
+        val rows = api().lookup(LookupRequest(world, 500, 64, 500, "event:$id@10,64,-3@$T0"), null).answer().rows
+        assertEquals(setOf("blk_creeper", "container_remove"), rows.map { it.cause }.toSet())
+        assertEquals(listOf(1), rows.filter { it.cause == "container_remove" }.map { it.amount })
+    }
+
+    // Folded, a thousand moves are one line: the next page has to read on past them, and the line counts them all.
+    @Test
+    fun `the pages of a player's hands read on past a long run`() {
+        val chest = Container(world, 1, 64, 1, 0)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(alice, 0), byteArrayOf(9), null, 7, T0 - 500_000))
+        repeat(1_000) {
+            shared.submit(Transfer(Cause.PICKUP, ItemEntityRef(UUID(1, it.toLong())), PlayerInv(alice, 0), form, null, 1, T0 + it))
+        }
+        shared.drain()
+        val page = api().lookup(LookupRequest(world, 1, 64, 1, "p:Alice limit:1"), null).answer()
+        assertEquals(listOf(1_000), page.rows.map { it.repeats })
+        assertTrue(page.more)
+        val next = api().lookup(LookupRequest(world, 1, 64, 1, "p:Alice limit:1 page:2 asof:${page.asOf}"), null).answer()
+        assertEquals(listOf(7), next.rows.map { it.amount })
     }
 
     // A purge takes a placement as soon as the position has a later row: here the chest's own break, long after.

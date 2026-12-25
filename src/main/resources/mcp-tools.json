@@ -29,6 +29,7 @@
         "rolledback": {"type": "boolean", "description": "true: only rows a rollback has put back; false: only those it has not."},
         "steal": {"type": "boolean", "description": "Only withdrawals from a container somebody else placed (or the world generated): who took what was not theirs. Not with container or -container in actions: those are the owner's withdrawals too. Beside other actions it adds its rows to theirs. A generated container broken since is missed once its history was purged."},
         "page": {"type": "integer", "minimum": 1, "maximum": 335544},
+        "as_of": {"type": "integer", "description": "`as_of` of the first page, given with page 2 and on: what was written since is left out and the pages do not shift."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Rows per page, 10 by default."},
         "all": {"type": "boolean", "description": "Do not fold repeated rows."},
         "words": {"type": "string", "description": "Further `/pp lookup` words, appended as they are."}
@@ -56,6 +57,7 @@
         "until": {"type": ["integer", "string"]},
         "steal": {"type": "boolean"},
         "page": {"type": "integer", "minimum": 1, "maximum": 335544},
+        "as_of": {"type": "integer", "description": "`as_of` of the first page, given with page 2 and on: what was written since is left out and the pages do not shift."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "all": {"type": "boolean"}
       },
@@ -82,6 +84,7 @@
         "amount": {"type": "string"},
         "rolledback": {"type": "boolean"},
         "page": {"type": "integer", "minimum": 1, "maximum": 335544},
+        "as_of": {"type": "integer", "description": "`as_of` of the first page, given with page 2 and on: what was written since is left out and the pages do not shift."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "all": {"type": "boolean"}
       },
@@ -112,6 +115,7 @@
         "place": {"type": "string", "description": "A place token (like 7K2M-9QXA-30FD-WB5E) in place of world, x, y and z; give one or the other. Callers who may not read coordinates get tokens in `place` and pass them back here."},
         "radius": {"type": "integer", "minimum": 0, "description": "Only lines within this many blocks of x/y/z in world, or of place; without a radius, place only picks the world, pass 0 for the exact block. A line with a place carries world and x/y/z, or `place` for a caller who may not read coordinates."},
         "page": {"type": "integer", "minimum": 1, "maximum": 335544},
+        "as_of": {"type": "integer", "description": "`as_of` of the first page, given with page 2 and on: what was written since is left out and the pages do not shift."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "all": {"type": "boolean", "description": "Do not fold blow after blow into one line."}
       },

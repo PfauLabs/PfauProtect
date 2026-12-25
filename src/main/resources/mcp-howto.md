@@ -21,6 +21,7 @@ moderator in the game applies it.
 
 ## Limits
 
+- Reading on with `page`, give `as_of` of the first page: rows keep coming, and without it the pages shift.
 - The radius is at most `max_radius` blocks (see `server_info`), and a page holds at most 200 rows.
 - A preview waits `preview_minutes` (5) for the moderator's `[apply]`. Each moderator has one preview; a new
   one replaces it.

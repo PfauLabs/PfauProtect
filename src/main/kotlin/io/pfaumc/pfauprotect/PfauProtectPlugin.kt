@@ -831,11 +831,15 @@ class PfauProtectPlugin : JavaPlugin() {
                 ),
         )
 
+    // The inspector shows the same lines as a lookup, so its readers may follow what is linked there too.
+    private fun readsLines(sender: CommandSender) = sender !is ConsoleCommandSender &&
+        (sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION))
+
     // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
     // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
     // every click.
     private fun contentsNode() = Commands.literal("contents")
-        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
+        .requires { readsLines(it.sender) }
         .then(
             Commands.argument("payload", LongArgumentType.longArg(0))
                 .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
@@ -851,11 +855,7 @@ class PfauProtectPlugin : JavaPlugin() {
     // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
     // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
     private fun entityNode() = Commands.literal("entity")
-        .requires {
-            val sender = it.sender
-            val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
-            reads && sender !is ConsoleCommandSender
-        }
+        .requires { readsLines(it.sender) }
         .then(
             Commands.argument("uuid", StringArgumentType.word()).then(
                 Commands.argument("place", StringArgumentType.word()).then(

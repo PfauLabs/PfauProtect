@@ -309,6 +309,10 @@ private val USE_CAUSES = setOf(
 
 enum class Part(val word: String?) { ALL(null), BLOCK("block"), CONTENTS("contents") }
 
+/** How far around an event, and how long either side of it, one is read. */
+internal const val EVENT_RADIUS = 8
+internal const val EVENT_MILLIS = 1_000L
+
 data class LookupQuery(
     val users: List<String> = emptyList(),
     // Whose own slots to read rather than where; `users` narrows the rows of a place.
@@ -396,6 +400,13 @@ data class LookupQuery(
     internal fun withSpan(span: TimeSpan) =
         copy(secondsBack = span.secondsBack, secondsUntil = span.secondsUntil, fromMillis = span.fromMillis, untilMillis = span.untilMillis)
 
+    // One event is asked for as a rollback of it reads it: around where it happened, a second either side.
+    internal fun aroundEvent(): LookupQuery {
+        if (event == null || global || players.isNotEmpty()) return this
+        val from = maxOf(fromTs(), event.at - EVENT_MILLIS)
+        return copy(radius = radius ?: EVENT_RADIUS, fromMillis = from, untilMillis = minOf(toTs(), event.at + EVENT_MILLIS))
+    }
+
     // CoreProtect reads `u:Name` without `r:` as everywhere; read as the one block in sight it answers "nothing recorded"
     // and the plugin looks broken. `player:` takes no radius, and `event:` is one row already.
     internal fun userEverywhere(): LookupQuery {
@@ -407,13 +418,15 @@ data class LookupQuery(
         // The inspector's place is the one its reader clicked: a place in the command would be a lookup anywhere for
         // whoever may only inspect.
         if (click != null) return "/pp i page $page $click"
-        // x,y,z carries no world, so a place in another world than the sender's is pinned by a token. A token that cannot be
-        // made has no button: coordinates would end up in the chat log, and a button without the pin reads where the reader stands.
-        val pinned = hide || atWorld != null || event?.world != null
-        return when (val token = Places.forCommand(target.world, target.x, target.y, target.z, pinned)) {
-            null -> pageCommand("l", page, "at:${target.x},${target.y},${target.z}")
-            UNKNOWN_PLACE -> null
-            else -> pageCommand("l", page, "at:$token")
+        // x,y,z carries no world, and the reader may be in another by the click, so the place is pinned by a token. One that
+        // cannot be made has no button where the token was due: coordinates would end up in the chat log, or the page would be
+        // of the world the reader stands in.
+        val due = Settings.hideCoordinates || hide || atWorld != null || event?.world != null
+        val token = Places.text(target.world, target.x, target.y, target.z)
+        return when {
+            token != UNKNOWN_PLACE -> pageCommand("l", page, "at:$token")
+            due -> null
+            else -> pageCommand("l", page, "at:${target.x},${target.y},${target.z}")
         }
     }
 
@@ -428,11 +441,11 @@ data class LookupQuery(
 fun LookupQuery.targetOr(fallback: LookupTarget): LookupTarget {
     fun target(world: UUID, x: Int, y: Int, z: Int) = LookupTarget(world, x, y, z, placeText(world, x, y, z, hide))
     val typed = at
-    // An event a token named stands where the token says, not where the reader does.
+    // An event stands where it says, not where the reader does.
     val named = event?.takeIf { typed == null }
     return when {
         typed != null -> target(atWorld ?: fallback.world, typed.first, typed.second, typed.third)
-        named?.world != null -> target(named.world, named.x, named.y, named.z)
+        named != null -> target(named.world ?: fallback.world, named.x, named.y, named.z)
         !hide -> fallback
         // The label of a looked-at block or a standing place carries the real position; the token says the same.
         else -> fallback.copy(

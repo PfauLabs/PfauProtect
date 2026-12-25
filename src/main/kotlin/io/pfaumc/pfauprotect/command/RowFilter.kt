@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import java.util.UUID
@@ -27,14 +28,23 @@ import kotlin.math.abs
 
 private const val VANILLA_NAMESPACE = "minecraft"
 
-// What a rollback leaves unless it is named: rows of what somebody else did, and those that only say what was in a slot when
-// it was first read. Undone, these would empty a chest filled long before.
+// What a rollback leaves: earlier rollbacks and a purge's opening balances unless they are named, and always the rows that only
+// say what was in a slot when it was first read. Undone, these would empty a chest filled long before.
 private val NOT_DONE_THEN = setOf(Cause.ROLLBACK, Cause.PURGE_OPENING, Cause.INVENTORY_LOAD)
 
 // Every item, block and entity by its bare name: an `exclude:` word is read as one of these before it is read as an action.
 internal val THING_NAMES: Set<String> by lazy {
     listOf(BuiltInRegistries.ITEM, BuiltInRegistries.BLOCK, BuiltInRegistries.ENTITY_TYPE)
         .flatMapTo(HashSet()) { registry -> registry.keySet().filter { it.namespace == VANILLA_NAMESPACE }.map { it.path } }
+}
+
+/** Whether an `exclude:` word names an item, a block or an entity: of this game, or one the ledger has rows of. */
+internal fun namesThing(ledger: RocksItemLog, word: String): Boolean {
+    val name = normalizeItem(word)
+    val id = Identifier.tryParse(name) ?: return false
+    return listOf(BuiltInRegistries.ITEM, BuiltInRegistries.BLOCK, BuiltInRegistries.ENTITY_TYPE).any { it.containsKey(id) } ||
+        ledger.registries.lookupKey(RegistryNamespace.ITEM_TYPE, name) != null ||
+        ledger.registries.idsWhere(RegistryNamespace.BLOCK_STATE) { blockNameOf(it) == name }.isNotEmpty()
 }
 
 // The crafting grid is the player's entity slot, which is also a projectile's or a frame's, hence the isPlayer check.
@@ -108,8 +118,8 @@ internal class Known(val isPlayer: (UUID) -> Boolean = { false }, private val hu
     fun stolen(row: EntityRow): Boolean = row.actor != null && hungBy(row)?.let { it != row.actor } == true
 }
 
-// A rollback reads `user:` as what they did, never as standing near it, and leaves rollback rows (a narrower rollback would undo
-// the first) and purge openings alone unless asked for by name.
+// A rollback reads `user:` as what they did, never as standing near it, and leaves alone the rows of [NOT_DONE_THEN]: of its
+// own kind, as a narrower rollback would undo the first.
 internal class RowFilter(
     private val ledger: RocksItemLog,
     query: LookupQuery,

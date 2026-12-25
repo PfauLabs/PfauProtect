@@ -181,7 +181,8 @@ class EntityRollback(
             tally.piles += plan.fallen
             tally.back(plan)
             brought += plan.uuid
-            file(listOf(rowOf(plan, EntityKind.CREATED, at = at)))
+            // As what it was brought back: the rows undone are told by it.
+            file(listOf(rowOf(plan, EntityKind.CREATED, after = plan.before, at = at)))
         }
 
         // On the entity's own thread. What it held is laid on the ground first: brought back by an undoing, it comes empty, as

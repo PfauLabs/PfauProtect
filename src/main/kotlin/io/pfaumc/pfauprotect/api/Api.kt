@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.ROLLBACK_PERMISSION
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.Ui
+import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.ChatRead
 import io.pfaumc.pfauprotect.command.ChatRun
 import io.pfaumc.pfauprotect.command.LookupQuery
@@ -113,7 +114,7 @@ internal class Api(
      */
     fun lookupAs(request: LookupRequest, access: Access?, here: Boolean = false): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val parsed = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
+        val parsed = queryOf(request.words, request.since, request.until).pinned().copy(hide = hidden(access))
         val query = if (here && parsed.impliedGlobal) parsed.copy(radius = null, impliedGlobal = false) else parsed
         val world = request.world ?: query.atWorld ?: query.event?.world?.takeIf { query.at == null } ?: refuse("A lookup needs a world.")
         val asked = query.targetOr(LookupTarget(world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
@@ -145,15 +146,20 @@ internal class Api(
         }
     }
 
+    /** Whether a word of `action:` takes withdrawals by whatever name: beside `steal` the owner's would read as thefts. */
+    fun takesContainers(word: String) = word.split(',', '&').any { Action.of(it) in setOf(Action.CONTAINER, Action.REMOVE) }
+
     fun actorActionsAs(request: LookupRequest, access: Access?): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val query = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
+        val query = queryOf(request.words, request.since, request.until).pinned().copy(hide = hidden(access))
+        val local = query.radius?.takeIf { !query.global } ?: query.at ?: query.event ?: query.part.word ?: query.players.firstOrNull()
+        if (local != null) refuse("A player's actions are read in every world: radius:, at:, event:, part: and player: say nothing here.")
         lookups.rows.pageOf(lookups.findAllWorlds(query), query)
     }
 
     fun chatAs(request: ChatRequest, access: Access?): CompletableFuture<ChatPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val query = queryOf(request.words, request.since, request.until, chat = true).copy(hide = hidden(access))
+        val query = queryOf(request.words, request.since, request.until, chat = true).pinned().copy(hide = hidden(access))
         lookups.requireKnown(chatPlayers(query))
         val kinds = request.kinds.map { it.lowercase() }.toSet()
         val unknown = kinds - CHAT_KINDS
@@ -188,7 +194,7 @@ internal class Api(
             ).sortedByDescending { it.first }
         val lines = merged.drop(query.limit * (query.page - 1)).take(query.limit).map { it.second() }
         // A death read cut short may have older deaths behind it.
-        ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete)
+        ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete, query.asOf)
     }
 
     fun previewAs(access: Access, request: LookupRequest): CompletableFuture<PreviewResult> {
@@ -301,6 +307,9 @@ private val CHAT_KINDS = ChatKind.entries.map { it.name.lowercase() }.toSet() + 
  * The words as `/pp lookup` reads them, with an absolute window in place of `time:` when one is given: what an
  * investigation is handed is a moment, not how long ago it was.
  */
+// Read as of now, for the next page to be read as of then.
+private fun LookupQuery.pinned() = copy(asOf = asOf ?: System.currentTimeMillis())
+
 internal fun queryOf(words: String, since: Long?, until: Long?, chat: Boolean = false): LookupQuery {
     val parsed = try {
         parseLookupQuery(words, chat = chat)
