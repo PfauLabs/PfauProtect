@@ -173,10 +173,12 @@ private fun settled(standing: String, payload: ByteArray?, written: Settled?, pl
     else -> written ?: settle(standing, plan.steps, plan.originFor(payload))
 }
 
-// Nor is a table its loot is still to be rolled from in any posting.
+// Nor is a table its loot is still to be rolled from in any posting: one a command wiped comes back, and one it brought goes.
 private fun retags(back: Step?, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Boolean {
     if (back?.payloadBefore?.contentEquals(payload) != false) return false
-    return !hasSlots() || plan.wiped && !plan.stayed && back === plan.steps.last() && !lootWaitsIn(payload)
+    if (!hasSlots()) return true
+    if (!lootWaitsIn(payload)) return plan.wiped && !plan.stayed && back === plan.steps.last()
+    return lootWaitsIn(plan.steps.first().payloadAfter) && !lootWaitsIn(back.payloadBefore)
 }
 
 internal fun decide(

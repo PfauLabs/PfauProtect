@@ -315,6 +315,17 @@ class RepairRulesTest {
         assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
     }
 
+    // The things of the chest it covered go back into it by their postings; the table left there would roll its loot as well.
+    @Test
+    fun `an unopened chest a command put over another leaves its table to nobody`() {
+        val over = Step(chestState, chestState, noTable, payloadAfter = table)
+        fun retagged(standing: ByteArray, step: Step) =
+            decide(chestState, standing, { true }, PositionPlan(WorldBlock(world, 1, 64, 1), listOf(step))).retagged
+        assertTrue(retagged(table, over))
+        assertFalse(retagged(noTable, over), "its loot was rolled since")
+        assertFalse(retagged(table, Step(chestState, chestState, noTable, payloadAfter = noTable)), "the table came later")
+    }
+
     @Test
     fun `a lectern opened at a page keeps its book`() {
         val lectern = LecternBlockEntity(BlockPos(1, 64, 1), Blocks.LECTERN.defaultBlockState())

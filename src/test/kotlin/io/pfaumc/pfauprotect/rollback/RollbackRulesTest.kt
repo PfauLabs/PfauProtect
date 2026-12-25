@@ -493,15 +493,16 @@ class RollbackRulesTest {
     @Test
     fun `a block standing as it stood gets its tag back unless its slots carry what it held`() {
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        val written = Step(sign, sign, byteArrayOf(1))
+        val (old, new) = listOf("old", "new").map { said -> bytesOf(CompoundTag().apply { putString("said", said) }) }
+        val written = Step(sign, sign, old)
         val plan = planOf(written)
 
-        val retagged = decide(sign, byteArrayOf(2), { false }, plan)
+        val retagged = decide(sign, new, { false }, plan)
         assertFalse(retagged.reshaped)
         assertTrue(retagged.retagged)
-        assertFalse(decide(sign, byteArrayOf(2), { true }, plan).retagged, "a container's contents are its postings' to give back")
-        assertFalse(decide(sign, byteArrayOf(1), { false }, plan).retagged)
-        assertEquals(listOf(1, 0), counted(sign, byteArrayOf(2), written).first.let { listOf(it.changed, it.undone.size) })
+        assertFalse(decide(sign, new, { true }, plan).retagged, "a container's contents are its postings' to give back")
+        assertFalse(decide(sign, old, { false }, plan).retagged)
+        assertEquals(listOf(1, 0), counted(sign, new, written).first.let { listOf(it.changed, it.undone.size) })
     }
 
     @Test

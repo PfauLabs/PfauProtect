@@ -790,8 +790,9 @@ private class Carried(
     // chest would be lost or there twice. Which commands it undid is told by the other end, where the chest went the other way
     // in the same run: where any other carried a chest to is no concern of this undoing.
     private fun endsUndoneBy(row: BlockRow): List<WorldBlock> {
+        if (row.cause != Cause.ROLLBACK) return emptyList()
         val back = lootWaitsIn(payload(row.payloadAfter))
-        if (row.cause != Cause.ROLLBACK || !back && !lootWaitsIn(payload(row.payloadBefore))) return emptyList()
+        if (!back && !lootWaitsIn(payload(row.payloadBefore))) return emptyList()
         val run = ledger.wholeRuns(row.timestamp, row.timestamp)
         val after = run.last.coerceAtMost(Long.MAX_VALUE - 1) + 1
         val chest = nameAt(if (back) row.stateAfter else row.stateBefore)
