@@ -76,7 +76,7 @@ private const val GAMES = 400
 private const val GAMES_ON_A_FULL_DISK = 12
 
 // Games past those that once came out wrong where none of the first did. What is changed in how a game is played makes others of them.
-private val RARE = listOf(630, 731, 1338)
+private val RARE = listOf(630, 731, 1338, 1358)
 private const val TOLD = 25
 
 // What goes wrong during one rollback.
