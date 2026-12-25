@@ -376,6 +376,12 @@ class AttributionTest : BothPlanes() {
         clock += 10
         attribution.removed(at(6, 64, 5), null)
         assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
+        // Nor does a console take anything away by setting a block into the air beside.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), bob)
+        clock += 10
+        attribution.commanded(world, listOf(BlockChange(6, 64, 5, "minecraft:air", SAND, Cause.BLK_COMMAND, clock)))
+        assertEquals(bob, attribution.supportRemoverAt(sand)?.actor)
     }
 
     // A silverfish appears inside the block that was broken, which is the one cell the support search

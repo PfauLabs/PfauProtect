@@ -865,7 +865,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     internal fun exchange(all: Exchange) = debts.exchange(all)
 
     /** On record before the rollback's first row, and once more with its end when its last one is written. */
-    internal fun fileRun(run: RunNote) = writeSynced { undo.fileRun(it, run) }
+    internal fun fileRun(run: RunNote) {
+        if (run.end == 0L) return writeSynced { undo.fileRun(it, run) }
+        // The world is changed by then: refused, it must not stop what is still to be taken back.
+        debts.kept.write("the end of the rollback begun at ${Instant.ofEpochMilli(run.start)}") { undo.fileRun(it, run) }
+    }
 
     internal fun runs(): List<RunNote> = undo.runs()
 

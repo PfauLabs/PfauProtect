@@ -14,6 +14,7 @@ import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -306,7 +307,11 @@ private fun keptIn(holder: Holder, player: UUID) = holder is Container || holder
  * What the piles, entities and containers one rollback's items went through did, each read once. [since] is when its
  * window opened: what a container did before that says nothing of where the items are.
  */
-internal class Histories(private val ledger: RocksItemLog, private val since: Long) {
+internal class Histories(
+    private val ledger: RocksItemLog,
+    private val since: Long,
+    settled: Lazy<Map<Holder?, List<Settlement>>> = lazy(ledger::settledBySource),
+) {
     private val piles = HashMap<Holder, List<LedgerEntry>>()
     private val stores = HashMap<Pair<Holder, Long>, EntryPage>()
 
@@ -319,7 +324,7 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
     private val laid by lazy { ledger.laidSince(since) }
 
     /** What was settled so far, by the place it came out of: every item followed asks. */
-    val settled by lazy(ledger::settledBySource)
+    val settled by settled
 
     /**
      * As much as [need] of what an earlier rollback, or a command, had taken off the ground by [out], as the piles the undoing

@@ -245,6 +245,9 @@ internal class Undoing(
     private val hands: Boolean = false,
 ) {
     private val earlier = Earlier(ledger, undid, order)
+
+    // One read for everybody followed here.
+    private val settled = lazy(ledger::settledBySource)
     private val notes = earlier.lastOf(noted)
 
     // What a command made is a place of its own, and is undone with the places.
@@ -420,7 +423,7 @@ internal class Undoing(
     }
 
     private fun whoHas(who: Holder, formId: Long, n: Int, since: Long): List<Owed> {
-        val tracer = Tracer(Histories(ledger, since), spent)
+        val tracer = Tracer(Histories(ledger, since, settled), spent)
         // Out of nothing, as a rollback gives: its own rows at a chest are nobody's later deposit there, nor a loss.
         return tracer.trace(who, Load(formId, n), Leaving(Void, at = since)).filter { it.taker !is Vanished }.map { found ->
             val carrier = found.taker as? Carrier ?: return@map found

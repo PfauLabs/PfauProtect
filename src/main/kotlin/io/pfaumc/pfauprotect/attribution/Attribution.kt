@@ -148,7 +148,8 @@ class Attribution(
     private class Note(val actor: UUID, override val at: Long, val state: String? = null) : Stamped
 
     // `actor` is null where nobody answers for it: a console's command, say. `state` is what a command left there.
-    private class Removal(val actor: UUID?, override val at: Long, val state: String? = null) : Stamped
+    // Put into the [empty], it took nothing away that something could have stood on.
+    private class Removal(val actor: UUID?, override val at: Long, val state: String? = null, val empty: Boolean = false) : Stamped
 
     private class Flight(val falling: Falling, override val at: Long) : Stamped
 
@@ -186,7 +187,9 @@ class Attribution(
      */
     fun commanded(world: UUID, rows: List<BlockChange>) {
         for (row in rows) {
-            if (row.before != row.after) removals[WorldBlock(world, row.x, row.y, row.z)] = Removal(row.actor, now(), row.after)
+            if (row.before == row.after) continue
+            val empty = row.before?.let(::blockNameOf) in AIRS
+            removals[WorldBlock(world, row.x, row.y, row.z)] = Removal(row.actor, now(), row.after, empty)
         }
     }
 
@@ -284,12 +287,14 @@ class Attribution(
         val block = blockNameOf(standing)
         val put = noted(placements, at, block)?.let { Removal(it.actor, it.at) }
         val ran = removals[at]?.takeIf { it.state?.let(::blockNameOf) == block }
-        return listOfNotNull(removals[at.copy(y = at.y - 1)] ?: dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
+        return listOfNotNull(tookAt(at.copy(y = at.y - 1)) ?: dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
     }
+
+    private fun tookAt(at: WorldBlock): Removal? = removals[at]?.takeUnless { it.empty }
 
     private fun dugBeside(at: WorldBlock): Removal? {
         val newest = { ring: List<Triple<Int, Int, Int>> ->
-            ring.mapNotNull { (dx, dy, dz) -> removals[at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz)] }.maxByOrNull { it.at }
+            ring.mapNotNull { (dx, dy, dz) -> tookAt(at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz)) }.maxByOrNull { it.at }
         }
         return newest(FACES) ?: newest(DIAGONALS)
     }

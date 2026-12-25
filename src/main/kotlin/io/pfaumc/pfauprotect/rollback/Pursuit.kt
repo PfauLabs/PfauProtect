@@ -389,7 +389,8 @@ private class Stashes(
         val at = Location(world, stash.x.toDouble(), stash.y.toDouble(), stash.z.toDouble())
         val look = steps.one {
             val level = (world as CraftWorld).handle
-            slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z)))?.let { haul.outOf(it, stash) }
+            // One put back with its loot still to be rolled has nothing of theirs in it, and looking would roll it.
+            slotsOf(level.getBlockEntity(BlockPos(stash.x, stash.y, stash.z))?.takeUnless(::lootWaits))?.let { haul.outOf(it, stash) }
             settle(item, haul, at, wholeOf(stash)) { got, place ->
                 tr(
                     "  took back $got from the container at $place it was put into.",
@@ -462,11 +463,11 @@ private fun pocketOf(inventory: Inventory, filedUnder: ((Int) -> Holder)? = null
 
 // Every slot of an entity the ledger knows, under the names the captures give them: its pack or its pocket, what it wears
 // or holds, a frame's item. What is taken is written here, so the notes the captures keep on the entity go with it. [inPocket]
-// names a slot of a mob's pocket, once it has been changed.
+// names a slot of a mob's pocket, once it has been changed. A cart whose loot is still to be rolled has nothing in it.
 private fun pocketsOf(entity: Entity, inPocket: (Int) -> Holder): List<Pocket> {
     val inventory = (entity as? InventoryHolder)?.inventory
     val pack = when {
-        inventory == null -> null
+        inventory == null || lootWaits((entity as CraftEntity).handle) -> null
         carriesInventory(entity) -> pocketOf(inventory, inPocket)
         else -> containerHolders(inventory)?.let { pocketOf(inventory, it) }
     }

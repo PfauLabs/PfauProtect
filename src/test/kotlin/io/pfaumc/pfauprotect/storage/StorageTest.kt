@@ -444,6 +444,9 @@ class StorageTest : OneLedger() {
         assertTrue(log.owedBy(bob).isEmpty())
         assertFalse(log.stands(paid.single()))
         log.owe(alice, Debt(8, 2, bob))
+        // What the end of a rollback is not written for, it still takes back.
+        log.fileRun(RunNote(T0, T0 + 100, bob))
+        assertTrue(log.runs().isEmpty())
 
         full.set(false)
         val deadline = System.nanoTime() + 10_000_000_000L
@@ -454,6 +457,7 @@ class StorageTest : OneLedger() {
         reopen()
         assertTrue(log.owedBy(bob).isEmpty())
         assertEquals(listOf(2), log.owedBy(alice).map { it.qty })
+        assertEquals(listOf(T0 + 100), log.runs().map { it.end })
     }
 
     // A box changed in the pass that first sees it: its rows are still with the writer when the question comes.
