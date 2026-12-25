@@ -89,15 +89,15 @@ class CommandBracketsTest : BothPlanes() {
     // Whoever ran the command, a player, a console or a command block, is answered as if nothing stood in between.
     @Test
     fun `a command's answer reaches whoever ran it unchanged and is heard before it is given`() {
-        for (accepts in listOf(true, false)) for (informs in listOf(true, false)) {
-            val plain = Heard(accepts, informs)
-            answer(plain.stack())
-            val told = Heard(accepts, informs)
+        for (accepts in listOf(true, false)) for (operators in listOf(true, false)) {
+            val plain = Heard(accepts)
+            answer(plain.stack(), operators)
+            val told = Heard(accepts)
             val stack = told.stack()
             var answers = 0
-            Told(stack) { told.words += "answering ${++answers}" }.let { answer(stack.withSource(it)) }
+            Told(stack) { told.words += "answering ${++answers}" }.let { answer(stack.withSource(it), operators) }
 
-            assertEquals(plain.words, told.words.filterNot { it.startsWith("answering") }, "accepts $accepts, informs $informs")
+            assertEquals(plain.words, told.words.filterNot { it.startsWith("answering") }, "accepts $accepts, operators $operators")
             assertEquals(3, answers, "one for each answer, given or not")
             assertEquals("answering 1", told.words.first())
         }
@@ -147,7 +147,7 @@ class CommandBracketsTest : BothPlanes() {
 
         val level = bareLevel()
         val source = CommandSourceStack(
-            Heard(accepts = true, informs = false),
+            Heard(accepts = true),
             Vec3(1.0, 64.0, 2.0),
             Vec2.ZERO,
             level,
@@ -222,7 +222,7 @@ class CommandBracketsTest : BothPlanes() {
 
         val level = bareLevel()
         val source = CommandSourceStack(
-            Heard(accepts = true, informs = false),
+            Heard(accepts = true),
             Vec3.ZERO,
             Vec2.ZERO,
             level,
@@ -344,11 +344,12 @@ class CommandBracketsTest : BothPlanes() {
         val moving = Moving(row(0), before.copyOfRange(0, 3), row(1), booleanArrayOf(true, true, true))
         val (cleared, filled) = Cause.CMD_CLONE_MOVE_VOID to Cause.CMD_CLONE_CONTAINER
         val difference = Difference(level.uuid, Cause.BLK_COMMAND, cleared, filled, Kind.CLONE, alice, 5)
+        val source = CommandBrackets.Before(row(0), before.copyOfRange(0, 3), moving, listOf(row(1)))
+        source.file(difference, Triple(0, 64, 0), before[0], after.copyOfRange(0, 3))
+        val target = CommandBrackets.Before(row(1), before.copyOfRange(1, 4), moving)
         for (x in 1..3) {
-            val left = moving.leaves(x, 64, 0)
-            assertEquals(x < 3, left, "$x")
-            val was = if (left) Standing(before[x].state, before[x].payload, null) else before[x]
-            difference.add(x, 64, 0, was, after[x], from = moving.cameFrom(x, 64, 0))
+            assertEquals(x < 3, moving.leaves(x, 64, 0), "$x")
+            target.file(difference, Triple(x, 64, 0), before[x], after.copyOfRange(1, 4))
         }
         fun at(x: Int) = Container(level.uuid, x, 64, 0, 0)
         assertEquals(
@@ -398,16 +399,25 @@ class CommandBracketsTest : BothPlanes() {
         return level
     }
 
-    private fun answer(stack: CommandSourceStack) {
-        stack.sendSuccess(Supplier { Component.literal("done") }, false)
+    private fun answer(stack: CommandSourceStack, operators: Boolean) {
+        stack.sendSuccess(Supplier { Component.literal("done") }, operators)
         stack.sendFailure(Component.literal("no"))
         stack.sendFailure(Component.literal("plain"), false)
     }
 
-    private class Heard(private val accepts: Boolean, private val informs: Boolean) : CommandSource {
+    private class Heard(private val accepts: Boolean) : CommandSource {
         val words = ArrayList<String>()
 
-        fun stack() = CommandSourceStack(this, Vec3.ZERO, Vec2.ZERO, none(), PermissionSet.NO_PERMISSIONS, Component.literal("me"), none())
+        // Whether the operators are to hear it too is noted, and goes no further: they are found through a server.
+        fun stack(): CommandSourceStack {
+            val me = Component.literal("me")
+            return object : CommandSourceStack(this, Vec3.ZERO, Vec2.ZERO, none(), PermissionSet.NO_PERMISSIONS, me, none()) {
+                override fun sendSuccess(message: Supplier<Component>, broadcast: Boolean) {
+                    words += "to operators: $broadcast"
+                    super.sendSuccess(message, false)
+                }
+            }
+        }
 
         // Nothing asked here needs a world or a server.
         @Suppress("UNCHECKED_CAST")
@@ -421,7 +431,7 @@ class CommandBracketsTest : BothPlanes() {
 
         override fun acceptsFailure() = accepts
 
-        override fun shouldInformAdmins() = informs
+        override fun shouldInformAdmins() = false
 
         override fun getBukkitSender(wrapper: CommandSourceStack): CommandSender = NullCommandSender.INSTANCE
     }

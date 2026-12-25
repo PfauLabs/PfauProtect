@@ -82,6 +82,9 @@ private val PAUSE = CompletableFuture.delayedExecutor(PAUSE_MILLIS, TimeUnit.MIL
 // How far the bounds of a `/place` are guessed, by what it places: the command does not say before it
 // runs. A template is at most a structure block's 48.
 private const val PLACE_FEATURE_REACH = 16
+
+// A giant tree grows to some thirty blocks, and a feature reaches so far only upwards.
+private const val PLACE_FEATURE_RISE = 32
 private const val PLACE_TEMPLATE_REACH = 48
 private const val PLACE_STRUCTURE_REACH = 64
 
@@ -206,8 +209,8 @@ internal class Area(
             maxOf(a.z, b.z),
         )
 
-        fun around(level: ServerLevel, at: BlockPos, reach: Int) =
-            of(level, at.offset(-reach, -reach, -reach), at.offset(reach, reach, reach))
+        fun around(level: ServerLevel, at: BlockPos, reach: Int, rise: Int = reach) =
+            of(level, at.offset(-reach, -reach, -reach), at.offset(reach, rise, reach))
     }
 }
 
@@ -701,7 +704,7 @@ class CommandBrackets(
             "template" -> PLACE_TEMPLATE_REACH
             else -> PLACE_STRUCTURE_REACH
         }
-        return listOf(Area.around(context.source.level, at, reach))
+        return listOf(Area.around(context.source.level, at, reach, if (what == "feature") PLACE_FEATURE_RISE else reach))
     }
 
     private fun read(area: Area): Array<Standing> {
@@ -712,7 +715,7 @@ class CommandBrackets(
     }
 
     // An area as it stood before the command, and what a clone was [moving] then; what lies in [elsewhere] too is settled there.
-    private class Before(val area: Area, val stood: Array<Standing>, val moving: Moving?, val elsewhere: List<Area> = emptyList()) {
+    internal class Before(val area: Area, val stood: Array<Standing>, val moving: Moving?, val elsewhere: List<Area> = emptyList()) {
         /**
          * Files what became of a position. What was carried off is filed where it arrived, as one movement: a rollback of
          * either end finds the other by it.
