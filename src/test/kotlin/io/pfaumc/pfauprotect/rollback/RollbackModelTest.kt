@@ -680,6 +680,16 @@ class RollbackModelTest : TracedLoot() {
             assertEquals(was, picture(), ::story)
         }
 
+        fun previewDroppedWhileItIsRead() {
+            steal(Goods.PEARL)
+            tick()
+            val query = parseLookupQuery("$CHEST_OF_BOB t:1h").copy(secondsBack = null, fromMillis = start)
+            rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
+            rollbacks.cancelPreview(console)
+            settle()
+            assertEquals(listOf("Rollback preview dropped."), said, ::story)
+        }
+
         fun previewWhereTheChestIsGone() {
             steal(Goods.PEARL)
             assertTrue("Bob" in previewed().orEmpty(), ::story)
@@ -773,6 +783,9 @@ class RollbackModelTest : TracedLoot() {
     // Alice is to give up six and has three, Carol pays the rest, and that does not land.
     @Test
     fun `what another paid and did not land is nobody's however often it is undone`() = played(1) { undoneOverWhatDidNotLand() }
+
+    @Test
+    fun `a preview dropped while it is read is not told`() = played(1) { previewDroppedWhileItIsRead() }
 
     // Carol has built a wall where it stood: nothing is put back there, so nothing is taken for it.
     @Test

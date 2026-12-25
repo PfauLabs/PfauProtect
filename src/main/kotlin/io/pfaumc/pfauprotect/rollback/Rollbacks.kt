@@ -65,7 +65,7 @@ internal fun refusalOf(query: LookupQuery): Phrase? = when {
             "action:inventory и action:item откатывают то, что прошло через руки игроков из user:, " +
                 "где бы они ни были: укажи user:, без radius:, event: и других action:.",
         )
-    query.event != null -> null
+    query.event != null -> narrowingRefusal(query)
     !query.hasFrom -> Phrase(
         "A rollback needs time: how far back to undo, for example time:1h.",
         "Откату нужно time: насколько назад отменять, например time:1h.",
@@ -86,6 +86,10 @@ private fun lookupOnlyRefusal(query: LookupQuery): Phrase? = when {
         "radius:global undoes what named players did; give user: as well.",
         "radius:global отменяет сделанное названными игроками; укажи и user:.",
     )
+    else -> narrowingRefusal(query)
+}
+
+private fun narrowingRefusal(query: LookupQuery): Phrase? = when {
     // These narrow only what a lookup shows: a rollback would read past them and undo more, or less, than
     // the lookup it was checked against.
     query.amount != null -> Phrase(
@@ -252,7 +256,7 @@ class Rollbacks(
         val answer = { result: PreviewResult ->
             if (told.compareAndSet(false, true)) done(settled(key, asked, result))
         }
-        run(Ask(sender, target, asked.query, apply = false, Ends(done = answer) { slot.waits(key, asked) }))
+        run(Ask(sender, target, asked.query, apply = false, Ends(done = answer, wanted = { slot.waits(key, asked) })))
     }
 
     private fun settled(key: String, asked: Asked, result: PreviewResult): PreviewResult {
@@ -294,7 +298,7 @@ class Rollbacks(
                     slot.turn.release(taken.at)
                     tellReal?.invoke()
                 }
-                run(Ask(sender, target, query, apply = true, Ends(release, goesOn = { slot.turn.goesOn(taken.at) })))
+                run(Ask(sender, target, query, apply = true, Ends(release, turn = Running(slot.turn, taken.at))))
             }
         }
     }
@@ -338,7 +342,7 @@ class Rollbacks(
             Debug.log { "rollback ${if (ask.apply) "apply" else "preview"} by ${ask.sender.name} at ${target.label}: ${ask.query}" }
             var handed = false
             try {
-                read(ask, began)?.let { runner.start(ask, it) { !ask.goesOn() } }
+                read(ask, began)?.let { runner.start(ask, it) }
                 handed = true
             } finally {
                 if (!handed) {

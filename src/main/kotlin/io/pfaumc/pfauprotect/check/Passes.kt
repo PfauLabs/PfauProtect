@@ -112,10 +112,12 @@ internal class Passes(
     fun checkPlanes(rounds: Int, judgeRecent: Boolean, report: (String, String) -> Unit, hide: Boolean = false): Boolean {
         // Reading as though a settle window's worth of time had already passed is what lets a position
         // touched a moment ago be judged at all.
-        val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
+        val ahead = if (judgeRecent) SETTLE_MILLIS else 0
         val whole = rounds > 1
         val totals = PlaneTotals(
-            inRounds(rounds, { it.reachedEnd }, planeWalk.takeIf { whole }) { planes.pass(PLANE_POSTINGS, now, it) },
+            inRounds(rounds, { it.reachedEnd }, planeWalk.takeIf { whole }) {
+                planes.pass(PLANE_POSTINGS, System.currentTimeMillis() + ahead, it)
+            },
         )
         if (!whole && !totals.found && !totals.cameRound) return false
         reportPlaneTotals(totals, report)

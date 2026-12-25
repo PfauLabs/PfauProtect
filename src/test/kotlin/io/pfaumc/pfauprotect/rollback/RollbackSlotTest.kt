@@ -139,6 +139,7 @@ class RollbackSlotTest {
     @Test
     fun `a run gone stale hands its slot on and its late release frees only its own`() {
         val lost = started("alice")
+        assertTrue(slot.turn.goesOn(lost.at, reads = false))
         now += STALE_MILLIS
         val next = started("bob")
 
@@ -154,14 +155,29 @@ class RollbackSlotTest {
         val first = started("alice")
         repeat(3) {
             now += STALE_MILLIS - 1
-            assertTrue(slot.turn.goesOn(first.at))
+            assertTrue(slot.turn.goesOn(first.at, reads = false))
         }
         shown("bob")
         assertSame(Taking.Busy, slot.take("bob"))
+        assertFalse(slot.turn.lost(first.at))
         now += STALE_MILLIS
         val next = started("bob")
-        assertFalse(slot.turn.goesOn(first.at))
-        assertTrue(slot.turn.goesOn(next.at))
+        assertFalse(slot.turn.goesOn(first.at, reads = false))
+        assertTrue(slot.turn.lost(first.at))
+        assertTrue(slot.turn.goesOn(next.at, reads = false))
+    }
+
+    @Test
+    fun `a run that only reads is not taken as lost`() {
+        val first = started("alice")
+        now += STALE_MILLIS
+        shown("bob")
+        assertSame(Taking.Busy, slot.take("bob"), "it begins by reading")
+        slot.turn.goesOn(first.at, reads = false)
+        slot.turn.goesOn(first.at, reads = true)
+        now += STALE_MILLIS
+        shown("bob")
+        assertSame(Taking.Busy, slot.take("bob"))
     }
 
     @Test
@@ -169,9 +185,9 @@ class RollbackSlotTest {
         assertFalse(slot.turn.stop(), "nothing runs to stop")
         val first = started("alice")
         assertTrue(slot.turn.stop())
-        assertFalse(slot.turn.goesOn(first.at))
+        assertFalse(slot.turn.goesOn(first.at, reads = false))
 
         slot.turn.release(first.at)
-        assertTrue(slot.turn.goesOn(started("bob").at))
+        assertTrue(slot.turn.goesOn(started("bob").at, reads = false))
     }
 }

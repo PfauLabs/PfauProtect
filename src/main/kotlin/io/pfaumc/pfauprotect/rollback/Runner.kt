@@ -203,15 +203,21 @@ internal val DROPPED = PreviewResult("refused", "The preview was cancelled or re
 
 /**
  * What waits for a preview or an apply: [release] lets the next rollback run, called once, however this one ends. [wanted]
- * says whether anybody still waits: a preview dropped or replaced while it is read is not shown. [goesOn] says whether an
- * apply is to go on.
+ * says whether anybody still waits: a preview dropped or replaced while it is read is not shown. [turn] is an apply's.
  */
 internal class Ends(
     val release: () -> Unit = {},
     val done: (PreviewResult) -> Unit = {},
     val wanted: () -> Boolean = { true },
-    val goesOn: () -> Boolean = { true },
+    val turn: Running? = null,
 )
+
+/** The [turn] an apply took at [startedAt]. */
+internal class Running(private val turn: Turn, private val startedAt: Long) {
+    val lost: Boolean get() = turn.lost(startedAt)
+
+    fun goesOn(reads: Boolean): Boolean = turn.goesOn(startedAt, reads)
+}
 
 /** One preview or apply on its way: who asked, for what, and who hears how it went. */
 internal class Ask(
@@ -224,7 +230,21 @@ internal class Ask(
     val release = ends.release
     val done = ends.done
     val wanted = ends.wanted
-    val goesOn = ends.goesOn
+    private val turn = ends.turn
+
+    /** Asked before each step of an apply: false once it is to begin nothing more. [reads]: the step waits for no region. */
+    fun goesOn(reads: Boolean = false): Boolean = turn?.goesOn(reads) != false
+
+    /** Why it began nothing more. */
+    val stoppedBy: String
+        get() = if (turn?.lost == true) {
+            tr(
+                "stopped: silent for ten minutes, it was taken as lost, and another rollback took its turn",
+                "остановлено: десять минут без признаков жизни, откат сочтён потерянным, и начался другой",
+            )
+        } else {
+            tr("stopped by /pp cancel", "остановлено через /pp cancel")
+        }
 
     /** The end of it, with nothing touched: `hint` is one line more for the chat alone. */
     fun refuse(why: Phrase, hint: String? = null) {
@@ -279,23 +299,28 @@ class Runner(
 ) {
     val ghosts = Ghosts(plugin)
 
-    /** `stopped` is asked before each chunk of an apply; what is not begun by then stays as it is. */
-    internal fun start(ask: Ask, found: Found, stopped: () -> Boolean) {
-        if (!ask.wanted()) {
-            ask.done(DROPPED)
-            ask.release()
-            return
-        }
+    /** What is not begun by the time the apply is told to stop stays as it is. */
+    internal fun start(ask: Ask, found: Found) {
+        // It has read what it needs, and waits for its chunks.
+        ask.goesOn()
         val work = found.plans.mapNotNull { plan -> levelOf(plan.world)?.let { it to plan } }
             .flatMap { (level, plan) -> plan.chunks.map { level to it } }
-        if (work.isEmpty() && found.handless) {
-            val nothing = Phrase("Nothing to roll back: ${found.where.en}.", "Откатывать нечего: ${found.where.ru}.")
-            ask.sender.say(nothing.text)
-            Handover(ask.sender, apply = false, confiscations).partly(found.hands.partly)
-            ask.done(PreviewResult("ready", nothing.en, PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
-            ask.release()
-            return
+        when {
+            !ask.wanted() -> ask.done(DROPPED).also { ask.release() }
+            work.isEmpty() && found.handless -> nothing(ask, found)
+            else -> begin(ask, found, work)
         }
+    }
+
+    private fun nothing(ask: Ask, found: Found) {
+        val nothing = Phrase("Nothing to roll back: ${found.where.en}.", "Откатывать нечего: ${found.where.ru}.")
+        ask.sender.say(nothing.text)
+        Handover(ask.sender, apply = false, confiscations).partly(found.hands.partly)
+        ask.done(PreviewResult("ready", nothing.en, PreviewBlocks(0, 0, 0), 0, PreviewEntities(0, 0, 0, 0)))
+        ask.release()
+    }
+
+    private fun begin(ask: Ask, found: Found, work: Work) {
         val parked = confiscations.reach.parked(changedMobs(work))
         val hold = ChunkHold(work, confiscations.reach.beyond(work, parked.values))
         if (!hold.take()) {
@@ -311,7 +336,7 @@ class Runner(
         var under = false
         try {
             confiscations.reach.await(parked.keys)
-            Run(ask, found, hold, stopped).start(work)
+            Run(ask, found, hold).start(work)
             under = true
         } finally {
             if (!under) hold.release()
@@ -354,8 +379,9 @@ class Runner(
     }
 
     // Once every chunk is put back, the liquid left running goes, and the world is told of it all.
-    private fun settle(work: Work, then: () -> Unit) {
+    private fun settle(ask: Ask, work: Work, then: () -> Unit) {
         fun tried(what: String, act: (ServerLevel, ChunkPlan) -> Unit) = { level: ServerLevel, chunk: ChunkPlan ->
+            ask.goesOn()
             guarded(Level.WARNING, "a rollback could not $what the chunk at ${chunk.chunkX} ${chunk.chunkZ}") { act(level, chunk) }
         }
         val told = {
@@ -375,7 +401,7 @@ class Runner(
     }
 
     /** One rollback from its reading on, and the tally its chunks add to. */
-    private inner class Run(val ask: Ask, val found: Found, val hold: ChunkHold, val stopped: () -> Boolean) {
+    private inner class Run(val ask: Ask, val found: Found, val hold: ChunkHold) {
         val sender = ask.sender
         val apply = ask.apply
         val actor = (sender as? Player)?.uniqueId
@@ -401,8 +427,8 @@ class Runner(
             val begun = ConcurrentLinkedQueue<Pair<ServerLevel, ChunkPlan>>()
             // Of two chunks side by side, one region's and so one after the other, the later finds the first one's blocks back.
             val planned = work.flatMapTo(ConcurrentHashMap.newKeySet()) { (_, chunk) -> chunk.positions.map { it.at } }
-            eachChunk(work, { if (apply) settle(begun.toList(), settled) else settled() }) { level, chunk ->
-                if (apply && stopped()) {
+            eachChunk(work, { if (apply) settle(ask, begun.toList(), settled) else settled() }) { level, chunk ->
+                if (apply && !ask.goesOn()) {
                     total.add(Tally().apply { skipped = chunk.positions.size })
                 } else {
                     begun += level to chunk
@@ -428,10 +454,12 @@ class Runner(
             ) {
                 var finished = false
                 try {
-                    val left = if (apply && stopped()) found.withoutHands() else found
+                    val left = if (apply && !ask.goesOn(reads = true)) found.withoutHands() else found
                     finish(left)
                     finished = true
-                    if (apply && stopped()) say.stopped(hands = left !== found && !found.handless, places = total.skipped)
+                    if (apply && !ask.goesOn(reads = true)) {
+                        say.stopped(ask.stoppedBy, hands = left !== found && !found.handless, places = total.skipped)
+                    }
                 } finally {
                     try {
                         order.letGo(ledger)
@@ -650,12 +678,12 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
     }
 
     /** What a /pp cancel came to, past the [places] it left, which the report tells of: [hands] says it left those as well. */
-    fun stopped(hands: Boolean, places: Int) {
+    fun stopped(by: String, hands: Boolean, places: Int) {
         if (hands) {
             sender.say(
                 tr(
-                    "  stopped by /pp cancel: what players lost and what crossed their hands is left as it is.",
-                    "  остановлено через /pp cancel: потерянное игроками и прошедшее через их руки осталось как есть.",
+                    "  $by: what players lost and what crossed their hands is left as it is.",
+                    "  $by: потерянное игроками и прошедшее через их руки осталось как есть.",
                 ),
             )
         } else if (places == 0) {
@@ -855,8 +883,8 @@ internal class Report(private val ask: Ask, private val found: Found, private va
         if (total.skipped > 0) {
             sender.say(
                 tr(
-                    "  stopped by /pp cancel: ${total.skipped} positions in chunks it had not reached are left as they were.",
-                    "  остановлено через /pp cancel: позиций в нетронутых чанках осталось как было: ${total.skipped}.",
+                    "  ${ask.stoppedBy}: ${total.skipped} positions in chunks it had not reached are left as they were.",
+                    "  ${ask.stoppedBy}: позиций в нетронутых чанках осталось как было: ${total.skipped}.",
                 ),
             )
         }

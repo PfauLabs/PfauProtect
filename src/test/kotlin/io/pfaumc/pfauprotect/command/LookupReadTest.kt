@@ -679,6 +679,12 @@ class LookupReadTest : BothPlanes() {
         assertTrue(parseLookupQuery("a:+inventory").crosses)
         assertFalse(parseLookupQuery("a:drop").crosses)
         assertNotNull(refusalOf(parseLookupQuery("t:1h r:5 a:-inventory")))
+        // What only a lookup narrows by is refused beside an event as well.
+        val event = EventRef(7, 1, 64, 1, T0)
+        for (word in listOf("part:contents", "a:steal", "amount:>5", "rolledback:no")) {
+            assertNotNull(refusalOf(parseLookupQuery(word).copy(event = event)), word)
+        }
+        assertNull(refusalOf(LookupQuery(event = event)))
     }
 
     @Test

@@ -3,8 +3,6 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 // A chunk task that never runs — its world unloaded under it — would hold the one rollback slot for
 // good. Past this with no sign of life a running rollback is taken as lost and the slot handed on.
@@ -23,28 +21,19 @@ internal sealed interface Taking {
 /** Whose turn it is on the world: one rollback at a time, and none beside a purge. */
 internal class Turn(private val clock: () -> Long) {
     // When the rollback running now started, or zero. Below zero a purge holds it: nothing to tell of or to stop.
-    private val running = AtomicLong()
+    private var running = 0L
 
-    // When it last said that it goes on.
-    private val alive = AtomicLong()
+    // When it last said that it goes on, or [NEVER_LOST].
+    private var alive = 0L
 
     // Asked by /pp cancel while one runs: the chunks not yet begun are left as they are.
-    private val stopping = AtomicBoolean()
+    private var stopping = false
 
-    /** Asked by the run of [startedAt] before each step: false once it was told to stop, or taken as lost and another runs. */
-    fun goesOn(startedAt: Long): Boolean {
-        if (running.get() != startedAt) return false
-        alive.set(clock())
-        return !stopping.get()
-    }
-
-    fun runningSince(): Long? = running.get().takeIf { it > 0 }
+    @Synchronized
+    fun runningSince(): Long? = running.takeIf { it > 0 }
 
     // Two rollbacks over one place would each read the other's work as not done yet.
-    fun begin(): Long? = clock().takeIf(::take)?.also {
-        // Cleared here, not when the chunks start: a /pp cancel while it still reads must hold.
-        stopping.set(false)
-    }
+    fun begin(): Long? = clock().takeIf(::take)
 
     /**
      * Keeps rollbacks out until [release]; null while one runs. For a purge, however long: the ledger takes no rows
@@ -52,19 +41,42 @@ internal class Turn(private val clock: () -> Long) {
      */
     fun hold(): Long? = (-clock()).takeIf(::take)
 
+    @Synchronized
     private fun take(mark: Long): Boolean {
-        val started = running.get()
-        val busy = started < 0 || started > 0 && clock() - maxOf(started, alive.get()) < STALE_MILLIS
-        return !busy && running.compareAndSet(started, mark)
+        if (running < 0 || running > 0 && clock() - alive < STALE_MILLIS) return false
+        running = mark
+        // It begins by reading.
+        alive = NEVER_LOST
+        stopping = false
+        return true
     }
 
-    fun stop(): Boolean = runningSince() != null && stopping.compareAndSet(false, true)
+    /**
+     * Asked by the run of [startedAt] before each step: false once it was told to stop, or is [lost]. What only [reads] ends
+     * or fails, however long it takes; what waits for a region may never run.
+     */
+    @Synchronized
+    fun goesOn(startedAt: Long, reads: Boolean): Boolean {
+        if (lost(startedAt)) return false
+        alive = if (reads) NEVER_LOST else clock()
+        return !stopping
+    }
+
+    /** Whether the run of [startedAt] was taken as lost, and its turn by another. */
+    @Synchronized
+    fun lost(startedAt: Long): Boolean = running != startedAt
+
+    @Synchronized
+    fun stop(): Boolean = (running > 0 && !stopping).also { if (it) stopping = true }
 
     // Only its own turn: a run taken as lost that finishes after all must not free the next one's.
+    @Synchronized
     fun release(startedAt: Long) {
-        running.compareAndSet(startedAt, 0)
+        if (running == startedAt) running = 0
     }
 }
+
+private const val NEVER_LOST = Long.MAX_VALUE
 
 /** The previews waiting for apply, and the [turn] one of them takes. */
 internal class RollbackSlot(private val clock: () -> Long = System::currentTimeMillis) {
