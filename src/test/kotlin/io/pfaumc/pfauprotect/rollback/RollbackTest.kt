@@ -116,7 +116,9 @@ class RollbackTest : PlannedRollbacks() {
         val planned = reader.around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
         val plan = positions(planned).single()
         val tally = Tally()
-        assertTrue(tally.count(plan, decide("minecraft:potted_cactus", null, { false }, plan)))
+        val decision = decide("minecraft:potted_cactus", null, { false }, plan)
+        assertTrue(tally.count(plan, decision))
+        tally.countChanged(plan, decision)
         assertEquals(mapOf(ids[0] to 1, ids[1] to -1), tally.traces.associate { it.formId to it.qty })
         // Standing as before her already, nothing is given back and nothing is owed.
         val again = Tally()

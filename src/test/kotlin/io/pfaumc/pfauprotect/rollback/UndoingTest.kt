@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
@@ -641,10 +642,37 @@ class UndoingTest : TracedLoot() {
         }
     }
 
-    private fun handed(run: Long, player: UUID, mark: PostingRef): HandNote {
-        val note = HandNote(run, PlayerInv(player, 0), back = true, spot, mark)
+    // Alice's giving back is undone while she is away: what she is to pay lies where it was already, and part of it is a debt.
+    // That undone too, she keeps what she never paid and what lies for it goes; the rest of the pile is hers again, and what
+    // she paid and nothing lies for comes out of nothing.
+    @Test
+    fun `what lies for a debt nobody paid goes with the debt and to nobody`() {
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 3), pile(), diamond, null, 5, T0 + 1))
+        log.drain()
+        val given = handed(first, alice, posting(PlayerInv(alice, 3), T0 + 1))
+        val again = ItemEntityRef(UUID.randomUUID())
+        log.submit(Transfer(Cause.ROLLBACK, Void, again, diamond, null, 5, second + 10))
+        val hands = PlayerInv(alice, 0)
+        val from = Party(hands, T0)
+        val put = Party(again, second, second, spot)
+        val settled = listOf(1 to from, 3 to from, -2 to put, -3 to put).map { (n, party) -> paid(second, n, party, hands) }
+        val took = handed(second, alice, PostingRef(given.txId, 0), back = false, *settled.toTypedArray())
+        log.owe(alice, Debt(id, 3, bob, T0, answer = Answer(second, id, listOf(Share(hands, 3)))))
+
+        val moves = undo(third, notes = listOf(took)).moves
+        fun of(who: Taker, back: Boolean) =
+            moves.filter { it.back == back }.flatMap { move -> move.owed.filter { it.taker == who } }.sumOf { owed -> owed.qty }
+        assertEquals(3, of(Carrier(alice), back = true), "let off")
+        assertEquals(3 to 2, of(Lying(again.uuid), back = false) to of(Lying(again.uuid), back = true))
+        assertEquals(2, of(Vanished(alice), back = true))
+        assertEquals(10, moves.sumOf { move -> move.owed.sumOf { it.qty } })
+    }
+
+    private fun handed(run: Long, player: UUID, mark: PostingRef, back: Boolean = true, vararg settled: UndoNote): HandNote {
+        val note = HandNote(run, PlayerInv(player, 0), back, spot, mark)
         log.fileRun(RunNote(run, run + 100, alice, listOf(run - 10_000)))
-        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = listOf(note)))
+        val notes = listOf(note, *settled)
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = notes))
         log.drain()
         return log.handsOf(run).single()
     }

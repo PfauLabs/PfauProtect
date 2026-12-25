@@ -304,9 +304,10 @@ class CommandUndoTest : PlannedRollbacks() {
     fun `two halves are refused together where they are too much for one rollback`() {
         val there = setOf(WorldBlock(world, 101, 64, 1))
         val most = MAX_ROLLBACK_ROWS / 2 + 1
-        fun joined(rows: Int) = Halves { _, _ -> Planned(world, emptyList(), rows, 0) }
+        fun joined(rows: Int, postings: Int = 0) = Halves { _, _ -> Planned(world, emptyList(), rows, postings) }
             .joined(listOf(Planned(world, emptyList(), most, 0, halves = there))).single()
         assertTrue(joined(most) is Refused)
         assertEquals(most + 1, (joined(1) as Planned).rows)
+        assertTrue(joined(1, postings = most) is Planned, "as many of each are read of one place")
     }
 }

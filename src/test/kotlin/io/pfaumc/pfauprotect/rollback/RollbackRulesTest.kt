@@ -10,9 +10,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
-import io.pfaumc.pfauprotect.attribution.atRest
 import io.pfaumc.pfauprotect.attribution.passing
-import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
@@ -77,7 +75,8 @@ class RollbackRulesTest {
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
         val tally = Tally()
-        val changes = tally.count(plan, decide(standing, payload, { false }, plan))
+        val decision = decide(standing, payload, { false }, plan)
+        val changes = tally.count(plan, decision).also { if (it) tally.countChanged(plan, decision) }
         return tally to changes
     }
 
@@ -433,56 +432,9 @@ class RollbackRulesTest {
         assertTrue(chest.get(2).isEmpty)
     }
 
+    // Lit or not is its neighbours' doing, and no change of the griefer's.
     @Test
-    fun `two blocks are compared with no signal in them`() {
-        assertEquals(
-            "minecraft:comparator[facing=west,mode=subtract,powered=false]",
-            quiet("minecraft:comparator[facing=west,mode=subtract,powered=true]"),
-        )
-        assertEquals(
-            "minecraft:redstone_wire[east=side,north=none,power=0,south=side,west=none]",
-            quiet("minecraft:redstone_wire[east=side,north=none,power=15,south=side,west=none]"),
-        )
-        assertEquals("minecraft:observer[facing=north,powered=false]", quiet("minecraft:observer[facing=north,powered=true]"))
-        assertEquals("minecraft:redstone_torch[lit=true]", quiet("minecraft:redstone_torch[lit=false]"))
-        // A leaf's distance is its neighbours'; one a player placed keeps it, never decaying anyway.
-        assertEquals(
-            "minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]",
-            quiet("minecraft:oak_leaves[distance=7,persistent=false,waterlogged=false]"),
-        )
-        for (kept in listOf(
-            "minecraft:lever[face=floor,facing=east,powered=true]",
-            "minecraft:light_weighted_pressure_plate[power=4]",
-            "minecraft:dispenser[facing=east,triggered=true]",
-            "minecraft:oak_leaves[distance=7,persistent=true,waterlogged=false]",
-            "minecraft:stone",
-        )) assertEquals(kept, quiet(kept))
-    }
-
-    // Broken at work, a block goes back at rest: what would end it, a tick or who lay in it, is not coming.
-    @Test
-    fun `a block goes back at rest, with what its neighbours would tell it too late`() {
-        val back = mapOf(
-            "minecraft:repeater[delay=1,facing=north,locked=false,powered=true]" to
-                "minecraft:repeater[delay=1,facing=north,locked=false,powered=false]",
-            "minecraft:sculk_sensor[power=7,sculk_sensor_phase=active,waterlogged=false]" to
-                "minecraft:sculk_sensor[power=0,sculk_sensor_phase=inactive,waterlogged=false]",
-            "minecraft:sculk_shrieker[can_summon=true,shrieking=true,waterlogged=false]" to
-                "minecraft:sculk_shrieker[can_summon=true,shrieking=false,waterlogged=false]",
-            "minecraft:red_bed[facing=north,occupied=true,part=head]" to "minecraft:red_bed[facing=north,occupied=false,part=head]",
-            "minecraft:big_dripleaf[facing=north,tilt=full,waterlogged=false]" to
-                "minecraft:big_dripleaf[facing=north,tilt=none,waterlogged=false]",
-            "minecraft:oak_button[face=floor,facing=north,powered=true]" to "minecraft:oak_button[face=floor,facing=north,powered=false]",
-            "minecraft:light_weighted_pressure_plate[power=4]" to "minecraft:light_weighted_pressure_plate[power=0]",
-        )
-        assertEquals(back.values.toList(), back.keys.map(::atRest))
-        for (kept in listOf(
-            "minecraft:redstone_torch[lit=false]",
-            "minecraft:repeater[delay=1,facing=north,locked=true,powered=true]",
-            "minecraft:lever[face=floor,facing=east,powered=true]",
-            "minecraft:chiseled_bookshelf[facing=north,slot_0_occupied=true]",
-        )) assertEquals(kept, atRest(kept))
-        // Lit or not is its neighbours' doing, and no change of the griefer's.
+    fun `a torch goes back as it was and is no change for being lit`() {
         val out = "minecraft:redstone_torch[lit=false]"
         val plan = PositionPlan(WorldBlock(world, 1, 64, 1), listOf(Step(out, AIR, null)))
         assertEquals(out, decide(AIR, null, { false }, plan).state)

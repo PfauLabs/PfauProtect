@@ -203,14 +203,14 @@ class ChunkRollback(
 
         abstract fun run()
 
-        /** Counts the position, and says whether the rollback changes anything there. */
-        protected fun changes(i: Int): Boolean {
+        protected fun changes(i: Int): Boolean = tally.count(positions[i], decisions[i])
+
+        protected fun countChanged(i: Int) {
             val (plan, decision) = positions[i] to decisions[i]
-            if (!tally.count(plan, decision)) return false
+            tally.countChanged(plan, decision)
             val held = before[i].contents
             val same = decision.state?.let(::blockOf) == blockOf(states[i])
             if (same && held != null && !plan.unrolls(decision.settled.back?.payloadBefore, held)) tally.kept += plan.at
-            return true
         }
 
         protected fun restored(plan: PositionPlan) {
@@ -241,7 +241,9 @@ class ChunkRollback(
         override fun run() {
             positions.forEachIndexed { i, plan ->
                 val state = decisions[i].state
-                if (!changes(i) || state == null) return@forEachIndexed
+                if (!changes(i)) return@forEachIndexed
+                countChanged(i)
+                if (state == null) return@forEachIndexed
                 if (!emptied(state)) restored(plan)
                 tally.ghosts += Ghost(plan.at.copy(world = world), Bukkit.createBlockData(state))
             }
@@ -318,20 +320,21 @@ class ChunkRollback(
             // own still pushes them apart.
             val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
             tally.stamp = stamp
-            for (i in positions.indices) if (changes(i)) change(i, positions[i], stamp)
-            val put = spots.filterIndexed { i, _ -> touched[i] }
-            // A half that stays may be the partner of one another chunk has just put back.
-            val paired = pairHalves(spots)
-            lift(level, put)
-            val doused = douse(level, spots, codec)
-            for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
+            var paired = emptyList<Pair<BlockPos, Standing>>()
+            var doused = emptyList<Pair<BlockPos, Standing>>()
             try {
+                for (i in positions.indices) if (changes(i)) change(i, positions[i], stamp)
+                // A half that stays may be the partner of one another chunk has just put back.
+                paired = pairHalves(spots)
+                lift(level, spots.filterIndexed { i, _ -> touched[i] })
+                doused = douse(level, spots, codec)
+                for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
                 refill()
                 openPages()
                 // After the blocks, so a frame comes back to a wall that is there again.
                 undoEntities(apply = true)
             } finally {
-                // Whatever went wrong with the things, the blocks have changed.
+                // Whatever went wrong on the way, the blocks have changed.
                 val difference = differenceOf(stamp, paired, doused)
                 val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
                 file(difference, moves, logs.get(world), placed, sink)
@@ -372,15 +375,18 @@ class ChunkRollback(
             val returnsBlock = state != null && !emptied(state)
             try {
                 put(i, state, back?.payloadBefore, plan)
-                touched[i] = true
-                chunk.changed.putIfAbsent(spots[i], before[i].state)
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
-                if (returnsBlock) restored(plan)
             } catch (failure: Exception) {
                 failed[i] = true
                 tally.failed++
                 plugin.logger.log(Level.WARNING, "a rollback could not put back the block at ${spots[i]}", failure)
+                // The block may be there by then, with only its tag or its mark not.
+                if (level.getBlockState(spots[i]) == before[i].state) return
             }
+            touched[i] = true
+            countChanged(i)
+            chunk.changed.putIfAbsent(spots[i], before[i].state)
+            if (returnsBlock) restored(plan)
         }
 
         private fun put(i: Int, state: String?, payload: ByteArray?, plan: PositionPlan) {

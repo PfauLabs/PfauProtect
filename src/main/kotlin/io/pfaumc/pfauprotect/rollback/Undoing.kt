@@ -182,10 +182,12 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
             order.holding.add(item)
         }.mapTo(HashSet()) { it.number }
         while (ledger.chases.any(ran) && System.currentTimeMillis() <= until) Thread.sleep(JOIN_POLL_MILLIS)
-        ledger.drain()
         // Also what one of those joins left to somebody else meanwhile.
         val (ours, theirs) = read().partition { it.number in claimed || ledger.claim(it) && order.holding.add(it) }
-        theirs.mapTo(late) { it.player }
+        // After the read: what a debt gone from it was settled with is in the queue by then.
+        ledger.drain()
+        val away = if (ledger.chases.any(ran)) found.filter { it.number !in claimed } else emptyList()
+        (theirs + away).mapTo(late) { it.player }
         return ours.map(::Pending)
     }
 
@@ -470,6 +472,12 @@ internal class Undoing(
         // What the player was to get and has not got yet, by form.
         private val waiting = HashMap<Long, Int>()
 
+        // What they were let off, by form: what was put down for it already is to go again, and to nobody.
+        private val excused = HashMap<Long, Int>()
+
+        // What was put down in place of what they did pay, by form.
+        private val laid = HashMap<Long, Int>()
+
         // First what the player was to get and never got: that goes on without them.
         fun unpaid(site: Site) {
             for (debt in pending.sortedBy { it.item.qty }) {
@@ -485,6 +493,8 @@ internal class Undoing(
                     }
                 }
             }
+            for (one in earlier.recordsAt(site)) laid.merge(one.formId, maxOf(0, -one.share.qty), Int::plus)
+            for ((formId, n) in excused) drawn(laid, formId, n)
         }
 
         private fun unhanded(formId: Long, n: Int) {
@@ -492,26 +502,35 @@ internal class Undoing(
         }
 
         /** They were to pay and never did: nothing moves, and it is on record that they were let off. */
-        private fun letOff(formId: Long, n: Int) = move(player, back = true, listOf(Owed(Carrier(player), formId, n)), Party(Void))
+        private fun letOff(formId: Long, n: Int) {
+            excused.merge(formId, n, Int::plus)
+            move(player, back = true, listOf(Owed(Carrier(player), formId, n)), Party(Void))
+        }
 
         /** [n] of what was taken away: out of the pile it was put down as, if it was, or else out of nothing. */
         fun giveUp(one: Settlement, n: Int) {
             if (one.share.qty < 0) {
-                move(player, back = true, whoHas(one.party.who, one.formId, n, one.party.since), one.party)
+                val free = drawn(excused, one.formId, n)
+                val lying = { part: Int -> if (part == 0) emptyList() else whoHas(one.party.who, one.formId, part, one.party.since) }
+                move(player, back = false, lying(free), Party(Void))
+                move(player, back = true, lying(n - free), one.party)
                 return
             }
-            val laid = earlier.recordsAt(Site(note.hands, note.spot, listOf(note.run)))
-                .filter { it.formId == one.formId && it.share.qty < 0 }
-                .sumOf { -it.share.qty }
-            val rest = n - laid
+            val rest = n - drawn(laid, one.formId, n)
             if (rest > 0) move(player, back = true, listOf(Owed(Vanished(player), one.formId, rest)), one.party)
+        }
+
+        // How much of [n] there still is of it there, which is then used up.
+        private fun drawn(from: MutableMap<Long, Int>, formId: Long, n: Int): Int {
+            val taken = minOf(n, from[formId] ?: 0)
+            from.merge(formId, -taken, Int::plus)
+            return taken
         }
 
         /** [n] of what the player got, to whoever paid for it. */
         fun handOver(formId: Long, n: Int, party: Party) {
             if (n == 0) return
-            val direct = minOf(n, waiting[formId] ?: 0)
-            waiting[formId] = (waiting[formId] ?: 0) - direct
+            val direct = drawn(waiting, formId, n)
             val held = if (n > direct) whoHas(note.hands, formId, n - direct, note.run) else emptyList()
             val all = held + listOf(Owed(Vanished(player), formId, direct)).filter { it.qty > 0 }
             val payer = (party.who as? PlayerHolder)?.uuid?.takeIf { it != player }

@@ -116,6 +116,20 @@ class Tally {
         plan.bucket?.takeIf { plan.undoes == null }?.let { buckets += it }
     }
 
+    /** Counts a position the rollback has changed, or would, with what follows from its block. */
+    internal fun countChanged(plan: PositionPlan, decision: Decision) {
+        changed++
+        if (decision.reshaped) {
+            undone += plan.at
+            traces += plan.gone.plants
+            val undoes = plan.gone.undoes
+            // Only where the walk back went through it: a block somebody took since is not there to be taken out again.
+            if (undoes != null && plan.steps.indexOf(undoes) <= plan.steps.indexOf(decision.settled.back)) {
+                undid += Undid(plan.at, plan.at, undoes.timestamp)
+            }
+        }
+    }
+
     // What a preview would put back, for the previewing player to see.
     val ghosts = ArrayList<Ghost>()
 
@@ -222,23 +236,13 @@ internal fun decide(
     return Decision(settled, target, reshaped, retagged, page)
 }
 
-/** Counts the position in the tally, and says whether the rollback changes anything there. */
+/** Says whether the rollback changes anything there; where not, the position is counted already. */
 internal fun Tally.count(plan: PositionPlan, decision: Decision): Boolean {
     if (decision.settled.conflict) conflicts++
     if (!decision.reshaped && !decision.retagged) {
         // One stopped by a later change is counted there, not again as already as it was.
         if (plan.steps.isNotEmpty() && !decision.settled.conflict) unchanged++
         return false
-    }
-    changed++
-    if (decision.reshaped) {
-        undone += plan.at
-        traces += plan.gone.plants
-        val undoes = plan.gone.undoes
-        // Only where the walk back went through it: a block somebody took since is not there to be taken out again.
-        if (undoes != null && plan.steps.indexOf(undoes) <= plan.steps.indexOf(decision.settled.back)) {
-            undid += Undid(plan.at, plan.at, undoes.timestamp)
-        }
     }
     return true
 }

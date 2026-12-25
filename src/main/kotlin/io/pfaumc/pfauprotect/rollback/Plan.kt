@@ -393,7 +393,8 @@ internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
             val more = found.filterIsInstance<Planned>().map(Planned::places)
             for (plan in more) plans.merge(plan.world, plan, Planned::with)
             // One refused refuses the whole: half of it would be done otherwise.
-            val over = plans.values.any { it.rows + it.postings > MAX_ROLLBACK_ROWS }
+            // Each on its own, as they are read.
+            val over = plans.values.any { maxOf(it.rows, it.postings) > MAX_ROLLBACK_ROWS }
             val refused = found.firstOrNull { it is Refused }
                 ?: if (over) tooMuch(History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS with the other halves") else null
             if (refused != null) return listOf(refused)
