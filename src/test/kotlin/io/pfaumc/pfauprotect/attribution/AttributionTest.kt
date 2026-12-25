@@ -349,6 +349,29 @@ class AttributionTest : BothPlanes() {
         assertEquals(alice, attribution.supportRemoverAt(at(5, 65, 5))?.actor)
     }
 
+    // Bob digs beside. Sand put into the air falls because it was put there, by whatever means; standing sand, because of him.
+    @Test
+    fun `a block falls by who took its support or by who put it where it had none`() {
+        val sand = at(5, 64, 5)
+        fun ran(by: UUID?) =
+            attribution.commanded(world, listOf(BlockChange(5, 64, 5, "minecraft:air", SAND, Cause.BLK_COMMAND, clock, actor = by)))
+        fun after(put: () -> Unit): UUID? {
+            clock += SUPPORT_MILLIS + 1
+            attribution.removed(at(6, 64, 5), bob)
+            clock += 10
+            put()
+            return attribution.droppedBy(sand, SAND)?.actor
+        }
+        assertEquals(alice, after { attribution.placed(sand, SAND, alice) })
+        clock += 1
+        attribution.removed(at(5, 63, 5), bob)
+        assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
+        attribution.placed(sand, "minecraft:air", bob)
+        assertEquals(alice, after { ran(alice) })
+        assertNull(after { ran(null) })
+        assertEquals(bob, attribution.droppedBy(sand, "minecraft:gravel")?.actor, "another block came there since")
+    }
+
     // A silverfish appears inside the block that was broken, which is the one cell the support search
     // skips.
     @Test

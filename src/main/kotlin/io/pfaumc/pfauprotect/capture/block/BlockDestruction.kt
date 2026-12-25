@@ -1421,9 +1421,7 @@ class BlockDestructionListener(
         if (carried != becomes) {
             // Who took away what was holding it up, worked out here and kept under the entity: by the
             // time it lands, the position it left holds whatever has moved in behind it.
-            // A block put down in the air falls the moment it is placed, with no support taken away:
-            // the player who put it there is who let it fall.
-            val by = attribution.supportRemoverAt(at) ?: attribution.placerAt(at, carried)
+            val by = attribution.droppedBy(at, carried)
             attribution.tookOff(entity.uniqueId, Falling(at, carried, by, takeHeldForm(at, carried)))
             val site = Site(block, block.blockData, becomes)
             file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))

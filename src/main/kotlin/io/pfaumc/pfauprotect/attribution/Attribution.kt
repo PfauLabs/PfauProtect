@@ -145,8 +145,8 @@ class Attribution(
 ) {
     private class Note(val actor: UUID, override val at: Long, val state: String? = null) : Stamped
 
-    // `actor` is null where nobody answers for it: a console's command, say.
-    private class Removal(val actor: UUID?, override val at: Long) : Stamped
+    // `actor` is null where nobody answers for it: a console's command, say. `state` is what a command left there.
+    private class Removal(val actor: UUID?, override val at: Long, val state: String? = null) : Stamped
 
     private class Flight(val falling: Falling, override val at: Long) : Stamped
 
@@ -174,7 +174,7 @@ class Attribution(
      * Every removal, whoever made it: a support taken away by an explosion, a piston or water
      * attributes what follows exactly as much as one taken away by hand.
      */
-    fun removed(at: WorldBlock, actor: UUID?) {
+    fun removed(at: WorldBlock, actor: UUID) {
         removals[at] = Removal(actor, now())
     }
 
@@ -183,7 +183,9 @@ class Attribution(
      * where a console took the sand, whoever dug beside it before is not behind the fall.
      */
     fun commanded(world: UUID, rows: List<BlockChange>) {
-        for (row in rows) if (row.before != row.after) removed(WorldBlock(world, row.x, row.y, row.z), row.actor)
+        for (row in rows) {
+            if (row.before != row.after) removals[WorldBlock(world, row.x, row.y, row.z)] = Removal(row.actor, now(), row.after)
+        }
     }
 
     /**
@@ -265,11 +267,24 @@ class Attribution(
      * support and are searched first; a corner neighbour counts as a hit, which is a guess and reads as one.
      * Within either ring the most recent removal is the answer.
      */
-    fun supportRemoverAt(at: WorldBlock): Attributed? {
+    fun supportRemoverAt(at: WorldBlock): Attributed? = dugBeside(at)?.actor?.let(::Attributed)
+
+    /**
+     * Who let the block fall that stands here as [standing]: whoever took its support away, or put it where it had none,
+     * by hand or by a command. The later of the two did: before that it had nothing to fall from.
+     */
+    fun droppedBy(at: WorldBlock, standing: String): Attributed? {
+        val block = blockNameOf(standing)
+        val put = noted(placements, at, block)?.let { Removal(it.actor, it.at) }
+        val ran = removals[at]?.takeIf { it.state?.let(::blockNameOf) == block }
+        return listOfNotNull(dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
+    }
+
+    private fun dugBeside(at: WorldBlock): Removal? {
         val newest = { ring: List<Triple<Int, Int, Int>> ->
             ring.mapNotNull { (dx, dy, dz) -> removals[at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz)] }.maxByOrNull { it.at }
         }
-        return (newest(FACES) ?: newest(DIAGONALS))?.actor?.let(::Attributed)
+        return newest(FACES) ?: newest(DIAGONALS)
     }
 
     /**
