@@ -12,6 +12,7 @@ import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.lang.reflect.Proxy
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 // An answer may be a function of the call's arguments. Anything unanswered reads as null, so a handler
 // that reads what it must not fails on the unboxing or the iteration; a lenient stub answers false, zero
@@ -36,7 +37,10 @@ internal fun <T : Any> stub(type: Class<T>, answers: Map<String, Any?> = emptyMa
     } as T
 }
 
-internal fun worldStub(uid: UUID): World = stub(World::class.java, mapOf("getUID" to uid))
+// Kept: a Location holds its world weakly, and one swept away in the middle of a test reads as unloaded.
+private val worlds = ConcurrentHashMap<UUID, World>()
+
+internal fun worldStub(uid: UUID): World = worlds.computeIfAbsent(uid) { stub(World::class.java, mapOf("getUID" to it)) }
 
 internal fun playerStub(id: UUID, extra: Map<String, Any?> = emptyMap()): Player =
     stub(Player::class.java, mapOf("getUniqueId" to id) + extra)

@@ -2,10 +2,13 @@ package io.pfaumc.pfauprotect.capture.item
 import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
+import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.lootIsFiled
+import io.pfaumc.pfauprotect.capture.block.shellOf
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
+import io.pfaumc.pfauprotect.capture.block.tookOver
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -38,8 +41,10 @@ import net.minecraft.world.item.enchantment.EnchantmentEffectComponents
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.entity.BlockEntity
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Keyed
 import org.bukkit.Material
+import org.bukkit.Tag
 import org.bukkit.block.Block
 import org.bukkit.block.Chest
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
@@ -792,7 +797,13 @@ class ContainerCaptureListener(
         if (!placesBlock(inHand.type)) return
         val form = codec.encodeOrNull(inHand)?.form ?: return
         val block = event.block
-        placed.setFormAt(positionOf(block), form)
+        val hardened = hardened(event)
+        placed.setFormAt(positionOf(block), hardened ?: form)
+        // Nothing is spent in creative, so the position took over no powder either.
+        if (hardened != null && event.player.gameMode != GameMode.CREATIVE) {
+            val by = Attributed(event.player.uniqueId, Confidence.FACT)
+            sink(tookOver(positionOf(block), form, hardened, Cause.BLK_FORM, by, System.currentTimeMillis()))
+        }
         intend(
             event.player,
             Intent(
@@ -803,6 +814,14 @@ class ContainerCaptureListener(
                 holder = handSlot(event.player, event.hand),
             ),
         )
+    }
+
+    // Powder put into water or beside it stands there as concrete at once, with no event for the turn: the position takes
+    // over the powder and holds concrete, as where water reaches it later.
+    private fun hardened(event: BlockPlaceEvent): ByteArray? {
+        val powder = event.itemInHand.type
+        if (!Tag.CONCRETE_POWDERS.isTagged(powder) || event.block.type == powder) return null
+        return codec.shellOf(event.block.blockData)
     }
 
     // The snapshot walks the player's own slot numbering, so the hand is a holder as soon as the event names it.

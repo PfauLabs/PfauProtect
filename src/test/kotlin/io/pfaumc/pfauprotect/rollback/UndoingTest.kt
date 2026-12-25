@@ -231,6 +231,8 @@ class UndoingTest : TracedLoot() {
     fun `a pile put down by an undoing is taken by a rollback made anew`() {
         val fell = pile()
         log.submit(Transfer(Cause.BLOCK_DROP, spot, fell, diamond, null, 5, T0, actor = bob))
+        // The form has its number once it is written.
+        log.drain()
         val off = { from: Holder, run: Long, n: Int ->
             val party = Party(from, at = run, source = spot)
             log.submit(Transfer(Cause.ROLLBACK, from, Void, diamond, null, n, run + 10, notes = listOf(paid(run, n, party, spot))))

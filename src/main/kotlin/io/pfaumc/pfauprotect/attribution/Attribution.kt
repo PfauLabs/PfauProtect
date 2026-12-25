@@ -12,6 +12,7 @@ import org.bukkit.block.Block
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Projectile
 import org.bukkit.persistence.PersistentDataType
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -37,7 +38,8 @@ internal const val FELLED_MILLIS = 10 * 60 * 1000L
 internal const val HANGING_MILLIS = 10_000L
 
 // Long enough for a block to fall from the build limit. An entity that never lands — one that fell
-// out of the world, or that a plugin took away — leaves its note behind, and nothing else drops it.
+// out of the world, or that a plugin took away — leaves its note behind, and nothing else drops it. One stuck in the air
+// for longer, or over a restart, is told by what it carries itself ([carryFall]).
 internal const val FLIGHT_MILLIS = 60_000L
 
 // How long a catalyst's bloom off one death goes on spreading sculk.
@@ -196,6 +198,10 @@ class Attribution(
      * state, so a re-oriented or waterlogged variant still matches itself.
      */
     fun placerAt(at: WorldBlock, standing: String): Attributed? = noted(placements, at, blockNameOf(standing))?.let { Attributed(it.actor) }
+
+    /** The last to put down one of [spots], each a place and the block standing there. */
+    fun latestPlacer(spots: List<Pair<WorldBlock, String>>): Attributed? =
+        spots.mapNotNull { (at, state) -> noted(placements, at, blockNameOf(state)) }.maxByOrNull { it.at }?.let { Attributed(it.actor) }
 
     // Most positions carry no note, and serialising the block's state for nothing is the expensive part.
     fun placerAt(at: WorldBlock, block: Block): Attributed? {
@@ -465,6 +471,26 @@ class EntityOrigins(private val now: () -> Long = System::currentTimeMillis) {
 
     fun sweep() = origins.sweep()
 }
+
+private val FALL = NamespacedKey("pfauprotect", "fall")
+
+internal fun carryFall(entity: Entity, falling: Falling) {
+    val from = falling.from
+    val place = "${from.world} ${from.x} ${from.y} ${from.z}"
+    val by = falling.by?.let { "${it.actor} ${it.confidence.id}" } ?: "- -"
+    val words = listOf(place, by, falling.form?.let(Base64.getEncoder()::encodeToString) ?: "-", falling.state)
+    entity.persistentDataContainer.set(FALL, PersistentDataType.STRING, words.joinToString(" "))
+}
+
+// Taken off the entity as it is read. Anyone may edit an entity's data, so a bad value reads as no flight.
+internal fun takeCarriedFall(entity: Entity): Falling? = runCatching {
+    val words = entity.persistentDataContainer.get(FALL, PersistentDataType.STRING)?.split(' ')?.iterator() ?: return null
+    entity.persistentDataContainer.remove(FALL)
+    val from = WorldBlock(UUID.fromString(words.next()), words.next().toInt(), words.next().toInt(), words.next().toInt())
+    val (actor, confidence) = words.next() to words.next().toIntOrNull()?.let(Confidence.byId)
+    val form = words.next().takeIf { it != "-" }?.let(Base64.getDecoder()::decode)
+    Falling(from, words.next(), confidence?.let { Attributed(UUID.fromString(actor), it) }, form)
+}.getOrNull()
 
 private val ORIGIN = NamespacedKey("pfauprotect", "origin")
 

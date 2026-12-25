@@ -14,10 +14,12 @@ import io.pfaumc.pfauprotect.attribution.Falling
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.attribution.POURING_CAUSES
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.attribution.carryFall
 import io.pfaumc.pfauprotect.attribution.culprit
 import io.pfaumc.pfauprotect.attribution.energyAt
 import io.pfaumc.pfauprotect.attribution.inferred
 import io.pfaumc.pfauprotect.attribution.noted
+import io.pfaumc.pfauprotect.attribution.takeCarriedFall
 import io.pfaumc.pfauprotect.attribution.witnessed
 import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.capture.item.NestedItems
@@ -44,12 +46,14 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
+import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.BucketItem
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.LevelReader
 import net.minecraft.world.level.block.AbstractCauldronBlock
 import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.BaseRailBlock
@@ -146,7 +150,9 @@ internal fun leansOn(state: NmsBlockState): Direction? = when ((state.block as? 
     else -> null
 }
 
-private fun holds(block: CraftBlock, side: Direction) = NmsBlock.canSupportRigidBlock(block.level, block.position.relative(side))
+/** Whether a block told of a change beside it goes: it cannot stand there any more, or has nothing to lean on. */
+internal fun givesWay(state: NmsBlockState, level: LevelReader, pos: BlockPos): Boolean =
+    !state.canSurvive(level, pos) || leansOn(state)?.let { !NmsBlock.canSupportRigidBlock(level, pos.relative(it)) } == true
 
 // Only these two take blocks away. A wind charge raises the same event with `TRIGGER_BLOCK` and moves
 // nothing, and a plugin can turn any explosion into `KEEP`.
@@ -456,6 +462,10 @@ private val STAIR_SHAPE = setOf("shape")
 private val GATE_IN_WALL = setOf("in_wall")
 private val SNOWY = setOf("snowy")
 
+// What clings to its neighbours by the sides it has. A hand adds one, so they are no shape of the block's own; but one that
+// loses its wall is gone with no event, like a fence's.
+private val CLINGING = setOf("minecraft:vine", "minecraft:glow_lichen", "minecraft:sculk_vein", "minecraft:resin_clump")
+
 /**
  * The properties a block takes from its neighbours alone. A hand never sets them, and the server rewrites
  * them as a neighbour changes without raising anything: they get rows of their own, [Cause.BLK_SHAPE].
@@ -474,7 +484,13 @@ internal fun reshaped(before: String, after: String): Boolean {
     val name = blockNameOf(before)
     if (before == after || name != blockNameOf(after)) return false
     val keys = shapeKeysOf(name)
-    return changedKeys(before, after).all { it in keys }
+    return if (name in CLINGING) lostSides(before, after) else changedKeys(before, after).all { it in keys }
+}
+
+private fun lostSides(before: String, after: String): Boolean {
+    val was = propertiesOf(before)
+    val now = propertiesOf(after)
+    return changedKeys(before, after).all { was[it] == "true" && now[it] == "false" }
 }
 
 // Besides what it takes from its neighbours, what a hand flips and the block flips back by itself.
@@ -896,14 +912,13 @@ class BlockDestructionListener(
     }
 
     /**
-     * Who let the liquid run that turned into stone here, or hardened the concrete powder: the block put
-     * down a moment ago first, then the liquids that met, by the tracker and then by the bucket behind
+     * Who let the liquid run that turned into stone here, or hardened the concrete powder: the last to put
+     * anything down here, the block or one of the liquids that met, and then the bucket behind
      * them. A lava cast is somebody's wall, and a rollback of them has to take it down with their lava.
      */
     private fun metBy(block: Block, before: String): Attributed? {
-        attribution.placerAt(positionOf(block), before)?.let { return it }
         val liquids = (listOf(block) + SIX_FACES.map(block::getRelative)).filter { isLiquid(it.type) }
-        return liquids.firstNotNullOfOrNull { attribution.placerAt(positionOf(it), it) }
+        return attribution.latestPlacer(liquids.map { positionOf(it) to it.blockData.asString } + (positionOf(block) to before))
             ?: liquids.firstNotNullOfOrNull { pouredBy(it) }
     }
 
@@ -1055,14 +1070,26 @@ class BlockDestructionListener(
         // way down and comes back under the same name to land, so a loss written here is a loss that
         // never happened and the landing behind it credits a position nothing was ever taken for.
         if (event.cause == EntityRemoveEvent.Cause.UNLOAD) return
-        val flight = attribution.landed(entity.uniqueId) ?: return
+        val flight = flightOf(entity) ?: return
         val form = flight.form ?: return
         val timestamp = System.currentTimeMillis()
         val at = entity.location
-        val dropped = origins.expect(flight.from, Cause.BLK_FALL_START, ItemKey(form, null), spotOf(at), 1, flight.by.culprit())
+        // It drops the block it is by now, with no name and an anvil as chipped as the fall left it.
+        val shell = shellForm(entity.blockData.asString) ?: form
+        val dropped = origins.expect(flight.from, Cause.BLK_FALL_START, ItemKey(shell, null), spotOf(at), 1, flight.by.culprit())
         later(at) {
-            if (dropped() < 1) sink(listOf(moved(flight.from, Void, form, Cause.BLK_FALL_START, flight.by, timestamp)))
+            if (dropped() < 1) {
+                sink(listOf(moved(flight.from, Void, form, Cause.BLK_FALL_START, flight.by, timestamp)))
+            } else if (!shell.contentEquals(form)) {
+                sink(tookOver(flight.from, form, shell, Cause.BLK_FALL_START, flight.by, timestamp))
+            }
         }
+    }
+
+    // What the entity carries itself is taken off it here, or its removal behind the landing would land it again.
+    private fun flightOf(entity: FallingBlock): Falling? {
+        val carried = takeCarriedFall(entity)
+        return attribution.landed(entity.uniqueId) ?: carried
     }
 
     /**
@@ -1139,7 +1166,7 @@ class BlockDestructionListener(
         // the whole sheet goes at once when the frame is broken.
         if (block.type == Material.NETHER_PORTAL) return portalShaken(block)
         val state = block.blockState
-        if (state.isAir || state.canSurvive(block.level, block.position) && leansOn(state)?.let { holds(block, it) } != false) return
+        if (state.isAir || !givesWay(state, block.level, block.position)) return
         // The cause dictionary has no entry of its own for a block that could no longer stand where it
         // stood, and this is the one that says the world took the block away by its own rules.
         // Most of what gives way under physics is destroyed through `Level.destroyBlock`, and its drops are
@@ -1150,8 +1177,17 @@ class BlockDestructionListener(
     // Whoever took away what held this block. What falls while a command runs is the command's: its own row is filed only
     // once it is through, and a console's names nobody rather than whoever dug there before.
     private fun underminerOf(block: Block): Attributed? {
-        val command = CommandBirths.behind(block.world.uid) ?: return attribution.supportRemoverAt(positionOf(block))
+        val command = CommandBirths.behind(block.world.uid)
+            ?: return crowderOf(block) ?: attribution.supportRemoverAt(positionOf(block))
         return command.actor?.let(::Attributed)
+    }
+
+    // A cactus goes for what is put beside it as well as for the sand taken from under it.
+    private fun crowderOf(block: Block): Attributed? {
+        if (block.type != Material.CACTUS) return null
+        return SIX_FACES.filter { it.modY == 0 }.mapNotNull(block::getRelative)
+            .filter { it.type.isSolid || it.type == Material.LAVA }
+            .firstNotNullOfOrNull { attribution.placerAt(positionOf(it), it) }
     }
 
     /**
@@ -1191,7 +1227,7 @@ class BlockDestructionListener(
         }
     }
 
-    private fun shapedNow(block: Block) = shapeKeysOf(block.type.key.toString()).isNotEmpty()
+    private fun shapedNow(block: Block) = block.type.key.toString().let { it in CLINGING || shapeKeysOf(it).isNotEmpty() }
 
     /**
      * A shaped block filed by a capture while what a change beside it made of it still waits for its read:
@@ -1374,7 +1410,6 @@ class BlockDestructionListener(
     }
 
     private fun changed(block: Block, before: BlockData, after: String, cause: Cause, by: Attributed?) {
-        if (commanded(block)) return
         val log = logs.get(block.world.uid) ?: return
         file(log, listOf(Site(block, before, after)), cause, by)
     }
@@ -1444,7 +1479,9 @@ class BlockDestructionListener(
             // Who took away what was holding it up, worked out here and kept under the entity: by the
             // time it lands, the position it left holds whatever has moved in behind it.
             val by = attribution.droppedBy(at, carried)
-            attribution.tookOff(entity.uniqueId, Falling(at, carried, by, takeHeldForm(at, carried)))
+            val falling = Falling(at, carried, by, takeHeldForm(at, carried))
+            attribution.tookOff(entity.uniqueId, falling)
+            carryFall(entity, falling)
             val site = Site(block, block.blockData, becomes)
             file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))
             // A column comes down one block at a time, and each take-off is what the block above it
@@ -1452,7 +1489,7 @@ class BlockDestructionListener(
             noteRemoval(at, becomes, by.noted())
             return
         }
-        val flight = attribution.landed(entity.uniqueId)
+        val flight = flightOf(entity)
         val by = flight?.by
         val was = block.blockData
         val left = leftBehind(was)
@@ -1466,12 +1503,17 @@ class BlockDestructionListener(
             timestamp,
             carried = listOf(Site(block, left, carried, payload = null)),
         )
+        // It was put here: powder that hardens in somebody's old pool is on whoever dropped it.
+        by.noted()?.let { attribution.placed(at, carried, it) }
         // A flight nobody watched take off — one a plugin dropped, one already in the air when this was
         // enabled — hands over nothing, and the position it came from is not this event's to name.
         val flown = flight ?: return
         val form = flown.form ?: return
-        placed.setFormAt(at, form)
-        sink(listOf(moved(flown.from, at, form, Cause.BLK_FALL_LAND, by, timestamp)))
+        // An anvil chips on the way down, and what lands is another item than what took off.
+        val arrived = shellForm(carried)?.takeIf { itemTypeIdOf(it) != itemTypeIdOf(form) }
+        placed.setFormAt(at, arrived ?: form)
+        val turned = arrived?.let { tookOver(at, form, it, Cause.BLK_FALL_LAND, by, timestamp) }.orEmpty()
+        sink(listOf(moved(flown.from, at, form, Cause.BLK_FALL_LAND, by, timestamp)) + turned)
     }
 
     // What a position was holding, taken away from it as the block leaves: the block is not there any
