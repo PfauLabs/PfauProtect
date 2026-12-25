@@ -73,6 +73,8 @@ internal class McpServer(
         audit.close()
         throw failure
     }
+
+    // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
 
     init {

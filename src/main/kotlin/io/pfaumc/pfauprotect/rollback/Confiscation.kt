@@ -182,6 +182,8 @@ class Confiscations(
                 capture.afterJoinRead(player) {
                     // One an undoing has struck off since it was read is not here to settle.
                     val claimed = (owedItems - failed).filter(ledger::claim)
+                    // After the hands and not before: a server that dies in between loses what the hands got with the rest of
+                    // them unsaved, and the debt is still there to settle.
                     val forgive = { done: List<OwedItem> ->
                         tools.offThread {
                             ledger.forgive(done)

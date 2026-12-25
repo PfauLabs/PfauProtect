@@ -859,11 +859,12 @@ private class PutAway(
         val rows = tracer.histories.storeRows(at, formId)?.sortedBy { it.txId }
             ?: return -tracer.histories.handRows(player, formId, since).filter { wholeOf(it.counterparty) == at }.sumOf { it.qty }
         val given = ledger.compensated(rows.map { it.ref })
+        val givers = given.values.toHashSet()
         var all = tracer.histories.booked(listOf(at), formId) - rows.sumOf { it.qty }
         var left = 0
         for ((row, n) in lasting(rows)) {
             // What was given back, and what gave it, are to the rest of what lay there as if they never were.
-            if (row.ref !in given && row.txId !in given.values) all += n
+            if (row.ref !in given && row.txId !in givers) all += n
             val theirs = row.counterparty.isOf(player) || row.ref in taken || row.cause in BREAKING || ofBox(row)
             if (theirs && row.timestamp >= since && row.ref !in given) {
                 // What was in a place that is broken goes out of it whole.

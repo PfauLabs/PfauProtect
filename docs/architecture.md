@@ -316,7 +316,7 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   placement row in a journal read to its end. Whose it is comes from that row, so nobody is
   called a thief where that row cannot be read: the world's block log is closed, or the oldest row left at the place
   finds the container standing already (`foundContainer`: its placement went with a purge, or the world made it), unless
-  its loot was made in it by then (`generated`): that one is the world's. Of a cart, a boat or a donkey it is a withdrawal into
+  its loot was made in it by then (`lootedSince`): that one is the world's. Of a cart, a boat or a donkey it is a withdrawal into
   a player's hands: the item it was put down from keeps whose it was in a slot of its own, and after a purge says nothing. One
   with no such row is looked for among what the taker put down or tamed, unless they have more than `HOLDER_STEPS` rows. What
   is knocked out of a frame goes by the frame's row.

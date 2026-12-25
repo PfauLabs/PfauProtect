@@ -1268,8 +1268,8 @@ class ContainerCaptureListener(
             try {
                 written(contentsRows(seen, owners.filterTo(HashSet()) { owner -> !filed(Nested(owner, 0), at) }, at))
             } catch (failure: Exception) {
-                // Asked again at the next sight rather than never.
-                asked.removeAll(owners)
+                // Asked again in a while: a full disk fails every pass over every open container.
+                if (plugin.isEnabled) plugin.server.asyncScheduler.runDelayed(plugin, { asked.removeAll(owners) }, 1, TimeUnit.MINUTES)
                 plugin.logger.log(Level.WARNING, "asking the ledger what containers it holds failed", failure)
             }
         }

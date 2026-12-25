@@ -176,8 +176,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         val until = System.currentTimeMillis() + JOIN_MILLIS
         val claimed = found.filter { item ->
             while (!ledger.claim(item)) {
-                if (!ledger.stands(item)) return@filter false
-                if (System.currentTimeMillis() > until) return@filter false.also { late += item.player }
+                if (System.currentTimeMillis() > until || !ledger.stands(item)) return@filter false
                 Thread.sleep(JOIN_POLL_MILLIS)
             }
             order.holding.add(item)
@@ -185,7 +184,9 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         while (ledger.chases.any(ran) && System.currentTimeMillis() <= until) Thread.sleep(JOIN_POLL_MILLIS)
         ledger.drain()
         // Also what one of those joins left to somebody else meanwhile.
-        return read().filter { it.number in claimed || ledger.claim(it) && order.holding.add(it) }.map(::Pending)
+        val (ours, theirs) = read().partition { it.number in claimed || ledger.claim(it) && order.holding.add(it) }
+        theirs.mapTo(late) { it.player }
+        return ours.map(::Pending)
     }
 
     fun recordsAt(site: Site): List<Settlement> =

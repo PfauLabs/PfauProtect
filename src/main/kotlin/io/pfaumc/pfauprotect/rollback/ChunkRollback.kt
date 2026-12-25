@@ -249,10 +249,12 @@ class ChunkRollback(
             positions.forEachIndexed { i, plan ->
                 tally.slots += plan.refills.size
                 val held = Held(before[i].contents)
-                plan.refills.forEach { tally.follow(it, held.movedOf(it)) }
+                val left = HashSet<Refill>()
                 if (plan.refills.isNotEmpty()) {
-                    contentsAfter(spots[i], plan, decisions[i], shown[spots[i]])?.let { tally.contents[plan.at.copy(world = world)] = it }
+                    contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], left)
+                        ?.let { tally.contents[plan.at.copy(world = world)] = it }
                 }
+                for (refill in plan.refills) if (refill !in left) tally.follow(refill, held.movedOf(refill))
             }
             undoEntities(apply = false)
         }
@@ -272,9 +274,15 @@ class ChunkRollback(
         /**
          * What a container will hold once the rollback is through, for the preview: what it holds now, or nothing
          * where the block goes back anew, and then the slot postings given back, on a copy that no world knows. [shown] is the
-         * block the preview draws there, a chest's half paired.
+         * block the preview draws there, a chest's half paired. What there is no room for is [left], and asked of nobody.
          */
-        private fun contentsAfter(pos: BlockPos, plan: PositionPlan, decision: Decision, shown: BlockState?): Contents? {
+        private fun contentsAfter(
+            pos: BlockPos,
+            plan: PositionPlan,
+            decision: Decision,
+            shown: BlockState?,
+            left: MutableSet<Refill>,
+        ): Contents? {
             val target = decision.state
             val standing = level.getBlockState(pos)
             val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
@@ -288,7 +296,7 @@ class ChunkRollback(
             val changed = decision.reshaped || decision.retagged
             val unrolled = changed && plan.unrolls(tag, if (kept) contentsOf(level.getBlockEntity(pos), codec) else null)
             if (now != null && kept && !unrolled) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
-            if (!unrolled) for (refill in plan.refills) move(refill, copy)
+            if (!unrolled) plan.refills.filterTo(left) { move(it, copy) == 0 && it.qty > 0 }
             return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
         }
     }
@@ -468,8 +476,11 @@ class ChunkRollback(
     }
 }
 
-private fun owned(level: ServerLevel, pos: BlockPos) =
-    Bukkit.isOwnedByCurrentRegion(level.world, blockToSectionCoord(pos.x), blockToSectionCoord(pos.z))
+// And loaded: a region owns more than that, a wire or a river leads far, and a read there would load the chunk on this thread.
+private fun owned(level: ServerLevel, pos: BlockPos): Boolean {
+    val (x, z) = blockToSectionCoord(pos.x) to blockToSectionCoord(pos.z)
+    return Bukkit.isOwnedByCurrentRegion(level.world, x, z) && level.world.isChunkLoaded(x, z)
+}
 
 private fun running(state: BlockState) = state.block is LiquidBlock && !state.fluidState.isSource
 
