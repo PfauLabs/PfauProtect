@@ -49,6 +49,20 @@ class RollbackSlotTest {
         }
     }
 
+    // Applied the moment it is told of, its ghosts are drawn after that and have to go again.
+    @Test
+    fun `a preview waits until it is taken, shown or not`() {
+        val asked = slot.preview("alice", here, LookupQuery())
+        slot.ready("alice", asked)
+        assertTrue(slot.waits("alice", asked))
+        val busy = slot.turn.hold()!!
+        assertSame(Taking.Busy, slot.take("alice"))
+        assertTrue(slot.waits("alice", asked), "one put off waits on")
+        slot.turn.release(busy)
+        slot.take("alice")
+        assertFalse(slot.waits("alice", asked))
+    }
+
     // The ledger takes no rows while a purge walks it, an hour on a big one.
     @Test
     fun `no rollback starts beside a purge, however long it takes`() {

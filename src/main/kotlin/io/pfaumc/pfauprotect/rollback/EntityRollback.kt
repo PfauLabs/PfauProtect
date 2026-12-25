@@ -130,8 +130,12 @@ class EntityRollback(
             val went = kind == EntityKind.REMOVED || kind != EntityKind.CREATED && plan.removed
             when {
                 alive == null && went -> {
-                    tally.entitiesBack++
-                    if (apply) bringBack(plan) else tally.back(plan)
+                    if (apply) {
+                        bringBack(plan)
+                    } else {
+                        tally.entitiesBack++
+                        tally.back(plan)
+                    }
                 }
                 kind == EntityKind.CREATED -> undoAppearance(alive, plan)
                 kind == EntityKind.REMOVED -> {
@@ -181,6 +185,7 @@ class EntityRollback(
             slotsBack(plan, tally, at)
             tally.piles += plan.fallen
             tally.back(plan)
+            tally.entitiesBack++
             brought += plan.uuid
             // As what it was brought back: the rows undone are told by it.
             file(listOf(rowOf(plan, EntityKind.CREATED, after = plan.before, at = at)))

@@ -485,7 +485,7 @@ class Runner(
             if (!apply && !ask.wanted()) return ask.done(DROPPED)
             Report(ask, found, total).tell()
             say.undoing(undoing)
-            if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
+            if (!apply && sender is Player) ghosts.show(sender, total.ghosts, total.contents, ask.wanted)
             say.partly(found.hands.partly)
             val buckets = total.buckets.map { it to confiscations.hands.whoHas(it) }
             val others = buckets.map { it.second } + fallen.flatMap { it.second }

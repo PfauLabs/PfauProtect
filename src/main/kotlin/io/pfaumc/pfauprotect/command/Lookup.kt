@@ -557,7 +557,8 @@ class Lookups(
                 complete,
                 Ui.text(""),
                 horizon = stop,
-                walkedOut = (box != null || reach.broken != null) && own.any { !it.complete },
+                walkedOut = (box != null || reach.broken != null) && own.any { !it.complete } ||
+                    (slots + thrown).any { ranOutAt(it, stop) },
             )
         }
 
@@ -658,28 +659,31 @@ class Lookups(
             groups.any { group -> group.all { it == owner(entry.holder) || it == owner(entry.counterparty) } }
         }
         val keeps = rowFilter(query)
-        // Walking a player's whole index per world for `a:pickup` would find nothing and could only mark the
-        // answer cut short. A kill is filed under its culprit's cause, an explosion or a fire too, so any cause
-        // of the entity or block plane may name a death; `a:-entity` names deaths by kind with no cause.
-        val wantsDeaths = query.causes?.any { it in ENTITY_PLANE_CAUSES || it in BLOCK_CAUSES } ?: true ||
-            query.kinds.any { it == EntityKind.PLAYER_DIED || it == EntityKind.TOTEM_POPPED }
         val died = { victim: UUID, row: EntityRow ->
             (row.kind == EntityKind.PLAYER_DIED || row.kind == EntityKind.TOTEM_POPPED) && row.uuid == victim && keeps.keeps(row)
         }
-        val deaths = if (wantsDeaths) {
+        val deaths = if (wantsDeaths(query)) {
             deathsOf(players, query, died) { world, rows -> planeLines(world, emptyList(), rows, keeps, Later()) }
         } else {
             Deaths(emptyList<Line>(), complete = true)
         }
         val (items, itemCut) = itemLines(between, query)
         val who = query.players.joinToString(", ")
+        val horizon = maxOf(readCut, itemCut, deaths.cut)
         return Found(
             items + deaths.found,
             page.complete && deaths.complete,
             Ui.text(tr("what $who carried", "вещи $who")),
-            horizon = maxOf(readCut, itemCut, deaths.cut),
+            horizon = horizon,
+            walkedOut = page.walkedOut && readCut == horizon,
         )
     }
+
+    // Walking a player's whole index per world for `a:pickup` would find nothing and could only mark the
+    // answer cut short. A kill is filed under its culprit's cause, an explosion or a fire too, so any cause
+    // of the entity or block plane may name a death; `a:-entity` names deaths by kind with no cause.
+    private fun wantsDeaths(query: LookupQuery) = query.causes?.any { it in ENTITY_PLANE_CAUSES || it in BLOCK_CAUSES } ?: true ||
+        query.kinds.any { it == EntityKind.PLAYER_DIED || it == EntityKind.TOTEM_POPPED }
 
     internal fun resolveAll(sender: CommandSender, names: List<String>): Set<UUID>? = try {
         idsOf(names)
@@ -820,12 +824,15 @@ class Lookups(
     // Each holder apart: each stops at its own depth.
     private fun pagesOf(holders: List<Holder>, query: LookupQuery): Pair<EntryPage, Long> {
         val pages = holders.map { holderRows(listOf(it), query.fromTs()..query.toTs(), query) }
-        val all = EntryPage(pages.flatMap { it.entries }, pages.all { it.complete })
-        return all to (pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE)
+        val cut = pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE
+        return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }, walkedOut = pages.any { ranOutAt(it, cut) }) to cut
     }
 
     private fun stoppedAt(page: EntryPage) =
         if (page.complete) Long.MIN_VALUE else page.entries.minOfOrNull { it.timestamp } ?: Long.MIN_VALUE
+
+    // Whether that is where the lines are cut, by a read that gets no further however deep.
+    private fun ranOutAt(page: EntryPage, cut: Long) = page.walkedOut && cut != Long.MIN_VALUE && stoppedAt(page) == cut
 
     private fun boxWanted(query: LookupQuery) = if (query.count) query.fetch else query.wanted + 1
 
@@ -846,7 +853,7 @@ class Lookups(
             val keep = { entry: LedgerEntry -> keeps.keeps(entry) && also(entry) }
             ledger.holderPage(holder, window.first, window.last, reverse = true, limit = limit, keep = keep, steps = HOLDER_STEPS)
         }
-        return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete })
+        return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }, walkedOut = pages.any { it.walkedOut })
     }
 
     private fun filter(entries: List<LedgerEntry>, query: LookupQuery): List<LedgerEntry> {

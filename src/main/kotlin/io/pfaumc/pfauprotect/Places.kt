@@ -17,6 +17,15 @@ import javax.crypto.spec.SecretKeySpec
 /** What [Places.text] prints when no token can be made. */
 const val UNKNOWN_PLACE = "?"
 
+/** What a click that shows a payload runs. Sealed, as an inspector may follow it and yet not read payloads by their numbers. */
+internal fun contentsLink(payload: Long): String = "/pp contents $payload" + Places.seal(payload)?.let { ".$it" }.orEmpty()
+
+/** The payload [text] of such a link names, for who [mayRead] any or was given that link. */
+internal fun linkedPayload(text: String, mayRead: Boolean): Long? {
+    val payload = text.substringBefore('.').toLongOrNull() ?: return null
+    return payload.takeIf { mayRead || '.' in text && text.substringAfter('.') == Places.seal(payload) }
+}
+
 /** A block position in a world, as a [Places] token stands for it. */
 data class Place(val world: UUID, val x: Int, val y: Int, val z: Int)
 
@@ -37,6 +46,7 @@ object Places {
     private const val HALF_BITS = 40
     private const val HALF_MASK = (1L shl HALF_BITS) - 1
     private const val HALF_BYTES = 5
+    private const val SEAL_BYTES = 8
 
     private const val XZ_BITS = 26
     private const val Y_BITS = 12
@@ -174,6 +184,10 @@ object Places {
         val h = mac().doFinal("world:$world".toByteArray(Charsets.UTF_8))
         return (h[0].toInt() and 0xFF shl 8) or (h[1].toInt() and 0xFF)
     }
+
+    /** A mark on [payload] that only the plugin can make: who shows it was given that link. Null without a key. */
+    internal fun seal(payload: Long): String? =
+        if (key == null) null else mac().doFinal("contents $payload".toByteArray()).toHexString(0, SEAL_BYTES)
 
     private fun round(i: Int, half: Long): Long {
         val input = ByteArray(1 + HALF_BYTES)

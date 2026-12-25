@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.capture.entity.TRANSFORMED
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.contentsLink
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -471,7 +472,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         val hint = Ui.text(tr("Click: what was inside", "Клик: что было внутри"), Ui.MUTED)
         return subject.decorate(TextDecoration.UNDERLINED)
             .hoverEvent(HoverEvent.showText(Component.text().append(hover).append(Component.newline()).append(hint)))
-            .clickEvent(ClickEvent.runCommand("/pp contents $payload"))
+            .clickEvent(ClickEvent.runCommand(contentsLink(payload)))
     }
 
     internal fun drawEntity(row: EntityRow, rows: Int): Component {

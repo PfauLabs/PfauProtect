@@ -9,6 +9,7 @@ import io.papermc.paper.registry.data.dialog.type.DialogType
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.contentsLink
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.say
@@ -116,7 +117,7 @@ private fun heading(contents: Stored): Component =
  * without an action would close it.
  */
 internal fun showContents(player: Player, payload: Long, contents: Stored) {
-    val grid = "/pp contents $payload"
+    val grid = contentsLink(payload)
     val cells = (0 until contents.cells).map { slot ->
         val stack = contents.items[slot]
         if (stack == null) {
@@ -144,7 +145,7 @@ internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int
         Ui.text(tr("Back", "Назад")),
         null,
         100,
-        DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")),
+        DialogAction.staticAction(ClickEvent.runCommand(contentsLink(payload))),
     )
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, 100, null)
     // Escape runs the second button of a confirmation, which is Close.

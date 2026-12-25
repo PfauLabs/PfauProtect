@@ -1168,6 +1168,9 @@ class StorageTest : OneLedger() {
             assertEquals(listOf(1), page.entries.map { it.qty }, "reverse $reverse")
             assertTrue(page.complete, "reverse $reverse")
         }
+        // Out of steps it stops where a longer page would too, out of room it does not.
+        assertTrue(log.holderPage(chest, T0 + 50, T0 + 200, limit = 10, steps = 5).walkedOut)
+        assertFalse(log.holderPage(chest, T0 + 50, T0 + 200, limit = 5, steps = 10).walkedOut)
     }
 
     // A throw out of a chest touches none of the thrower's slots, so only the actor index leads from them to it:

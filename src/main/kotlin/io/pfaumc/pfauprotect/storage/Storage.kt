@@ -57,7 +57,13 @@ import kotlin.concurrent.withLock
 
 // `complete` tells a walk that reached the end from one cut off by its budget, which the list size can't;
 // `unreadable` lets a rollback refuse to act over rows it couldn't decode.
-data class EntryPage(val entries: List<LedgerEntry>, val complete: Boolean, val unreadable: Int = 0)
+// `walkedOut`: out of its steps, where a deeper read stops too.
+data class EntryPage(
+    val entries: List<LedgerEntry>,
+    val complete: Boolean,
+    val unreadable: Int = 0,
+    val walkedOut: Boolean = false,
+)
 
 // Raised by a change to the key layout, the set of column families or the meaning of stored numbers:
 // the record version in the value covers none of them, so without the bump an older database opens and
@@ -697,7 +703,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             if (entry == null) unreadable++ else if (keep(entry)) found += entry
             true
         }
-        EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable)
+        EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable, walked > steps)
     }
 
     // Once, on the first open of a base written before the index existed, and before the schema says it has
@@ -1257,7 +1263,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             if (entry == null) unreadable++ else if (entry.timestamp in fromTs..toTs && keep(entry)) found += entry
             found.size <= limit
         }
-        return EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable)
+        return EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable, walked > steps)
     }
 
     // An interned row must land in the same batch as the counter that named it, or a crash in between

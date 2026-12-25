@@ -1,9 +1,12 @@
 package io.pfaumc.pfauprotect.command
 
+import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.capture.block.payloadOf
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.contentsLink
+import io.pfaumc.pfauprotect.linkedPayload
 import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
@@ -42,6 +45,17 @@ class ContentsTest {
                 if (slots.isNotEmpty()) put("Items", items)
             },
         )
+    }
+
+    // Who may only click blocks with the inspector would else read every chest there ever was by counting up.
+    @Test
+    fun `contents open by a number for who may look up and by the link for who was shown it`() {
+        Places.useKey(ByteArray(32) { it.toByte() })
+        val link = contentsLink(41).substringAfterLast(' ')
+        assertEquals(listOf(41L, 41L), listOf(link, "41").map { linkedPayload(it, mayRead = true) })
+        assertEquals(41L, linkedPayload(link, mayRead = false))
+        val made = listOf("41", "41.", "41.null", link.replace("41.", "42."), "x")
+        assertEquals(List(made.size) { null }, made.map { linkedPayload(it, mayRead = false) })
     }
 
     @Test

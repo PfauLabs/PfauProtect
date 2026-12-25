@@ -104,6 +104,12 @@ class GhostsTest {
     }
 
     @Test
+    fun `a preview applied before it is drawn is not drawn`() {
+        ghosts.show(player, listOf(ghost(1, planks))) { false }
+        assertEquals(mapOf(1 to air), told)
+    }
+
+    @Test
     fun `a preview shown while the rollback ran keeps its ghosts`() {
         ghosts.show(player, listOf(ghost(1, planks), ghost(2, planks)))
         val tellReal = ghosts.takeDown(player)

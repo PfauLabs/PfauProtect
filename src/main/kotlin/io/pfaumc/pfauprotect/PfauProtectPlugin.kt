@@ -841,12 +841,12 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun contentsNode() = Commands.literal("contents")
         .requires { readsLines(it.sender) }
         .then(
-            Commands.argument("payload", LongArgumentType.longArg(0))
-                .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
+            Commands.argument("payload", StringArgumentType.word())
+                .executes { contents(it.source, StringArgumentType.getString(it, "payload"), null) }
                 .then(
                     Commands.argument("slot", IntegerArgumentType.integer(0))
                         .executes {
-                            contents(it.source, LongArgumentType.getLong(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
+                            contents(it.source, StringArgumentType.getString(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
                         },
                 ),
         )
@@ -1035,8 +1035,13 @@ class PfauProtectPlugin : JavaPlugin() {
         return Command.SINGLE_SUCCESS
     }
 
-    private fun contents(source: CommandSourceStack, payload: Long, slot: Int?): Int {
+    private fun contents(source: CommandSourceStack, link: String, slot: Int?): Int {
         val player = source.executor as? Player ?: return 0
+        val payload = linkedPayload(link, mayRead = source.sender.hasPermission(LOOKUP_PERMISSION))
+        if (payload == null) {
+            source.sender.say(tr("Open contents by a click on a line.", "Содержимое открывается кликом по строке."))
+            return 0
+        }
         return withRunning(source) { running, _ -> openContents(player, running.ledger, payload, slot) }
     }
 

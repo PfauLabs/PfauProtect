@@ -89,7 +89,7 @@ class Ghosts(private val plugin: Plugin) : Listener {
 
     private val shown = ConcurrentHashMap<UUID, Shown>()
 
-    fun show(player: Player, drawn: List<Ghost>, held: Map<WorldBlock, Contents> = emptyMap()) {
+    fun show(player: Player, drawn: List<Ghost>, held: Map<WorldBlock, Contents> = emptyMap(), wanted: () -> Boolean = { true }) {
         val at = player.location
         val halves = halvesAcross(drawn)
         val ghosts = drawn.map { ghost -> halves[ghost.at]?.let { Ghost(ghost.at, it) } ?: ghost }
@@ -102,6 +102,8 @@ class Ghosts(private val plugin: Plugin) : Listener {
         val old = if (empty) shown.remove(player.uniqueId) else shown.put(player.uniqueId, mine)
         old?.let { restore(player, it, except = kept.mapTo(HashSet()) { ghost -> ghost.at }) }
         if (empty) return
+        // Applied or dropped the moment it was told of, before there were any to take down.
+        if (!wanted()) return hide(player)
         if (kept.isNotEmpty()) {
             send(player, kept.filter { it.at.world == at.world.uid })
             player.say(

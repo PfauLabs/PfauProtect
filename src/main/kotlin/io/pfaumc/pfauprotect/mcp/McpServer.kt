@@ -19,6 +19,7 @@ import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
@@ -73,6 +74,10 @@ internal class McpServer(
         audit.close()
         throw failure
     }
+
+    // How many tool calls run at once: the lookups behind them share a few threads with everybody else's. Whose key is good is
+    // known by then.
+    private val calls = Semaphore(CALLS)
 
     // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
@@ -174,7 +179,12 @@ internal class McpServer(
                 "tools/call" -> {
                     tool = params.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: throw BadArguments("tools/call needs a name")
                     arguments = params.get("arguments")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-                    val done = tools.call(tool, arguments, caller.access, token = caller.mode == "token")
+                    calls.acquire()
+                    val done = try {
+                        tools.call(tool, arguments, caller.access, token = caller.mode == "token")
+                    } finally {
+                        calls.release()
+                    }
                     done.code?.let { outcome = it }
                     result(id, toolResult(done))
                 }
@@ -319,6 +329,7 @@ private const val INSTRUCTIONS =
 private val PROTOCOL_VERSIONS = listOf("2025-06-18", "2025-03-26")
 
 private const val MAX_BODY = 1 shl 20
+private const val CALLS = 4
 private const val MAX_AUDIT_FIELD = 128
 private const val MAX_AUDIT_ARGUMENTS = 4096
 private const val REJECTED_EVERY_MILLIS = 1000L
