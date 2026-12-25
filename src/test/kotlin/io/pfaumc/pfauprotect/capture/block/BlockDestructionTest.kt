@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
 import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.SOURCE_WATER
+import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.T0
@@ -317,6 +318,21 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(3, report.checked)
         assertTrue(report.overdrawn.isEmpty())
         assertEquals(emptyList<String>(), shared.sweep(100).gaps)
+    }
+
+    // Alice had just put the two up, and a console took what they stood on.
+    @Test
+    fun `a column nobody undermined falls on nobody to its top`() {
+        val (attribution, listener) = watched()
+        val sand = Blocks.SAND.defaultBlockState().asBlockData()
+        for (y in 70..71) attribution.placed(WorldBlock(world, 5, y, 5), sand.asString, alice)
+        attribution.commanded(world, listOf(BlockChange(5, 69, 5, STONE, AIR, Cause.BLK_COMMAND)))
+        for (y in 70..71) {
+            val falling = stub(FallingBlock::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getBlockData" to sand))
+            listener.onEntityChangeBlock(EntityChangeBlockEvent(falling, blockStub(world, 5, y, 5, sand), airData))
+        }
+        drainBoth()
+        assertEquals(listOf(null, null), (70..71).map { rowsAt(5, it, 5).single().actor })
     }
 
     /**

@@ -174,7 +174,7 @@ class Attribution(
      * Every removal, whoever made it: a support taken away by an explosion, a piston or water
      * attributes what follows exactly as much as one taken away by hand.
      */
-    fun removed(at: WorldBlock, actor: UUID) {
+    fun removed(at: WorldBlock, actor: UUID?) {
         removals[at] = Removal(actor, now())
     }
 

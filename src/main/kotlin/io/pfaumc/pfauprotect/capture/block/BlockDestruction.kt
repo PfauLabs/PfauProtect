@@ -1426,8 +1426,10 @@ class BlockDestructionListener(
             val site = Site(block, block.blockData, becomes)
             file(log, emptyList(), Cause.BLK_FALL_START, by, timestamp, carried = listOf(site))
             // A column comes down one block at a time, and each take-off is what the block above it
-            // finds: without a note here the chain would be attributed at its first step only.
-            by.noted()?.let { noteRemoval(at, becomes, it) }
+            // finds: without a note here the chain would be attributed at its first step only, or where nobody is
+            // behind that one, to whoever put the block above there.
+            attribution.removed(at, by?.actor)
+            by?.let { attribution.placed(at, becomes, it.actor) }
             return
         }
         val flight = attribution.landed(entity.uniqueId)
