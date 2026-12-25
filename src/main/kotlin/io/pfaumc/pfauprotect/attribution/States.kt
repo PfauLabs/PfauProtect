@@ -64,3 +64,9 @@ internal fun quiet(state: String): String {
             .let { if (torch) it.replace("lit=false", "lit=true") else it }
     }
 }
+
+/**
+ * The state a rollback puts back: with no signal in it, but for a copper bulb. That turns over each time a signal
+ * comes: put back lit and without the one it has, it would go out.
+ */
+internal fun powerless(state: String) = if (blockNameOf(state).endsWith("copper_bulb")) state else quiet(state)

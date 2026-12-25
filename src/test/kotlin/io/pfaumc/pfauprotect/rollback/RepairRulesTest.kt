@@ -317,14 +317,14 @@ class RepairRulesTest {
         assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
     }
 
+    // It turns over each time a signal comes: put back lit without the one it has, it would go out.
     @Test
-    fun `what falls without its support leaves before it and comes back after it`() {
-        val (rail, stone, air) = listOf(Blocks.RAIL, Blocks.STONE, Blocks.AIR)
-        val back = listOf(air to rail, air to stone).sortedBy { (was, next) -> turnOf(was, next) }
-        val gone = listOf(stone to air, rail to air).sortedBy { (was, next) -> turnOf(was, next) }
-        assertEquals(listOf(stone, rail), back.map { it.second })
-        assertEquals(listOf(rail, stone), gone.map { it.first })
-        assertEquals(1, turnOf(rail, null), "one that stays needs no turn")
+    fun `a copper bulb goes back with the signal it had and a signal alone is no difference`() {
+        val (lit, unpowered) = listOf(true, false).map { "minecraft:copper_bulb[lit=true,powered=$it]" }
+        fun decided(standing: String) = decide(standing, null, { false }, PositionPlan(WorldBlock(world, 1, 64, 1), listOf(step(lit, AIR))))
+        assertEquals(lit, decided(AIR).state)
+        assertFalse(decided(unpowered).reshaped)
+        assertFalse(decided(lit).reshaped)
     }
 
     // The things of the chest it covered go back into it by their postings; the table left there would roll its loot as well.

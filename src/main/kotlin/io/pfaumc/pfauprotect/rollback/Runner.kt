@@ -1,7 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
-import ca.spottedleaf.concurrentutil.util.Priority
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager
+import io.papermc.paper.threadedregions.RegionizedServer
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
@@ -316,18 +316,36 @@ class Runner(
         }
     }
 
-    // The liquid left running, every chunk on its own region, once all of them are put back.
-    private fun drainAll(work: Work, then: () -> Unit) {
+    /**
+     * [act] on every chunk, held loaded, on its own region, and [then] once all have had their turn. A few at a time, each
+     * starting the next as it ends: a /pp cancel then reaches the chunks not begun yet. The next one is queued even
+     * where this is its region: run at once, each would nest in the one before, and all of them in one tick.
+     */
+    private fun eachChunk(work: Work, then: () -> Unit, act: (ServerLevel, ChunkPlan) -> Unit) {
         if (work.isEmpty()) return then()
         val left = AtomicInteger(work.size)
-        for ((level, chunk) in work) {
-            level.`canvas$loadOrRunAtChunksAsync`(chunk.chunkX, chunk.chunkX, chunk.chunkZ, chunk.chunkZ, Priority.NORMAL) {
-                guarded(Level.WARNING, "a rollback could not drain the chunk at ${chunk.chunkX} ${chunk.chunkZ}") {
-                    chunks.drainLeft(level, chunk)
-                }
+        val queue = ConcurrentLinkedQueue(work)
+        fun next() {
+            val (level, chunk) = queue.poll() ?: return
+            RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(level, chunk.chunkX, chunk.chunkZ) {
+                act(level, chunk)
                 if (left.decrementAndGet() == 0) then()
+                next()
             }
         }
+        repeat(minOf(CONCURRENT_CHUNKS, work.size)) { next() }
+    }
+
+    // Once every chunk is put back, the liquid left running goes, and the world is told of it all.
+    private fun settle(work: Work, then: () -> Unit) {
+        fun tried(what: String, act: (ServerLevel, ChunkPlan) -> Unit) = { level: ServerLevel, chunk: ChunkPlan ->
+            guarded(Level.WARNING, "a rollback could not $what the chunk at ${chunk.chunkX} ${chunk.chunkZ}") { act(level, chunk) }
+        }
+        val told = {
+            val changed = work.groupBy({ it.first }) { it.second.changed.keys }.mapValues { (_, keys) -> keys.flatten().toHashSet() }
+            eachChunk(work, then, tried("settle") { level, chunk -> chunks.tell(level, chunk, changed.getValue(level)) })
+        }
+        eachChunk(work, told, tried("drain", chunks::drainLeft))
     }
 
     // Live entities are worked on their own threads once every chunk is done; the rest waits for them.
@@ -366,46 +384,23 @@ class Runner(
         fun start(work: Work) {
             // Only deaths or hands to give back for, and no place to touch: straight on to them.
             if (work.isEmpty()) return finishing()
-            val left = AtomicInteger(work.size)
             val progress = Progress((sender as? Player)?.takeIf { apply }, work.size)
             val settled = { entityJobs(total, ::finishing) }
             // A chunk a /pp cancel kept the rollback from is left as it was, its water too.
             val begun = ConcurrentLinkedQueue<Pair<ServerLevel, ChunkPlan>>()
-            val done = {
-                val n = left.decrementAndGet()
-                progress.step(work.size - n)
-                if (n == 0) if (apply) drainAll(begun.toList(), settled) else settled()
-            }
-            // A few chunks at a time, each starting the next as it ends: a /pp cancel then reaches the chunks not
-            // begun yet, and a big rollback does not land on every region in the same tick.
-            val queue = ConcurrentLinkedQueue(work)
             val planned = work.flatMapTo(HashSet()) { (_, chunk) -> chunk.positions.map { it.at } }
-            fun next() {
-                var task = queue.poll()
-                while (task != null && apply && stopped()) {
-                    total.add(Tally().apply { skipped = task.second.positions.size })
-                    done()
-                    task = queue.poll()
-                }
-                val (level, chunk) = task ?: return
-                begun += task
-                // Loaded by the hold, so this runs on the chunk's region rather than waiting for a load.
-                level.`canvas$loadOrRunAtChunksAsync`(
-                    chunk.chunkX - 1,
-                    chunk.chunkX + 1,
-                    chunk.chunkZ - 1,
-                    chunk.chunkZ + 1,
-                    Priority.NORMAL,
-                ) {
+            eachChunk(work, { if (apply) settle(begun.toList(), settled) else settled() }) { level, chunk ->
+                if (apply && stopped()) {
+                    total.add(Tally().apply { skipped = chunk.positions.size })
+                } else {
+                    begun += level to chunk
                     val failed = { total.add(Tally().apply { failed = chunk.positions.size }) }
                     guarded(Level.SEVERE, "a rollback chunk at ${chunk.chunkX} ${chunk.chunkZ} failed", failed) {
                         total.add(chunks.run(level, chunk, actor, apply, planned))
                     }
-                    done()
-                    next()
                 }
+                progress.step()
             }
-            repeat(minOf(CONCURRENT_CHUNKS, work.size)) { next() }
         }
 
         // Following what was given back to whoever holds it reads the ledger, which a region thread may not.
@@ -670,8 +665,10 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
 /** How far an apply has got, above the hotbar of whoever ran it, at most a few times a second. */
 private class Progress(private val player: Player?, private val chunks: Int) {
     private val shown = AtomicLong()
+    private val passed = AtomicInteger()
 
-    fun step(done: Int) {
+    fun step() {
+        val done = passed.incrementAndGet()
         if (player == null) return
         val now = System.currentTimeMillis()
         val last = shown.get()

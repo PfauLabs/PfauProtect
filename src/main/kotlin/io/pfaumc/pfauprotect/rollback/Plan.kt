@@ -23,11 +23,13 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemKey
+import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtOps
 import net.minecraft.nbt.Tag
 import net.minecraft.world.level.block.entity.SignText
+import net.minecraft.world.level.block.state.BlockState
 import java.util.UUID
 import kotlin.jvm.optionals.getOrNull
 
@@ -288,7 +290,10 @@ class PositionPlan(
     }
 }
 
-class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)
+class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>) {
+    // What stood where the rollback changed the world, for its neighbours to be told of once every chunk is done.
+    internal val changed = LinkedHashMap<BlockPos, BlockState>()
+}
 
 sealed interface Reading
 

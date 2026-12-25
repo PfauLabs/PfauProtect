@@ -375,6 +375,18 @@ private class Named(private val argument: String, val found: List<NmsEntity>) :
     }
 }
 
+/** Whose thread this is. */
+open class Threads {
+    /** Whether this thread may read an entity. */
+    open fun owns(entity: NmsEntity): Boolean = TickThread.isTickThreadFor(entity)
+
+    /** At once where this thread owns the place, or behind whatever waits for the one that does. */
+    open fun behind(level: ServerLevel, at: BlockPos, task: () -> Unit) {
+        if (TickThread.isTickThreadFor(level, at)) return task()
+        Area.of(level, at, at).queue(task)
+    }
+}
+
 /**
  * Brackets each block command with a read of its area before and after, on the region that owns it, and
  * files whatever changed under whoever ran it. The node's own executor is swapped for the bracket, so the
@@ -388,8 +400,7 @@ class CommandBrackets(
     private val placed: PlacedForms,
     // Reads an entity on its own thread; what it returns files what has changed since.
     private val edited: (NmsEntity, Cause, UUID?) -> () -> Unit,
-    // Whether this thread may read an entity.
-    private val owned: (NmsEntity) -> Boolean = { TickThread.isTickThreadFor(it) },
+    private val threads: Threads = Threads(),
     private val sink: (List<Transfer>) -> Unit,
 ) {
     // Named by the command where it has causes of its own.
@@ -437,7 +448,7 @@ class CommandBrackets(
     }
 
     private inner class Edited(private val entity: NmsEntity, private val by: By) : Watched {
-        override fun owned() = this@CommandBrackets.owned(entity)
+        override fun owned() = threads.owns(entity)
 
         override fun hop(task: () -> Unit) = queue(task)
 
@@ -566,9 +577,13 @@ class CommandBrackets(
                 PATIENCE_NANOS,
             )
             CommandBirths.await(drops)
+            // `/summon` answers at once, with what it makes still queued for another's region: that is waited for.
+            val answered = Told(context.source) {
+                threads.behind(context.source.level, BlockPos.containing(at)) { CommandBirths.written(drops) }
+            }
             var ran = false
             try {
-                return original.run(Told(context.source) { CommandBirths.written(drops) }.runs(context)).also { ran = true }
+                return original.run(answered.runs(context)).also { ran = true }
             } finally {
                 if (!ran) CommandBirths.written(drops)
             }

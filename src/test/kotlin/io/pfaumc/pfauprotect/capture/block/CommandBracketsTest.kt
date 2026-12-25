@@ -36,6 +36,7 @@ import net.minecraft.server.commands.LootCommand
 import net.minecraft.server.commands.SummonCommand
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.permissions.PermissionSet
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.flag.FeatureFlags
@@ -146,7 +147,8 @@ class CommandBracketsTest : BothPlanes() {
                 1
             },
         )
-        CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }) {}.wrap(commands)
+        val threads = OtherRegion()
+        CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }, threads) {}.wrap(commands)
 
         val level = bareLevel()
         val source = CommandSourceStack(
@@ -171,10 +173,13 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(command.name, awaited.command)
         assertTrue(awaited.writes(level.uuid, 1, 64, 2))
         answering!!.sendSuccess(Supplier { Component.literal("dropped") }, false)
+        assertEquals(listOf(awaited), CommandBirths.awaited.toList(), "what a summon makes is queued there still")
+        threads.catchUp()
         assertEquals(emptyList<Any>(), CommandBirths.awaited.toList(), "answered later")
 
         then = { it.sendFailure(Component.literal("no loot table")) }
         run()
+        threads.catchUp()
         assertEquals(emptyList<Any>(), CommandBirths.awaited.toList(), "refused")
 
         then = { error("thrown") }
@@ -221,7 +226,7 @@ class CommandBracketsTest : BothPlanes() {
             }
             ::file
         }
-        CommandBrackets(filing, codec, NoPlacedForms, reads, { true }) {}.wrap(commands)
+        CommandBrackets(filing, codec, NoPlacedForms, reads, OtherRegion()) {}.wrap(commands)
 
         val level = bareLevel()
         val source = CommandSourceStack(
@@ -390,6 +395,19 @@ class CommandBracketsTest : BothPlanes() {
     }
 
     // A level that only says which it is.
+    // The place a command names is another region's, which gets to what waits for it only when told to.
+    private class OtherRegion : Threads() {
+        private val waiting = ArrayList<() -> Unit>()
+
+        override fun owns(entity: Entity) = true
+
+        override fun behind(level: ServerLevel, at: BlockPos, task: () -> Unit) {
+            waiting += task
+        }
+
+        fun catchUp() = waiting.onEach { it() }.clear()
+    }
+
     private fun bareLevel(): ServerLevel {
         fun <T> bare(type: Class<T>): T = type.cast(unsafe.allocateInstance(type))
         fun set(owner: Class<*>, name: String, on: Any, value: Any) =

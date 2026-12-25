@@ -6,7 +6,6 @@ import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.contentsOf
-import io.pfaumc.pfauprotect.capture.block.goesUnannounced
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.refit
@@ -29,8 +28,10 @@ import net.minecraft.tags.BlockTags
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.Clearable
 import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.block.BaseRailBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.CarvedPumpkinBlock
 import net.minecraft.world.level.block.EntityBlock
 import net.minecraft.world.level.block.FireBlock
 import net.minecraft.world.level.block.LeavesBlock
@@ -66,22 +67,11 @@ internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.tim
 private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
 
 // And the shape each row names is the shape put back, not one worked out anew from the neighbours: a
-// rollback restores the shape the builder left.
-private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE
+// rollback restores the shape the builder left. Nor does it look around before all of it is back: lava beside water
+// not taken yet is obsidian again, and a charge beside a lit torch goes off. [ChunkRollback.tell] has it look then.
+private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE or Block.UPDATE_SKIP_ON_PLACE
 
 private const val DOUSE_REACH = 2
-
-/**
- * When a block has its turn among those of a chunk. A rail or a wire looks for its support the moment it is set, or one
- * beside it goes, and falls without it: they leave before the supports do and come back after them. [next] is null where
- * the block stays.
- */
-internal fun turnOf(was: Block, next: Block?): Int = when {
-    next == null || next === was -> 1
-    goesUnannounced(next) -> 2
-    goesUnannounced(was) -> 0
-    else -> 1
-}
 
 // How far above and below the plan's positions running liquid is looked for once the rollback is done: a
 // cast's lava falls from the roofs to the street.
@@ -129,14 +119,30 @@ class ChunkRollback(
                 if (!flow.fed) orphaned.putAll(flow.blocks)
             }
         }
-        for (pos in orphaned.keys) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
-        for ((pos, was) in orphaned) level.updateNeighboursOnBlockSet(pos, was)
+        for ((pos, was) in orphaned) {
+            level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+            chunk.changed.putIfAbsent(pos, was)
+        }
+    }
+
+    /**
+     * The world told of what the rollback changed in the chunk, once every chunk is done: told before, a piston's head
+     * takes the base not yet put back, and a bed's half the other one. [changed] is every position of the run in this
+     * world. What the neighbours do now is theirs, and the capture files it.
+     */
+    fun tell(level: ServerLevel, chunk: ChunkPlan, changed: Set<BlockPos>) {
+        val ours = chunk.changed.keys
+        for (pos in ours) settle(level, pos)
+        reshapeAround(level, ours, changed)
+        settleLeaves(level, ours)
+        quietObservers(level, ours)
+        for ((pos, was) in chunk.changed) level.updateNeighboursOnBlockSet(pos, was)
     }
 
     /** The chunk's plan against what stands there now. */
     private abstract inner class Pass(
         protected val level: ServerLevel,
-        private val chunk: ChunkPlan,
+        protected val chunk: ChunkPlan,
         protected val actor: UUID?,
         private val planned: Set<WorldBlock>,
     ) {
@@ -249,23 +255,21 @@ class ChunkRollback(
 
         private val restocks = Restocks()
 
-        /** Each step stands on the one before it: what is put back, told to its neighbours or filed too early sets off the rest. */
+        /** Each step stands on the one before it: what is put back or filed too early sets off the rest. */
         override fun run() {
-            val drained = drain()
+            drain()
             // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
             // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and
             // undoing this rollback would see its own marks. ponytail: a row filed between this and the rollback's
             // own still pushes them apart.
             val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
             tally.stamp = stamp
-            for (i in positions.indices.sortedBy(::turn)) if (changes(i)) change(i, positions[i], stamp)
+            for (i in positions.indices) if (changes(i)) change(i, positions[i], stamp)
             val put = spots.filterIndexed { i, _ -> touched[i] }
             val paired = pairHalves(put)
-            reshapeAround(level, put)
-            settleLeaves(level, put)
             lift(level, put)
-            quietObservers(level, put)
             val doused = douse(level, spots, codec)
+            for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
             refill()
             openPages()
             // After the blocks, so a frame comes back to a wall that is there again.
@@ -273,15 +277,6 @@ class ChunkRollback(
             val difference = differenceOf(stamp, paired, doused)
             val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
             file(difference, moves, logs.get(world), placed, sink)
-            // Last, and after the rows: what the neighbours do now is theirs, and the capture files it.
-            for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
-            for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
-            for ((pos, was) in doused) level.updateNeighboursOnBlockSet(pos, was.state)
-        }
-
-        private fun turn(i: Int): Int {
-            val next = decisions[i].state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state.block }
-            return turnOf(before[i].state.block, next)
         }
 
         // After the books: one put back on its lectern opens at the first page.
@@ -292,7 +287,7 @@ class ChunkRollback(
 
         // What a source being taken away had run into goes with it, before anything is put back, and so does a
         // flow the players' rows stand in: lava left running sets fire to the house the rollback puts back.
-        private fun drain(): List<Pair<BlockPos, BlockState>> {
+        private fun drain() {
             val drained = positions.indices.flatMap { i ->
                 val was = before[i].state
                 val target = decisions[i].target
@@ -303,8 +298,10 @@ class ChunkRollback(
                     else -> emptyList()
                 }
             }
-            for ((pos, _) in drained) level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
-            return drained
+            for ((pos, was) in drained) {
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
+                chunk.changed.putIfAbsent(pos, was)
+            }
         }
 
         // One block that will not go back is counted and logged, and costs the rest of the chunk nothing.
@@ -317,6 +314,7 @@ class ChunkRollback(
             try {
                 put(i, state, back?.payloadBefore, plan)
                 touched[i] = true
+                chunk.changed.putIfAbsent(spots[i], before[i].state)
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
                 if (returnsBlock) restored(plan)
             } catch (failure: Exception) {
@@ -472,21 +470,32 @@ private val HEARTHS = listOf(BlockTags.INFINIBURN_OVERWORLD, BlockTags.INFINIBUR
 // Fire on an infiniburn block is somebody's hearth and stays, and so does soul fire, which never spreads.
 internal fun strayFire(state: BlockState, below: BlockState): Boolean = state.block is FireBlock && HEARTHS.none(below::`is`)
 
+// What a block set by hand does the moment it is there: sand and water start their clocks, a wire counts its power. But a
+// rail would work its shape out anew and bend the ones beside it, and is only told to; and a pumpkin on a statue's
+// shoulders would walk off with it.
+private fun settle(level: ServerLevel, pos: BlockPos) {
+    val state = level.getBlockState(pos)
+    when (state.block) {
+        is BaseRailBlock -> level.neighborChanged(pos, state.block, null)
+        is CarvedPumpkinBlock -> Unit
+        else -> state.onPlace(level, pos, Blocks.AIR.defaultBlockState(), false)
+    }
+}
+
 /**
  * The neighbours outside the plan told of what came back beside them, the way the game tells them of any
  * block set: leaves count their way to a log again. One that takes its shape from what is beside it is
  * left as it stands, since what a griefer made of it is a row of its own and in the plan: worked out
- * again it would lose a shape no rule of the game gives, which a builder's tool put there. Before the
- * observers are quietened, which this would set off.
+ * again it would lose a shape no rule of the game gives, which a builder's tool put there. So is what the
+ * rollback [changed] itself, in whatever chunk. Before the observers are quietened, which this would set off.
  */
-private fun reshapeAround(level: ServerLevel, put: List<BlockPos>) {
+private fun reshapeAround(level: ServerLevel, put: Set<BlockPos>, changed: Set<BlockPos>) {
     fun shapedByNeighbours(state: BlockState) = shapeKeysOf(blockNameOf(state.asBlockData().asString)).isNotEmpty()
-    val planned = put.toHashSet()
-    for (pos in planned) {
+    for (pos in put) {
         val state = level.getBlockState(pos)
         for (face in Direction.entries) {
             val near = pos.relative(face)
-            if (near in planned || !owned(level, near) || shapedByNeighbours(level.getBlockState(near))) continue
+            if (near in changed || !owned(level, near) || shapedByNeighbours(level.getBlockState(near))) continue
             level.neighborShapeChanged(face.opposite, near, pos, state, SHAPE_FLAGS, Block.UPDATE_LIMIT - 1)
         }
     }
@@ -513,7 +522,7 @@ private fun lift(level: ServerLevel, put: List<BlockPos>) {
 
 // Leaves put back at distance 1 count their way to a log again: the tick sets the distance and tells the
 // leaves beside it, which count on from there.
-private fun settleLeaves(level: ServerLevel, put: List<BlockPos>) {
+private fun settleLeaves(level: ServerLevel, put: Set<BlockPos>) {
     for (spot in put) {
         val state = level.getBlockState(spot)
         if (state.block is LeavesBlock && !state.getValue(LeavesBlock.PERSISTENT)) level.scheduleTick(spot, state.block, 1)
@@ -522,7 +531,7 @@ private fun settleLeaves(level: ServerLevel, put: List<BlockPos>) {
 
 // An observer sees the rollback put a block in front of it, or take the griefer's trigger away, and fires:
 // the flying machine it is part of, just put back, set off again under the rollback's name.
-private fun quietObservers(level: ServerLevel, put: List<BlockPos>) {
+private fun quietObservers(level: ServerLevel, put: Set<BlockPos>) {
     for (spot in put) for (face in Direction.entries) {
         val at = spot.relative(face)
         val state = level.getBlockState(at)

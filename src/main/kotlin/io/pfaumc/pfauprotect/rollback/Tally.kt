@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.attribution.backAsAir
 import io.pfaumc.pfauprotect.attribution.blockOf
+import io.pfaumc.pfauprotect.attribution.powerless
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
@@ -190,9 +191,9 @@ internal fun decide(
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
     val settled = settled(standing, payload, written, plan)
-    val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
+    val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else powerless(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
-    val reshaped = target != null && target != quiet(standing)
+    val reshaped = target != null && quiet(target) != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
     val page = pageBack(standing, target, settled.back, byWriting = written != null)
