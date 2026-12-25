@@ -37,15 +37,18 @@ import java.util.UUID
 import kotlin.jvm.optionals.getOrNull
 
 /**
- * One row of a position, which went from `before` to `after`; [rollback] when a rollback wrote it, whose creative
- * marks open a millisecond after it.
+ * What a row stands for: a rollback's own, whose creative marks open a millisecond after it, or dynamite going off: what
+ * stood there before the dynamite is gone back to through it, the dynamite is not.
  */
+enum class By { ANYONE, ROLLBACK, FUSE }
+
+/** One row of a position, which went from `before` to `after`. */
 class Step(
     val before: String,
     val after: String,
     val payloadBefore: ByteArray?,
     val timestamp: Long = 0,
-    val rollback: Boolean = false,
+    val by: By = By.ANYONE,
     // Read only where the block stayed, its name is the same whoever wrote last, and what the tag says tells; and where the
     // block came with loot to roll.
     val payloadAfter: ByteArray? = null,
@@ -56,7 +59,7 @@ class Settled(val back: Step?, val conflict: Boolean) {
     // The writing goes back alone where the block itself is not the steps' to take back: water somebody else poured in stays.
     internal fun standingAs(state: String): Settled = when {
         back == null || quiet(back.before) == quiet(state) -> this
-        else -> Settled(Step(state, back.after, back.payloadBefore, back.timestamp, back.rollback, back.payloadAfter), conflict)
+        else -> Settled(Step(state, back.after, back.payloadBefore, back.timestamp, back.by, back.payloadAfter), conflict)
     }
 }
 
@@ -236,7 +239,7 @@ class PositionPlan(
 
     // An earlier rollback that took a table away rolled nothing either, so the undoing of it may give the table back.
     val wiped: Boolean = around.wiped || steps.lastOrNull()?.let {
-        it.rollback && tookTable(it.payloadBefore, it.payloadAfter) && !lootWaitsIn(it.payloadAfter)
+        it.by == By.ROLLBACK && tookTable(it.payloadBefore, it.payloadAfter) && !lootWaitsIn(it.payloadAfter)
     } == true
     private val unopened = around.unopened
 
@@ -429,7 +432,7 @@ private fun <S> walk(standing: S, steps: List<Step>, before: (Step) -> S, after:
     for (step in steps) {
         if (same(state, after(step))) {
             state = before(step)
-            back = step
+            if (step.by != By.FUSE) back = step
         } else if (!same(state, before(step))) {
             return Settled(back, conflict = !same(state, before(steps.last())))
         }
@@ -468,7 +471,7 @@ internal fun settleText(standing: String, payload: ByteArray, steps: List<Step>)
     val before = steps.associateWith { writtenIn(it.payloadBefore ?: it.payloadAfter) }
     val after = steps.associateWith { writtenIn(it.payloadAfter ?: it.payloadBefore) }
     fun by(some: List<Step>) = walk(writtenIn(payload), some, before::getValue, after::getValue) { a, b -> a == b }
-    val walked = if (by(steps).conflict) steps.filterNot { it.rollback }.ifEmpty { steps } else steps
+    val walked = if (by(steps).conflict) steps.filterNot { it.by == By.ROLLBACK }.ifEmpty { steps } else steps
     val settled = by(walked)
     val states = walk(quiet(standing), walked, { quiet(it.before) }, { quiet(it.after) }) { a, b -> a == b }
     return when {

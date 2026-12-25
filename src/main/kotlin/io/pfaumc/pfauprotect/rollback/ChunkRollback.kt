@@ -67,7 +67,7 @@ private const val MARK_SLACK_MILLIS = 2_000L
  * rollback wrote it: a rollback opens its own marks a millisecond after its rows so undoing it does not see them,
  * and a row filed after it can be clamped to its time while the block it changed carried that mark.
  */
-internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.timestamp + if (back.rollback) 0 else 1
+internal fun markSpan(back: Step) = back.timestamp - MARK_SLACK_MILLIS..back.timestamp + if (back.by == By.ROLLBACK) 0 else 1
 
 // The flags vanilla `/fill` places with: the client is told, and a container taken away takes what it
 // held with it instead of spilling it on the ground. The neighbours are told once everything is in.
@@ -425,7 +425,9 @@ class ChunkRollback(
 
         // After the blocks, so a chest that came back is there to take its contents.
         private fun refill() = positions.forEachIndexed { i, plan ->
-            val removed = if (touched[i]) Held(before[i].contents) else null
+            // Gone with an earlier rollback, or broken by whoever set it up, it is as gone as one taken away here.
+            val asFirst = plan.steps.isNotEmpty() && !decisions[i].settled.conflict
+            val removed = if (touched[i] || asFirst) Held(before[i].contents) else null
             for (refill in plan.refills) {
                 tally.slots++
                 // Put back with its loot not rolled yet, a chest had nothing else in it: what came and went since is only

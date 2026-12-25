@@ -405,7 +405,11 @@ internal class Tracer(
             val spot = all.firstNotNullOfOrNull { it.spot ?: it.counterparty.block }
             if (lying > 0) add(found(Lying(pile.uuid, spot), load.of(lying).through(pile.uuid, whole)))
             // Not what was picked up before it merged in here.
-            addAll(outsOf(pile, load.of(load.qty - lying), rows.filter { it.txId >= leaving.txId }, hops))
+            val (before, since) = rows.partition { it.txId < leaving.txId }
+            var left = load.qty - lying
+            addAll(outsOf(pile, load.of(left), since, hops) { left -= it })
+            // It lies here all the same, where what lies was counted for a load that came earlier: that one went earlier too.
+            addAll(outsOf(pile, load.of(minOf(left, whole)), before, hops))
         }
     }
 

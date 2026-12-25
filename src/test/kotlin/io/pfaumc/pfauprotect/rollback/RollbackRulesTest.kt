@@ -288,7 +288,7 @@ class RollbackRulesTest {
         assertEquals(board, rewrittenBack.target, "the text is back already, the water is not")
         assertSame(old, rewrittenBack.settled.back?.payloadBefore)
         val (water, text) = Step(board, wet, sign("'new'")) to Step(board, board, old, payloadAfter = sign("'new'"))
-        val earlier = Step(board, board, sign("'bob'"), rollback = true, payloadAfter = old)
+        val earlier = Step(board, board, sign("'bob'"), by = By.ROLLBACK, payloadAfter = old)
         val past = decide(wet, old, { false }, planOf(water, text, earlier))
         assertSame(old, past.settled.back?.payloadBefore, "not past the earlier rollback, to what it undid")
         assertFalse(past.settled.conflict)
@@ -680,7 +680,7 @@ class RollbackRulesTest {
         val stamp = 10_000L
         val marks = Marks(intArrayOf(7), longArrayOf(stamp + 1), LongArray(0))
         val clamped = markSpan(Step(STONE, AIR, null, stamp))
-        val own = markSpan(Step(AIR, STONE, null, stamp, rollback = true))
+        val own = markSpan(Step(AIR, STONE, null, stamp, by = By.ROLLBACK))
         assertTrue(marks.markedDuring(7, clamped.first, clamped.last))
         assertFalse(marks.markedDuring(7, own.first, own.last))
     }

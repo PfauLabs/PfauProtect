@@ -281,6 +281,23 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(mapOf(Lying(fell.uuid) to 6, Carrier(alice) to 4), owed(returned(fell, 10)))
     }
 
+    // Four of ten merged into a pile that was full with them, and one more came to the six after: it cannot have gone with
+    // the four, whichever of the two is looked for first.
+    @Test
+    fun `what came to a pile after part of it went is found lying there`() {
+        val (fell, full, late) = List(3) { pile() }
+        log.submit(Transfer(Cause.CONTAINER_BREAK_DROP, chest, fell, diamond, null, 10, T0))
+        log.submit(Transfer(Cause.ITEM_MERGE, fell, full, diamond, null, 4, T0 + 1))
+        log.submit(Transfer(Cause.DISPENSER_EJECT, chest, late, diamond, null, 1, T0 + 2))
+        log.submit(Transfer(Cause.ITEM_MERGE, late, fell, diamond, null, 1, T0 + 3))
+        log.drain()
+
+        val lying = mapOf(Lying(fell.uuid) to 7, Lying(full.uuid) to 4)
+        assertEquals(lying, owed(returned(fell to 10, late to 1)))
+        assertEquals(lying, owed(returned(late to 1, fell to 10)))
+        assertEquals(mapOf(Lying(fell.uuid) to 1), owed(returned(late, 1)))
+    }
+
     // A cow the rollback brought back dropped beef when it died, and Bob ate none of it yet: the whole
     // pile it was born as is owed by whoever picked it up.
     @Test

@@ -259,11 +259,31 @@ class RollbackTest : PlannedRollbacks() {
         log.submit(listOf(BlockChange(5, 64, 1, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 60, actor = alice)))
         log.submit(listOf(BlockChange(5, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 70, actor = alice)))
         log.submit(listOf(BlockChange(5, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
+        // Straight into the place of what stood there, with no air between: a command, or a click into water or grass.
+        val water = "minecraft:water[level=0]"
+        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        for ((x, was) in listOf(6 to STONE, 7 to water, 8 to chest)) {
+            log.submit(listOf(BlockChange(x, 64, 1, was, tnt, Cause.BLK_COMMAND, T0 + 60, actor = alice)))
+            log.submit(listOf(BlockChange(x, 64, 1, tnt, AIR, if (x == 6) Cause.BLK_FIRE_BURN else Cause.BLK_TNT, T0 + 100, actor = alice)))
+        }
+        // Set off, and somebody put another there and built over it since: Bob's change stops it, and leaves no dynamite.
+        log.submit(listOf(BlockChange(9, 64, 1, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 60, actor = alice)))
+        log.submit(listOf(BlockChange(9, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 70, actor = bob)))
+        log.submit(listOf(BlockChange(9, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
+        // Lit twice over.
+        log.submit(listOf(BlockChange(10, 64, 1, STONE, tnt, Cause.BLK_COMMAND, T0 + 60, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 70, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 80, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
         log.drain()
 
         val planned = positions(around(RowFilter(shared, LookupQuery(), emptyList(), emptyMap(), rollback = true), from = T0 + 50))
+        assertTrue(planned.none { it.at.x in setOf(1, 3) }, "there is nothing to do for the dynamite")
         val back = planned.mapNotNull { p -> settle(AIR, p.steps, p.origin).back?.let { p.at.x to it.before } }.toMap()
-        assertEquals(mapOf(2 to STONE, 4 to tnt, 5 to STONE), back)
+        assertEquals(mapOf(2 to STONE, 4 to tnt, 5 to STONE, 6 to STONE, 7 to water, 8 to chest, 9 to STONE, 10 to STONE), back)
+
+        val hers = positions(around(rollbackFilter(alice), from = T0 + 50)).filter { it.at.x == 9 }
+        assertTrue(hers.all { settle(AIR, it.steps, it.origin).back == null }, "Bob's dynamite is not hers to give back")
     }
 
     // Standing near a lever someone else pulled is a fact about where a player stood, not about what

@@ -101,7 +101,7 @@ private val PRIMING = Action.EXPLOSION.causes + Action.FIRE.causes
 
 /**
  * Dynamite a blast or a fire took was lit and went off; set again where it stood, beside the fire or the
- * trap that lit it, it goes off a second time. That row is not undone, and the crater around it is.
+ * trap that lit it, it goes off a second time. It is not put back; the crater around it is, and what stood there before it.
  */
 internal fun primed(row: BlockRow, before: String): Boolean = row.cause in PRIMING && nameOf(before) == BlockDestructionListener.TNT
 
@@ -600,7 +600,9 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
 
 // One walked past and undone since answers for nothing: what it undid is owed as if it had never run.
 private fun unmatched(steps: List<Step>, undoing: Boolean): Unmatched<Step>? =
-    Unmatched(steps.asReversed(), Step::timestamp, Step::rollback) { rollback, step -> blockOf(rollback.after) == blockOf(step.before) }
+    Unmatched(steps.asReversed(), Step::timestamp, { it.by == By.ROLLBACK }) { rollback, step ->
+        blockOf(rollback.after) == blockOf(step.before)
+    }
         .takeIf { undoing || it.rollback == null }
 
 // Makes the rows of one read into what a rollback does, position by position.
@@ -720,7 +722,8 @@ private class Planner(
         for (row in rows.sortedWith(ROW_ORDER.reversed())) {
             stepOf(row)?.let { steps.getOrPut(WorldBlock(world, row.x, row.y, row.z)) { ArrayList() } += it }
         }
-        return steps
+        // Dynamite that stood there first is what its going off would lead back to.
+        return steps.mapValues { (_, all) -> all.dropLastWhile { it.by == By.FUSE } }.filterValues { it.isNotEmpty() }
     }
 
     private fun stepOf(row: BlockRow): Step? {
@@ -736,7 +739,12 @@ private class Planner(
         } else {
             row.payloadAfter?.let(ledger::payload)?.takeIf(::lootWaitsIn)
         }
-        return Step(before, after, payload, row.timestamp, row.cause == Cause.ROLLBACK, written).takeUnless { primed(row, before) }
+        val by = when {
+            primed(row, before) -> By.FUSE
+            row.cause == Cause.ROLLBACK -> By.ROLLBACK
+            else -> By.ANYONE
+        }
+        return Step(before, after, payload, row.timestamp, by, written)
     }
 
     // One on record that cannot be read is no missing one: taken for that, it would be somebody's text lost with no word.

@@ -361,7 +361,7 @@ class RepairRulesTest {
         assertFalse(begun(table).retagged, "as it was at first")
 
         // The rollback of that is undone: nobody rolled the table it took away.
-        assertTrue(retagged(noTable, Step(chestState, chestState, table, rollback = true, payloadAfter = noTable)))
+        assertTrue(retagged(noTable, Step(chestState, chestState, table, by = By.ROLLBACK, payloadAfter = noTable)))
         assertFalse(retagged(noTable, Step(chestState, chestState, table, payloadAfter = noTable)), "a hand's, and no command's")
     }
 
