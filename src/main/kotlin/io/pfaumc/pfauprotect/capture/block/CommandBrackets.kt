@@ -20,7 +20,6 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.rollback.slotsOf
 import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
@@ -383,7 +382,8 @@ private class Named(private val argument: String, val found: List<NmsEntity>) :
  * An entity `/data` or `/loot replace` writes to is read the same way, on its own thread.
  */
 class CommandBrackets(
-    private val logs: BlockLogs,
+    // Where the changes of blocks go.
+    private val file: (UUID, List<BlockChange>) -> Unit,
     private val codec: ItemFormCodec,
     private val placed: PlacedForms,
     // Reads an entity on its own thread; what it returns files what has changed since.
@@ -743,7 +743,7 @@ class CommandBrackets(
             if (before.elsewhere.none { it.contains(area.level, x, y, z) }) before.file(difference, Triple(x, y, z), was, after)
         }
         if (difference.rows.isEmpty() && !difference.moved) return
-        logs.get(world)?.submit(difference.rows)
+        file(world, difference.rows)
         if (difference.moved) sink(difference.transfers())
         difference.writeOff(placed)
     }

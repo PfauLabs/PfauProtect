@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.attribution
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.Registries
@@ -144,10 +145,13 @@ class Attribution(
 ) {
     private class Note(val actor: UUID, override val at: Long, val state: String? = null) : Stamped
 
+    // `actor` is null where nobody answers for it: a console's command, say.
+    private class Removal(val actor: UUID?, override val at: Long) : Stamped
+
     private class Flight(val falling: Falling, override val at: Long) : Stamped
 
     private val placements = Notes<WorldBlock, Note>(NOTE_MILLIS, now)
-    private val removals = Notes<WorldBlock, Note>(SUPPORT_MILLIS, now)
+    private val removals = Notes<WorldBlock, Removal>(SUPPORT_MILLIS, now)
 
     // An entity id handed out again before the sweep would otherwise collect a stranger's flight.
     private val flights = Notes<UUID, Flight>(FLIGHT_MILLIS, now)
@@ -170,8 +174,16 @@ class Attribution(
      * Every removal, whoever made it: a support taken away by an explosion, a piston or water
      * attributes what follows exactly as much as one taken away by hand.
      */
-    fun removed(at: WorldBlock, actor: UUID) {
-        removals[at] = Note(actor, now())
+    fun removed(at: WorldBlock, actor: UUID?) {
+        removals[at] = Removal(actor, now())
+    }
+
+    /**
+     * The same of what a command changed. A cactus gives way a tick after its sand is gone, when the command is through; and
+     * where a console took the sand, whoever dug beside it before is not behind the fall.
+     */
+    fun commanded(world: UUID, rows: List<BlockChange>) {
+        for (row in rows) if (row.before != row.after) removed(WorldBlock(world, row.x, row.y, row.z), row.actor)
     }
 
     /**
@@ -254,8 +266,10 @@ class Attribution(
      * Within either ring the most recent removal is the answer.
      */
     fun supportRemoverAt(at: WorldBlock): Attributed? {
-        val found = around(removals, at, FACES) ?: around(removals, at, DIAGONALS)
-        return found?.let { Attributed(it.actor) }
+        val newest = { ring: List<Triple<Int, Int, Int>> ->
+            ring.mapNotNull { (dx, dy, dz) -> removals[at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz)] }.maxByOrNull { it.at }
+        }
+        return (newest(FACES) ?: newest(DIAGONALS))?.actor?.let(::Attributed)
     }
 
     /**
@@ -301,7 +315,7 @@ class Attribution(
      * Who emptied this very position a moment ago. A silverfish comes out of the block that was broken,
      * where the support search never looks: it asks about the cells around a block, not the block.
      */
-    fun removerAt(at: WorldBlock): Attributed? = removals[at]?.let { Attributed(it.actor) }
+    fun removerAt(at: WorldBlock): Attributed? = removals[at]?.actor?.let(::Attributed)
 
     /**
      * Who last changed this position, by the journal: the newest row there, if it is no older than
@@ -362,19 +376,12 @@ class Attribution(
         cracks.sweep()
     }
 
-    private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String? = null): Note? {
-        val note = notes[at] ?: return null
-        if (block != null && blockNameOf(note.state ?: return null) != block) return null
-        return note
-    }
+    private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String): Note? =
+        notes[at]?.takeIf { it.state != null && blockNameOf(it.state) == block }
 
-    private fun around(
-        notes: Notes<WorldBlock, Note>,
-        at: WorldBlock,
-        offsets: List<Triple<Int, Int, Int>>,
-        block: String? = null,
-    ): Note? = offsets.mapNotNull { (dx, dy, dz) -> noted(notes, at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz), block) }
-        .maxByOrNull { it.at }
+    private fun around(notes: Notes<WorldBlock, Note>, at: WorldBlock, offsets: List<Triple<Int, Int, Int>>, block: String): Note? =
+        offsets.mapNotNull { (dx, dy, dz) -> noted(notes, at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz), block) }
+            .maxByOrNull { it.at }
 }
 
 internal interface Stamped {

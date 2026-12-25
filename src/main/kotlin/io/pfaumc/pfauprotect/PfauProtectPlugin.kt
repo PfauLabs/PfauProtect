@@ -95,6 +95,7 @@ import io.pfaumc.pfauprotect.rollback.Rollbacks
 import io.pfaumc.pfauprotect.rollback.Runner
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -542,7 +543,11 @@ class PfauProtectPlugin : JavaPlugin() {
         server.asyncScheduler.runAtFixedRate(this, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
         warnAboutSilencedHoppers()
         val edits = CommandEdits(blocks, codec, inventories, uncovered::submit, touch = entityCapture::touch)
-        registerCommand(CommandBrackets(blocks, codec, ledger, edits::reading, sink = uncovered::submit))
+        val filed = { world: UUID, rows: List<BlockChange> ->
+            blocks.get(world)?.submit(rows)
+            attribution.commanded(world, rows)
+        }
+        registerCommand(CommandBrackets(filed, codec, ledger, edits::reading, sink = uncovered::submit))
         if (Settings.metricsPort > 0) {
             // A port already taken costs the scrape, not the history: everything else is up by now.
             running.metrics = runCatching { metricsEndpoint(running) }

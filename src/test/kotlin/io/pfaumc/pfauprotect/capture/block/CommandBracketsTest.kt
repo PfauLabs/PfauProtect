@@ -16,6 +16,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.world
 import net.minecraft.commands.CommandBuildContext
@@ -64,6 +65,8 @@ private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { is
 private val COMMAND = CommandNode::class.java.getDeclaredField("command").apply { isAccessible = true }
 
 class CommandBracketsTest : BothPlanes() {
+    private val filing: (UUID, List<BlockChange>) -> Unit = { world, rows -> logs.get(world)?.submit(rows) }
+
     // The server runs a copy of the tree plugins are shown: a bracket left only in the shown one logs nothing.
     @Test
     fun `the tree the server runs is bracketed`() {
@@ -73,7 +76,7 @@ class CommandBracketsTest : BothPlanes() {
             CommandBuildContext.simple(FeatureFlags.VANILLA_SET),
             true,
         )
-        val brackets = CommandBrackets(logs, codec, NoPlacedForms, { _, _, _ -> {} }) {}
+        val brackets = CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }) {}
         fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot").flatMap { listOf(it, "minecraft:$it") }
             .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
 
@@ -143,7 +146,7 @@ class CommandBracketsTest : BothPlanes() {
                 1
             },
         )
-        CommandBrackets(logs, codec, NoPlacedForms, { _, _, _ -> {} }) {}.wrap(commands)
+        CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }) {}.wrap(commands)
 
         val level = bareLevel()
         val source = CommandSourceStack(
@@ -218,7 +221,7 @@ class CommandBracketsTest : BothPlanes() {
             }
             ::file
         }
-        CommandBrackets(logs, codec, NoPlacedForms, reads, { true }) {}.wrap(commands)
+        CommandBrackets(filing, codec, NoPlacedForms, reads, { true }) {}.wrap(commands)
 
         val level = bareLevel()
         val source = CommandSourceStack(

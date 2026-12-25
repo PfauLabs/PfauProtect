@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.SOURCE_WATER
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attributed
@@ -579,25 +580,31 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(alice, row.actor)
     }
 
-    // `/fill` took the sand from under a cactus that stands beyond what it filled, where Bob had dug before. A console fills
-    // for nobody. What leaves with no destroy event has its drops expected from the shake.
+    // `/fill` took what a torch and a cactus stood on, beyond what it filled and where Bob had dug before. The torch goes within
+    // the command, the cactus a tick after it. A console fills for nobody. What leaves with no destroy event has its drops
+    // expected from the shake.
     @Test
     fun `what a command leaves without support is its author's also beyond its area`() {
-        val attribution = Attribution(shared.registries, logs)
-        val cactus = CraftItemStack.asBukkitMirror(NmsItemStack(Items.CACTUS))
-        val data = Blocks.CACTUS.defaultBlockState().asBlockData()
-        fun fallen(x: Int, by: UUID?): UUID? {
+        var clock = T0
+        val attribution = Attribution(shared.registries, logs) { clock++ }
+        fun fallen(x: Int, by: UUID?, late: Boolean): UUID? {
             attribution.removed(WorldBlock(world, x, 63, 7), bob)
-            val block = blockStub(world, x, 64, 7, data, drops = listOf(cactus))
+            attribution.removed(WorldBlock(world, x + 1, 64, 7), bob)
+            val item = CraftItemStack.asBukkitMirror(NmsItemStack(if (late) Items.CACTUS else Items.TORCH))
+            val data = (if (late) Blocks.CACTUS else Blocks.TORCH).defaultBlockState().asBlockData()
+            val block = blockStub(world, x, 64, 7, data, drops = listOf(item))
+            val falls = { listener(attribution).onBlockDestroy(BlockDestroyEvent(block, airData, data, 0, true)) }
             val filled = CommandBirths.Area(world, BoundingBox(x, 63, 7, x, 63, 7), Cause.CMD_SETBLOCK_FILL_FILL, by)
-            CommandBirths.during(listOf(filled)) {
-                listener(attribution).onBlockDestroy(BlockDestroyEvent(block, airData, data, 0, true))
-            }
-            assertEquals(1, origins.claim(UUID.randomUUID(), Spot(world, x + 0.3, 64.0, 7.6), codec.encodeOrNull(cactus)!!.key, 1))
+            CommandBirths.during(listOf(filled)) { if (!late) falls() }
+            attribution.commanded(world, listOf(BlockChange(x, 63, 7, SAND, AIR, Cause.BLK_COMMAND, T0, actor = by)))
+            if (late) falls()
+            assertEquals(1, origins.claim(UUID.randomUUID(), Spot(world, x + 0.3, 64.0, 7.6), codec.encodeOrNull(item)!!.key, 1))
             return spawns.rows().last().also { assertEquals(Cause.BLK_FADE, it.cause) }.actor
         }
-        assertEquals(alice, fallen(5, alice))
-        assertNull(fallen(25, null))
+        for ((i, late) in listOf(false, true).withIndex()) {
+            assertEquals(alice, fallen(5 + 40 * i, alice, late))
+            assertNull(fallen(25 + 40 * i, null, late))
+        }
 
         val quiet = listOf(Blocks.POWERED_RAIL, Blocks.REDSTONE_WIRE, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.TORCH, Blocks.CACTUS)
         assertEquals(listOf(true, true, true, true, false, false), quiet.map(::goesUnannounced))
