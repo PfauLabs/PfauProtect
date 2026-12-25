@@ -4,7 +4,6 @@ import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
-import io.pfaumc.pfauprotect.capture.block.lootIsFiled
 import io.pfaumc.pfauprotect.capture.block.shellOf
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
@@ -46,7 +45,6 @@ import org.bukkit.Keyed
 import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.block.Block
-import org.bukkit.block.Chest
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
 import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.entity.Entity
@@ -74,7 +72,6 @@ import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
-import org.bukkit.event.world.LootGenerateEvent
 import org.bukkit.inventory.AnvilInventory
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.CartographyInventory
@@ -96,8 +93,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
+import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.entity.player.Inventory as NmsInventory
-import org.bukkit.block.Container as ContainerBlock
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 data class Stack(val key: ItemKey, val count: Int)
@@ -288,6 +285,13 @@ object Netting {
         Delta(holder, FormKey(stack.key.form), stack.key.damage, count)
 
     private fun key(delta: Delta) = ItemKey(delta.form.form, delta.damage)
+}
+
+// Whether the block or the cart behind an open window is out of the world.
+internal fun isGone(inventory: Inventory): Boolean {
+    if (inventory is DoubleChestInventory) return isGone(inventory.leftSide) || isGone(inventory.rightSide)
+    val store = (inventory as? CraftInventory)?.inventory
+    return (store as? BlockEntity)?.isRemoved == true || (store as? NmsEntity)?.isRemoved == true
 }
 
 // Both halves of a double chest keep their own position and their own slot numbering, because a row
@@ -560,6 +564,8 @@ class ContainerCaptureListener(
     // Where the rows of a `rewrite` go: taken even past the writer's backlog limit, since the slots have already
     // changed and the baseline moves past them, so no pass would ever write them again.
     private val swapSink: (List<Transfer>) -> Unit = sink,
+    // Files what the mechanisms moved and still hold back.
+    private val settle: () -> Unit = {},
     // What an intent asked for and the pass never found.
     private val unspent: (Intent, Int) -> Unit = { _, _ -> },
 ) : Listener {
@@ -635,7 +641,12 @@ class ContainerCaptureListener(
      * as a guess, the way a player's own slots are at the join.
      */
     private fun reconcileContainer(top: Inventory) {
+        // What is left in a chest no longer there was moved, or thrown away, with it.
+        if (isGone(top)) return
         val holders = containerHolders(top) ?: return
+        // What moved up to now is on record before the slots are read, or it would be found here a second time.
+        settle()
+        top.viewers.toList().forEach { if (it is Player && Bukkit.isOwnedByCurrentRegion(it)) recompute(it) }
         val live = HashMap<Holder, HashMap<FormKey, Int>>()
         val positions = LinkedHashSet<Holder>()
         for (slot in 0 until top.size) {
@@ -716,61 +727,6 @@ class ContainerCaptureListener(
         val player = event.player as? Player ?: return
         recompute(player)
         rebaseline(player, event.view)
-    }
-
-    // Structure loot has no earlier existence to move from, so without this every naturally generated
-    // chest hands out items that were never received and can never balance.
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onLootGenerate(event: LootGenerateEvent) {
-        if (!plugin.isEnabled || lootIsFiled()) return
-        val holder = event.inventoryHolder
-        val block = (holder as? BlockInventoryHolder)?.block
-        val generated = event.loot.mapNotNull { codec.stackOf(it) }
-        if (generated.isEmpty()) return
-        // Vault and trial rewards roll per player on purpose, so who triggered the table is what tells
-        // a legitimate second helping apart from an item appearing twice.
-        val actor = (event.entity as? Player)?.uniqueId
-        // The table shuffles its result into slots only after this event returns, so which slot each
-        // stack landed in is knowable a tick later and from the container itself, not from the list.
-        if (block != null) {
-            Bukkit.getRegionScheduler().run(plugin, block.location) {
-                val state = block.state
-                // One half of a double chest has a table and slots of its own.
-                val inventory = (state as? Chest)?.blockInventory ?: (state as? ContainerBlock)?.inventory
-                if (inventory != null) recordLoot(inventory, generated, actor) { slot -> containerAt(block, slot) }
-            }
-        } else if (holder is Entity) {
-            // A chest that rides: a cart's or a boat's.
-            holder.scheduler.run(plugin, { recordLoot(holder.inventory, generated, actor, containerHolders(holder.inventory)) }, null)
-        }
-    }
-
-    internal fun recordLoot(inventory: Inventory, generated: List<Stack>, actor: UUID?, at: ((slot: Int) -> Holder)?) {
-        if (at == null) return
-        val pending = HashMap<ItemKey, Int>()
-        for (stack in generated) pending.merge(stack.key, stack.count, Int::plus)
-        val timestamp = System.currentTimeMillis()
-        for (slot in 0 until inventory.size) {
-            val found = codec.stackOf(inventory.getItem(slot)) ?: continue
-            val left = pending[found.key] ?: 0
-            val qty = minOf(left, found.count)
-            if (qty > 0) {
-                pending[found.key] = left - qty
-                sink(
-                    listOf(
-                        Transfer(
-                            cause = Cause.LOOT_GENERATE,
-                            from = Void,
-                            to = at(slot),
-                            key = found.key,
-                            qty = qty,
-                            timestamp = timestamp,
-                            actor = actor,
-                        ),
-                    ),
-                )
-            }
-        }
     }
 
     // A placed block still holds what it was made of, so the position takes the item over rather than

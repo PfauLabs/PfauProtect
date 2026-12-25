@@ -27,6 +27,10 @@ import kotlin.math.abs
 
 private const val VANILLA_NAMESPACE = "minecraft"
 
+// What a rollback leaves unless it is named: rows of what somebody else did, and those that only say what was in a slot when
+// it was first read. Undone, these would empty a chest filled long before.
+private val NOT_DONE_THEN = setOf(Cause.ROLLBACK, Cause.PURGE_OPENING, Cause.INVENTORY_LOAD)
+
 // Every item, block and entity by its bare name: an `exclude:` word is read as one of these before it is read as an action.
 internal val THING_NAMES: Set<String> by lazy {
     listOf(BuiltInRegistries.ITEM, BuiltInRegistries.BLOCK, BuiltInRegistries.ENTITY_TYPE)
@@ -226,6 +230,6 @@ internal class RowFilter(
         if (cause == Cause.BLK_SHAPE) {
             return if (rollback) causes?.contains(Cause.ROLLBACK) != true else all || causes?.contains(cause) == true
         }
-        return causes?.contains(cause) ?: (!rollback || cause != Cause.ROLLBACK && cause != Cause.PURGE_OPENING)
+        return causes?.contains(cause) ?: (!rollback || cause !in NOT_DONE_THEN)
     }
 }

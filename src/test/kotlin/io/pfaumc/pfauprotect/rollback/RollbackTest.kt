@@ -536,9 +536,10 @@ class RollbackTest : PlannedRollbacks() {
     // An opening stands for what the chest held before a purge, not for anything done in the window: undone,
     // it would empty a chest nobody touched.
     @Test
-    fun `a purge's opening balance is not rolled back`() {
+    fun `a purge's opening balance and what was found in a slot are not rolled back`() {
         val chest = Container(world, 6, 64, 5, 0)
         shared.submit(Transfer(Cause.PURGE_OPENING, Void, chest, diamond, null, 5, T0))
+        shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, chest.copy(slot = 1), diamond, null, 5, T0))
         shared.drain()
 
         assertTrue(around(rollbackFilter()).chunks.isEmpty())

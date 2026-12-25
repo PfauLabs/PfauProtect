@@ -5,6 +5,7 @@ import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.captureListener
+import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -23,12 +24,18 @@ import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.worldStub
 import net.kyori.adventure.text.Component
+import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
+import net.minecraft.world.CompoundContainer
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.enchantment.Enchantments
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.ChestBlockEntity
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.craftbukkit.inventory.CraftInventory
+import org.bukkit.craftbukkit.inventory.CraftInventoryDoubleChest
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.damage.DamageSource
 import org.bukkit.entity.Item
@@ -274,17 +281,30 @@ class ForeignSlotTest {
         )
     }
 
-    // The table deals its loot into the slots by itself: which got what is only seen once it has. What lay there is not of it.
+    // The table deals its loot into the slots by itself: which got what is only seen once it has. What lay there is not of it,
+    // and what a hopper took along in the same moment is.
     @Test
     fun `loot a chest cart rolled is filed in the slots it fell into`() {
         val cart = UUID.randomUUID()
         val slots = arrayOf(BukkitItemStack(Material.BONE, 3), null, BukkitItemStack(Material.BONE, 4), BukkitItemStack(Material.STONE, 9))
-        val generated = listOf(Stack(codec.encode(NmsItemStack(Items.BONE)).key, 5))
-        listener.recordLoot(inventoryStub(slots, InventoryType.CHEST, Inventory::class.java), generated, player) { EntitySlot(cart, it) }
+        val generated = listOf(Items.BONE to 5, Items.DIAMOND to 1).map { (item, n) -> Stack(codec.encode(NmsItemStack(item)).key, n) }
+        val loot = LootListener(disabledPlugin(), codec, written::add)
+        loot.recordLoot(inventoryStub(slots, InventoryType.CHEST, Inventory::class.java), generated, player) { EntitySlot(cart, it) }
         assertEquals(
-            listOf(listOf(Void, EntitySlot(cart, 0), 3, Cause.LOOT_GENERATE), listOf(Void, EntitySlot(cart, 2), 2, Cause.LOOT_GENERATE)),
+            listOf(0 to 3, 2 to 2, 0 to 1).map { (slot, n) -> listOf(Void, EntitySlot(cart, slot), n, Cause.LOOT_GENERATE) },
             written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) },
         )
+    }
+
+    // A box broken under an open window keeps what was in it, and what is read there is nowhere in the world.
+    @Test
+    fun `a window over a chest that was broken shows a chest that is gone`() {
+        val (left, right) = List(2) { ChestBlockEntity(BlockPos(it, 64, 0), Blocks.CHEST.defaultBlockState()) }
+        val both = CraftInventoryDoubleChest(CompoundContainer(left, right))
+        assertFalse(isGone(both))
+        right.setRemoved()
+        assertTrue(isGone(both))
+        assertFalse(isGone(CraftInventory(left)))
     }
 
     private fun fullBox() = NmsItemStack(Items.SHULKER_BOX).apply {

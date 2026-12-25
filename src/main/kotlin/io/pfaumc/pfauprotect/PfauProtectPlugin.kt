@@ -40,6 +40,7 @@ import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.CopperGolemListener
 import io.pfaumc.pfauprotect.capture.item.HolderListener
 import io.pfaumc.pfauprotect.capture.item.ItemUseListener
+import io.pfaumc.pfauprotect.capture.item.LootListener
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.MobItemListener
 import io.pfaumc.pfauprotect.capture.item.NestedCaptureListener
@@ -400,6 +401,7 @@ class PfauProtectPlugin : JavaPlugin() {
             },
             filed = ledger::everFiled,
             stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
+            settle = mechanisms::flush,
             swapSink = { rows -> uncovered.submit(rows, unbounded = true) },
         ) { intent, qty ->
             unspentDrop(mechanisms, intent, qty) { server.getPlayer(it)?.gameMode == GameMode.CREATIVE }
@@ -470,6 +472,7 @@ class PfauProtectPlugin : JavaPlugin() {
             entityCapture,
             capture,
             ItemUseListener(capture, codec),
+            LootListener(this, codec, uncovered::submit),
             ProjectileListener(capture, codec, mechanisms, origins),
         )
         val warnUnknownCreative = { entry: String ->
