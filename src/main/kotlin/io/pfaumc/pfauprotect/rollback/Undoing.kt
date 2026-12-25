@@ -148,11 +148,23 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
         return found.toList()
     }
 
-    /** The note by which a giving back or a taking away stands now: itself, or that of its redoing. None where it is undone. */
-    fun standing(note: HandNote): HandNote? {
-        val mark = ledger.compensated(listOf(note.mark))[note.mark]?.let { PostingRef(it, 0) } ?: return null
-        val undoing = ledger.giversOf(mark).firstOrNull()?.let { PostingRef(it, 0) } ?: return note
-        return standing(listOf(note.run)).flatMap(ledger::handsOf).firstOrNull { it.mark == undoing }?.let(::standing)
+    /**
+     * What there is to undo of the givings back and takings away [seen]. One loss may have been given back, that undone, and
+     * given back again: all of it is the last of them, and nothing where the loss stands now as it did before the first one seen.
+     */
+    fun lastOf(seen: List<HandNote>): List<HandNote> {
+        if (seen.isEmpty()) return emptyList()
+        val notes = all.flatMap { ledger.handsOf(it.start) }
+        val filed = notes.associateBy { it.txId }
+        // Itself and what it undid, down to the first giving back.
+        val chain = { note: HandNote -> generateSequence(note) { filed[it.mark.txId] }.toList() }
+        val last = notes.associateBy { chain(it).last().mark }
+        val losses = seen.groupBy { chain(it).last().mark }
+        val given = ledger.compensated(losses.keys)
+        return losses.mapNotNull { (loss, some) ->
+            val before = chain(some.minBy { it.run }).size % 2 == 0
+            last[loss].takeIf { before != loss in given }
+        }
     }
 
     // An apply takes the debts it may strike off away from any join, which would settle them meanwhile; one being settled
@@ -229,7 +241,7 @@ internal class Undoing(
     private val hands: Boolean = false,
 ) {
     private val earlier = Earlier(ledger, undid, order)
-    private val notes = noted.mapNotNull(earlier::standing).distinctBy { Triple(it.run, it.hands, it.mark) }
+    private val notes = earlier.lastOf(noted)
 
     // What a command made is a place of its own, and is undone with the places.
     private val mine = notes.filter { (it.hands is ItemEntityRef) != hands }

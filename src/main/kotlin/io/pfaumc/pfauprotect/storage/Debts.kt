@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.UndoNote
+import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
@@ -286,7 +287,7 @@ internal class UndoBook(
             }
             is HandNote -> {
                 val value = ByteWriter(NOTE_SIZE).byte(if (note.back) 1 else 0).longBE(note.mark.txId).byte(note.mark.ordinal)
-                note.spot?.let { value.holder(it, registries) }
+                value.holder(note.spot ?: Void, registries).longBE(number)
                 // By its mark as well: two commands may have added to one pile.
                 val key = runKey(HANDS, note.run).holder(note.hands, registries).longBE(note.mark.txId).byte(note.mark.ordinal)
                 batch.put(cf, key.toByteArray(), value.toByteArray())
@@ -322,7 +323,7 @@ internal class UndoBook(
             val value = ByteReader(bytes)
             val back = value.byte() == 1
             val mark = PostingRef(value.longBE(), value.byte())
-            found += HandNote(run, hands, back, if (value.remaining > 0) value.holder(registries) as WorldBlock else null, mark)
+            found += HandNote(run, hands, back, value.holder(registries) as? WorldBlock, mark, value.longBE())
             true
         }
         found

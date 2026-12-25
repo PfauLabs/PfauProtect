@@ -582,12 +582,7 @@ class UndoingTest : TracedLoot() {
         log.drain()
         var mark = posting(PlayerInv(alice, 3), T0 + 1)
         val notes = listOf(first to alice, second to bob, third to alice).map { (run, player) ->
-            val note = HandNote(run, PlayerInv(player, 0), back = true, spot, mark)
-            log.fileRun(RunNote(run, run + 100, alice, listOf(run - 10_000)))
-            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = listOf(note)))
-            log.drain()
-            mark = PostingRef(log.compensated(listOf(mark)).getValue(mark), 0)
-            note
+            handed(run, player, mark).also { mark = PostingRef(it.txId, 0) }
         }
         log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(alice, 3), diamond, null, 5, third + 10))
         log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(PlayerInv(alice, 0), 5)))))
@@ -610,5 +605,32 @@ class UndoingTest : TracedLoot() {
             val moves = undo(0, notes = seen).moves
             assertEquals(5, moves.sumOf { move -> move.owed.sumOf { it.qty } }, "${seen.size}")
         }
+    }
+
+    private fun handed(run: Long, player: UUID, mark: PostingRef): HandNote {
+        val note = HandNote(run, PlayerInv(player, 0), back = true, spot, mark)
+        log.fileRun(RunNote(run, run + 100, alice, listOf(run - 10_000)))
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, run + 20, reverts = listOf(mark), notes = listOf(note)))
+        log.drain()
+        return log.handsOf(run).single()
+    }
+
+    // The same `a:rollback` run twice sees the rollback and its undoing, which come to nothing, as they do for the blocks. Rolled
+    // back anew, not by undoing the undoing, Alice's five are given back a second time, and that alone is undone.
+    @Test
+    fun `a giving back and its undoing seen together come to nothing`() {
+        log.submit(Transfer(Cause.DEATH_DROP, PlayerInv(alice, 3), pile(), diamond, null, 5, T0 + 1))
+        log.drain()
+        val lost = posting(PlayerInv(alice, 3), T0 + 1)
+        val given = handed(first, alice, lost)
+        val undone = handed(second, bob, PostingRef(given.txId, 0))
+        val standing = { seen: List<HandNote> -> undo(0, notes = seen).undoes }
+        assertEquals(emptyList<Long>(), standing(listOf(given, undone)))
+        assertEquals(listOf(second), standing(listOf(undone)))
+
+        val anew = handed(third, alice, lost)
+        assertEquals(listOf(third), standing(listOf(given, undone, anew)))
+        assertEquals(emptyList<Long>(), standing(listOf(undone, anew)))
+        assertEquals(listOf(third), standing(listOf(anew)))
     }
 }

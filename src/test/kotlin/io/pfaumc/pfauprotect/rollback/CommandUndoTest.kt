@@ -111,6 +111,15 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(setOf(upper), near.halves)
         val whole = Halves { world, spots -> RollbackReader(shared, logs).at(world, spots, 0, Long.MAX_VALUE, filter) }.joined(listOf(near))
         assertEquals(setOf(79, 80), positions(whole.single() as Planned).mapTo(HashSet()) { it.at.y })
+
+        // Put back over the edge of a chunk each half has an event of its own.
+        for ((y, half) in listOf(79 to "lower", 80 to "upper")) {
+            log.submit(listOf(BlockChange(1, y, 1, AIR, door(half), Cause.ROLLBACK, T0 + 5, actor = bob)))
+        }
+        log.drain()
+        val event = EventRef(log.at(1, 79, 1, T0 + 5, T0 + 5, limit = 1, reverse = false).single().eventId, 1, 79, 1, T0 + 5)
+        val undoing = RowFilter(shared, LookupQuery(event = event, causes = Action.ROLLBACK.causes), emptyList(), rollback = true)
+        assertTrue(upper in around(undoing).halves)
     }
 
     // Alice carried a chest with ten diamonds and one nobody had opened a hundred blocks off, both ways round the box: whichever

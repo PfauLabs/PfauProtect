@@ -172,10 +172,11 @@ class EntityRollback(
                 plugin.logger.warning("a rollback could not bring back ${plan.type} ${plan.uuid}")
                 return false
             }
-            slotsBack(plan, tally)
+            val at = System.currentTimeMillis()
+            slotsBack(plan, tally, at)
             tally.piles += plan.fallen
             tally.undid += plan.undid
-            file(listOf(rowOf(plan, EntityKind.CREATED)))
+            file(listOf(rowOf(plan, EntityKind.CREATED, at = at)))
             return true
         }
 
@@ -187,6 +188,13 @@ class EntityRollback(
             forget(entity.uniqueId)
             entity.remove()
             synchronized(total) { total.undid += plan.undid }
+            // What an earlier rollback gave its slots back counts as given back no more, though nothing moves: the next one
+            // asks for it again.
+            val given = plan.slots.filter { it.cause == Cause.ROLLBACK }
+            given.firstNotNullOfOrNull { formOf(it.itemFormId) }?.let { form ->
+                val now = System.currentTimeMillis()
+                sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, now, actor = actor, reverts = given.map { it.ref })))
+            }
             file(listOf(rowOf(plan, EntityKind.REMOVED, before = before)))
         }
 
@@ -220,8 +228,9 @@ class EntityRollback(
             }
             if (!plan.healOnly) putBack(entity, now, plan.snapshot(), plan.commanded)
             heal()
-            if (!plan.healOnly) slotsBack(plan, total)
-            file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))))
+            val at = System.currentTimeMillis()
+            if (!plan.healOnly) slotsBack(plan, total, at)
+            file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity), at = at)))
         }
 
         private fun leadBack(entity: Entity, plan: EntityPlan, now: ByteArray, total: Tally, heal: () -> Unit) {
@@ -233,12 +242,13 @@ class EntityRollback(
             // What a hand changed on the way goes back with it: a horse tamed by riding it off, an allay handed an
             // item to follow its thief, a saddle taken off. Read again once let go, or the load ties it up again.
             val loose = snapshotOf(entity)?.takeIf { plan.changed && plan.differs(it) }
+            val at = System.currentTimeMillis()
             if (loose != null) {
                 putBack(entity, loose, before, plan.commanded)
-                slotsBack(plan, total)
+                slotsBack(plan, total, at)
             }
             heal()
-            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))
+            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity), at = at)
             // Two rows of one event when it was changed back as well: the move and the change, so undoing this
             // rollback, by its event too, finds both and does both again, as a led and changed story does. No move
             // where it did not get home, or undoing it would plan one; what was done there is a change.
@@ -249,9 +259,9 @@ class EntityRollback(
         }
 
         // What the entity's own slots did after the moment it went back to: the NBT already holds them as
-        // they were, so here they are only written, and what left is followed to whoever has it.
-        private fun slotsBack(plan: EntityPlan, into: Tally) {
-            val now = System.currentTimeMillis()
+        // they were, so here they are only written, and what left is followed to whoever has it. [at] is the moment of the
+        // entity's row: undoing this reads the slots from there on.
+        private fun slotsBack(plan: EntityPlan, into: Tally, at: Long) {
             val moves = plan.slots.mapNotNull { posting ->
                 val form = formOf(posting.itemFormId) ?: return@mapNotNull null
                 val qty = -posting.qty
@@ -261,7 +271,7 @@ class EntityRollback(
                 }
                 Transfer(
                     Cause.ROLLBACK, if (qty > 0) Void else posting.holder, if (qty > 0) posting.holder else Void,
-                    form, posting.damage, abs(qty), now, actor = actor, reverts = listOf(posting.ref),
+                    form, posting.damage, abs(qty), at, actor = actor, reverts = listOf(posting.ref),
                 )
             }
             if (moves.isNotEmpty()) sink(moves)
@@ -271,8 +281,14 @@ class EntityRollback(
             logs.get(level.world.uid)?.submit(rows)
         }
 
-        private fun rowOf(plan: EntityPlan, kind: EntityKind, before: ByteArray? = null, after: ByteArray? = null) = EntityChange(
-            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid,
+        private fun rowOf(
+            plan: EntityPlan,
+            kind: EntityKind,
+            before: ByteArray? = null,
+            after: ByteArray? = null,
+            at: Long = System.currentTimeMillis(),
+        ) = EntityChange(
+            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid, at,
             actor = actor, before = before, after = after,
         )
     }

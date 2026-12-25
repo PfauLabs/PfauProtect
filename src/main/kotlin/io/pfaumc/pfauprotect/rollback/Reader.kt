@@ -796,9 +796,9 @@ private class Carried(
         opposite(entries) + opposite(rolledBackIn(entries).flatMap { (chest, by) -> givenBack(chest, by.toSet()) })
 
     // A door or a bed cut in two by the edge of the radius: one half put back alone is gone at the next update. The halves of
-    // one event have its number both.
+    // one event have its number both; those a rollback put back over the edge of a chunk have not.
     private fun otherHalves(): List<WorldBlock> {
-        if (asked.keeps.event != null) return emptyList()
+        if (asked.keeps.event != null && !asked.keeps.keepsRollbacks) return emptyList()
         val faces = rows.flatMapTo(HashSet()) { listOf(it.stateBefore, it.stateAfter) }.associateWith { state ->
             ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, state)
                 ?.let { runCatching { BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, it, false).blockState() }.getOrNull() }
