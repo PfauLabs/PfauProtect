@@ -332,9 +332,16 @@ internal class Histories(
      */
     fun laidAgain(out: LedgerEntry, need: Int): List<Pair<Holder, Int>> {
         if (out.cause != Cause.ROLLBACK && !out.commandTaken || out.holder !is ItemEntityRef) return emptyList()
-        var left = need
-        return laid[out.ref].orEmpty().map { again -> again.party.who to minOf(left, -again.share.qty).also { left -= it } }
-            .filter { (_, n) -> n > 0 }
+        val found = ArrayList<Pair<Holder, Int>>()
+        fun left() = need - found.sumOf { it.second }
+        for (again in laid[out.ref].orEmpty()) {
+            val pile = again.party.who as ItemEntityRef
+            val n = minOf(left(), -again.share.qty)
+            if (n > 0) found += pile to n
+            // The rest was taken from there by the undoing of that, and put down anew where this was undone in its turn.
+            for (row in rowsOf(pile)) if (row.qty < 0 && left() > 0) found += laidAgain(row, left())
+        }
+        return found
     }
 
     fun rowsOf(pile: ItemEntityRef): List<LedgerEntry> = piles.getOrPut(pile) {

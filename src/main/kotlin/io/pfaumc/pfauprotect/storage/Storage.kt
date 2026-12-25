@@ -886,7 +886,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     /** The piles undoings since then put down again, by the posting that had taken each off the ground. */
     internal fun laidSince(since: Long): Map<PostingRef, List<Settlement>> = settlements.since(since)
-        .filter { it.share.qty < 0 && it.party.who is ItemEntityRef }
+        .filter { it.share.qty <= 0 && it.party.who is ItemEntityRef }
         .mapNotNull { laid -> laid.party.ref?.let { it to laid } }.groupBy({ it.first }, { it.second })
 
     /**

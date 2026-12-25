@@ -168,7 +168,11 @@ open class TracedLoot : OneLedger() {
         fun give(player: Player, n: Int, order: Order) = giving.toPlayer(player, Gift(id, n), Made(ItemStack(Items.DIAMOND)), order)
     }
 
-    internal fun carrying(slots: Array<BukkitItemStack?>, crafting: Array<BukkitItemStack?> = emptyArray()): Player {
+    internal fun carrying(
+        slots: Array<BukkitItemStack?>,
+        crafting: Array<BukkitItemStack?> = emptyArray(),
+        answers: Map<String, Any?> = emptyMap(),
+    ): Player {
         fun put(all: Array<out Any?>): Any {
             val left = HashMap<Int, BukkitItemStack>()
             for ((i, stack) in (all[0] as Array<*>).withIndex()) {
@@ -214,7 +218,7 @@ open class TracedLoot : OneLedger() {
                 "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
                 "getOpenInventory" to shut,
                 "getScheduler" to scheduler,
-            ),
+            ) + answers,
         )
         return player
     }

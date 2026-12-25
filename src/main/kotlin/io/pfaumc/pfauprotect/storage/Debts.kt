@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.storage
 
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
@@ -326,11 +327,15 @@ internal class UndoBook(
         }
     }
 
-    /** So many of a settlement undone: what is left of it stays on record. */
+    /**
+     * So many of a settlement undone: what is left of it stays on record. One of a pile put down again stays with nothing left
+     * too: that pile is on the way from the one before it to the one that an undoing of this puts down.
+     */
     fun spend(batch: WriteBatch, settlement: Settlement, qty: Int) {
         val key = checkNotNull(settlement.key) { "a settlement that is not on record was undone" }
         val whole = settlement.share.qty
-        if (qty >= abs(whole)) return batch.delete(cf, key)
+        val pile = whole < 0 && settlement.party.who is ItemEntityRef
+        if (qty >= abs(whole) && !pile) return batch.delete(cf, key)
         // What was made of it went back in part, as the item itself: so does the rest.
         val rest = Settlement(settlement.run, settlement.formId, settlement.share, settlement.party)
         batch.put(cf, key, valueOf(rest, if (whole > 0) whole - qty else whole + qty, settlement.party.ref))

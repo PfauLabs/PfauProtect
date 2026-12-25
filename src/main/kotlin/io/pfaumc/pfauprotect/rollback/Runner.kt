@@ -77,6 +77,19 @@ private val HOLDS = AtomicLong()
 
 internal typealias Work = List<Pair<ServerLevel, ChunkPlan>>
 
+/** What the chunk system is asked for; a test with no server under it answers for it here. */
+internal object ChunkSystem {
+    /** Runs a task on the region of a chunk. */
+    @Volatile
+    var onRegion: (ServerLevel, ChunkPlan, () -> Unit) -> Unit = { level, chunk, task ->
+        RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(level, chunk.chunkX, chunk.chunkZ) { task() }
+    }
+
+    /** Whether the chunks of a hold load, where not by the server itself. */
+    @Volatile
+    var loads: ((Work) -> Boolean)? = null
+}
+
 /**
  * The chunks one rollback works in, held loaded until it is done: each worked chunk and its neighbours,
  * which a block on its edge tells it changed. [loose] ones are held too but never waited for: where a mob was
@@ -94,6 +107,7 @@ internal class ChunkHold(
 
     /** False when the chunks did not load in time; the hold is released then. */
     fun take(): Boolean {
+        ChunkSystem.loads?.let { return it(work) }
         var ready = false
         try {
             for ((world, chunk) in held) {
@@ -119,6 +133,7 @@ internal class ChunkHold(
     }
 
     fun release() {
+        if (ChunkSystem.loads != null) return
         for ((world, chunk) in held) {
             world.`moonrise$getChunkTaskScheduler`().chunkHolderManager
                 .removeTicketAtLevel(ROLLBACK_HOLD, chunk.chunkX, chunk.chunkZ, level, id)
@@ -329,7 +344,7 @@ class Runner(
         val queue = ConcurrentLinkedQueue(work)
         fun next() {
             val (level, chunk) = queue.poll() ?: return
-            RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(level, chunk.chunkX, chunk.chunkZ) {
+            ChunkSystem.onRegion(level, chunk) {
                 act(level, chunk)
                 if (left.decrementAndGet() == 0) then()
                 next()

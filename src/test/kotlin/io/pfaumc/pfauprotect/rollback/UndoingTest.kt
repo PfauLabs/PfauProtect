@@ -19,6 +19,7 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.Answer
 import io.pfaumc.pfauprotect.storage.Debt
+import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.RunNote
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -253,6 +254,15 @@ class UndoingTest : TracedLoot() {
 
         off(again, third, 5)
         assertEquals(emptyMap<Taker, Int>(), anew())
+
+        // What took it was the undoing of the undoing, and that undone in its turn puts down a third.
+        val undone = log.settled(second, spot).single { it.share.qty < 0 }
+        log.exchange(Exchange(emptyList(), emptyList(), mapOf(undone to 5), emptyList()))
+        val last = pile()
+        val put = Party(last, third, third, spot, posting(again, third + 10))
+        log.submit(laid.row(last, diamond, 5, Order(alice, null, third), listOf(paid(third, -5, put, spot))))
+        log.drain()
+        assertEquals(mapOf<Taker, Int>(Lying(last.uuid) to 5), anew())
     }
 
     // `/loot spawn` made five, and the rollback of it took them off the ground: undone they lie there again, undone once more
