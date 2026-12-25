@@ -42,6 +42,7 @@ import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
@@ -126,6 +127,18 @@ class McpServerTest : BothPlanes() {
         } finally {
             stuck.forEach(Socket::close)
         }
+    }
+
+    // One left waiting for as long as a request may take would be answered by a failure that says nothing.
+    @Test
+    fun `a call that does not get its turn is told to come again`() {
+        val turns = Semaphore(1)
+        val done = turns.inTurn(Duration.ofSeconds(5)) {
+            assertEquals(FAILED, turns.inTurn(Duration.ofMillis(10)) { error("it is not its turn") }.code)
+            ToolResult(JsonObject())
+        }
+        assertFalse(done.isError)
+        assertEquals(1, turns.availablePermits())
     }
 
     @Test

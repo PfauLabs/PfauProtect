@@ -20,7 +20,9 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.PlacedForms
 import org.bukkit.entity.Entity
+import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.logging.Level
 import kotlin.math.abs
 
 /**
@@ -51,7 +53,27 @@ class Undid(
 class Fell(val pile: UUID, val place: Holder)
 
 /** Work on a live entity, done on its own thread once every chunk has had its turn. */
-class EntityJob(val entity: Entity, val run: (Tally) -> Unit)
+class EntityJob(val entity: Entity, private val work: (Tally) -> Unit) {
+    /** Against the tally of the whole rollback, and [then] either way: one gone by now is counted as gone, one that failed as that. */
+    // Whatever one entity fails with, the others are still to be worked on.
+    @Suppress("TooGenericExceptionCaught")
+    fun start(plugin: Plugin, total: Tally, then: () -> Unit) {
+        val gone = {
+            synchronized(total) { total.entitiesGoneSince++ }
+            then()
+        }
+        val run = {
+            try {
+                work(total)
+            } catch (failure: Throwable) {
+                plugin.logger.log(Level.SEVERE, "a rollback could not change ${entity.uniqueId}", failure)
+                synchronized(total) { total.failed++ }
+            }
+            then()
+        }
+        entity.scheduler.run(plugin, { if (entity.isValid) run() else gone() }, gone) ?: gone()
+    }
+}
 
 /** What a rollback did, or in a preview would do, counted over every chunk it touched. */
 class Tally {
@@ -112,8 +134,16 @@ class Tally {
 
     /** An entity is brought back, or would be; one that did not come back is in its bucket still. */
     internal fun back(plan: EntityPlan) {
+        piles += plan.fallen
         undid += plan.undid
         plan.bucket?.takeIf { plan.undoes == null }?.let { buckets += it }
+    }
+
+    /** What left the slots of an entity that goes back, and is looked for with whoever has it: all whose form is [known]. */
+    internal fun follow(plan: EntityPlan, known: (Long) -> Boolean) {
+        val left = plan.slots.filter { known(it.itemFormId) && !plan.settled(it.timestamp) }
+            .map { Trace(it.counterparty, it.itemFormId, -it.qty, Leaving(it.holder, it.txId, it.timestamp)) }
+        synchronized(this) { traces += left }
     }
 
     /** Counts a position the rollback has changed, or would, with what follows from its block. */

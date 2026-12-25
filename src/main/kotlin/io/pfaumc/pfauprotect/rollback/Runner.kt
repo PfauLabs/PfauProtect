@@ -368,13 +368,7 @@ class Runner(
         if (jobs.isEmpty()) return then()
         val left = AtomicInteger(jobs.size)
         val done = { if (left.decrementAndGet() == 0) then() }
-        for (job in jobs) {
-            job.entity.scheduler.run(plugin, {
-                val failed = { synchronized(total) { total.failed++ } }
-                guarded(Level.SEVERE, "a rollback could not change ${job.entity.uniqueId}", { failed() }) { job.run(total) }
-                done()
-            }, done) ?: done()
-        }
+        for (job in jobs) job.start(plugin, total, done)
     }
 
     /** One rollback from its reading on, and the tally its chunks add to. */

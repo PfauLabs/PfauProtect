@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler
 import io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler
@@ -10,6 +11,7 @@ import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.attribution.Attribution
+import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.captureListener
@@ -18,6 +20,8 @@ import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.lookupsOf
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.PlayerInv
@@ -26,12 +30,14 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.minecraft.core.BlockPos
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
@@ -45,6 +51,7 @@ import org.bukkit.craftbukkit.block.data.CraftBlockData
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Player
 import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -66,6 +73,7 @@ private const val CHEST_OF_BOB = "u:Bob r:3"
 private const val ALL_OF_BOB = "u:Bob r:20"
 private const val HANDS_OF_ALICE = "u:Alice a:item"
 private const val HANDS_OF_BOB = "u:Bob a:item"
+private val BEYOND_AT_JOIN = Regex("held only (\\d+) of (\\d+) (\\S+); the rest is beyond reach")
 private const val UNDO = "a:rollback r:20"
 private const val AIR = "minecraft:air"
 private const val STONE = "minecraft:cobblestone"
@@ -96,6 +104,7 @@ private class Person(val id: UUID, val name: String) {
     lateinit var player: Player
     val slots = arrayOfNulls<BukkitItemStack>(4)
     var online = true
+    var dead = false
 
     // What the ledger has of each slot.
     val booked = HashMap<Int, Some>()
@@ -164,7 +173,7 @@ class RollbackModelTest : TracedLoot() {
     }
 
     // One ledger and one world for all of the games, each at a place and with players of its own.
-    private inner class Game(seed: Int, private val logs: BlockLogs, private val troubles: List<Trouble>) {
+    private inner class Game(private val seed: Int, private val logs: BlockLogs, private val troubles: List<Trouble>) {
         private val random = Random(seed)
         private val west = seed * 1600
         private val chest = Container(world, west + 1, 64, 1, 0)
@@ -180,6 +189,7 @@ class RollbackModelTest : TracedLoot() {
         private var unwritten = false
         private val steps = ArrayList<String>()
         private val said = ArrayList<String>()
+        private val logged = ArrayList<String>()
         private val failures = ArrayList<String>()
 
         private val people = listOf("Alice", "Bob", "Carol").mapIndexed { i, name ->
@@ -203,6 +213,9 @@ class RollbackModelTest : TracedLoot() {
 
         // Set once a rollback was undone whose records a purge took: its blocks change, and nothing else does.
         private var unrecorded = false
+
+        // Set once a purge took what was on record of where things went: what is not found by it is in the server log.
+        private var purged = false
         private val placed = ArrayList<BlockPos>()
 
         // Alice's, for Bob to break.
@@ -270,7 +283,9 @@ class RollbackModelTest : TracedLoot() {
 
         private fun playerOf(one: Person): Player {
             val scheduler = stub(EntityScheduler::class.java, mapOf("run" to later(one.name), "runDelayed" to later(one.name)))
-            return carrying(one.slots, answers = mapOf("getUniqueId" to one.id, "getName" to one.name, "getScheduler" to scheduler))
+            val dead = { _: Array<out Any?> -> one.dead }
+            val answers = mapOf("getUniqueId" to one.id, "getName" to one.name, "getScheduler" to scheduler, "isDead" to dead)
+            return carrying(one.slots, answers = answers)
         }
 
         private fun pluginOf(): Plugin {
@@ -279,6 +294,8 @@ class RollbackModelTest : TracedLoot() {
                 override fun publish(record: LogRecord) {
                     // The neighbours a block is told of are not here.
                     val expected = "settle" in record.message || trouble != Trouble.NONE
+                    logged += record.message
+                    if (purged) beyondAtJoin(record.message)
                     if (record.thrown != null && !expected) failures += "${record.message}: ${record.thrown.stackTraceToString()}"
                 }
 
@@ -474,6 +491,7 @@ class RollbackModelTest : TracedLoot() {
 
         private fun purge() {
             steps += "/pp purge"
+            purged = true
             sums.clear()
             // What is older is not rolled back any more: the newest row of a block stays, and nothing of what fell out of it.
             val until = tick()
@@ -493,8 +511,12 @@ class RollbackModelTest : TracedLoot() {
             settle()
             val first = said.size
             if (trouble == Trouble.FULL_DISK) refuseOne()
+            // In some of the games she looks at the death screen all the while.
+            hers.dead = hers.online && seed % 5 == 4
+            val had = Goods.entries.map(hers::count)
             rollbacks.applyPreview(console)
             settle()
+            if (hers.dead) revive(had)
             if (trouble == Trouble.FULL_DISK) {
                 log.beforeWrite = {}
                 // Written after all that was refused before it.
@@ -503,6 +525,17 @@ class RollbackModelTest : TracedLoot() {
             drain()
             said.drop(first).forEach(::told)
             return log.runs().size > runs
+        }
+
+        // What she was given since would be gone with it.
+        private fun revive(had: List<Int>) {
+            for ((goods, n) in Goods.entries.zip(had)) if (hers.count(goods) > n) failures += "the dead are given $goods"
+            hers.dead = false
+            val at = Location(ground.bukkit, west.toDouble(), 64.0, 0.0)
+            confiscations.onRespawn(PlayerPostRespawnAsyncEvent(hers.player, at, false, false, false, RespawnReason.DEATH))
+            settle()
+            val waits = log.owedBy(hers.id).any { it.qty < 0 } && hers.slots.any { it == null || it.isEmpty }
+            if (waits && trouble != Trouble.FULL_DISK) failures += "she is alive and still waits"
         }
 
         private fun refuseOne() {
@@ -518,6 +551,11 @@ class RollbackModelTest : TracedLoot() {
                 if (n[2].startsWith("are beyond") || n[2].startsWith("were lying")) extra.merge(goods, n[1].toInt(), Int::plus)
                 if (n[2].startsWith("could not be put down")) lost.merge(goods, n[1].toInt(), Int::plus)
             }
+        }
+
+        private fun beyondAtJoin(line: String) {
+            val (has, of, item) = BEYOND_AT_JOIN.find(line)?.destructured ?: return
+            extra.merge(Goods.entries.single { item in "${it.item}" }, of.toInt() - has.toInt(), Int::plus)
         }
 
         private fun settle() {
@@ -538,7 +576,7 @@ class RollbackModelTest : TracedLoot() {
             listOf("$goods: $stored, ground $lying") + hands
         } + "blocks ${ground.states.filterValues { it.block == Blocks.COBBLESTONE }.keys.map { it.x - west }.sorted()}"
 
-        private fun story() = (listOf("") + steps + picture() + said.takeLast(TOLD)).joinToString("\n")
+        private fun story() = (listOf("") + steps + picture() + said.takeLast(TOLD) + logged.takeLast(TOLD)).joinToString("\n")
 
         private fun check() {
             pass(Cause.ROLLBACK)
@@ -606,6 +644,69 @@ class RollbackModelTest : TracedLoot() {
             check()
         }
 
+        private fun previewed(): String? {
+            tick()
+            val first = said.size
+            val query = parseLookupQuery("$CHEST_OF_BOB t:1h").copy(secondsBack = null, fromMillis = start)
+            rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
+            settle()
+            assertEquals(emptyList<String>(), failures, ::story)
+            return said.drop(first).firstOrNull { "would take back" in it }
+        }
+
+        fun undoneOverWhatDidNotLand() {
+            fun drops() {
+                val at = Location(ground.bukkit, west + 3.5, 64.5, 3.5)
+                val pile = ground.lay(at, stackOf(Goods.STONE.item, 6))
+                val way = PlayerInv(hers.id, checkNotNull(hers.take(Goods.STONE, 6))) to ItemEntityRef(pile.id)
+                moved(Cause.DROP_FROM_HAND, way, Some(Goods.STONE.item, 6), hers, WorldBlock(world, west + 3, 64, 3))
+            }
+
+            fun run(words: String, since: Long, wrong: Trouble = Trouble.NONE): Long {
+                val before = tick()
+                trouble = wrong
+                rollback(words, since)
+                trouble = Trouble.NONE
+                return before
+            }
+            drops()
+            val one = run(HANDS_OF_ALICE, start)
+            drops()
+            pick(people[2])
+            val two = run(UNDO, one, Trouble.FEW_PILES)
+            assertEquals(3, lost[Goods.STONE], ::story)
+            val was = picture()
+            run(UNDO, run(UNDO, two))
+            assertEquals(was, picture(), ::story)
+        }
+
+        fun previewWhereTheChestIsGone() {
+            steal(Goods.PEARL)
+            assertTrue("Bob" in previewed().orEmpty(), ::story)
+            val pos = BlockPos(chest.x, chest.y, chest.z)
+            val stood = ground.level.getBlockState(pos).asBlockData().asString
+            ground.put(pos, Blocks.COBBLESTONE.defaultBlockState())
+            filed(pos, stood to STONE, people[2])
+            assertEquals(null, previewed(), ::story)
+        }
+
+        // Its saddle is told of by its slot, and wool by its death alone.
+        fun previewOfAHorseKilled(saddle: Boolean) {
+            val horse = UUID(seed.toLong(), 9)
+            val pile = ground.lay(Location(ground.bukkit, west + 2.5, 64.5, 2.5), stackOf(Items.ENDER_PEARL, 1))
+            val now = System.currentTimeMillis()
+            val gone = EntityChange(
+                west + 2, 64, 2, EntityKind.REMOVED, Cause.ENTITY_KILLED, "minecraft:horse", horse, now, actor = thief.id,
+                before = bytesOf(CompoundTag()), drops = if (saddle) emptyList() else listOf(pile.id),
+            )
+            checkNotNull(logs.get(world)).submit(listOf(gone))
+            val fell = (if (saddle) EntitySlot(horse, 400) else Void) to ItemEntityRef(pile.id)
+            file(if (saddle) Cause.CONTAINER_BREAK_DROP else Cause.MOB_DROP, fell, Some(Items.ENDER_PEARL, 1), thief.id)
+            tick()
+            pick(thief)
+            assertTrue("Bob" in previewed().orEmpty(), ::story)
+        }
+
         // What Alice got back she lets go of again, some of it, and is then to give up from more places than one, maybe once
         // she is there again; not all of it lands.
         private fun undoneScattered(last: Long): Long {
@@ -662,6 +763,24 @@ class RollbackModelTest : TracedLoot() {
                 else -> before
             }
         }
+    }
+
+    private fun played(seed: Int, how: Game.() -> Unit) = BlockLogs(dir.resolve("blocks"), log).use { logs ->
+        logs.open(world)
+        Game(seed, logs, emptyList()).how()
+    }
+
+    // Alice is to give up six and has three, Carol pays the rest, and that does not land.
+    @Test
+    fun `what another paid and did not land is nobody's however often it is undone`() = played(1) { undoneOverWhatDidNotLand() }
+
+    // Carol has built a wall where it stood: nothing is put back there, so nothing is taken for it.
+    @Test
+    fun `a preview asks nobody for what has nowhere to go back to`() = played(1) { previewWhereTheChestIsGone() }
+
+    @Test
+    fun `a preview tells who has what fell out of an entity it brings back`() {
+        for (saddle in listOf(true, false)) played(if (saddle) 1 else 2) { previewOfAHorseKilled(saddle) }
     }
 
     private fun play(seeds: Iterable<Int>, troubles: List<Trouble>) = BlockLogs(dir.resolve("blocks"), log).use { logs ->

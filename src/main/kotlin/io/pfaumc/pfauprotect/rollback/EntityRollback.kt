@@ -134,6 +134,7 @@ class EntityRollback(
                         bringBack(plan)
                     } else {
                         tally.entitiesBack++
+                        tally.follow(plan) { formOf(it) != null }
                         tally.back(plan)
                     }
                 }
@@ -147,7 +148,6 @@ class EntityRollback(
                 }
                 alive == null -> tally.entitiesGoneSince++
                 else -> {
-                    tally.entitiesReverted++
                     // Whether it already is what it was can only be read on its own thread, so the preview asks
                     // there too, and one already as it was is neither counted nor written again.
                     tally.jobs += EntityJob(alive) { total -> changeBack(alive, plan, total) }
@@ -157,8 +157,12 @@ class EntityRollback(
 
         private fun undoAppearance(alive: Entity?, plan: EntityPlan) {
             if (alive != null) {
-                tally.entitiesTaken++
-                if (apply) tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) } else tally.undid += plan.undid
+                if (apply) {
+                    tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) }
+                } else {
+                    tally.entitiesTaken++
+                    tally.undid += plan.undid
+                }
                 return
             }
             // Gone already, but what fell out of it lies there: wool and mutton of a sheep the griefer let
@@ -183,7 +187,6 @@ class EntityRollback(
             hold.keeping(entity.bukkitEntity, plan.moves.others, actor, back = null)
             val at = System.currentTimeMillis()
             slotsBack(plan, tally, at)
-            tally.piles += plan.fallen
             tally.back(plan)
             tally.entitiesBack++
             brought += plan.uuid
@@ -194,7 +197,6 @@ class EntityRollback(
         // On the entity's own thread. What it held is laid on the ground first: brought back by an undoing, it comes empty, as
         // that lies where it lay.
         private fun takeAway(entity: Entity, plan: EntityPlan, total: Tally) {
-            if (!entity.isValid) return
             val now = System.currentTimeMillis()
             // One nobody opened yet holds nothing but the table its loot is still to be rolled from, and laying it out drops that.
             val unopened = if (lootWaits((entity as CraftEntity).handle)) snapshotOf(entity) else null
@@ -202,7 +204,10 @@ class EntityRollback(
             val before = unopened ?: snapshotOf(entity)
             forget(entity.uniqueId, true)
             entity.remove()
-            synchronized(total) { total.undid += plan.undid }
+            synchronized(total) {
+                total.entitiesTaken++
+                total.undid += plan.undid
+            }
             // What an earlier rollback gave its slots back counts as given back no more, though nothing moves: the next one
             // asks for it again.
             val given = plan.slots.filter { it.cause == Cause.ROLLBACK }
@@ -217,24 +222,27 @@ class EntityRollback(
         private fun changeBack(entity: Entity, plan: EntityPlan, total: Tally) {
             val done = asItWas(entity, plan, level.world)
             val stopped = !done && snapshotOf(entity)?.let { refilled(plan.left, it) } == true
+            if (!done && !stopped) {
+                // Only led, it keeps what its slots came to on the way.
+                val slotsToo = !plan.healOnly && (!plan.led || plan.changed)
+                if (apply) revert(entity, plan, total) else if (slotsToo) total.follow(plan) { formOf(it) != null }
+            }
             synchronized(total) {
-                if (done || stopped) total.entitiesReverted--
                 if (done) total.entitiesAlready++
                 if (stopped) total.entitiesStopped++
                 if (!done && !stopped) {
+                    total.entitiesReverted++
                     total.piles += plan.fallen
                     total.undid += plan.undid
                 }
             }
-            if (apply && !done && !stopped) revert(entity, plan, total)
         }
 
         // What a hand changed goes back, and a mob led away goes back to where it
         // stood, in the world it stood in: one taken through a portal is in another by now. What changes by
         // itself stays as it is now.
         private fun revert(entity: Entity, plan: EntityPlan, total: Tally) {
-            if (!entity.isValid) return
-            val now = snapshotOf(entity) ?: return
+            val now = checkNotNull(snapshotOf(entity)) { "${plan.type} ${plan.uuid} is not one to be saved" }
             // Read before anything else and set only once the rest is loaded: the load puts back health as `now` has it.
             val health = healthBack(entity, plan)
             val heal = { if (health != null) (entity as LivingEntity).health = health }
@@ -277,13 +285,10 @@ class EntityRollback(
         // they were, so here they are only written, and what left is followed to whoever has it. [at] is the moment of the
         // entity's row: undoing this reads the slots from there on.
         private fun slotsBack(plan: EntityPlan, into: Tally, at: Long) {
+            into.follow(plan) { formOf(it) != null }
             val moves = plan.slots.mapNotNull { posting ->
                 val form = formOf(posting.itemFormId) ?: return@mapNotNull null
                 val qty = -posting.qty
-                val left = Leaving(posting.holder, posting.txId, posting.timestamp)
-                if (!plan.settled(posting.timestamp)) {
-                    synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty, left) }
-                }
                 Transfer(
                     Cause.ROLLBACK, if (qty > 0) Void else posting.holder, if (qty > 0) posting.holder else Void,
                     form, posting.damage, abs(qty), at, actor = actor, reverts = listOf(posting.ref),
@@ -333,7 +338,6 @@ private fun putBack(entity: Entity, now: ByteArray, before: CompoundTag, command
 // On the entity's own thread: every key a hand can change as it was, and one led away back where it stood,
 // let go and seated as it sat.
 private fun asItWas(entity: Entity, plan: EntityPlan, world: World): Boolean {
-    if (!entity.isValid) return true
     if (healthBack(entity, plan) != null) return false
     val home = plan.healOnly || !plan.led || Home(plan.snapshot(), world).holds(entity)
     // Only led: its NBT is left as it is, and what ticks on by itself in it says nothing.

@@ -181,7 +181,8 @@ blocks, ±1 second) and keeps the event's own rows. It writes compensating rows 
 edits old ones. Dynamite a blast or a fire took is not put back (`primed`, `Reader.kt`): it went off, and set again beside
 what lit it, it would go off a second time; the crater around it is, and what stood there before it. A rollback's own rows are only rolled back when `action:rollback` names them, which is also how a
 rollback is undone (below). What it put back is then taken back from whoever carried it off (`Confiscation.kt`): from an
-online player through an `Intent`, from an offline one at their next join, from a pile still lying where it lies.
+online player through an `Intent`, from an offline one at their next join, from a pile still lying where it lies. What a player gets while dead or with no
+room for it is owed to them until they respawn or join (`Giving.toPlayer`).
 `radius:global` with `user:` finds a player's positions through `by_actor` and their own item rows. A lookup with
 `user:` and a radius walks the box; when that walk runs out of steps (a busy base, a grief weeks old) before the page is
 full, it reads the same as `radius:global`, cut to the box (an index entry outside it is skipped by its key). Entities go

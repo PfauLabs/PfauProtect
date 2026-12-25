@@ -531,12 +531,14 @@ internal class Undoing(
                 listOf(true to pile.of(part), false to pile.of(pile.qty - part)).filter { it.second.qty > 0 }
             }.partition { it.first }
             lying[one.formId] = party to others.map { it.second }
-            // Off the ground it was taken, and there it goes; what came out of nothing, to nobody.
+            // Off the ground it was taken, and there it goes; what came out of nothing, to nobody. What another paid was gone
+            // for good, and undone again it is to be.
+            val whose = (one.party.who as? PlayerHolder)?.uuid ?: player
             val nobodys = one.party.who == Void
             val ground = one.party.who is ItemEntityRef && one.party.source is WorldBlock
-            val rest = Owed(Vanished(if (ground) NOBODY else player), one.formId, if (nobodys) 0 else n - put)
+            val rest = Owed(Vanished(if (ground || whose != player) NOBODY else player), one.formId, if (nobodys) 0 else n - put)
             val all = mine.map { it.second } + listOf(rest).filter { it.qty > 0 }
-            move((one.party.who as? PlayerHolder)?.uuid ?: player, back = !ground && !nobodys, all, one.party)
+            move(whose, back = !ground && !nobodys, all, one.party)
         }
 
         /** What was put down and nobody on record paid for. */

@@ -213,6 +213,7 @@ open class TracedLoot : OneLedger() {
             bob,
             mapOf(
                 "getName" to "Bob",
+                "isDead" to false,
                 "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, lenient = true),
                 "getInventory" to inventory,
                 "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
@@ -631,6 +632,15 @@ class ConfiscationTest : TracedLoot() {
             assertEquals(listOf(-32, 32), debts.map { it.qty }.sorted(), "given first: $givenFirst")
             log.forgive(debts)
         }
+    }
+
+    // The game empties his hands when he comes back to life.
+    @Test
+    fun `the dead get what is theirs once they are alive`() {
+        val gems = Gems()
+        val slots = arrayOfNulls<BukkitItemStack>(3)
+        gems.give(carrying(slots, answers = mapOf("isDead" to true)), 5, Order(alice, sender = null, T0 + 1_000))
+        assertEquals(listOf(null, null, null) to listOf(-5), slots.toList() to log.owedBy(bob).map { it.qty })
     }
 
     // An earlier rollback still has five for Bob, for want of room. Two losses of this one look for them.

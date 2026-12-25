@@ -205,6 +205,10 @@ class ChunkRollback(
 
         protected fun changes(i: Int): Boolean = tally.count(positions[i], decisions[i])
 
+        // Gone with an earlier rollback, or broken by whoever set it up, it is as gone as one taken away here. One that
+        // would not go back is to: what it held is left for the next rollback, and with whoever has it.
+        protected fun asFirst(i: Int): Boolean = positions[i].steps.isNotEmpty() && !decisions[i].settled.conflict
+
         protected fun countChanged(i: Int) {
             val (plan, decision) = positions[i] to decisions[i]
             tally.countChanged(plan, decision)
@@ -251,11 +255,13 @@ class ChunkRollback(
             positions.forEachIndexed { i, plan ->
                 tally.slots += plan.refills.size
                 val held = Held(before[i].contents)
+                if (plan.refills.isEmpty()) return@forEachIndexed
                 val left = HashSet<Refill>()
-                if (plan.refills.isNotEmpty()) {
-                    contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], left)
-                        ?.let { tally.contents[plan.at.copy(world = world)] = it }
-                }
+                val contents = contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], left)
+                if (contents != null) tally.contents[plan.at.copy(world = world)] = contents
+                // Nothing goes back where somebody else's block stands now, and nobody is asked for it.
+                val changes = decisions[i].reshaped || decisions[i].retagged
+                if (contents == null && !changes && !asFirst(i)) return@forEachIndexed
                 for (refill in plan.refills) if (refill !in left) tally.follow(refill, held.movedOf(refill))
             }
             undoEntities(apply = false)
@@ -441,10 +447,7 @@ class ChunkRollback(
 
         // After the blocks, so a chest that came back is there to take its contents.
         private fun refill() = positions.forEachIndexed { i, plan ->
-            // Gone with an earlier rollback, or broken by whoever set it up, it is as gone as one taken away here. One that
-            // would not go back is to: what it held is left for the next rollback, and with whoever has it.
-            val asFirst = plan.steps.isNotEmpty() && !decisions[i].settled.conflict && !failed[i]
-            val removed = if (touched[i] || asFirst) Held(before[i].contents) else null
+            val removed = if (touched[i] || asFirst(i) && !failed[i]) Held(before[i].contents) else null
             for (refill in plan.refills) {
                 tally.slots++
                 // Put back with its loot not rolled yet, a chest had nothing else in it: what came and went since is only

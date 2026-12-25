@@ -1,5 +1,6 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
@@ -153,6 +154,10 @@ class Confiscations(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onJoin(event: PlayerJoinEvent) = collect(event.player, JOIN_DELAY_TICKS)
 
+    /** What a player was to get while dead. PlayerRespawnEvent never fires on this fork. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onRespawn(event: PlayerPostRespawnAsyncEvent) = collect(event.player, delay = 1)
+
     // Whatever the take fails with is logged by name, and the debt stays for the next join.
     @Suppress("TooGenericExceptionCaught")
     private fun collect(player: Player, delay: Long, under: Order? = null) {
@@ -238,14 +243,15 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         // What they were to get and never got is as good as taken.
         for (item in move.owed.filter { it.taker is Vanished }) {
             taken(item.formId, item.qty)
-            val payer = (item.taker as Vanished).entity
-            paidBy(if (payer == NOBODY) Void else PlayerInv(payer, 0), item, hands, order)
+            paidBy(payerOf(item), item, hands, order)
         }
         mark(move, hands, order)
     }
 
     private fun got(order: Order, formId: Long, place: Holder, n: Int): Answer? =
         if (order.run == 0L) null else Answer(order.run, formId, listOf(Share(place, -n)))
+
+    private fun payerOf(item: Owed) = (item.taker as Vanished).entity.let { if (it == NOBODY) Void else PlayerInv(it, 0) }
 
     // On record as paid for what the hands of the move got, with nothing moved now.
     private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order) {
@@ -303,8 +309,7 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         Pursuit(tools, giving, order, gone = gone, taken = back).take(others.map { it.at(hands) })
         for (item in vanished) {
             back(item.formId, item.qty)
-            val payer = (item.taker as Vanished).entity
-            paidBy(if (move.origin.undoes) PlayerInv(payer, 0) else Void, item, hands, order)
+            paidBy(if (move.origin.undoes) payerOf(item) else Void, item, hands, order)
         }
         mark(move, hands, order)
     }
@@ -588,7 +593,12 @@ internal class Giving(private val tools: Tools) {
         // While a creative stash stands the slots hold the creative set, which leaving creative throws away: what is
         // given goes into the stash instead, and its rows are written here (the pass sees no slot change).
         val stashed = hasStash(player)
-        val left = if (stashed) toStash(player, made, gift, order.actor) else fill(player.inventory, made, gift)
+        val left = when {
+            // The game empties the hands of the dead as they come back to life.
+            player.isDead -> gift.qty
+            stashed -> toStash(player, made, gift, order.actor)
+            else -> fill(player.inventory, made, gift)
+        }
         val added = gift.qty - left
         if (added > 0 && !stashed) {
             tools.capture.intend(player, Intent(Cause.ROLLBACK, from = Void, form = form, qty = added, actor = order.actor))
@@ -603,8 +613,8 @@ internal class Giving(private val tools: Tools) {
         val name = tools.name(gift.formId)
         val message = if (left > 0) {
             Phrase(
-                "  gave back $added $name to ${player.name}; $left more at their next join.",
-                "  возвращено $added $name игроку ${player.name}; ещё $left при следующем входе.",
+                "  gave back $added $name to ${player.name}; $left more once they respawn or join again.",
+                "  возвращено $added $name игроку ${player.name}; ещё $left после возрождения или при следующем входе.",
             )
         } else {
             Phrase("  gave back $added $name to ${player.name}.", "  возвращено $added $name игроку ${player.name}.")

@@ -1,5 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
@@ -23,8 +25,11 @@ import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.hex
 import io.pfaumc.pfauprotect.storage.rawEdit
 import io.pfaumc.pfauprotect.storage.rawRowsOf
+import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.world
 import net.minecraft.nbt.CompoundTag
+import org.bukkit.entity.Entity
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -32,6 +37,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.HexFormat
 import java.util.UUID
+import java.util.logging.Logger
 
 @ExtendWith(Vanilla::class)
 class RollbackEntityTest : PlannedRollbacks() {
@@ -393,6 +399,26 @@ class RollbackEntityTest : PlannedRollbacks() {
 
         val plan = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes))).flatMap { it.entities }.single()
         assertEquals(listOf(-1, 1), plan.slots.map { it.qty }.sorted())
+    }
+
+    @Test
+    fun `an entity gone before its turn is not told as taken away`() {
+        val total = Tally()
+        var ended = 0
+        fun start(valid: Boolean, work: (Tally) -> Unit, run: (Array<out Any?>) -> Any?) {
+            val scheduler = stub(EntityScheduler::class.java, mapOf("run" to run))
+            val entity = stub(Entity::class.java, mapOf("isValid" to valid, "getScheduler" to scheduler, "getUniqueId" to bob))
+            val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+            EntityJob(entity, work).start(stub(Plugin::class.java, mapOf("getLogger" to logger)), total) { ended++ }
+        }
+        val none = { _: Tally -> error("there is nothing to work on") }
+        start(valid = false, none) { done(it[1]) }
+        start(valid = false, none) { null }
+        start(valid = true, none) { a -> stub(ScheduledTask::class.java).also { (a[2] as Runnable).run() } }
+        start(valid = true, none) { done(it[1]) }
+        start(valid = true, { it.entitiesTaken++ }) { done(it[1]) }
+
+        assertEquals(listOf(3, 1, 1, 5), listOf(total.entitiesGoneSince, total.failed, total.entitiesTaken, ended))
     }
 
     // A damaged base: what a sign, a frame or a struck wolf held is on record and cannot be read. Taken for nothing on

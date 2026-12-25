@@ -257,7 +257,7 @@ internal class Pursuit(
             val player = carrier?.let(tools.plugin.server::getPlayer)
             val again = Owed(item.taker, item.formId, left, Trail(inside = item.trail.inside), item.since, item.shares)
             val name = tools.name(item.formId)
-            val lost = { order.sender?.sayNamed(tr("  $left $name are beyond reach.", "  $left $name недосягаемы.")) }
+            val lost = { tools.tell(order, Phrase("  $left $name are beyond reach.", "  $left $name недосягаемы.")) }
             if (player == null) lost() else steps.onPlayer(tools, player, { lost() }) { fromPlayer(player, listOf(again)) }
         }
         take(next)
@@ -312,8 +312,9 @@ internal class Pursuit(
 
 private fun goneSince(tools: Tools, order: Order, qty: Int, formId: Long) {
     val name = tools.name(formId)
-    order.sender?.sayNamed(
-        tr("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
+    tools.tell(
+        order,
+        Phrase("  $qty $name were lying in the world and are gone since.", "  $qty $name лежали в мире и с тех пор пропали."),
     )
 }
 

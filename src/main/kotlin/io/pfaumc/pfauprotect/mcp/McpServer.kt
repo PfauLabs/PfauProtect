@@ -20,13 +20,15 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
 
-// Longer than a tool is waited for.
+// Longer than a call waits for its turn and then for its tool.
 private val REQUEST_LIMIT = Duration.ofSeconds(30)
+private val TURN_LIMIT = Duration.ofSeconds(10)
 
 /**
  * Runs each request on a thread of its own, the reading of it included, and gives it up once [limit] is over: a caller who
@@ -76,8 +78,8 @@ internal class McpServer(
     }
 
     // How many tool calls run at once: the lookups behind them share a few threads with everybody else's. Whose key is good is
-    // known by then.
-    private val calls = Semaphore(CALLS)
+    // known by then. The first to wait is the first to go.
+    private val calls = Semaphore(CALLS, true)
 
     // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
@@ -179,12 +181,7 @@ internal class McpServer(
                 "tools/call" -> {
                     tool = params.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: throw BadArguments("tools/call needs a name")
                     arguments = params.get("arguments")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-                    calls.acquire()
-                    val done = try {
-                        tools.call(tool, arguments, caller.access, token = caller.mode == "token")
-                    } finally {
-                        calls.release()
-                    }
+                    val done = calls.inTurn(TURN_LIMIT) { tools.call(tool, arguments, caller.access, token = caller.mode == "token") }
                     done.code?.let { outcome = it }
                     result(id, toolResult(done))
                 }
@@ -307,6 +304,16 @@ internal class McpServer(
     // The id is put in after the tree is built, which would leave a null out.
     private fun error(id: JsonElement, code: Int, message: String) =
         tree(mapOf("jsonrpc" to "2.0", "error" to mapOf("code" to code, "message" to message))).apply { add("id", id) }
+}
+
+/** Runs [call] once one of the permits is free, or tells the caller to come again when none is within [limit]. */
+internal fun Semaphore.inTurn(limit: Duration, call: () -> ToolResult): ToolResult {
+    if (!tryAcquire(limit.toMillis(), TimeUnit.MILLISECONDS)) return refusal(FAILED, "Too many calls at once; try again in a moment.")
+    try {
+        return call()
+    } finally {
+        release()
+    }
 }
 
 internal const val HOWTO_URI = "pfauprotect://howto/investigate"
