@@ -51,9 +51,12 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.AbstractCauldronBlock
 import net.minecraft.world.level.block.BaseFireBlock
+import net.minecraft.world.level.block.BaseRailBlock
+import net.minecraft.world.level.block.DiodeBlock
 import net.minecraft.world.level.block.GrowingPlantBodyBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.LiquidBlockContainer
+import net.minecraft.world.level.block.RedstoneWireBlock
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
 import net.minecraft.world.level.material.FlowingFluid
@@ -128,6 +131,9 @@ import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.item.ItemStack as NmsItemStack
 import net.minecraft.world.level.block.Block as NmsBlock
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
+
+// These drop themselves and leave with no destroy event, so their drops are expected from the shake that takes them.
+internal fun goesUnannounced(block: NmsBlock) = block is BaseRailBlock || block is RedstoneWireBlock || block is DiodeBlock
 
 // Only these two take blocks away. A wind charge raises the same event with `TRIGGER_BLOCK` and moves
 // nothing, and a plugin can turn any explosion into `KEEP`.
@@ -1117,9 +1123,16 @@ class BlockDestructionListener(
         if (state.isAir || state.canSurvive(block.level, block.position)) return
         // The cause dictionary has no entry of its own for a block that could no longer stand where it
         // stood, and this is the one that says the world took the block away by its own rules.
-        // What gives way under physics is destroyed through `Level.destroyBlock`, and its drops are
+        // Most of what gives way under physics is destroyed through `Level.destroyBlock`, and its drops are
         // expected where that raises its own event.
-        defer(block, block.blockData, Cause.BLK_FADE, attribution.supportRemoverAt(positionOf(block)), expectsDrops = false)
+        defer(block, block.blockData, Cause.BLK_FADE, underminerOf(block), expectsDrops = goesUnannounced(state.block))
+    }
+
+    // Whoever took away what held this block. What falls while a command runs is the command's: its own row is filed only
+    // once it is through, and a console's names nobody rather than whoever dug there before.
+    private fun underminerOf(block: Block): Attributed? {
+        val command = CommandBirths.behind(block.world.uid) ?: return attribution.supportRemoverAt(positionOf(block))
+        return command.actor?.let(::Attributed)
     }
 
     /**
@@ -1178,7 +1191,7 @@ class BlockDestructionListener(
     // Every portal block joined to this one, read back: those the broken frame took with it are filed
     // on whoever broke the frame. The walk stays on the region that owns this block.
     private fun portalShaken(block: Block) {
-        val by = attribution.supportRemoverAt(positionOf(block))
+        val by = underminerOf(block)
         val sheet = flood(block, cap = PORTAL_MAX_BLOCKS, withStart = true) {
             it.type == Material.NETHER_PORTAL && Bukkit.isOwnedByCurrentRegion(it)
         }
@@ -1311,7 +1324,7 @@ class BlockDestructionListener(
     fun onBlockDestroy(event: BlockDestroyEvent) {
         val block = event.block
         if (commanded(block)) return
-        val by = attribution.supportRemoverAt(positionOf(block))
+        val by = underminerOf(block)
         // The drops follow inside this call, while the support's read-back may still hold the position.
         if (!readBacks.settled(positionOf(block))) dropsOf(block, Cause.BLK_FADE, by)
         defer(block, block.blockData, Cause.BLK_FADE, by, expectsDrops = false)

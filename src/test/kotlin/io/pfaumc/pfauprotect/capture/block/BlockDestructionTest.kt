@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
 import io.pfaumc.pfauprotect.attribution.Falling
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
 import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.model.Cause
@@ -36,6 +37,7 @@ import net.minecraft.core.Direction
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
 import org.bukkit.Server
@@ -575,6 +577,30 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(ItemEntityRef(entity), row.to)
         assertEquals(Cause.BLK_FADE, row.cause)
         assertEquals(alice, row.actor)
+    }
+
+    // `/fill` took the sand from under a cactus that stands beyond what it filled, where Bob had dug before. A console fills
+    // for nobody. What leaves with no destroy event has its drops expected from the shake.
+    @Test
+    fun `what a command leaves without support is its author's also beyond its area`() {
+        val attribution = Attribution(shared.registries, logs)
+        val cactus = CraftItemStack.asBukkitMirror(NmsItemStack(Items.CACTUS))
+        val data = Blocks.CACTUS.defaultBlockState().asBlockData()
+        fun fallen(x: Int, by: UUID?): UUID? {
+            attribution.removed(WorldBlock(world, x, 63, 7), bob)
+            val block = blockStub(world, x, 64, 7, data, drops = listOf(cactus))
+            val filled = CommandBirths.Area(world, BoundingBox(x, 63, 7, x, 63, 7), Cause.CMD_SETBLOCK_FILL_FILL, by)
+            CommandBirths.during(listOf(filled)) {
+                listener(attribution).onBlockDestroy(BlockDestroyEvent(block, airData, data, 0, true))
+            }
+            assertEquals(1, origins.claim(UUID.randomUUID(), Spot(world, x + 0.3, 64.0, 7.6), codec.encodeOrNull(cactus)!!.key, 1))
+            return spawns.rows().last().also { assertEquals(Cause.BLK_FADE, it.cause) }.actor
+        }
+        assertEquals(alice, fallen(5, alice))
+        assertNull(fallen(25, null))
+
+        val quiet = listOf(Blocks.POWERED_RAIL, Blocks.REDSTONE_WIRE, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.TORCH, Blocks.CACTUS)
+        assertEquals(listOf(true, true, true, true, false, false), quiet.map(::goesUnannounced))
     }
 
     // Lava lights the air a plank burnt away in this tick left: the burn's own read is on its way and files the plank to

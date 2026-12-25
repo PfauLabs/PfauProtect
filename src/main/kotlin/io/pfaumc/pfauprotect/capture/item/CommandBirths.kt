@@ -73,6 +73,12 @@ object CommandBirths {
     internal fun at(world: UUID, x: Double, y: Double, z: Double): Area? = find { it.holds(world, x, y, z) }
 
     /**
+     * The block command this thread runs in [world], wherever its areas lie: a rail that loses its support to one, or the
+     * upper half of a door, goes within the call, and may stand beyond what the command writes.
+     */
+    internal fun behind(world: UUID): Area? = find { it.world == world }
+
+    /**
      * Whether a block command running on this thread is writing this position. The capture of the
      * world stands aside there: the command's own reading files the change, and a destroy or a
      * physics read-back raised inside it would file it a second time.
