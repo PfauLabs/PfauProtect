@@ -179,55 +179,61 @@ class Confiscations(
                 plugin.logger.warning("what ${player.name} owes a rollback stays owed: the chunks it lies in did not load")
             }
             val errands = Errands { lettingGo(hold) }
-            // What they are to get lies in no chunk.
-            val owedItems = if (hold == null) all.filter { it.qty < 0 } else all
-            if (owedItems.isEmpty()) return@runNow errands.end()
-            // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
-            val failed = unnamed(ledger, owedItems).toHashSet()
-            for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
-            val madeFor = owedItems.filter { debt -> debt.qty < 0 && debt !in failed }
-                .associateWith { debt -> giving.madeOwed(debt) { failed += debt } }
-            // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
-            // booked against the slots as they stood before them.
-            player.scheduler.runDelayed(plugin, {
-                capture.afterJoinRead(player, retired = errands::end) {
-                    // One an undoing has struck off since it was read is not here to settle.
-                    val claimed = (owedItems - failed).filter(ledger::claim)
-                    // After the hands and not before: a server that dies in between loses what the hands got with the rest of
-                    // them unsaved, and the debt is still there to settle.
-                    val forgive = { done: List<OwedItem> ->
-                        tools.offThread {
-                            ledger.forgive(done)
-                            ledger.release(claimed)
-                        }
-                    }
-                    try {
-                        // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
-                        val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
-                        val orders = HashMap<Pair<UUID?, Long>, Order>()
-                        val missing = Missing()
-                        settleEach(turns, forgive) { item ->
-                            val run = item.debt.answer?.run ?: 0
-                            val order = orders.getOrPut(item.actor to run) {
-                                Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing, errands)
-                            }
-                            val made = madeFor[item]
-                            if (made == null) {
-                                // Forgiven at once, or a stop in between would have it taken twice; an undoing waits for the rest.
-                                ledger.chases.begin(run)
-                                Pursuit(tools, giving, order, ended = { ledger.chases.end(run) })
-                                    .fromPlayer(player, listOf(trails.getValue(item)))
-                            } else {
-                                giving.toPlayer(player, Gift(item.formId, -item.qty, item.slots, item.since, item.debt.answer), made, order)
+            try {
+                // What they are to get lies in no chunk.
+                val owedItems = if (hold == null) all.filter { it.qty < 0 } else all
+                if (owedItems.isEmpty()) return@runNow
+                // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
+                val failed = unnamed(ledger, owedItems).toHashSet()
+                for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")
+                val madeFor = owedItems.filter { debt -> debt.qty < 0 && debt !in failed }
+                    .associateWith { debt -> giving.madeOwed(debt) { failed += debt } }
+                // After the join's reconciliation read the ledger, like the stash swap: rows filed before that read would be
+                // booked against the slots as they stood before them.
+                errands.begin()
+                player.scheduler.runDelayed(plugin, {
+                    capture.afterJoinRead(player, retired = errands::end) {
+                        // One an undoing has struck off since it was read is not here to settle.
+                        val claimed = (owedItems - failed).filter(ledger::claim)
+                        // After the hands and not before: a server that dies in between loses what the hands got with the rest of
+                        // them unsaved, and the debt is still there to settle.
+                        val forgive = { done: List<OwedItem> ->
+                            tools.offThread {
+                                ledger.forgive(done)
+                                ledger.release(claimed)
                             }
                         }
-                    } catch (failure: Exception) {
-                        plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
-                    } finally {
-                        errands.end()
+                        try {
+                            // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
+                            val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
+                            val orders = HashMap<Pair<UUID?, Long>, Order>()
+                            val missing = Missing()
+                            settleEach(turns, forgive) { item ->
+                                val run = item.debt.answer?.run ?: 0
+                                val order = orders.getOrPut(item.actor to run) {
+                                    Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing, errands)
+                                }
+                                val made = madeFor[item]
+                                if (made == null) {
+                                    // Forgiven at once, or a stop in between would have it taken twice; an undoing waits for the rest.
+                                    ledger.chases.begin(run)
+                                    Pursuit(tools, giving, order, ended = { ledger.chases.end(run) })
+                                        .fromPlayer(player, listOf(trails.getValue(item)))
+                                } else {
+                                    val gift = Gift(item.formId, -item.qty, item.slots, item.since, item.debt.answer)
+                                    giving.toPlayer(player, gift, made, order)
+                                }
+                            }
+                        } catch (failure: Exception) {
+                            plugin.logger.log(Level.SEVERE, "taking back what ${player.name} owed a rollback failed", failure)
+                        } finally {
+                            errands.end()
+                        }
                     }
-                }
-            }, errands::end, delay) ?: errands.end()
+                }, errands::end, delay) ?: errands.end()
+            } finally {
+                errands.end()
+            }
         }
     }
 

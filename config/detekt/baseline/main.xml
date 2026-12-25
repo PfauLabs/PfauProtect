@@ -55,7 +55,6 @@
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowAt: Window&lt;BlockRow&gt;</ID>
     <ID>LongParameterList:BlockStore.kt:BlockLog$fun windowInBox: ActorRows</ID>
     <ID>LongParameterList:CommandBrackets.kt:Area</ID>
-    <ID>LongParameterList:CommandBrackets.kt:CommandBrackets.Bracketed$private fun bracket: Int</ID>
     <ID>LongParameterList:CommandBrackets.kt:Difference</ID>
     <ID>LongParameterList:CommandBrackets.kt:Difference$fun add</ID>
     <ID>LongParameterList:ContainerCapture.kt:ContainerCaptureListener</ID>
@@ -77,7 +76,6 @@
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun actorPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun boxPage: EntryPage</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$fun holderPage: EntryPage</ID>
-    <ID>LongParameterList:Storage.kt:RocksItemLog$fun owe</ID>
     <ID>LongParameterList:Storage.kt:RocksItemLog$private fun scan: EntryPage</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun coordinates: Component</ID>
     <ID>LongParameterList:Ui.kt:Ui$fun place: Component</ID>

@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
 
-// Longer than a call waits for its turn and then for its tool.
-private val REQUEST_LIMIT = Duration.ofSeconds(30)
+// Longer than a request takes to come in and then waits for its turn and for its tool.
+private val REQUEST_LIMIT = Duration.ofSeconds(45)
 private val TURN_LIMIT = Duration.ofSeconds(10)
 
 /**

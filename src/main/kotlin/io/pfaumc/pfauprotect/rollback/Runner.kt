@@ -176,7 +176,14 @@ internal class Reach(private val plugin: Plugin, private val blocks: BlockLogs) 
         val hold = ChunkHold(beyond(work, piles.values), beyond(work, mobs.values))
         if (!hold.take()) return null
         val loaded = hold.held.mapTo(HashSet()) { (level, chunk) -> Triple(level.world.uid, chunk.chunkX, chunk.chunkZ) }
-        await((piles + mobs).filterValues { sectionOf(it) in loaded }.keys)
+        var ready = false
+        try {
+            await((piles + mobs).filterValues { sectionOf(it) in loaded }.keys)
+            ready = true
+        } finally {
+            // Nobody else has it to let go of.
+            if (!ready) hold.release()
+        }
         return hold
     }
 
