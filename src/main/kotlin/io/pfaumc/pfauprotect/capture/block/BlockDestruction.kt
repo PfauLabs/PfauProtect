@@ -1445,8 +1445,8 @@ class BlockDestructionListener(
         val data = base.blockData
         // A retracting sticky piston is already the moving block here, and that block carries the
         // facing and the stickiness of the piston it stands for.
-        val facing = (data as? Directional)?.facing ?: return
-        val notch = CraftBlock.blockFaceToNotch(facing) ?: return
+        val notch = (data as? Directional)?.facing?.let(CraftBlock::blockFaceToNotch) ?: return
+        val facing = CraftBlock.notchToBlockFace(notch)
         val sticky = base.type == Material.STICKY_PISTON ||
             (data as? TechnicalPiston)?.type == TechnicalPiston.Type.STICKY
         val step = if (extending) facing else facing.oppositeFace

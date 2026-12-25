@@ -338,7 +338,6 @@
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onEntityChangeBlock</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$internal fun released: List&lt;Transfer&gt;</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun behindChange: Attributed?</ID>
-    <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun piston</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun watchShapes</ID>
     <ID>ReturnCount:BlockDestruction.kt:BlockDestructionListener$private fun whoSetOff: Attributed?</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR) fun onCompost</ID>
