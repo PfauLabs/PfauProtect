@@ -81,10 +81,13 @@ class LootListener(
     // Broken unopened, a cart or a boat rolls its loot as it falls out, with nothing to say whose it was, and its snapshot
     // would come back with the table still to be rolled. Before the handlers that read it.
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    fun onVehicleBreaks(event: VehicleDestroyEvent) {
-        if (!rollLoot((event.vehicle as CraftEntity).handle)) return
-        val inventory = (event.vehicle as InventoryHolder).inventory
+    fun onVehicleBreaks(event: VehicleDestroyEvent) = rolls(event.vehicle, (event.attacker as? Player)?.uniqueId)
+
+    /** Rolls the loot of a cart or a boat about to go, if it has any still to roll. */
+    fun rolls(vehicle: Entity, actor: UUID?) {
+        if (!rollLoot((vehicle as CraftEntity).handle)) return
+        val inventory = (vehicle as InventoryHolder).inventory
         val rolled = inventory.contents.mapNotNull { codec.stackOf(it) }
-        recordLoot(inventory, rolled, (event.attacker as? Player)?.uniqueId, containerHolders(inventory))
+        recordLoot(inventory, rolled, actor, containerHolders(inventory))
     }
 }

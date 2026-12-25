@@ -90,6 +90,7 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.rollback.Captures
 import io.pfaumc.pfauprotect.rollback.ChunkRollback
 import io.pfaumc.pfauprotect.rollback.Confiscations
+import io.pfaumc.pfauprotect.rollback.EntityHold
 import io.pfaumc.pfauprotect.rollback.EntityRollback
 import io.pfaumc.pfauprotect.rollback.Journal
 import io.pfaumc.pfauprotect.rollback.Rollbacks
@@ -116,7 +117,9 @@ import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.entity.Entity
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
+import org.bukkit.entity.Vehicle
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -134,6 +137,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.LongAdder
 import java.util.logging.Level
+import net.minecraft.world.entity.Entity as NmsEntity
 
 internal const val TARGET_RANGE = 6
 
@@ -438,7 +442,14 @@ class PfauProtectPlugin : JavaPlugin() {
             blocks,
             ledger,
             uncovered::submit,
-            EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
+            EntityRollback(
+                this,
+                blocks,
+                uncovered::submit,
+                formOf = ledger::form,
+                EntityHold(codec, captures, ledger::form, uncovered::submit),
+                entityCapture::forget,
+            ),
         )
         val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, chunkRollback, confiscations), codec)
         val checks = Passes(
@@ -458,6 +469,7 @@ class PfauProtectPlugin : JavaPlugin() {
         // Enabling after startup, every world is already loaded and none of them will ever raise the
         // load event again.
         for (world in server.worlds) if (world.name !in Settings.disabledWorlds) blocks.open(world.uid)
+        val loot = LootListener(this, codec, uncovered::submit)
         listen(
             // A change to a world with no base open is dropped rather than journalled, so this goes after
             // the load handler and after the bases opened by hand. Against the other handlers of equal
@@ -472,13 +484,14 @@ class PfauProtectPlugin : JavaPlugin() {
             entityCapture,
             capture,
             ItemUseListener(capture, codec),
-            LootListener(this, codec, uncovered::submit),
+            loot,
             ProjectileListener(capture, codec, mechanisms, origins),
         )
         val warnUnknownCreative = { entry: String ->
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
         val creativeModes = CreativeModes(this, stash, capture)
+        val holders = HolderListener(capture, codec, origins, ::onBlock)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
@@ -486,7 +499,7 @@ class PfauProtectPlugin : JavaPlugin() {
             },
             MobItemListener(codec, mechanisms, origins, inventories, ::onRegion),
             CommandListener(capture, codec, origins, ::onEntity),
-            HolderListener(capture, codec, origins, ::onBlock),
+            holders,
             MechanismCaptureListener(codec, mechanisms),
             // Breaking a shulker box, the nested capture writes the owner mark onto the stack that was
             // just dropped and the block capture then reads the form of that same stack. Handlers of equal
@@ -550,7 +563,20 @@ class PfauProtectPlugin : JavaPlugin() {
             blocks.get(world)?.submit(rows)
             attribution.commanded(world, rows)
         }
-        registerCommand(CommandBrackets(filed, codec, ledger, edits::reading, sink = uncovered::submit))
+
+        // `/kill` breaks a cart with no event: its loot, its end and what spills are written ahead, in the order a blow's are.
+        fun taken(entity: Entity, actor: UUID?): () -> Unit {
+            val spilling = entity is Vehicle && entity !is LivingEntity
+            if (spilling) loot.rolls(entity, actor)
+            entityCapture.ending(entity, actor)
+            if (spilling) holders.spills(entity, actor)
+            return {}
+        }
+
+        val read = { entity: NmsEntity, cause: Cause, actor: UUID? ->
+            if (cause == Cause.ENTITY_BROKEN) taken(entity.bukkitEntity, actor) else edits.reading(entity, cause, actor)
+        }
+        registerCommand(CommandBrackets(filed, codec, ledger, read, sink = uncovered::submit))
         if (Settings.metricsPort > 0) {
             // A port already taken costs the scrape, not the history: everything else is up by now.
             running.metrics = runCatching { metricsEndpoint(running) }

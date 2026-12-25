@@ -177,9 +177,19 @@ class EntityCaptureTest : BothPlanes() {
 
         val takenAway = dying(ground, 0f, ::starve)
         summoned.appeared(takenAway.uniqueId, alice)
-        capture.forget(takenAway.uniqueId)
+        capture.forget(takenAway.uniqueId, gone = true)
         die(capture, takenAway)
         assertEquals(0, rowsHere().count { it.uuid == takenAway.uniqueId })
+
+        // Brought back by a rollback, it dies again under the same id, and that is another death.
+        capture.forget(mob.uniqueId, gone = false)
+        die(capture, mob)
+        assertEquals(2, rowsHere().count { it.uuid == mob.uniqueId })
+        // So is one long after, with no rollback of this server's run between.
+        val old = UUID.randomUUID()
+        assertTrue(capture.firstSighting(old, now))
+        assertFalse(capture.firstSighting(old, now + 1))
+        assertTrue(capture.firstSighting(old, now + 60_000))
     }
 
     // A player who dies of their own arrow or their own dynamite is no grief between players. What fell
@@ -416,6 +426,35 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(alice, summoner.actor)
         assertEquals(Confidence.INFERRED, summoner.confidence)
         assertNull(diesOf(Confidence.NEARBY).actor)
+    }
+
+    // A command kills with no blow and no killer: whoever typed it is told ahead, and only for a death by it.
+    @Test
+    fun `a mob a kill command takes is written on whoever typed it`() {
+        fun diesOf(cause: DamageCause) = capture().let { capture ->
+            val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
+            capture.touch(mob)
+            capture.ending(mob, alice)
+            die(capture, mob)
+            rowsHere().single { it.uuid == mob.uniqueId }
+        }
+        assertEquals(alice, diesOf(DamageCause.KILL).actor)
+        assertNull(diesOf(DamageCause.FALL).actor)
+    }
+
+    // The game hands a mob's things to what it turns into before it says so: the one brought back has to wear them.
+    @Test
+    fun `a mob that turned is written with what it wore`() {
+        fun wears(item: String?) = CompoundTag().apply {
+            putString("id", "minecraft:zombie")
+            if (item != null) put("equipment", CompoundTag().apply { putString("mainhand", item) })
+        }
+        val sword = wears("minecraft:diamond_sword")
+        assertEquals(sword, nbtOf(wearing(bytesOf(wears(null)), bytesOf(sword))))
+        // One that kept its own, and one whose heir has nothing.
+        val shovel = wears("minecraft:iron_shovel")
+        assertEquals(shovel, nbtOf(wearing(bytesOf(shovel), bytesOf(sword))))
+        assertEquals(wears(null), nbtOf(wearing(bytesOf(wears(null)), bytesOf(wears(null)))))
     }
 
     // Prod: a mob's last damage named an arrow already gone, Folia threw on reading its shooter and the

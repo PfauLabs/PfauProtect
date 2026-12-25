@@ -2,11 +2,14 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
+import io.pfaumc.pfauprotect.capture.item.bookHeld
 import io.pfaumc.pfauprotect.capture.item.carriesInventory
 import io.pfaumc.pfauprotect.capture.item.containerHolders
+import io.pfaumc.pfauprotect.capture.item.heldBy
 import io.pfaumc.pfauprotect.capture.item.pocketSlot
 import io.pfaumc.pfauprotect.capture.item.returnsOnClose
 import io.pfaumc.pfauprotect.capture.item.slotIndex
@@ -19,6 +22,7 @@ import io.pfaumc.pfauprotect.model.CreativeStash
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerEnder
@@ -36,10 +40,12 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
+import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.craftbukkit.CraftWorld
+import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Item
@@ -447,26 +453,30 @@ private class Pocket(
     val get: (Int) -> ItemStack?,
     val put: (Int, ItemStack?) -> Unit,
     val filedUnder: ((Int) -> Holder)? = null,
+    // What a mob wears or holds, or a frame: a note on it says what somebody put there.
+    val worn: Boolean = false,
 )
 
 private fun pocketOf(inventory: Inventory, filedUnder: ((Int) -> Holder)? = null) =
     Pocket(inventory.size, inventory::getItem, inventory::setItem, filedUnder)
 
 // Every slot of an entity the ledger knows, under the names the captures give them: its pack or its pocket, what it wears
-// or holds, a frame's item. What is taken is written here, so the notes the captures keep on the entity go with it.
-private fun pocketsOf(entity: Entity, form: ByteArray, pockets: MobInventories): List<Pocket> {
+// or holds, a frame's item. What is taken is written here, so the notes the captures keep on the entity go with it. [inPocket]
+// names a slot of a mob's pocket, once it has been changed.
+private fun pocketsOf(entity: Entity, inPocket: (Int) -> Holder): List<Pocket> {
     val inventory = (entity as? InventoryHolder)?.inventory
     val pack = when {
         inventory == null -> null
-        carriesInventory(entity) -> pocketOf(inventory) { slot -> pockets.thrown(entity, form) ?: pocketSlot(entity, slot) }
+        carriesInventory(entity) -> pocketOf(inventory, inPocket)
         else -> containerHolders(inventory)?.let { pocketOf(inventory, it) }
     }
     val worn = (entity as? LivingEntity)?.let(::wornBy)
     val framed = (entity as? ItemFrame)?.let { frame ->
-        Pocket(1, { frame.item }, { slot, stack ->
+        val put = { slot: Int, stack: ItemStack? ->
             frame.setItem(stack, false)
             if (stack == null) unbookHeld(frame, slot)
-        }) { EntitySlot(frame.uniqueId, it) }
+        }
+        Pocket(1, { frame.item }, put, { EntitySlot(frame.uniqueId, it) }, worn = true)
     }
     return listOfNotNull(pack, worn, framed)
 }
@@ -474,10 +484,126 @@ private fun pocketsOf(entity: Entity, form: ByteArray, pockets: MobInventories):
 private fun wornBy(entity: LivingEntity): Pocket? {
     val gear = entity.equipment ?: return null
     val slots = EquipmentSlot.entries.filter(entity::canUseEquipmentSlot)
-    return Pocket(slots.size, { gear.getItem(slots[it]) }, { i, stack ->
+    val put = { i: Int, stack: ItemStack? ->
         gear.setItem(slots[i], stack, true)
         if (stack == null) unbookHeld(entity, slotIndex(slots[i]))
-    }) { EntitySlot(entity.uniqueId, slotIndex(slots[it])) }
+    }
+    return Pocket(slots.size, { gear.getItem(slots[it]) }, put, { EntitySlot(entity.uniqueId, slotIndex(slots[it])) }, worn = true)
+}
+
+/** What live entities hold, as a rollback empties and fills them, each on its own thread. */
+class EntityHold(
+    private val codec: ItemFormCodec,
+    private val captures: Captures,
+    private val formOf: (Long) -> ByteArray?,
+    private val sink: (List<Transfer>) -> Unit,
+) {
+    // One slot of an entity, under its name in the ledger.
+    private class Place(val under: EntitySlot, val pocket: Pocket, val index: Int) {
+        var stack: ItemStack?
+            get() = pocket.get(index)?.takeUnless { it.isEmpty }
+            set(value) = pocket.put(index, value)
+    }
+
+    private fun placesIn(entity: Entity): List<Place> = pocketsOf(entity) { pocketSlot(entity, it) }.flatMap { pocket ->
+        (0 until pocket.size).map { Place(checkNotNull(pocket.filedUnder)(it) as EntitySlot, pocket, it) }
+    }
+
+    /**
+     * Lays what an entity holds on the ground before a rollback takes it out of the world, at [at]: others' things would be
+     * gone with it, and a cart would spill its chest with nobody to write that. What is loot there is found lying.
+     */
+    fun layOut(entity: Entity, actor: UUID?, at: Long) {
+        // One nobody opened yet has nothing in it, and only looking would roll its loot.
+        ((entity as CraftEntity).handle as? ContainerEntity)?.takeIf(::lootWaits)?.setContainerLootTable(null)
+        captures.pockets.caughtUp(entity)
+        val booked = heldBy(entity).keys
+        val rows = placesIn(entity).mapNotNull { place ->
+            val stack = place.stack
+            // What it came into the world wearing is its own, and on no record.
+            val encoded = codec.encodeOrNull(stack)?.takeIf { !place.pocket.worn || place.under.slot in booked }
+            if (stack == null || encoded == null) return@mapNotNull null
+            place.stack = null
+            val pile = lay(entity, stack)
+            Transfer(Cause.CONTAINER_BREAK_DROP, place.under, pile, encoded.form, encoded.damage, encoded.count, at, actor = actor)
+        }
+        captures.pockets.forget(entity)
+        if (rows.isNotEmpty()) sink(rows)
+    }
+
+    private fun lay(entity: Entity, stack: ItemStack): ItemEntityRef {
+        val n = stack.amount
+        return ItemEntityRef(entity.world.dropItem(entity.location, stack) { captures.items.forgetBirth(it.uniqueId, n) }.uniqueId)
+    }
+
+    // So many of a form more, or below zero less, in a slot by what others did.
+    private class Net(val under: EntitySlot, val form: ByteArray, val damage: Int?, val qty: Int)
+
+    /**
+     * Puts an entity [back], and does to its slots again what [others] did to them since the moment it goes back to: what they
+     * put in would be gone, and what they took would be there twice. With no [back] it was made anew, and so are their things.
+     */
+    fun keeping(entity: Entity, others: List<LedgerEntry>, actor: UUID?, back: (() -> Unit)?) {
+        val nets = others.groupBy { it.holder as EntitySlot to it.itemFormId }.mapNotNull { (key, all) ->
+            val sum = all.sumOf { it.qty }
+            formOf(key.second)?.takeIf { sum != 0 }?.let { Net(key.first, it, all.last().damage, sum) }
+        }
+        val held = nets.filter { it.qty > 0 }.associateWith { net ->
+            if (back == null) codec.decode(net.form, net.qty, net.damage).let(CraftItemStack::asBukkitCopy) else heldIn(entity, net)
+        }
+        back?.invoke()
+        if (nets.isEmpty()) return
+        val rows = ArrayList<Transfer>()
+        fun row(from: Holder, to: Holder, net: Net, qty: Int) {
+            if (qty > 0) rows += Transfer(Cause.ROLLBACK, from, to, net.form, net.damage, qty, System.currentTimeMillis(), actor = actor)
+        }
+        // What went out first: it may lie where something came in.
+        for (net in nets.sortedBy { it.qty }) {
+            if (net.qty < 0) {
+                row(Void, net.under, net, -net.qty - takeOut(entity, net))
+            } else {
+                val stack = held[net]
+                row(net.under, Void, net, net.qty - (stack?.amount ?: 0))
+                if (stack != null) for ((to, n) in putIn(entity, net, stack)) if (to != net.under) row(net.under, to, net, n)
+            }
+        }
+        captures.pockets.rebook(entity)
+        if (rows.isNotEmpty()) sink(rows)
+    }
+
+    private fun matches(stack: ItemStack, net: Net) = codec.encodeOrNull(stack)?.form?.contentEquals(net.form) == true
+
+    private fun heldIn(entity: Entity, net: Net): ItemStack? = placesIn(entity).firstOrNull { it.under == net.under }?.stack
+        ?.takeIf { matches(it, net) }?.let { stack -> stack.clone().apply { amount = minOf(amount, net.qty) } }
+
+    private fun takeOut(entity: Entity, net: Net): Int {
+        val place = placesIn(entity).firstOrNull { it.under == net.under }
+        val stack = place?.stack?.takeIf { matches(it, net) } ?: return 0
+        val n = minOf(stack.amount, -net.qty)
+        place.stack = if (n == stack.amount) null else stack.clone().apply { amount -= n }
+        return n
+    }
+
+    // Into its own slot, or where that is full by now into a free one beside it, or else on the ground. How many went where.
+    private fun putIn(entity: Entity, net: Net, stack: ItemStack): List<Pair<Holder, Int>> {
+        val places = placesIn(entity)
+        val own = places.firstOrNull { it.under == net.under }
+        val beside = if (own == null || own.pocket.worn) emptyList() else places.filter { it.pocket === own.pocket && it.stack == null }
+        val went = ArrayList<Pair<Holder, Int>>()
+        var left = stack.amount
+        for (place in listOfNotNull(own) + beside) {
+            val there = place.stack
+            val room = if (there == null) stack.maxStackSize else if (matches(there, net)) there.maxStackSize - there.amount else 0
+            val n = minOf(left, room)
+            if (n <= 0) continue
+            left -= n
+            place.stack = stack.clone().apply { amount = n + (there?.amount ?: 0) }
+            if (place.pocket.worn) bookHeld(entity, place.under.slot, net.form)
+            went += place.under to n
+        }
+        if (left > 0) went += lay(entity, stack.clone().apply { amount = left }) to left
+        return went
+    }
 }
 
 // What lies in a grid or on a bench falls back into their hands as it closes. The passes leave those slots to whoever's they
@@ -528,7 +654,7 @@ internal class Haul(
         val carried = if (stash == null) {
             pocketOf(player.inventory)
         } else {
-            Pocket(stash.size, stash::get, { slot, stack -> stash[slot] = stack }) { CreativeStash(player.uniqueId, it) }
+            Pocket(stash.size, stash::get, { slot, stack -> stash[slot] = stack }, { CreativeStash(player.uniqueId, it) })
         }
         val cursor = Pocket(1, { player.itemOnCursor }, { _, stack -> player.setItemOnCursor(stack) })
         // The pass reads an ender chest only while it is open; shut, nothing would write this.
@@ -542,7 +668,7 @@ internal class Haul(
 
     /** Out of an entity's own slots, then out of the shulker boxes in them. On the entity's own thread. */
     fun outOf(entity: Entity, pockets: MobInventories) {
-        val all = pocketsOf(entity, form, pockets)
+        val all = pocketsOf(entity) { slot -> pockets.thrown(entity, form) ?: pocketSlot(entity, slot) }
         for (pocket in all) outOf(pocket)
         outOfBoxesIn(all)
     }

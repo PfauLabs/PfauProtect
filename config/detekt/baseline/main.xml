@@ -381,7 +381,6 @@
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onWornThrough</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun byEntity: Culprit</ID>
-    <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun culpritOf: Culprit</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun handled</ID>
     <ID>ReturnCount:EntityCapture.kt:EntityCapture$private fun removed</ID>
     <ID>ReturnCount:Holders.kt:HolderListener$private fun poweredChain: List&lt;Block&gt;?</ID>

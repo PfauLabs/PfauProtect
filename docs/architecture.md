@@ -188,7 +188,10 @@ changed back, returned to where they stood), and a player killed by the one roll
 them. One led away within the window, by its first row or a later one, goes back where the first row found it; if it
 was also changed in the window, its NBT and slots go back as that row has them too: a horse tamed on the ride is
 untamed again, an allay handed an item follows whoever it followed before (its brain stays as it is now, but for
-`liked_player`). One only led keeps its NBT as it is now. An entity's line in a lookup carries a `[history]` button,
+`liked_player`). What others put into its slots or took out of them meanwhile is done to them again (`SlotMoves`,
+`EntityHold.keeping`), as a chest keeps it; how it went, with all that fell out of it, is undone whole. One taken away lays what it
+holds on the ground first (`EntityHold.layOut`), and its removal's row is after that: undone, it comes back empty and those
+things stay where they are. One only led keeps its NBT as it is now. An entity's line in a lookup carries a `[history]` button,
 `/pp entity <uuid> <place token> <type>`: that entity's rows in the nine chunks around the line's place, the same
 answer as the inspector's click on it, so a mob killed or brought back can be read from there. Every player death is an entity row; one with no player behind it (fall, lava, mob) has cause `player_died`
 and no actor, and only `action:-inventory` gives its loss back. A death and a popped totem are also indexed in `by_actor` under the

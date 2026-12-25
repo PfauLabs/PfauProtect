@@ -37,9 +37,7 @@ import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.storage.Parked
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
-import net.minecraft.nbt.NbtIo
 import net.minecraft.nbt.StringTag
-import net.minecraft.nbt.Tag
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.ai.memory.MemoryModuleType
@@ -105,10 +103,6 @@ import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.event.world.EntitiesLoadEvent
 import org.bukkit.event.world.EntitiesUnloadEvent
 import org.bukkit.persistence.PersistentDataType
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -220,69 +214,27 @@ internal fun snapshotOf(entity: Entity): ByteArray? = snapshotOf((entity as Craf
 internal fun keepsItsPlace(entity: NmsEntity): Boolean =
     entity !is Mob || entity.isPersistenceRequired || entity.requiresCustomPersistence() || !entity.removeWhenFarAway(Double.MAX_VALUE)
 
-/**
- * What of an entity's NBT changes by itself from one tick to the next: where it is and how it moves, how
- * hurt or hungry or old it is, what it remembers, the server's own bookkeeping. A player's hand is not
- * behind any of it, so two snapshots differing only here are the same entity, and a rollback putting an
- * entity back keeps these as they are now. What it carries is the item plane's and stays significant.
- */
-internal val VOLATILE = setOf(
-    "Pos", "Motion", "Rotation", "FallDistance", "fall_distance", "Fire", "fire", "Air", "OnGround",
-    "PortalCooldown", "Health", "HurtTime", "HurtByTimestamp", "DeathTime", "AbsorptionAmount", "Brain",
-    "InLove", "LoveCause", "Age", "ForcedAge", "TicksFrozen", "active_effects", "attributes", "Leash", "leash",
-    "Offers", "Xp", "LastRestock", "RestocksToday", "LastGossipDecay", "Gossips", "FoodLevel", "EatingHaystack",
-    "Paper.Origin", "Paper.OriginWorld", "Paper.SpawnReason", "Spigot.ticksLived", "Bukkit.updateLevel",
-    "Bukkit.Aware", "WorldUUIDLeast", "WorldUUIDMost",
-    // A pet sat down or stood up: only its owner can, so it is never anybody else's doing.
-    "Sitting",
-    // Getting in or out is where it is, and a player's ride is written as one led away.
-    VEHICLE, RIDERS,
-)
+// Positions whose recent change may answer for a death, asked of the journal off the region thread, and whether its row is
+// written when none of them does.
+private class Doubt(val around: List<WorldBlock> = emptyList(), val worth: Boolean = true)
 
-internal fun nbtOf(bytes: ByteArray): CompoundTag = NbtIo.read(DataInputStream(ByteArrayInputStream(bytes)))
-
-internal fun bytesOf(tag: CompoundTag): ByteArray {
-    val bytes = ByteArrayOutputStream()
-    DataOutputStream(bytes).use { NbtIo.write(tag, it) }
-    return bytes.toByteArray()
+private fun Attribution.burntBy(damage: EntityDamageEvent?, entity: Entity, lit: Attributed?): Attributed? = when (damage?.cause) {
+    DamageCause.FIRE, DamageCause.FIRE_TICK, DamageCause.LAVA ->
+        // Lava burns from the block it touches, which is not always the block the mob stands in.
+        (damage as? EntityDamageByBlockEvent)?.damager?.let { placerAt(positionOf(it), it) } ?: lit
+            ?: placerAt(
+                positionOf(entity.location.block),
+                if (damage.cause == DamageCause.LAVA) "minecraft:lava" else "minecraft:fire",
+            )
+    else -> null
 }
 
-internal fun significant(tag: CompoundTag): CompoundTag = tag.copy().also { copy ->
-    for (key in VOLATILE) copy.remove(key)
-    // The plugin's own mark is no hand of a player's, and neither is what other plugins keep on the entity:
-    // CoreProtect marks one on every click. The slots this plugin booked go with what it carries.
-    (copy.get("BukkitValues") as? CompoundTag)?.let { values ->
-        for (key in values.keySet().toList()) if (key == TOUCHED.toString() || !key.startsWith(OWN_KEYS)) values.remove(key)
-        if (values.isEmpty) copy.remove("BukkitValues")
-    }
+// A blow by hand is dealt within reach, so the hand that dealt it is on this region as well.
+private fun weaponOf(damager: Entity): String = if (damager is Player) {
+    damager.inventory.itemInMainHand.type.takeUnless { it.isAir }?.key?.toString().orEmpty()
+} else {
+    typeOf(damager)
 }
-
-private const val OWN_KEYS = "pfauprotect:"
-
-/**
- * The entity as it was, but with the marks other plugins keep on it as they are now: their bookkeeping is
- * not the player's to undo, and taking it back would only lead them astray.
- */
-internal fun keepingOthersMarks(before: CompoundTag, now: CompoundTag): CompoundTag {
-    val ours = (before.get("BukkitValues") as? CompoundTag)?.copy() ?: CompoundTag()
-    for (key in ours.keySet().toList()) if (!key.startsWith(OWN_KEYS)) ours.remove(key)
-    (now.get("BukkitValues") as? CompoundTag)?.let { theirs ->
-        for (key in theirs.keySet()) if (!key.startsWith(OWN_KEYS)) theirs.get(key)?.let { ours.put(key, it.copy()) }
-    }
-    return before.copy().also { if (ours.isEmpty) it.remove("BukkitValues") else it.put("BukkitValues", ours) }
-}
-
-internal fun changedBetween(before: ByteArray, after: ByteArray): Boolean {
-    val was = nbtOf(before)
-    val now = nbtOf(after)
-    return significant(was) != significant(now) || likedOf(was) != likedOf(now)
-}
-
-// Whom an allay brings what it collects to: whoever last handed it an item. The one memory in a brain that a
-// hand sets, and an allay given an item flies off after its thief.
-internal const val LIKED = "minecraft:liked_player"
-
-internal fun likedOf(tag: CompoundTag): Tag? = tag.getCompoundOrEmpty("Brain").getCompoundOrEmpty("memories").get(LIKED)
 
 internal class Culprit(val cause: Cause, val by: Attributed?)
 
@@ -625,7 +577,7 @@ class EntityCapture(
         val crammed = entity.lastDamageCause?.cause == DamageCause.CRAMMING
         val worth = summoner != null || worthAlone(entity, touched, crammed)
         if (!worth && around.isEmpty()) return
-        removed(entity, culprit, deathOf(event.damageSource), around, worth)
+        removed(entity, culprit, deathOf(event.damageSource), Doubt(around, worth))
     }
 
     // Who sheared a mooshroom, for the cow it turns into a moment later.
@@ -675,7 +627,11 @@ class EntityCapture(
     private fun transformed(old: Entity, heirs: List<Entity>, reason: TransformReason, by: Attributed?) {
         val touched = old.persistentDataContainer.has(TOUCHED)
         if (by.culprit() == null && !worthAlone(old, touched)) return
-        removed(old, Culprit(Cause.MOB_TRANSFORM, by), "$TRANSFORMED${reason.name.lowercase()}" to null)
+        // What it wore is on the heir by now, but for a bolt's, which leaves the old one its own and dresses the new one anew.
+        val dressed = heirs.singleOrNull().takeIf { reason != TransformReason.LIGHTNING }
+        removed(old, Culprit(Cause.MOB_TRANSFORM, by), "$TRANSFORMED${reason.name.lowercase()}" to null, snapshot = {
+            snapshotOf(old)?.let { nbt -> dressed?.let(::snapshotOf)?.let { wearing(nbt, it) } ?: nbt }
+        })
         for (heir in heirs) {
             if (touched) touch(heir)
             created(heir, Cause.MOB_TRANSFORM, by, mark = false)
@@ -821,13 +777,6 @@ class EntityCapture(
         hit(ChatKind.HIT, victim, weaponOf(damager), by, event.finalDamage)
     }
 
-    // A blow by hand is dealt within reach, so the hand that dealt it is on this region as well.
-    private fun weaponOf(damager: Entity): String = if (damager is Player) {
-        damager.inventory.itemInMainHand.type.takeUnless { it.isAir }?.key?.toString().orEmpty()
-    } else {
-        typeOf(damager)
-    }
-
     // `by` is one a caller already took a culprit from, so its actor is the one who struck.
     private fun hit(kind: ChatKind, victim: Player, weapon: String, by: Attributed, damage: Double) {
         val at = victim.location
@@ -878,12 +827,29 @@ class EntityCapture(
 
     internal fun firstSighting(entity: UUID, now: Long): Boolean {
         if (seen.size > SEEN_CAP && sweepDue(seenSwept, now)) seen.values.removeIf { now - it > SEEN_MILLIS }
-        return seen.putIfAbsent(entity, now) == null
+        var first = false
+        // One brought back dies again under the same id.
+        seen.compute(entity) { _, at -> if (at == null || now - at > SEEN_MILLIS) now.also { first = true } else at }
+        return first
     }
 
-    /** Marks an entity whose removal is written elsewhere (a rollback taking it away), so its removal event writes no second row. */
-    fun forget(entity: UUID) {
-        seen[entity] = System.currentTimeMillis()
+    /**
+     * Tells of an entity whose removal is written elsewhere (a rollback taking it away), so its removal event writes no second
+     * row; or, not [gone], that it is back, and its next end is one of its own.
+     */
+    fun forget(entity: UUID, gone: Boolean) {
+        if (gone) seen[entity] = System.currentTimeMillis() else seen.remove(entity)
+    }
+
+    /**
+     * One a command of [actor]'s is about to take out of the world. A cart is written as it stands: by the time it is out, it has
+     * spilled its chest. A mob's death says the rest.
+     */
+    fun ending(entity: Entity, actor: UUID?) {
+        val by = actor?.let { Attributed(it, Confidence.FACT) }
+        if (entity is LivingEntity && by != null) alight[entity.uniqueId] = by to System.currentTimeMillis()
+        val own = Cause.ENTITY_BROKEN
+        if (isFrameOrVehicle(entity)) removed(entity, by?.let { Culprit(own, it) } ?: culpritOf(entity, own))
     }
 
     // A mob let out of a bucket names no player on its spawn; the emptying that lets it out comes first, on
@@ -952,21 +918,21 @@ class EntityCapture(
     }
 
     /**
-     * `around` are positions whose recent change may answer for the death, asked of the journal off the
-     * region thread; `worth` says whether the row is written when none of them does.
      */
     private fun removed(
         entity: Entity,
         culprit: Culprit,
         death: Pair<String?, String?> = null to null,
-        around: List<WorldBlock> = emptyList(),
-        worth: Boolean = true,
+        doubt: Doubt = Doubt(),
+        snapshot: () -> ByteArray? = { snapshotOf(entity) },
     ) {
         if (entity is LeashHitch) return
+        val around = doubt.around
+        val worth = doubt.worth
         val now = System.currentTimeMillis()
         if (!firstSighting(entity.uniqueId, now)) return
         val log = logs.get(entity.world.uid) ?: return
-        val nbt = snapshotOf(entity) ?: return
+        val nbt = snapshot() ?: return
         val block = entity.location.block
         val uuid = entity.uniqueId
         val type = typeOf(entity)
@@ -1011,22 +977,19 @@ class EntityCapture(
     /**
      * Who killed it: the player the game names as killer; else what hit it last, followed to whoever stands
      * behind that; else the fire or the lava it burned in, to whoever put that down. `lit` is who set it
-     * alight, taken off the table by the death.
+     * alight or named it in a `/kill`, taken off the table by the death.
      */
     private fun culpritOf(entity: Entity, own: Cause, lit: Pair<Attributed, Long>? = alight[entity.uniqueId]): Culprit {
-        (entity as? LivingEntity)?.killer?.let { return Culprit(own, it.witnessed()) }
+        val killer = (entity as? LivingEntity)?.killer
         val damage = entity.lastDamageCause
-        (damage as? EntityDamageByEntityEvent)?.damager?.let { return byEntity(it, own) }
-        val at = positionOf(entity.location.block)
-        val by = when (damage?.cause) {
-            DamageCause.FIRE, DamageCause.FIRE_TICK, DamageCause.LAVA ->
-                // Lava burns from the block it touches, which is not always the block the mob stands in.
-                (damage as? EntityDamageByBlockEvent)?.damager?.let { attribution.placerAt(positionOf(it), it) }
-                    ?: lit?.takeIf { System.currentTimeMillis() - it.second <= BURN_MILLIS }?.first
-                    ?: attribution.placerAt(at, if (damage.cause == DamageCause.LAVA) "minecraft:lava" else "minecraft:fire")
-            else -> null
+        val damager = (damage as? EntityDamageByEntityEvent)?.damager
+        val fresh = lit?.takeIf { System.currentTimeMillis() - it.second <= BURN_MILLIS }?.first
+        return when {
+            killer != null -> Culprit(own, killer.witnessed())
+            damager != null -> byEntity(damager, own)
+            damage?.cause == DamageCause.KILL -> Culprit(own, fresh)
+            else -> Culprit(own, attribution.burntBy(damage, entity, fresh)?.inferred())
         }
-        return Culprit(own, by?.inferred())
     }
 
     /**

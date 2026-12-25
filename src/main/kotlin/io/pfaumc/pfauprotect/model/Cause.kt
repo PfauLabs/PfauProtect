@@ -89,7 +89,7 @@ enum class Cause(val id: Int) {
     // A container item given the name its contents are filed under.
     CONTAINER_NAMED(0xA8),
 
-    // A player died with no player behind it: a fall, lava, a mob, `/kill`.
+    // A player died with no player behind it: a fall, lava, a mob, their own `/kill`.
     PLAYER_DIED(0xA9),
 
     // Rows brought over from a CoreProtect database (`importer/`), all older than this plugin's own: the

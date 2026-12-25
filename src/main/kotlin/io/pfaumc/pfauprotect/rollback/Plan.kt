@@ -91,6 +91,12 @@ class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, va
  */
 class EntityTags(val before: ByteArray?, val health: Float?, val left: ByteArray?, val commanded: Set<String> = emptySet())
 
+// Where an entity keeps what it holds, and the notes of that.
+private val HOLDING = setOf("Items", "Inventory", "equipment", "Item", "BukkitValues")
+
+/** What the slots of an entity did since the moment it goes back to: [undone] with it, and what [others] did, which stays. */
+class SlotMoves(val undone: List<LedgerEntry> = emptyList(), val others: List<LedgerEntry> = emptyList())
+
 /**
  * What a rollback does to one entity. `oldest` is the row of its `story` in the window that says what the
  * entity goes back to. `slots` are what its own slots gave up or took since, given back along with it.
@@ -100,9 +106,11 @@ class EntityPlan(
     story: List<EntityRow>,
     val oldest: EntityRow,
     tags: EntityTags,
-    val slots: List<LedgerEntry>,
+    val moves: SlotMoves,
     val bucket: Bucketed?,
 ) {
+    val slots: List<LedgerEntry> get() = moves.undone
+
     val uuid: UUID get() = oldest.uuid
     val type: String get() = oldest.type
 
@@ -150,10 +158,11 @@ class EntityPlan(
 
     /** Whether [now] is another entity than the one to go back to, by what a hand or a command can change. */
     internal fun differs(now: ByteArray): Boolean {
-        val was = checkNotNull(before) { "$type $uuid has nothing to go back to" }
-        if (changedBetween(was, now)) return true
-        val wanted = nbtOf(was)
+        val wanted = nbtOf(checkNotNull(before) { "$type $uuid has nothing to go back to" })
         val current = nbtOf(now)
+        // What others put in or took stays: with nothing of the slots left to undo, they are as they should be.
+        if (moves.others.isNotEmpty() && moves.undone.isEmpty()) for (key in HOLDING) listOf(wanted, current).forEach { it.remove(key) }
+        if (changedBetween(wanted, current)) return true
         return commanded.any { wanted.get(it) != current.get(it) }
     }
 

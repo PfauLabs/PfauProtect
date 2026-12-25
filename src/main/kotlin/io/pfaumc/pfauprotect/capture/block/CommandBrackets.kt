@@ -57,7 +57,7 @@ import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 // The commands that rewrite blocks and what they hold. `/item` is not registered on Canvas at all.
-private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant")
+private val BLOCK_COMMANDS = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant", "kill")
 
 // Of `/execute`, only where it stores what the command behind it answers.
 private val STORES = listOf("result", "success").flatMap { kind -> listOf("block", "entity").map { listOf("store", kind, it) } }
@@ -433,7 +433,8 @@ class CommandBrackets(
     private val file: (UUID, List<BlockChange>) -> Unit,
     private val codec: ItemFormCodec,
     private val placed: PlacedForms,
-    // Reads an entity on its own thread; what it returns files what has changed since.
+    // Reads an entity on its own thread; what it returns files what has changed since. One `/kill` is about to take is only
+    // read, under [Cause.ENTITY_BROKEN]: what its end was is written as it ends.
     private val edited: (NmsEntity, Cause, UUID?) -> () -> Unit,
     private val threads: Threads = Threads(),
     private val sink: (List<Transfer>) -> Unit,
@@ -445,6 +446,7 @@ class CommandBrackets(
         DATA(Cause.CMD_DATA_MERGE, Cause.CMD_DATA_MERGE),
         LOOT(Cause.CMD_LOOT, Cause.CMD_LOOT),
         ENCHANT(Cause.CMD_ENCHANT, Cause.CMD_ENCHANT),
+        KILL(Cause.ENTITY_BROKEN, Cause.ENTITY_BROKEN),
         ;
 
         companion object {
@@ -576,10 +578,21 @@ class CommandBrackets(
                     Cause.CMD_SUMMON_ITEMS,
                     SummonCommand::class.java,
                 )
+                name == "kill" -> killed(named, context)
                 named != null && entities.isNotEmpty() ->
                     answered(entities.map { Late(Edited(it, by(context)), alone = named.found.size == 1) }, named.handedTo(context))
                 else -> overBlocks(context)
             }
+        }
+
+        // Players as well: whose hand it was their death does not say. With nobody named, it takes whoever runs it.
+        private fun killed(named: Named?, context: CommandContext<CommandSourceStack>): Int {
+            val found = named?.found ?: listOfNotNull(context.source.entity).takeIf { context.nodes.size == 1 }.orEmpty()
+            for (one in found.map { Edited(it, by(context)) }) {
+                val file = { one.read().invoke() }
+                if (one.owned()) file() else one.queue(file)
+            }
+            return original.run(named?.handedTo(context) ?: context)
         }
 
         private fun by(context: CommandContext<CommandSourceStack>) = By(Writes.of(name), context.source.typedBy)
@@ -714,9 +727,9 @@ class CommandBrackets(
         }
     }
 
-    // The entities a `/data`, a `/loot replace` or an `/enchant` writes to.
+    // The entities a `/data`, a `/loot replace` or an `/enchant` writes to, and those a `/kill` takes.
     private fun entitiesWritten(name: String, context: CommandContext<CommandSourceStack>): Named? {
-        if (name == "enchant") return Named("targets", EntityArgument.getEntities(context, "targets").toList())
+        if (name == "enchant" || name == "kill") return Named("targets", EntityArgument.getEntities(context, "targets").toList())
         val words = context.nodes.drop(1).map { it.node.name }
         if (words.getOrNull(1) != "entity") return null
         return when (words.first()) {

@@ -14,6 +14,7 @@ import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
+import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.command.stateName
@@ -26,6 +27,7 @@ import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.model.ownHolders
@@ -165,6 +167,9 @@ private class PassedBy(kept: List<BlockRow>, private val nature: List<BlockRow>)
 // How far apart the entity row and the slot's change of one bucketing can be: the pass that books the
 // slot runs a tick or so after the event that writes the row.
 private const val BUCKETING_MILLIS = 5_000L
+
+// What falls out of an entity is written a moment before or after the row that says it went.
+private const val GOING_MILLIS = 50L
 
 /** The change of bucket that took this mob up, from the slots of the player the row names. */
 internal fun bucketOf(ledger: RocksItemLog, row: EntityRow): Bucketed? {
@@ -909,7 +914,7 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         // Changed or led first and bucketed after: the bucket is the removal's, not the first row's.
         val bucketed = story.filter { it.kind == EntityKind.REMOVED }.maxByOrNull { it.eventId } ?: oldest
         val at = WorldBlock(asked.world, oldest.x, oldest.y, oldest.z)
-        return EntityPlan(at, story, oldest, tags, if (story.isStruckOnly) emptyList() else slots, bucketOf(ledger, bucketed))
+        return EntityPlan(at, story, oldest, tags, if (story.isStruckOnly) SlotMoves() else slots, bucketOf(ledger, bucketed))
     }
 
     private fun tagsOf(oldest: EntityRow, story: List<EntityRow>): EntityTags {
@@ -935,9 +940,9 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         }
     }
 
-    // Whatever its own slots did after the moment it goes back to has to be undone with it, whoever
-    // did it: the NBT it goes back to already holds them as they were then.
-    private fun slotsSince(oldest: EntityRow, story: List<EntityRow>): List<LedgerEntry>? {
+    // Whatever its own slots did after the moment it goes back to is undone with it: the NBT it goes back to already holds them
+    // as they were then. But for what others put into it or took out of it, as in a chest: that is done to it again.
+    private fun slotsSince(oldest: EntityRow, story: List<EntityRow>): SlotMoves? {
         val page = ledger.holderPage(EntitySlot(oldest.uuid, 0), oldest.timestamp, asked.toTs, limit = MAX_ROLLBACK_ROWS)
         refused = when {
             !page.complete -> tooMuch(History.ENTITY, "item rows cap $MAX_ROLLBACK_ROWS of the slots of ${oldest.uuid}")
@@ -948,10 +953,30 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         // An earlier rollback's postings put the slots back as the NBT already holds them; only a run that
         // undoes that rollback, and so keeps its entity row, undoes them too, and with them what they gave back.
         val undoingRollback = story.any { it.cause == Cause.ROLLBACK }
-        val undone = if (undoingRollback) page.entries.mapTo(HashSet()) { it.txId } else emptySet()
-        val givenBack = ledger.compensated(page.entries.map { it.ref }).filterValues { it !in undone }
-        return page.entries.filter {
+        val own = if (undoingRollback) page.entries.mapTo(HashSet()) { it.txId } else emptySet()
+        val givenBack = ledger.compensated(page.entries.map { it.ref }).filterValues { it !in own }
+        val since = page.entries.filter {
             it.ref !in givenBack && it.cause != Cause.PURGE_OPENING && (undoingRollback || it.cause != Cause.ROLLBACK)
         }
+        return apart(since, story)
     }
+
+    private fun apart(since: List<LedgerEntry>, story: List<EntityRow>): SlotMoves {
+        // How it went, everything that was in it with it, is one with its going, whoever's rows those are.
+        val went = story.filter { it.kind == EntityKind.REMOVED }.minOfOrNull { it.timestamp - GOING_MILLIS } ?: Long.MAX_VALUE
+        val (others, undone) = since.partition { it.timestamp < went && it.changesHands && !asked.keeps.keeps(it) }
+        // A box or a bundle cannot be made anew here with what it holds: one that fell out stays where it is by now.
+        val boxes = if (went == Long.MAX_VALUE) {
+            emptySet()
+        } else {
+            others.groupBy { it.itemFormId }.filter { (form, all) -> all.sumOf { it.qty } > 0 && isNamed(form) }.keys
+        }
+        return SlotMoves(undone.filterNot { it.itemFormId in boxes && it.timestamp >= went }, others.filterNot { it.itemFormId in boxes })
+    }
+
+    private fun isNamed(formId: Long) = ledger.form(formId)?.let(NestedItems::ownerIn) != null
+
+    // To or from somebody or some place, and no guess of what was in it all along: a horse's oats eaten, a sword worn through
+    // go back with it.
+    private val LedgerEntry.changesHands: Boolean get() = counterparty != Void && cause != Cause.INVENTORY_LOAD
 }

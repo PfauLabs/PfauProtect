@@ -268,11 +268,12 @@ class HolderListener(
     // What falls out of a chest boat or a chest minecart falls straight out of its slots, with no drop
     // event of its own, right after this one.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onVehicleDestroy(event: VehicleDestroyEvent) {
-        val vehicle = event.vehicle
+    fun onVehicleDestroy(event: VehicleDestroyEvent) = spills(event.vehicle, (event.attacker as? Player)?.uniqueId)
+
+    /** A cart or a boat goes, and its chest falls out of it the moment it does. */
+    fun spills(vehicle: Entity, actor: UUID?) {
         val contents = (vehicle as? InventoryHolder)?.inventory?.contents ?: return
         val spot = spotOf(vehicle.location)
-        val actor = (event.attacker as? Player)?.uniqueId
         for ((slot, stack) in contents.withIndex()) {
             val encoded = codec.encodeOrNull(stack) ?: continue
             origins.expect(

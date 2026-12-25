@@ -82,7 +82,7 @@ class CommandBracketsTest : BothPlanes() {
             true,
         )
         val brackets = CommandBrackets(filing, codec, NoPlacedForms, { _, _, _ -> {} }) {}
-        fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant")
+        fun executors() = listOf("setblock", "fill", "clone", "place", "data", "loot", "summon", "enchant", "kill")
             .flatMap { listOf(it, "minecraft:$it") }
             .associateWith { executorsUnder(commands.parseBox().dispatcher.root.getChild(it)) }
 

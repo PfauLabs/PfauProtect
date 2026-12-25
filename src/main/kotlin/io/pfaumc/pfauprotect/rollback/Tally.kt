@@ -105,6 +105,12 @@ class Tally {
     // Mobs brought back out of a bucket, whose bucket goes back to what it was.
     val buckets = ArrayList<Bucketed>()
 
+    /** An entity is brought back, or would be; one that did not come back is in its bucket still. */
+    internal fun back(plan: EntityPlan) {
+        undid += plan.undid
+        plan.bucket?.takeIf { plan.undoes == null }?.let { buckets += it }
+    }
+
     // What a preview would put back, for the previewing player to see.
     val ghosts = ArrayList<Ghost>()
 

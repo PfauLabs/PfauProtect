@@ -342,6 +342,34 @@ class RollbackEntityTest : PlannedRollbacks() {
         assertEquals(listOf(1), undo.slots.map { it.qty })
     }
 
+    // Alice took a diamond out of the cart, Bob put three in and took one, and somebody's guess found one more. Alice's way
+    // out is undone, Bob's things are done to it again; once she breaks it, all that falls out goes with the breaking.
+    @Test
+    fun `what others put into an entity's slots is kept apart from what is undone`() {
+        val cart = UUID.randomUUID()
+        val slot = EntitySlot(cart, 0)
+        fun inv(who: UUID) = PlayerInv(who, 0)
+        fun row(kind: EntityKind, cause: Cause, at: Long) =
+            EntityChange(4, 64, 3, kind, cause, "minecraft:chest_minecart", cart, at, actor = alice, before = byteArrayOf(10, 0, 0, 1))
+        log.submit(listOf(row(EntityKind.CHANGED, Cause.ENTITY_CHANGED, T0)))
+        log.drain()
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, slot, inv(alice), diamond, null, 1, T0 + 5, actor = alice))
+        shared.submit(Transfer(Cause.CONTAINER_ADD, inv(bob), slot, diamond, null, 3, T0 + 10, actor = bob))
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, slot, inv(bob), diamond, null, 1, T0 + 15, actor = bob))
+        shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, slot, diamond, null, 1, T0 + 20))
+        shared.drain()
+        fun moves() = positions(around(rollbackFilter(alice))).flatMap { it.entities }.single().moves
+        assertEquals(listOf(-1, 1), moves().undone.map { it.qty })
+        assertEquals(listOf(3, -1), moves().others.map { it.qty })
+
+        log.submit(listOf(row(EntityKind.REMOVED, Cause.ENTITY_BROKEN, T0 + 1_000)))
+        log.drain()
+        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, slot, ItemEntityRef(UUID.randomUUID()), diamond, null, 3, T0 + 1_001))
+        shared.drain()
+        assertEquals(listOf(-1, 1, -3), moves().undone.map { it.qty })
+        assertEquals(listOf(3, -1), moves().others.map { it.qty })
+    }
+
     @Test
     fun `an entity's slot posting and its undo rolled back together leave both in`() {
         val horse = UUID.randomUUID()
