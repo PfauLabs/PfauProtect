@@ -41,26 +41,51 @@ private fun fluidOf(state: String): String? = blockNameOf(state).takeIf { it in 
 /** One block to a rollback: water and lava are at any level. */
 internal fun sameBlock(a: String, b: String): Boolean = blockOf(a) == blockOf(b) || fluidOf(a)?.let { it == fluidOf(b) } == true
 
-private val SIGNAL_POWER = Regex("(?<=[\\[,])power=\\d+")
+// What a block is while something is at it, a signal, a tick to come or whoever lies in it, and what it is at rest. Put back
+// at work it stays so for good: a sculk sensor put back ringing hears nothing more.
+private val AT_REST = mapOf(
+    "powered" to "false",
+    "power" to "0",
+    "sculk_sensor_phase" to "inactive",
+    "shrieking" to "false",
+    "occupied" to "false",
+    "tilt" to "none",
+)
+private val AT_WORK = Regex("(?<=[\\[,])(${AT_REST.keys.joinToString("|")})=\\w+")
 
 private val LEAF_DISTANCE = Regex("(?<=[\\[,])distance=\\d+")
 
+private fun rested(state: String) = state.replace(AT_WORK) { "${it.groupValues[1]}=${AT_REST[it.groupValues[1]]}" }
+
+private val TORCHES = setOf("minecraft:redstone_torch", "minecraft:redstone_wall_torch")
+
+// Both let go by themselves.
+private fun isPressed(name: String) = name.endsWith("_button") || name.endsWith("_pressure_plate")
+
 /**
- * A block as it stands with no signal in it: put back lit, a comparator, a wire or an observer fired whatever
- * stood beside it before it settled, and a machine the rollback put together set off again. The
- * neighbours' pass after the blocks powers what is really powered. A lever, a button and a plate are on or off
- * by themselves, and their own rows put that back; a dispenser's trigger is left too, or one beside a lever an
- * owner left on would fire.
+ * A block with no signal in it, for two of them to be compared by: the signal is the neighbours' to set. A lever, a button
+ * and a plate are on or off by themselves, and their own rows put that back; a dispenser's trigger is left too, or one
+ * beside a lever an owner left on would fire.
  */
 internal fun quiet(state: String): String {
     val name = blockNameOf(state)
-    val torch = name == "minecraft:redstone_torch" || name == "minecraft:redstone_wall_torch"
     return when {
-        name == "minecraft:lever" || name.endsWith("_button") || name.endsWith("_pressure_plate") -> state
+        name == "minecraft:lever" || isPressed(name) -> state
         // A leaf's distance is its neighbours' to count, as a signal is: a leaf that decayed is written down at
         // distance 7, and put back so it decayed again. Put back at 1, it counts anew on its next tick.
         name.endsWith("_leaves") && "persistent=false" in state -> state.replace(LEAF_DISTANCE, "distance=1")
-        else -> state.replace("powered=true", "powered=false").replace(SIGNAL_POWER, "power=0")
-            .let { if (torch) it.replace("lit=false", "lit=true") else it }
+        name in TORCHES -> state.replace("lit=false", "lit=true")
+        else -> rested(state)
     }
+}
+
+/**
+ * The state a block goes back in: put back lit, a comparator, a wire or an observer fired whatever stood beside it before
+ * it settled, and a machine the rollback put together set off again. The neighbours' pass after the blocks powers what is
+ * really powered. But a torch that was out stays out, or the charge beside it goes off before it is told of its signal, and
+ * a locked repeater keeps what it was locked at. A button or a plate broken under a foot goes back let go.
+ */
+internal fun atRest(state: String): String {
+    val name = blockNameOf(state)
+    return if (name in TORCHES || "locked=true" in state) state else if (isPressed(name)) rested(state) else quiet(state)
 }

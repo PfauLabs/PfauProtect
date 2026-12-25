@@ -317,6 +317,25 @@ class RepairRulesTest {
         assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
     }
 
+    // `/data` locked and named a chest: its things stand for themselves, and the tag goes back about them.
+    @Test
+    fun `a name and a lock a command put on a chest go back`() {
+        fun tag(text: String) = bytesOf(TagParser.parseCompoundFully(text))
+        val plain = tag("{Items:[]}")
+        val locked = tag("{lock:{items:\"minecraft:stick\"},CustomName:\"mine\",Items:[]}")
+        fun retagged(standing: ByteArray, before: ByteArray, after: ByteArray): Decision {
+            val steps = listOf(Step(chestState, chestState, before, payloadAfter = after))
+            return decide(chestState, standing, { true }, PositionPlan(WorldBlock(world, 1, 64, 1), steps))
+        }
+        assertTrue(retagged(locked, plain, locked).retagged)
+        assertTrue(retagged(tag("{CustomName:\"mine\",lock:{items:\"minecraft:stick\"},Items:[{Slot:0b}]}"), plain, locked).retagged)
+        assertFalse(retagged(plain, plain, locked).retagged, "back already")
+        assertFalse(retagged(tag("{Items:[{Slot:0b}]}"), plain, plain).retagged, "what it holds is its postings' to give back")
+        val named = tag("{CustomName:\"his\",Items:[]}")
+        assertTrue(retagged(named, plain, locked).let { it.settled.conflict && !it.retagged }, "somebody named it anew since")
+        assertFalse(retagged(table, plain, tag("{CustomName:\"mine\"}")).retagged, "it waits for loot of another's")
+    }
+
     // The things of the chest it covered go back into it by their postings; the table left there would roll its loot as well.
     @Test
     fun `an unopened chest a command put over another leaves its table to nobody`() {

@@ -1,10 +1,12 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.pfaumc.pfauprotect.attribution.atRest
 import io.pfaumc.pfauprotect.attribution.backAsAir
 import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
+import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
@@ -177,7 +179,11 @@ private fun settled(standing: String, payload: ByteArray?, written: Settled?, pl
 private fun retags(back: Step?, payload: ByteArray?, hasSlots: () -> Boolean, plan: PositionPlan): Boolean {
     if (back?.payloadBefore?.contentEquals(payload) != false) return false
     if (!hasSlots()) return true
-    return if (lootWaitsIn(payload)) plan.brought(payload) else plan.wiped && !plan.stayed && back === plan.steps.last()
+    fun labels(tag: ByteArray?) = writtenIn(tag).filterKeys { it in LABELS }
+    val waits = lootWaitsIn(payload)
+    // Its name and its lock are in no posting either.
+    val relabelled = labels(back.payloadBefore) != labels(payload) && (!waits || tableIn(payload) == tableIn(back.payloadBefore))
+    return relabelled || if (waits) plan.brought(payload) else plan.wiped && !plan.stayed && back === plan.steps.last()
 }
 
 internal fun decide(
@@ -190,9 +196,9 @@ internal fun decide(
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
     val settled = settled(standing, payload, written, plan)
-    val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else quiet(it) }
+    val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else atRest(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
-    val reshaped = target != null && target != quiet(standing)
+    val reshaped = target != null && quiet(target) != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
     val page = pageBack(standing, target, settled.back, byWriting = written != null)

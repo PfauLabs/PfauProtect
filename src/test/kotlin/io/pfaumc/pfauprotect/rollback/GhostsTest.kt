@@ -9,7 +9,10 @@ import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.ChestBlock
+import net.minecraft.world.level.block.state.properties.ChestType
 import org.bukkit.Location
 import org.bukkit.Server
 import org.bukkit.World
@@ -73,6 +76,20 @@ class GhostsTest {
         ),
     )
     private val ghosts = Ghosts(stub(Plugin::class.java, mapOf("getServer" to server)))
+
+    @Test
+    fun `the halves of a chest drawn by two chunks stand as a pair`() {
+        fun chest(type: ChestType) = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.TYPE, type)
+        val left = BlockPos(15, 64, 0)
+        val right = ChestBlock.getConnectedBlockPos(left, chest(ChestType.LEFT))
+        fun drawn(pos: BlockPos, type: ChestType) = Ghost(WorldBlock(id, pos.x, pos.y, pos.z), chest(type).asBlockData())
+        assertEquals(
+            mapOf(WorldBlock(id, right.x, right.y, right.z) to chest(ChestType.RIGHT).asBlockData()),
+            halvesAcross(listOf(drawn(left, ChestType.LEFT), drawn(right, ChestType.SINGLE), ghost(1, planks))),
+        )
+        // Its other half is no part of the preview, and was looked at with its chunk.
+        assertEquals(emptyMap<WorldBlock, BlockData>(), halvesAcross(listOf(drawn(left, ChestType.LEFT))))
+    }
 
     private fun ghost(x: Int, data: BlockData) = Ghost(WorldBlock(id, x, 64, 0), data)
 

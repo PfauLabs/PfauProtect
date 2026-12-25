@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.ROLLBACK_PERMISSION
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.api.PfauProtectException
+import io.pfaumc.pfauprotect.attribution.atRest
 import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.connectedChestPos
 import io.pfaumc.pfauprotect.model.BLOCK_CAUSES
@@ -57,7 +58,6 @@ import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.logging.Level
 import kotlin.jvm.optionals.getOrNull
 import kotlin.math.abs
 
@@ -265,19 +265,6 @@ internal fun wholeTransactions(ledger: RocksItemLog, entries: List<LedgerEntry>)
         ledger.transactionEntries(entry, NEIGHBOURLY_TRANSACTION)?.filterNotTo(shown) { (it.holder to it.counterparty) in mirrors }
     }
     return shown.toList()
-}
-
-// A task that dies off the region threads would leave the sender staring at a command that answered nothing, so any
-// failure is logged and told to them.
-fun Plugin.offThread(sender: CommandSender, logged: String, told: String, task: () -> Unit) {
-    Bukkit.getAsyncScheduler().runNow(this) {
-        try {
-            Debug.request(task)
-        } catch (failure: Throwable) {
-            logger.log(Level.SEVERE, logged, failure)
-            sender.say(told)
-        }
-    }
 }
 
 private const val CHUNK_SHIFT = 4
@@ -812,7 +799,7 @@ class Lookups(
         val told = rewritten(row) && writtenIn(rollback.payloadAfter?.let(ledger::payload)).isNotEmpty()
         if (told) return row.timestamp in foundSo()..rollback.timestamp
         val restored = rollback.stateAfter == row.stateBefore ||
-            stateOf(ledger, rollback.stateAfter) == quiet(stateOf(ledger, row.stateBefore))
+            quiet(stateOf(ledger, rollback.stateAfter)) == quiet(atRest(stateOf(ledger, row.stateBefore)))
         return rollback.timestamp >= row.timestamp && restored
     }
 

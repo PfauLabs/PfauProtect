@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.attribution.nameOf
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.movedTo
+import io.pfaumc.pfauprotect.capture.block.partnerFace
 import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
@@ -36,6 +37,8 @@ import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.Steps
+import net.minecraft.commands.arguments.blocks.BlockStateParser
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.world.item.Item
 import java.util.UUID
 import kotlin.math.abs
@@ -775,7 +778,7 @@ private class Planner(
     private fun state(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }
 
-/** Where the other ends are of what a `/clone … move` carried to or from a place. */
+/** Where the other ends are of what a `/clone … move` carried to or from a place, and the other halves of what stands in two. */
 private class Carried(
     private val ledger: RocksItemLog,
     private val asked: WorldRead,
@@ -789,8 +792,24 @@ private class Carried(
     // How many rows of the chests' histories are still looked through, over all of them.
     private var budget = WALK_BUDGET
 
-    fun otherEnds(entries: Collection<LedgerEntry>) = tagged(rows) + rows.flatMap(::endsUndoneBy) +
+    fun otherEnds(entries: Collection<LedgerEntry>) = otherHalves() + tagged(rows) + rows.flatMap(::endsUndoneBy) +
         opposite(entries) + opposite(rolledBackIn(entries).flatMap { (chest, by) -> givenBack(chest, by.toSet()) })
+
+    // A door or a bed cut in two by the edge of the radius: one half put back alone is gone at the next update. The halves of
+    // one event have its number both.
+    private fun otherHalves(): List<WorldBlock> {
+        if (asked.keeps.event != null) return emptyList()
+        val faces = rows.flatMapTo(HashSet()) { listOf(it.stateBefore, it.stateAfter) }.associateWith { state ->
+            ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, state)
+                ?.let { runCatching { BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, it, false).blockState() }.getOrNull() }
+                ?.let { partnerFace(it.asBlockData()) }
+        }
+        return rows.flatMap { row ->
+            listOfNotNull(faces[row.stateBefore], faces[row.stateAfter]).map {
+                WorldBlock(asked.world, row.x + it.modX, row.y + it.modY, row.z + it.modZ)
+            }
+        }
+    }
 
     private fun tagged(rows: List<BlockRow>) =
         rows.filter { it.cause == Cause.BLK_COMMAND }.mapNotNull { movedTo(payload(it.payloadAfter)) }

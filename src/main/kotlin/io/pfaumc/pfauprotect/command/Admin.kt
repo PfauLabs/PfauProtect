@@ -1,18 +1,21 @@
 package io.pfaumc.pfauprotect.command
 
 import com.mojang.brigadier.Command
+import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Running
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.bytesUnder
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.tr
+import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.plugin.Plugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.Locale
+import java.util.logging.Level
 
 // The youngest history a purge may delete: a day, so a rollback of today always has its rows.
 private const val PURGE_MIN_SECONDS = 86_400L
@@ -44,6 +47,20 @@ internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: S
         sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
     }
     return Command.SINGLE_SUCCESS
+}
+
+// A task that dies off the region threads would leave the sender staring at a command that answered nothing, so any
+// failure is logged and told to them.
+@Suppress("TooGenericExceptionCaught")
+fun Plugin.offThread(sender: CommandSender, logged: String, told: String, task: () -> Unit) {
+    Bukkit.getAsyncScheduler().runNow(this) {
+        try {
+            Debug.request(task)
+        } catch (failure: Throwable) {
+            logger.log(Level.SEVERE, logged, failure)
+            sender.say(told)
+        }
+    }
 }
 
 // What stops a purge before it starts: an age that is no age, or else a rollback that is running.

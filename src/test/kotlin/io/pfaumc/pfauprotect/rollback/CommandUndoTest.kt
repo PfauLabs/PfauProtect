@@ -95,6 +95,24 @@ class CommandUndoTest : PlannedRollbacks() {
         assertTrue(read().births.isEmpty(), "asked for once")
     }
 
+    // The box ends between the halves of Bob's bed, and between those of a door that Alice broke: hers goes back whole.
+    @Test
+    fun `a door cut in two by the edge of the radius goes back whole`() {
+        fun door(half: String) = "minecraft:oak_door[facing=north,half=$half,hinge=left,open=false,powered=false]"
+        fun broke(y: Int, was: String, by: UUID) =
+            log.submit(listOf(BlockChange(1, y, 1, was, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = by)))
+        broke(79, door("lower"), alice)
+        broke(80, door("upper"), alice)
+        broke(78, "minecraft:red_bed[facing=east,occupied=false,part=foot]", bob)
+        log.drain()
+        val filter = rollbackFilter(alice)
+        val near = around(filter)
+        val upper = WorldBlock(world, 1, 80, 1)
+        assertEquals(setOf(upper), near.halves)
+        val whole = Halves { world, spots -> RollbackReader(shared, logs).at(world, spots, 0, Long.MAX_VALUE, filter) }.joined(listOf(near))
+        assertEquals(setOf(79, 80), positions(whole.single() as Planned).mapTo(HashSet()) { it.at.y })
+    }
+
     // Alice carried a chest with ten diamonds and one nobody had opened a hundred blocks off, both ways round the box: whichever
     // half the rollback is asked for, the other goes with it. Ten that a clone only copied stand for themselves.
     @Test

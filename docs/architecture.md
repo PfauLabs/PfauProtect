@@ -84,7 +84,8 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   Command blocks run nothing on Canvas, plugin or not.
 - What `/clone … move` carries off is filed as a movement from slot to slot, and what stands where an unopened chest
   was, air mostly, names in its tag where that chest went (`CloneMoves.kt`). A rollback that takes one end of such a chest reads the other as well
-  (`Halves`), past its radius and into another open world; an unopened one is found from where it stood, not from where it went.
+  (`Halves`), past its radius and into another open world; an unopened one is found from where it stood, not from where it went. The other half of a
+  door, a bed or a piston cut in two by the edge of the radius is read the same way.
 - An entity `/data merge|modify|remove entity` or `/loot replace entity` writes to goes through the same bracket, read on
   its own scheduler (`CommandEdits`). The row is `ENTITY_COMMAND`, the slot postings are under the command's cause, and
   the notes the captures keep on the entity (held slots, pocket) are brought along. A rollback gives back every key the
@@ -168,7 +169,10 @@ default) is the JDK's `HttpServer` with Gson, one JSON answer per POST and no se
 
 **Rollback (`rollback/`).** `/pp rollback` takes the lookup's words and previews; `/pp apply` reads everything
 again, over the span the preview was asked for (`time:` counts back from the preview, not from the apply), and runs it, a chunk per region task, eight at a time; `/pp cancel` stops the chunks not begun yet.
-Blocks go in without looking around (`UPDATE_SKIP_ON_PLACE`); once every chunk is back, a second pass (`ChunkRollback.tell`) has them settle and tells their neighbours.
+Blocks go in without looking around (`UPDATE_SKIP_ON_PLACE`); once every chunk is back, a second pass (`ChunkRollback.tell`) has them settle and tells their neighbours. Each goes back at rest (`atRest`): with no
+signal, and a sensor, a bed or a button without what was at it when it was broken, as no tick is coming to end that. What a signal
+that comes back late would turn over is noted along the wires before the pass (`ChunkPlan.noteHeld`): a dispenser is held on
+through it, and a copper bulb and a locked repeater are put as they stood a second later.
 The previewing player is shown the blocks as they would stand (client-side only, `Ghosts.kt`: the nearest first, sent again when the client gets their chunk or clicks one) until apply, cancel or expiry.
 `event:<token>` from a lookup line rolls back that one event: it reads a window around the event (default radius 8
 blocks, ±1 second) and keeps the event's own rows. It writes compensating rows (`Cause.ROLLBACK`) in both planes and never
@@ -263,7 +267,7 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   `rolledback:`, `#count`/`#sum` narrow it. Pages are cut by folded runs, so a page is only as good as the lines
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.
-  A row is `rolled back` when a later rollback row at its place put back its state as a rollback puts it (`quiet`),
+  A row is `rolled back` when a later rollback row at its place put back its state as a rollback puts it (`atRest`, compared by `quiet`),
   also after the window's end when the window has one. The item rows of a change whose block row is on screen
   (the block's own item form written off or put in within `TWIN_MILLIS`, and what the same transaction dropped
   with no place of its own when it touched only that place) are no lines of their own, also when the block went into

@@ -32,6 +32,7 @@ import net.minecraft.world.level.block.BaseRailBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.CarvedPumpkinBlock
+import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.CopperBulbBlock
 import net.minecraft.world.level.block.DiodeBlock
 import net.minecraft.world.level.block.EntityBlock
@@ -39,10 +40,14 @@ import net.minecraft.world.level.block.FireBlock
 import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
+import net.minecraft.world.level.block.ShelfBlock
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.block.state.properties.ChestType
 import net.minecraft.world.level.levelgen.structure.BoundingBox
+import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.phys.AABB
 import org.bukkit.Bukkit
@@ -107,7 +112,7 @@ class ChunkRollback(
     /**
      * Once every chunk is done, the running liquid in the chunk that no source feeds any more: a chunk put back
      * first is flowed into again from a neighbour's sources not yet taken. A flow a source still feeds is left
-     * to the game. The lamps are noted here as well, ahead of the first [tell].
+     * to the game. What a late signal would turn over is noted here as well, ahead of the first [tell].
      */
     fun drainLeft(level: ServerLevel, chunk: ChunkPlan) {
         if (chunk.positions.isEmpty()) return
@@ -128,8 +133,7 @@ class ChunkRollback(
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), PLACE_FLAGS)
             chunk.changed.putIfAbsent(pos, was)
         }
-        val around = chunk.changed.keys.flatMapTo(HashSet()) { Direction.entries.map(it::relative) + it }
-        chunk.lamps += around.filter { owned(level, it) }.associateWith(level::getBlockState).filterValues { it.block is CopperBulbBlock }
+        chunk.noteHeld { if (owned(level, it)) level.getBlockState(it) else null }
     }
 
     /**
@@ -145,20 +149,36 @@ class ChunkRollback(
         settleLeaves(level, ours)
         quietObservers(level, ours)
         for ((pos, was) in told) level.updateNeighboursOnBlockSet(pos, was)
-        if (chunk.lamps.isEmpty()) return
+        if (chunk.held.isEmpty()) return
+        rearm(level, chunk.held)
         plugin.server.regionScheduler
-            .runDelayed(plugin, level.world, chunk.chunkX, chunk.chunkZ, { relight(level, chunk.lamps) }, SIGNAL_TICKS)
+            .runDelayed(plugin, level.world, chunk.chunkX, chunk.chunkZ, { standAsHeld(level, chunk.held) }, SIGNAL_TICKS)
+    }
+
+    // One held by a signal that is still on its way is told of none and lets go, to fire when it comes: held on until then.
+    private fun rearm(level: ServerLevel, held: Map<BlockPos, BlockState>) {
+        val trigger = BlockStateProperties.TRIGGERED
+        for ((pos, put) in held) {
+            if (!owned(level, pos) || put.getValueOrElse(trigger, false) != true) continue
+            val now = level.getBlockState(pos)
+            if (now.block === put.block && !now.getValue(trigger)) level.setBlock(pos, now.setValue(trigger, true), PLACE_FLAGS)
+        }
     }
 
     // A copper bulb turns over each time a signal comes, and the one it had comes anew once the wires before it are back,
-    // to one that stood through the griefing too.
-    private fun relight(level: ServerLevel, lamps: Map<BlockPos, BlockState>) {
-        for ((pos, put) in lamps) {
-            if (!owned(level, pos)) continue
+    // to one that stood through the griefing too. A repeater may have read its input before its lock was on again.
+    private fun standAsHeld(level: ServerLevel, held: Map<BlockPos, BlockState>) {
+        for ((pos, put) in held.filterKeys { owned(level, it) }) {
             val now = level.getBlockState(pos)
-            val lit = put.getValue(CopperBulbBlock.LIT)
-            if (now.block === put.block && now.getValue(CopperBulbBlock.LIT) != lit) {
-                level.setBlockAndUpdate(pos, now.setValue(CopperBulbBlock.LIT, lit))
+            val kept = when {
+                now.block !== put.block -> null
+                now.block is CopperBulbBlock -> CopperBulbBlock.LIT
+                now.getValueOrElse(BlockStateProperties.LOCKED, false) == true -> BlockStateProperties.POWERED
+                // Lets go now where no signal came.
+                else -> null.also { level.neighborChanged(pos, now.block, null) }
+            }
+            if (kept != null && now.getValue(kept) != put.getValue(kept)) {
+                level.setBlockAndUpdate(pos, now.setValue(kept, put.getValue(kept)))
                 quietObservers(level, setOf(pos))
             }
         }
@@ -296,13 +316,17 @@ class ChunkRollback(
             lift(level, put)
             val doused = douse(level, spots, codec)
             for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
-            refill()
-            openPages()
-            // After the blocks, so a frame comes back to a wall that is there again.
-            undoEntities(apply = true)
-            val difference = differenceOf(stamp, paired, doused)
-            val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
-            file(difference, moves, logs.get(world), placed, sink)
+            try {
+                refill()
+                openPages()
+                // After the blocks, so a frame comes back to a wall that is there again.
+                undoEntities(apply = true)
+            } finally {
+                // Whatever went wrong with the things, the blocks have changed.
+                val difference = differenceOf(stamp, paired, doused)
+                val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
+                file(difference, moves, logs.get(world), placed, sink)
+            }
         }
 
         // After the books: one put back on its lectern opens at the first page.
@@ -499,12 +523,16 @@ internal fun strayFire(state: BlockState, below: BlockState): Boolean = state.bl
 
 // What a block set by hand does the moment it is there: sand and water start their clocks, a wire counts its power. But a
 // rail would work its shape out anew and bend the ones beside it, and a pumpkin on a statue's shoulders would walk off
-// with it. A rail and a repeater ask for the signal of a lever that stood there all along only when told of a change.
+// with it. A rail, a shelf and a repeater ask for the signal of a lever that stood there all along only when told of a
+// change; a shelf let settle before that would part the ones beside it. Water in a block runs on at the block's own update.
 private fun settle(level: ServerLevel, pos: BlockPos) {
     val state = level.getBlockState(pos)
     val block = state.block
-    if (block !is BaseRailBlock && block !is CarvedPumpkinBlock) state.onPlace(level, pos, Blocks.AIR.defaultBlockState(), false)
-    if (block is BaseRailBlock || block is DiodeBlock) level.neighborChanged(pos, block, null)
+    val asks = block is BaseRailBlock || block is ShelfBlock
+    if (!asks && block !is CarvedPumpkinBlock) state.onPlace(level, pos, Blocks.AIR.defaultBlockState(), false)
+    if (asks || block is DiodeBlock) level.neighborChanged(pos, block, null)
+    val fluid = state.fluidState.type
+    if (fluid !== Fluids.EMPTY && block !is LiquidBlock) level.scheduleTick(pos, fluid, fluid.getTickDelay(level))
 }
 
 /**
@@ -512,7 +540,8 @@ private fun settle(level: ServerLevel, pos: BlockPos) {
  * block set: leaves count their way to a log again. One that takes its shape from what is beside it is
  * left as it stands, since what a griefer made of it is a row of its own and in the plan: worked out
  * again it would lose a shape no rule of the game gives, which a builder's tool put there. So is what the
- * rollback [changed] itself, in whatever chunk. Before the observers are quietened, which this would set off.
+ * rollback [changed] itself, in whatever chunk. But a chest's half whose other half never came, its chunk skipped by a
+ * /pp cancel, stands alone. Before the observers are quietened, which this would set off.
  */
 private fun reshapeAround(level: ServerLevel, put: Set<BlockPos>, changed: Set<BlockPos>) {
     fun shapedByNeighbours(state: BlockState) = shapeKeysOf(blockNameOf(state.asBlockData().asString)).isNotEmpty()
@@ -522,6 +551,12 @@ private fun reshapeAround(level: ServerLevel, put: Set<BlockPos>, changed: Set<B
             val near = pos.relative(face)
             if (near in changed || !owned(level, near) || shapedByNeighbours(level.getBlockState(near))) continue
             level.neighborShapeChanged(face.opposite, near, pos, state, SHAPE_FLAGS, Block.UPDATE_LIMIT - 1)
+        }
+        if (state.block is ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+            val other = ChestBlock.getConnectedBlockPos(pos, state)
+            if (!owned(level, other)) continue
+            val face = ChestBlock.getConnectedDirection(state)
+            level.neighborShapeChanged(face, pos, other, level.getBlockState(other), SHAPE_FLAGS, Block.UPDATE_LIMIT - 1)
         }
     }
 }

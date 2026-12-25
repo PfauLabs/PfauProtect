@@ -61,6 +61,14 @@ private class Peek : InventoryHolder {
 
 private fun chunkOf(at: WorldBlock) = at.world to Chunk.getChunkKey(blockToSectionCoord(at.x), blockToSectionCoord(at.z))
 
+/** The halves of a chest in two chunks are drawn each with no sight of the other: how they stand as a pair, once all are known. */
+internal fun halvesAcross(ghosts: List<Ghost>): Map<WorldBlock, BlockData> = ghosts.groupBy { it.at.world }.flatMap { (world, all) ->
+    val drawn = all.associate { BlockPos(it.at.x, it.at.y, it.at.z) to (it.data as CraftBlockData).state }
+    val chests = drawn.filterValues { it.block is ChestBlock }
+    pairChests(chests.keys, chests::getValue, chests::containsKey)
+        .map { (pos, state) -> WorldBlock(world, pos.x, pos.y, pos.z) to state.asBlockData() }
+}.toMap()
+
 /** The ghosts a player is shown: the nearest first, those of other worlds after them, [limit] at most. */
 internal fun nearest(ghosts: List<Ghost>, world: UUID, from: Vector, limit: Int): List<Ghost> {
     fun squared(block: Int, at: Double) = (block + BLOCK_CENTRE - at).let { it * it }
@@ -81,8 +89,11 @@ class Ghosts(private val plugin: Plugin) : Listener {
 
     private val shown = ConcurrentHashMap<UUID, Shown>()
 
-    fun show(player: Player, ghosts: List<Ghost>, contents: Map<WorldBlock, Contents> = emptyMap()) {
+    fun show(player: Player, drawn: List<Ghost>, held: Map<WorldBlock, Contents> = emptyMap()) {
         val at = player.location
+        val halves = halvesAcross(drawn)
+        val ghosts = drawn.map { ghost -> halves[ghost.at]?.let { Ghost(ghost.at, it) } ?: ghost }
+        val contents = held.mapValues { (block, inside) -> halves[block]?.let { Contents(it, inside.items) } ?: inside }
         val kept = nearest(ghosts, at.world.uid, at.toVector(), GHOST_LIMIT)
         val mine = Shown(kept.groupBy { it.chunk }, contents)
         // The old preview's blocks are told back as they are, except those the new one shows: a restore that

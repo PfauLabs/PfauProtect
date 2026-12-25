@@ -24,12 +24,15 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.NbtOps
 import net.minecraft.nbt.Tag
+import net.minecraft.world.level.block.CopperBulbBlock
 import net.minecraft.world.level.block.entity.SignText
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import java.util.UUID
 import kotlin.jvm.optionals.getOrNull
 
@@ -290,12 +293,33 @@ class PositionPlan(
     }
 }
 
+// ponytail: a bigger circuit than this is followed no further, and a bulb past it may stay turned over.
+private const val CARRIER_LIMIT = 4096
+
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>) {
     // What stood where the rollback changed the world, for its neighbours to be told of once every chunk is done.
     internal val changed = LinkedHashMap<BlockPos, BlockState>()
 
-    // The copper bulbs there and beside, as they stood once every chunk was back and nothing had been told yet.
-    internal val lamps = HashMap<BlockPos, BlockState>()
+    // What a signal that comes back late is new to, as it stood once every chunk was back and nothing had been told yet.
+    internal val held = HashMap<BlockPos, BlockState>()
+
+    /** Finds them along the signal from the changed blocks: what carries one hands it on to two blocks away, through a solid one. */
+    internal fun noteHeld(stateAt: (BlockPos) -> BlockState?) {
+        fun beside(pos: BlockPos) = Direction.entries.map(pos::relative)
+        val seen = changed.keys.flatMapTo(LinkedHashSet()) { beside(it) + it }
+        val queue = ArrayDeque(seen)
+        var carriers = 0
+        while (queue.isNotEmpty()) {
+            val pos = queue.removeFirst()
+            val state = stateAt(pos) ?: continue
+            if (turnsOver(state)) held[pos] = state
+            if (state.isSignalSource && carriers++ < CARRIER_LIMIT) queue += beside(pos).flatMap { beside(it) + it }.filter(seen::add)
+        }
+    }
+
+    // A copper bulb is lit or put out by each signal, a dispenser fires at it, and a repeater locked by it kept what it had.
+    private fun turnsOver(state: BlockState) = state.block is CopperBulbBlock ||
+        listOf(BlockStateProperties.TRIGGERED, BlockStateProperties.LOCKED).any { state.getValueOrElse(it, false) == true }
 }
 
 sealed interface Reading
@@ -319,7 +343,8 @@ class Planned(
     val rows: Int,
     val postings: Int,
     private val aside: Aside = Aside(),
-    // Where the other ends are of what a `/clone … move` carried to or from here, but for those planned already.
+    // Where the other ends are of what a `/clone … move` carried to or from here, and the other halves of doors and beds here,
+    // but for those planned already.
     val halves: Set<WorldBlock> = emptySet(),
 ) : Reading {
     val positions: Int get() = chunks.sumOf { it.positions.size }
@@ -342,8 +367,8 @@ class Planned(
 }
 
 /**
- * The readings with the other half of every chest a `/clone … move` carried, read by [at]: undone alone, a half gives back
- * what is still in the other, or loses it. A half whose world is not open is left out.
+ * The readings with the other half of every door and every chest a `/clone … move` carried, read by [at]: undone alone, a
+ * half gives back what is still in the other, or loses it. A half whose world is not open is left out.
  */
 internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
     fun joined(first: List<Reading>): List<Reading> {
@@ -466,12 +491,15 @@ internal fun tellsWriting(step: Step): Boolean {
     return nameOf(step.before) == nameOf(step.after) && tags >= (if (step.before == step.after) 2 else 1)
 }
 
+// A container's name and its lock.
+internal val LABELS = setOf("CustomName", "lock")
+
 // What a hand or a command writes in a tag and the block never changes by itself. The rest of it moves on its own,
 // a spawner's countdown or a command block's last output, and other plugins keep their data there.
 private val WRITTEN = listOf(
     "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
     "Command", "auto", "profile", "patterns", "Page",
-)
+) + LABELS
 
 /** The page a lectern's tag, or a turned page's, stands open at; null with no book on it. */
 internal fun pageOf(payload: ByteArray?): Int? = payload?.let(::nbtOf)?.getInt("Page")?.getOrNull()
