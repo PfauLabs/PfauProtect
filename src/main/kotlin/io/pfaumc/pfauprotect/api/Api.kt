@@ -278,7 +278,7 @@ private val NONE = PreviewResult("none")
 
 private const val THREADS = 4
 
-// A region task waits behind at most a tick or two of a lagging region; past that the lookup reads one half.
+// A region task waits behind at most a tick or two of a lagging region; past that the other half is looked for in the journal.
 private const val TWIN_SECONDS = 2L
 
 // Longer than any read the walk budgets let through: a three-day window over a warehouse reads for minutes.
