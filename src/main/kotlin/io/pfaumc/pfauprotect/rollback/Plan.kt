@@ -194,9 +194,9 @@ internal val List<EntityRow>.isStruckOnly get() = all { it.cause == Cause.ENTITY
 
 /**
  * A mob taken up in a bucket: the bucket it went into, and the one it was before, in the slot of the
- * player who took it. Brought back, the mob would be in the world and in the bucket at once.
+ * player who took it, `at` that moment. Brought back, the mob would be in the world and in the bucket at once.
  */
-class Bucketed(val player: UUID, val withMob: Long, val empty: Long, val mob: UUID)
+class Bucketed(val player: UUID, val withMob: Long, val empty: Long, val mob: UUID, val at: Long)
 
 /** What a position held before the players first touched it, where the window opens on their work. */
 class Beginning(val state: String, val tag: ByteArray? = null)

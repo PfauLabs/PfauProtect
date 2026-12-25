@@ -178,7 +178,8 @@ internal fun bucketOf(ledger: RocksItemLog, row: EntityRow): Bucketed? {
     val change = rows.groupBy { it.txId }.values
         .filter { tx -> tx.any { it.qty > 0 } && tx.any { it.qty < 0 } }
         .minByOrNull { tx -> abs(tx.first().timestamp - row.timestamp) } ?: return null
-    return Bucketed(player, change.first { it.qty > 0 }.itemFormId, change.first { it.qty < 0 }.itemFormId, row.uuid)
+    val (full, empty) = change.partition { it.qty > 0 }
+    return Bucketed(player, full.first().itemFormId, empty.first().itemFormId, row.uuid, change.first().timestamp)
 }
 
 // Which plane's history a refused read had too much of.

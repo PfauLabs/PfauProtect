@@ -112,6 +112,30 @@ class LossesTest : TracedLoot() {
         assertEquals(mapOf((Carrier(alice) to id(diamond)) to 4), owedByForm(taken))
     }
 
+    // Renamed on an anvil, the sword is in her hands under its new name; a dyed box, a copied map are there as well. What went
+    // in is no loss, and what came out no gain. A furnace is a chest that cooks: its ore is gone, and the ingot taken back.
+    @Test
+    fun `a hands rollback leaves benches alone both ways`() {
+        val anvil = Container(world, 41, 64, 41, 0)
+        val renamed = byteArrayOf(8)
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), anvil, diamond, null, 1, T0))
+        log.submit(
+            listOf(
+                Transfer(Cause.ANVIL_COMBINE, anvil, Void, diamond, null, 1, T0 + 1),
+                Transfer(Cause.ANVIL_COMBINE, Void, PlayerInv(alice, 0), renamed, null, 1, T0 + 1),
+            ),
+        )
+        log.submit(Transfer(Cause.DYE_ITEM, Void, PlayerInv(alice, 1), stone, null, 1, T0 + 2))
+        log.submit(Transfer(Cause.MAP_CLONE, Void, PlayerInv(alice, 2), stone, null, 2, T0 + 3))
+        log.drain()
+        assertEquals(emptyList<HandMove>(), moves(inward = true, outward = true))
+
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), anvil.copy(x = 42), diamond, null, 1, T0 + 4))
+        log.submit(Transfer(Cause.SMELT, anvil.copy(x = 42), Void, diamond, null, 1, T0 + 5))
+        log.drain()
+        assertEquals(1, moves(inward = true, outward = true).single().owed.single().qty)
+    }
+
     // What a hands rollback must not undo: diamonds taken out of Bob's chest and put back, a sword still on a
     // stand, a crafting's inputs (the block is still hers), an earlier rollback's own give. An arrow that
     // despawned comes back out of nothing. With both of them named, what Bob picked up of Alice's drop goes back
@@ -345,7 +369,7 @@ class LossesTest : TracedLoot() {
         val back = Fallen(log, deathOf(kept, passed)).restitution().associateBy { it.formId }
         val hidden = back.getValue(log.forms.lookup(diamond)!!)
         assertEquals(Carrier(bob) to 2, hidden.taker to hidden.qty)
-        assertEquals(listOf(his.copy(slot = 0)), hidden.trail.stashes)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 2)), hidden.trail.stashes)
         // Kept with the debt of a killer who is offline, whose join looks into the chest by it.
         assertTrue(hidden.since > 0)
         val given = back.getValue(log.forms.lookup(stone)!!)

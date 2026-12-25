@@ -155,10 +155,11 @@ internal class Reach(private val plugin: Plugin, private val blocks: BlockLogs) 
      * of the piles did not load in time; a mob's is only a hint. Off the region threads.
      */
     fun hold(owed: List<Owed>, work: Work = emptyList()): ChunkHold? {
-        val all = owed + owed.flatMap { it.trail.passed }
-        val piles = (all.mapNotNull { it.taker as? Lying } + all.flatMap { it.trail.boxes })
+        val trails = owed.flatMap { it.trail.all }
+        val all = owed + trails.flatMap { it.passed }
+        val piles = (all.mapNotNull { it.taker as? Lying } + trails.flatMap { it.boxes })
             .mapNotNull { pile -> pile.spot?.let { pile.entity to it } }.toMap()
-        val stores = all.mapNotNull { (it.taker as? Stored)?.at } + all.flatMap { it.trail.stashes }
+        val stores = all.mapNotNull { (it.taker as? Stored)?.at } + trails.flatMap { it.stashes }.map { it.at }
         val mobs = parked(stores.filterIsInstance<EntitySlot>().map { it.uuid })
         val hold = ChunkHold(beyond(work, piles.values), beyond(work, mobs.values))
         if (!hold.take()) return null
@@ -474,7 +475,9 @@ class Runner(
             say.undoing(undoing)
             if (!apply) (sender as? Player)?.let { ghosts.show(it, total.ghosts, total.contents) }
             say.partly(found.hands.partly)
-            if (reached(owed + fallen.flatMap { it.second } + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
+            val buckets = total.buckets.map { it to confiscations.hands.whoHas(it) }
+            val others = buckets.map { it.second } + fallen.flatMap { it.second }
+            if (reached(owed + others + total.hands.filterNot { it.unread }.flatMap { it.owed })) {
                 for ((death, back) in fallen) giveBack(death, back)
                 say.undoing(given)
                 carryOut(given)
@@ -487,7 +490,7 @@ class Runner(
             val laid = Commanded(births).laid(spent, order.run)
             say.layingBack(laid)
             if (apply) confiscations.hands.unmake(births, laid, order)
-            total.buckets.forEach(::swapBack)
+            buckets.forEach(::swapBack)
             say.takingBack(owed)
             if (apply) confiscations.take(owed, order)
         }
@@ -542,7 +545,8 @@ class Runner(
         private fun handsOf(player: UUID) = PlayerInv(player, moved++)
 
         // A mob let out of a bucket is no longer in it: the bucket with the mob for the one it was before.
-        private fun swapBack(bucket: Bucketed) {
+        private fun swapBack(one: Pair<Bucketed, Owed>) {
+            val (bucket, has) = one
             val who = nameOrId(bucket.player)
             val full = confiscations.name(bucket.withMob)
             val empty = confiscations.name(bucket.empty)
@@ -553,7 +557,7 @@ class Runner(
                 return
             }
             sender.sayNamed(tr("  swapping back $full from $who for $empty:", "  обмениваю обратно у $who: $full на $empty:"))
-            confiscations.hands.exchange(bucket, order)
+            confiscations.hands.exchange(bucket, has, order)
         }
     }
 }

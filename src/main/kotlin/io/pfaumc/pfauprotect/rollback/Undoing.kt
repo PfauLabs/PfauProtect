@@ -168,11 +168,11 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     }
 
     // An apply takes the debts it may strike off away from any join, which would settle them meanwhile; one being settled
-    // this moment is waited for, and is then on record as settled.
+    // this moment is waited for, to the last chest it is looked for in, and is then on record as settled.
     fun debts(ran: List<Long>): List<Pending> {
         fun read() = ledger.allOwed().filter { item -> item.debt.answer?.let { it.run in ran } == true }
         val found = read()
-        if (order.run == 0L || found.isEmpty()) return found.map(::Pending)
+        if (order.run == 0L || found.isEmpty() && !ledger.chases.any(ran)) return found.map(::Pending)
         val until = System.currentTimeMillis() + JOIN_MILLIS
         val claimed = found.filter { item ->
             while (!ledger.claim(item)) {
@@ -182,6 +182,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
             order.holding += item
             true
         }.mapTo(HashSet()) { it.number }
+        while (ledger.chases.any(ran) && System.currentTimeMillis() <= until) Thread.sleep(JOIN_POLL_MILLIS)
         ledger.drain()
         return read().filter { it.number in claimed }.map(::Pending)
     }

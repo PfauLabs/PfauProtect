@@ -415,6 +415,23 @@ class UndoingTest : TracedLoot() {
         assertEquals(emptyMap<Taker, Int>(), passed(PlayerInv(bob, 1)))
     }
 
+    // Bob joined as the rollback was undone: his debt is forgiven, and the five are on their way out of his chest still.
+    @Test
+    fun `an undoing waits for what a join is still taking`() {
+        steal(5)
+        filed(first)
+        log.owe(bob, Debt(id, 5, alice, T0, answer = Answer(first, id, listOf(Share(chest, 5)))))
+        log.chases.begin(first)
+        log.forgive(log.owedBy(bob))
+        val join = Thread {
+            Thread.sleep(200)
+            filed(first, paid(first, 5, Party(inBob, T0)))
+            log.chases.end(first)
+        }.apply { start() }
+        assertEquals(listOf(bob to -5), undo(second, undid(first, -5)).owing.map { (who, debt) -> who to debt.qty })
+        join.join()
+    }
+
     // Undone, the loot is in Bob's chest again, and he takes it out before the undoing is undone.
     @Test
     fun `loot put back into a stash and taken out of it since is asked of who took it`() {

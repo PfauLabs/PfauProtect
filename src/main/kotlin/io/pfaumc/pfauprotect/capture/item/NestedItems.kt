@@ -26,12 +26,14 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockDropItemEvent
 import org.bukkit.event.block.BlockPlaceEvent
+import java.nio.ByteBuffer
 import java.util.UUID
 import kotlin.jvm.optionals.getOrNull
 import kotlin.math.abs
 import net.minecraft.world.level.block.Block as NmsBlock
 
 private const val OWNER_TAG = "pfauprotect_owner"
+private val OWNER_BYTES = OWNER_TAG.toByteArray()
 
 // Items inside a container item are filed under the container rather than under the slot it happens
 // to sit in, so carrying it around moves nothing. That needs a name the container keeps wherever it
@@ -56,6 +58,13 @@ object NestedItems {
     }
 
     fun ownerOf(stack: ItemStack): UUID? = stack.get(DataComponents.CUSTOM_DATA)?.copyTag()?.read(OWNER_TAG, UUIDUtil.CODEC)?.getOrNull()
+
+    /** The name a form as the ledger keeps it bears, read without making the item: the tag's own name, a length, the number. */
+    fun ownerIn(form: ByteArray): UUID? {
+        val last = form.size - OWNER_BYTES.size - Int.SIZE_BYTES - 2 * Long.SIZE_BYTES
+        val at = (0..last).firstOrNull { i -> OWNER_BYTES.indices.all { form[i + it] == OWNER_BYTES[it] } } ?: return null
+        return ByteBuffer.wrap(form, at + OWNER_BYTES.size + Int.SIZE_BYTES, 2 * Long.SIZE_BYTES).let { UUID(it.long, it.long) }
+    }
 
     fun own(stack: ItemStack): UUID = ownerOf(stack) ?: UUID.randomUUID().also { mark(stack, it) }
 

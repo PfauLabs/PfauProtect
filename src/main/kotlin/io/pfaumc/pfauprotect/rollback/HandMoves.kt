@@ -51,13 +51,6 @@ internal class Origin(
     val out: PostingRef? = null,
 )
 
-// A bench's inputs and what it made of them. The result is still in the hands, and its inputs given back as
-// well would be the item twice; the result taken away would lose the inputs. Read neither way.
-private val STATIONS = MAKING + setOf(
-    Cause.CRAFT_CONSUME, Cause.CRAFT_REMAINDER, Cause.BREW, Cause.GRINDSTONE, Cause.SMITHING_TRIM,
-    Cause.ENCHANT_APPLY, Cause.ENCHANT_LAPIS_CONSUME, Cause.LOOM, Cause.CARTOGRAPHY,
-)
-
 // What nobody did with their hands: an admin's command (a /clear given back out of nothing would hand out
 // every inventory an admin ever cleared), creative mode, a join's load, a rollback's own rows and what the
 // ledger cannot name.

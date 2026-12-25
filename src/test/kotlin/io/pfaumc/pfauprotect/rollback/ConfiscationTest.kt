@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.MobInventories
+import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.captureListener
 import io.pfaumc.pfauprotect.command.Crossing
@@ -44,9 +45,11 @@ import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import net.minecraft.world.item.DyeColor
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import org.bukkit.Material
 import org.bukkit.Server
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Entity
@@ -125,6 +128,94 @@ open class TracedLoot : OneLedger() {
             log.submit(it)
         }
     }
+
+    // A diamond the ledger knows, and hands to put it into; what is left for another thread is done at once.
+    internal inner class Gems {
+        private val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        private val atOnce = stub(
+            AsyncScheduler::class.java,
+            mapOf(
+                "runNow" to { a: Array<out Any?> ->
+                    val task = { (a[1] as Consumer<Any?>).accept(null) }
+                    held?.add(task) ?: task()
+                    null
+                },
+            ),
+        )
+
+        /** Where tasks wait to be run, rather than run at once. */
+        var held: ArrayDeque<() -> Unit>? = null
+        val tools = toolsOf(
+            codec,
+            "getLogger" to Logger.getAnonymousLogger(),
+            "getServer" to stub(
+                Server::class.java,
+                mapOf("getAsyncScheduler" to atOnce, "getPlayer" to { a: Array<out Any?> -> online?.takeIf { it.uniqueId == a[0] } }),
+            ),
+        )
+        var online: Player? = null
+        val giving = Giving(tools)
+        val id = codec.encode(ItemStack(Items.DIAMOND)).form.let { gem ->
+            log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 32, T0))
+            log.drain()
+            log.forms.lookup(gem)!!
+        }
+
+        fun give(player: Player, n: Int, order: Order) = giving.toPlayer(player, Gift(id, n), Made(ItemStack(Items.DIAMOND)), order)
+    }
+
+    internal fun carrying(slots: Array<BukkitItemStack?>, crafting: Array<BukkitItemStack?> = emptyArray()): Player {
+        fun put(all: Array<out Any?>): Any {
+            val left = HashMap<Int, BukkitItemStack>()
+            for ((i, stack) in (all[0] as Array<*>).withIndex()) {
+                val free = slots.indexOf(null)
+                if (free < 0) left[i] = stack as BukkitItemStack else slots[free] = stack as BukkitItemStack
+            }
+            return left
+        }
+        val inventory = stub(
+            PlayerInventory::class.java,
+            mapOf(
+                "getSize" to slots.size,
+                "getItem" to { a: Array<out Any?> -> slots[a[0] as Int] },
+                "setItem" to { a: Array<out Any?> -> null.also { slots[a[0] as Int] = a[1] as BukkitItemStack? } },
+                "addItem" to ::put,
+            ),
+        )
+
+        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
+        val scheduler = stub(
+            EntityScheduler::class.java,
+            mapOf("run" to { a: Array<out Any?> -> stub(ScheduledTask::class.java).also { (a[1] as Consumer<Any?>).accept(it) } }),
+        )
+        lateinit var player: Player
+        val grid = stub(
+            Inventory::class.java,
+            mapOf(
+                "getType" to InventoryType.CRAFTING,
+                "getSize" to crafting.size,
+                "getHolder" to { _: Array<out Any?> -> player },
+                "getItem" to { a: Array<out Any?> -> crafting[a[0] as Int] },
+                "setItem" to { a: Array<out Any?> -> null.also { crafting[a[0] as Int] = a[1] as BukkitItemStack? } },
+            ),
+        )
+        val slotType = { a: Array<out Any?> -> if (a[0] == 0) InventoryType.SlotType.RESULT else InventoryType.SlotType.CRAFTING }
+        val shut = stub(InventoryView::class.java, mapOf("getTopInventory" to grid, "getSlotType" to slotType))
+        player = playerStub(
+            bob,
+            mapOf(
+                "getName" to "Bob",
+                "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, lenient = true),
+                "getInventory" to inventory,
+                "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
+                "getOpenInventory" to shut,
+                "getScheduler" to scheduler,
+            ),
+        )
+        return player
+    }
 }
 
 class ConfiscationTest : TracedLoot() {
@@ -140,7 +231,7 @@ class ConfiscationTest : TracedLoot() {
 
         val tally = returned(PlayerInv(bob, 4), 7).apply { since = T0 }
         val owed = owedFor(log, tally).single()
-        assertEquals(listOf(his.copy(slot = 0), older), owed.trail.stashes)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 5), Stash(older, 2)), owed.trail.stashes)
         // Written with the debt of an offline player, whose join follows the stashes again from it.
         assertEquals(T0, owed.since)
     }
@@ -154,7 +245,7 @@ class ConfiscationTest : TracedLoot() {
         log.owe(bob, log.forms.lookup(diamond)!!, 7, alice, since = T0)
 
         val owed = trailsOf(log, bob, log.owedBy(bob)).values.single()
-        assertEquals(listOf(his.copy(slot = 0)), owed.trail.stashes)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 7)), owed.trail.stashes)
     }
 
     // Bob packed the loot into a shulker box and broke it. Left lying, the box is the pile the loot is
@@ -185,7 +276,8 @@ class ConfiscationTest : TracedLoot() {
         log.submit(Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(owner, 0), far, diamond, null, 16, T0 + 300))
         log.drain()
         val setDown = owedFor(log, tally).single()
-        assertEquals(listOf(stood, far.copy(slot = 0)), setDown.trail.stashes)
+        // Where the box stood first there is nothing of his any more.
+        assertEquals(listOf(Stash(far.copy(slot = 0), 16)), setDown.trail.stashes)
         assertTrue(setDown.trail.boxes.isEmpty())
     }
 
@@ -205,7 +297,7 @@ class ConfiscationTest : TracedLoot() {
         val tally = returned(PlayerInv(bob, 4), 9).apply { since = T0 }
         val conversion = owedFor(log, tally).single().trail.conversions.single()
         assertEquals(log.forms.lookup(block), conversion.made)
-        assertEquals(9, conversion.inputsEach)
+        assertEquals(listOf(9, 1, 1), listOf(conversion.standsFor(1), conversion.outOf(9), conversion.outOf(3)))
     }
 
     // Bob took something out of a plugin's window, which keeps no rows of its own: following him reads past
@@ -374,7 +466,8 @@ class ConfiscationTest : TracedLoot() {
         log.drain()
 
         val tally = returned(PlayerInv(bob, 0), 7).apply { since = T0 }
-        assertEquals(listOf(cart.copy(slot = 0), older, his.copy(slot = 0)), owedFor(log, tally).single().trail.stashes)
+        val stashes = listOf(cart.copy(slot = 0), older, his.copy(slot = 0)).map { Stash(it, 7) }
+        assertEquals(stashes, owedFor(log, tally).single().trail.stashes)
     }
 
     // Bob threw the loot to Charlie, and put some into a chest Charlie emptied: once Bob has none, Charlie has it.
@@ -424,43 +517,6 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(0 to emptyList<Int>(), log.owedBy(bob).size to heard)
         queued.single()()
         assertEquals(listOf(3) to listOf(3), log.owedBy(bob).map { it.qty } to heard)
-    }
-
-    // A diamond the ledger knows, and hands to put it into; what is left for another thread is done at once.
-    private inner class Gems {
-        private val codec = ItemFormCodec(log.registries, ServerRegistries.access)
-
-        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
-        private val atOnce = stub(
-            AsyncScheduler::class.java,
-            mapOf(
-                "runNow" to { a: Array<out Any?> ->
-                    val task = { (a[1] as Consumer<Any?>).accept(null) }
-                    held?.add(task) ?: task()
-                    null
-                },
-            ),
-        )
-
-        /** Where tasks wait to be run, rather than run at once. */
-        var held: ArrayDeque<() -> Unit>? = null
-        val tools = toolsOf(
-            codec,
-            "getLogger" to Logger.getAnonymousLogger(),
-            "getServer" to stub(
-                Server::class.java,
-                mapOf("getAsyncScheduler" to atOnce, "getPlayer" to { a: Array<out Any?> -> online?.takeIf { it.uniqueId == a[0] } }),
-            ),
-        )
-        var online: Player? = null
-        val giving = Giving(tools)
-        val id = codec.encode(ItemStack(Items.DIAMOND)).form.let { gem ->
-            log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 32, T0))
-            log.drain()
-            log.forms.lookup(gem)!!
-        }
-
-        fun give(player: Player, n: Int, order: Order) = giving.toPlayer(player, Gift(id, n), Made(ItemStack(Items.DIAMOND)), order)
     }
 
     // No item can be made of what the ledger has for this one, as of an item a later build dropped.
@@ -567,45 +623,6 @@ class ConfiscationTest : TracedLoot() {
         gems.give(player, 32, order)
 
         assertEquals(22 to listOf(-10), slots.sumOf { it?.amount ?: 0 } to log.owedBy(alice).map { it.qty })
-    }
-
-    private fun carrying(slots: Array<BukkitItemStack?>): Player {
-        fun put(all: Array<out Any?>): Any {
-            val left = HashMap<Int, BukkitItemStack>()
-            for ((i, stack) in (all[0] as Array<*>).withIndex()) {
-                val free = slots.indexOf(null)
-                if (free < 0) left[i] = stack as BukkitItemStack else slots[free] = stack as BukkitItemStack
-            }
-            return left
-        }
-        val inventory = stub(
-            PlayerInventory::class.java,
-            mapOf(
-                "getSize" to slots.size,
-                "getItem" to { a: Array<out Any?> -> slots[a[0] as Int] },
-                "setItem" to { a: Array<out Any?> -> null.also { slots[a[0] as Int] = a[1] as BukkitItemStack? } },
-                "addItem" to ::put,
-            ),
-        )
-
-        @Suppress("UNCHECKED_CAST") // The scheduler's own signature, lost in the stub's array of arguments.
-        val scheduler = stub(
-            EntityScheduler::class.java,
-            mapOf("run" to { a: Array<out Any?> -> stub(ScheduledTask::class.java).also { (a[1] as Consumer<Any?>).accept(it) } }),
-        )
-        val grid = stub(Inventory::class.java, mapOf("getType" to InventoryType.CRAFTING))
-        val shut = stub(InventoryView::class.java, mapOf("getTopInventory" to grid))
-        return playerStub(
-            bob,
-            mapOf(
-                "getName" to "Bob",
-                "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, lenient = true),
-                "getInventory" to inventory,
-                "getEnderChest" to stub(Inventory::class.java, mapOf("getSize" to 0)),
-                "getOpenInventory" to shut,
-                "getScheduler" to scheduler,
-            ),
-        )
     }
 
     // Bob and Alice threw ten each on one pile, Charlie picked ten up and the rest despawned: he has ten of the loot, not
@@ -753,13 +770,14 @@ class ConfiscationTest : TracedLoot() {
                 Transfer(Cause.BLOCK_DROP, Void, fell, box, null, 1, T0 + 100, actor = bob),
             ),
         )
-        log.submit(Transfer(Cause.CONTAINER_BREAK_PACK, stood, Nested(UUID.randomUUID(), 0), diamond, null, 16, T0 + 140))
+        val name = UUID.randomUUID()
+        log.submit(Transfer(Cause.CONTAINER_BREAK_PACK, stood, Nested(name, 0), diamond, null, 16, T0 + 140))
         log.submit(Transfer(Cause.PICKUP, fell, PlayerInv(bob, 7), box, null, 1, T0 + 200))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 7), his, box, null, 1, T0 + 300))
         log.drain()
 
         val owed = owedFor(log, returned(PlayerInv(bob, 4), 16).apply { since = T0 }).single()
-        assertEquals(listOf(stood, his.copy(slot = 0)), owed.trail.stashes)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 16, name)), owed.trail.stashes)
     }
 
     // Three from each slot fell, the piles merged, Bob picked three up and three still lie there: six between the two
@@ -852,8 +870,8 @@ class ConfiscationTest : TracedLoot() {
         val other = Container(world, 2, 64, 1, 0)
         val merged = merged(
             listOf(
-                Owed(Carrier(bob), 1, 3, Trail(stashes = listOf(chest))),
-                Owed(Carrier(bob), 1, 4, Trail(stashes = listOf(chest, other))),
+                Owed(Carrier(bob), 1, 3, Trail(stashes = listOf(Stash(chest, 2)))),
+                Owed(Carrier(bob), 1, 4, Trail(stashes = listOf(Stash(chest, 4), Stash(other, 1)))),
                 Owed(Carrier(bob), 2, 5),
                 Owed(Carrier(alice), 1, 6),
             ),
@@ -861,6 +879,169 @@ class ConfiscationTest : TracedLoot() {
 
         val sums = mapOf((Carrier(bob) to 1L) to 7, (Carrier(bob) to 2L) to 5, (Carrier(alice) to 1L) to 6)
         assertEquals(sums, merged.mapValues { it.value.qty })
-        assertEquals(listOf(chest, other), merged.getValue(Carrier(bob) to 1L).trail.stashes)
+        assertEquals(listOf(Stash(chest, 4), Stash(other, 1)), merged.getValue(Carrier(bob) to 1L).trail.stashes)
+    }
+}
+
+/** Where what a thief put away is looked for, and how much of it is theirs. */
+class PutAwayTest : TracedLoot() {
+    private val inBob = PlayerInv(bob, 4)
+    private val id by lazy { log.forms.lookup(diamond)!! }
+
+    private fun follow(qty: Int): Trail {
+        log.drain()
+        return owedFor(log, returned(inBob, qty).apply { since = T0 }).single().trail
+    }
+
+    private fun move(from: Holder, to: Holder, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
+        move(diamond, from to to, qty, at, cause)
+
+    private fun move(form: ByteArray, ends: Pair<Holder, Holder>, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
+        log.submit(Transfer(cause, ends.first, ends.second, form, null, qty, T0 + at))
+
+    private fun craft(at: Long, from: Pair<ByteArray, Int>, to: ByteArray, vararg made: Int) = log.submit(
+        listOf(Transfer(Cause.CRAFT_CONSUME, EntitySlot(bob, 1), Void, from.first, null, from.second, T0 + at)) +
+            made.mapIndexed { slot, qty -> Transfer(Cause.CRAFT_RESULT, Void, PlayerInv(bob, 10 + slot), to, null, qty, T0 + at) },
+    )
+
+    // Bob holds the loot in his crafting grid as the rollback runs, over the block that is to come of it: his passes write
+    // nothing of the grid off, and shut, it would fall back into his hands.
+    @Test
+    fun `loot is taken out of a grid that stands open`() {
+        val gems = Gems()
+        val grid = arrayOf(stackOf(Items.DIAMOND, 1), stackOf(Items.DIAMOND, 20), null)
+        val taken = ArrayList<Int>()
+        val player = carrying(arrayOf(stackOf(Items.DIAMOND, 5)), grid)
+        Pursuit(gems.tools, gems.giving, Order(alice, sender = null, T0 + 1_000)) { _, n -> taken += n }
+            .fromPlayer(player, listOf(Owed(Carrier(bob), gems.id, 12)))
+
+        assertEquals(listOf(12), taken)
+        assertEquals(listOf(1, 13, null), grid.map { it?.amount })
+        log.drain()
+        assertEquals(listOf(-7), log.holderEntries(EntitySlot(bob, 0), 0, Long.MAX_VALUE).map { it.qty })
+    }
+
+    // The nine stolen diamonds are a block by now, and a second block in Bob's hands is his own.
+    @Test
+    fun `what was made of the loot is taken in its place and the taking ends once`() {
+        val gems = Gems()
+        val order = Order(alice, sender = null, T0 + 1_000)
+        val block = ItemFormCodec(log.registries, ServerRegistries.access).encode(ItemStack(Items.DIAMOND_BLOCK)).form
+        log.submit(Transfer(Cause.CRAFT_RESULT, Void, PlayerInv(bob, 0), block, null, 2, T0))
+        log.drain()
+        val slots = arrayOf(stackOf(Items.DIAMOND_BLOCK, 2), null)
+        gems.online = carrying(slots)
+        var ended = 0
+        val taken = ArrayList<Int>()
+        val trail = Trail(conversions = listOf(Conversion(log.forms.lookup(block)!!, 9, 1)))
+        val owed = listOf(Owed(Carrier(bob), gems.id, 7, trail).at(chest))
+        Pursuit(gems.tools, gems.giving, order, ended = { ended++ }) { _, n -> taken += n }.fromPlayer(gems.online!!, owed)
+
+        assertEquals(listOf(7) to 1, taken to ended)
+        assertEquals(listOf(Material.DIAMOND_BLOCK to 1, Material.DIAMOND to 2), slots.map { it?.type to it?.amount })
+        log.drain()
+        val swap = log.settled(order.run, chest).single().swap!!
+        assertEquals(listOf(1, 2), listOf(swap.tookQty, swap.gaveQty))
+    }
+
+    // Of the 32 he took Bob put five back, and into the common chest ten and took ten out again: what lies in either is others'.
+    @Test
+    fun `a chest gives up no more than the thief left in it`() {
+        move(chest, inBob, 32, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, chest, 5, 1)
+        move(inBob, older, 10, 2)
+        move(older, inBob, 10, 3, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 12, 4)
+        move(his, inBob, 4, 5, cause = Cause.CONTAINER_REMOVE)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 8)), follow(27).stashes)
+    }
+
+    // Bob's chest was broken with the loot in it, and somebody set another one there: what is in that is theirs.
+    @Test
+    fun `a chest set where the thief's was broken is not looked into`() {
+        move(chest, inBob, 7, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 7, 1)
+        move(his, pile(), 7, 2, cause = Cause.CONTAINER_BREAK_DROP)
+        move(PlayerInv(alice, 0), his, 20, 3)
+        assertEquals(emptyList<Stash>(), follow(7).stashes)
+    }
+
+    // An earlier rollback has had the seven out of Bob's chest already, and with a second theft he owes seven more.
+    @Test
+    fun `what a rollback took out of a chest is not in it to be taken again`() {
+        move(chest, inBob, 14, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 7, 1)
+        val party = Party(inBob, source = his.copy(slot = 0))
+        val paid = Settlement(T0 + 5, 0, Share(chest, 7), party)
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 7, T0 + 5, notes = listOf(paid)))
+        assertEquals(emptyList<Stash>(), follow(7).stashes)
+    }
+
+    // The bundle goes into Bob's chest, to Charlie or on the ground as one item, and no row says what is in it.
+    @Test
+    fun `loot in a bundle is looked for in that bundle wherever it went`() {
+        val name = UUID.randomUUID()
+        val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).key.form
+        assertEquals(name, NestedItems.ownerIn(bundle))
+        assertEquals(null, NestedItems.ownerIn(diamond))
+        move(chest, inBob, 7, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, Nested(name, 0), 7, 1, cause = Cause.BUNDLE_INSERT)
+        assertEquals(emptyList<Stash>(), follow(7).stashes, "in his hands still")
+
+        move(bundle, PlayerInv(bob, 5) to his, 1, 2)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 7, name)), follow(7).stashes)
+
+        val fell = pile()
+        move(bundle, his to PlayerInv(bob, 5), 1, 3, Cause.CONTAINER_REMOVE)
+        move(bundle, PlayerInv(bob, 5) to fell, 1, 4, Cause.DROP_FROM_HAND)
+        assertEquals(listOf(Lying(fell.uuid)), follow(7).boxes)
+
+        move(bundle, fell to PlayerInv(charlie, 0), 1, 5, Cause.PICKUP)
+        move(bundle, PlayerInv(charlie, 0) to older, 1, 6)
+        val passed = follow(7).passed.single()
+        assertEquals(listOf(Carrier(charlie), 7, name), listOf(passed.taker, passed.qty, passed.trail.inside))
+        assertEquals(listOf(Stash(older, 7, name)), passed.trail.stashes)
+        assertEquals(7, passed.claim(7).sumOf { it.second })
+    }
+
+    // A block taken apart is nine diamonds, here in two slots, and they stand for it wherever Bob put them.
+    @Test
+    fun `what was made of the loot stands for it where it is now`() {
+        val block = byteArrayOf(57)
+        move(block, chest to inBob, 3, 0, Cause.CONTAINER_REMOVE)
+        craft(1, block to 3, diamond, 20, 7)
+        move(PlayerInv(bob, 10), his, 20, 2)
+        log.drain()
+
+        val stolen = Tally().apply { traces += Trace(inBob, log.forms.lookup(block)!!, 3) }.apply { since = T0 }
+        val made = owedFor(log, stolen).single().trail.conversions.single()
+        assertEquals(id, made.made)
+        assertEquals(listOf(27, 9, 1, 3), listOf(made.outOf(3), made.outOf(1), made.standsFor(5), made.standsFor(27)))
+        assertEquals(listOf(Stash(his.copy(slot = 0), 20)), made.trail.stashes)
+        // Made into a block again, they are looked for as the block was to begin with.
+        craft(3, diamond to 9, block, 1)
+        log.drain()
+        assertTrue(owedFor(log, stolen).single().trail.conversions.single().trail.conversions.isEmpty())
+    }
+
+    // Bob dyed the stolen box: it bears its name still, and is no dye's worth.
+    @Test
+    fun `an item changed stands for itself and not for what changed it`() {
+        val codec = testCodec()
+        val name = UUID.randomUUID()
+        val (plain, red) = listOf(Items.SHULKER_BOX, Items.DYED_SHULKER_BOX.pick(DyeColor.RED))
+            .map { box -> codec.encode(ItemStack(box).also { NestedItems.mark(it, name) }).key.form }
+        val dye = codec.encode(ItemStack(Items.DYE.pick(DyeColor.RED))).key.form
+        move(plain, chest to inBob, 1, 0, Cause.CONTAINER_REMOVE)
+        move(dye, chest to PlayerInv(bob, 5), 1, 0, Cause.CONTAINER_REMOVE)
+        log.submit(
+            listOf(plain, dye).map { Transfer(Cause.DYE_ITEM, EntitySlot(bob, 1), Void, it, null, 1, T0 + 1) } +
+                Transfer(Cause.DYE_ITEM, Void, PlayerInv(bob, 6), red, null, 1, T0 + 1),
+        )
+        log.drain()
+        fun madeOf(form: ByteArray) = Trails(log, Tracer(Histories(log, T0))).follow(bob, log.forms.lookup(form)!!, 1, T0)
+            .trail.conversions.map { it.made }
+        assertEquals(listOf(log.forms.lookup(red)!!), madeOf(plain))
+        assertEquals(emptyList<Long>(), madeOf(dye))
     }
 }

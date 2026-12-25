@@ -843,6 +843,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     /** What everybody owes and is owed, for an undoing to find what the rollback it undoes left on record. */
     internal fun allOwed(): List<OwedItem> = debts.all()
 
+    /** What joins are taking at this moment. */
+    internal val chases = Chases()
+
     internal fun claim(item: OwedItem): Boolean = debts.claim(item)
 
     internal fun release(items: List<OwedItem>) = debts.release(items)

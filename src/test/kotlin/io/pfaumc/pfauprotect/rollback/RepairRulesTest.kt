@@ -26,6 +26,7 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.server.network.Filterable
+import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
@@ -170,6 +171,25 @@ class RepairRulesTest {
             val inside = NestedItems.contents(checkNotNull(left)).map { (index, stack) -> Triple(index, stack.item, stack.count) }
             assertEquals(listOf(Triple(0, Items.DIRT, 2), Triple(1, Items.DIAMOND, 2)), inside, "$item")
         }
+    }
+
+    // Beside the thief's bundle others' diamonds lie loose and in a bundle of their own.
+    @Test
+    fun `loot in one bundle is taken out of that one alone`() {
+        val codec = testCodec()
+        val bundles = List(2) {
+            NmsItemStack(Items.BUNDLE).apply {
+                set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(listOf(NmsItemStack(Items.DIAMOND, 5))))
+            }
+        }
+        val names = bundles.map(NestedItems::own)
+        val slots = SimpleContainer(NmsItemStack(Items.DIAMOND, 9), bundles[0], bundles[1])
+        val haul = Haul(codec, codec.encode(NmsItemStack(Items.DIAMOND)).form, 7, bob, inside = names[1])
+        haul.outOf(ContainerSlots(slots), Container(UUID.randomUUID(), 0, 64, 0, 0))
+
+        assertEquals(5, haul.got)
+        assertEquals(9, slots.getItem(0).count)
+        assertEquals(listOf(5, 0), listOf(1, 2).map { slot -> NestedItems.contents(slots.getItem(slot)).sumOf { it.second.count } })
     }
 
     // A bundle has no empty places: the dirt behind the diamonds moves to theirs, and the rows have to say so.

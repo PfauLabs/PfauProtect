@@ -196,7 +196,10 @@ class Confiscations(
                             }
                             val made = madeFor[item]
                             if (made == null) {
-                                Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
+                                // Forgiven at once, or a stop in between would have it taken twice; an undoing waits for the rest.
+                                ledger.chases.begin(run)
+                                Pursuit(tools, giving, order, ended = { ledger.chases.end(run) })
+                                    .fromPlayer(player, listOf(trails.getValue(item)))
                             } else {
                                 giving.toPlayer(player, Gift(item.formId, -item.qty, item.slots, item.since, item.debt.answer), made, order)
                             }
@@ -298,13 +301,17 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         mark(move, hands, order)
     }
 
-    /** Takes the bucket with the mob from whoever has it and gives as many of the one it was back. */
-    fun exchange(bucket: Bucketed, order: Order) {
+    /** Who has the bucket with the mob by now. Off the region threads: it reads the ledger. */
+    fun whoHas(bucket: Bucketed): Owed =
+        Trails(ledger, Tracer(Histories(ledger, bucket.at))).pursue(bucket.player, bucket.withMob, 1, bucket.at)
+
+    /** Takes the bucket with the mob from whoever [has] it and gives as many of the one it was back. */
+    fun exchange(bucket: Bucketed, has: Owed, order: Order) {
         val mob = EntitySlot(bucket.mob, 0)
         val give = { _: Long, n: Int ->
             giving.give(bucket.player, Gift(bucket.empty, n, answer = got(order, bucket.empty, mob, n)), order)
         }
-        Pursuit(tools, giving, order, taken = give).take(listOf(Owed(Carrier(bucket.player), bucket.withMob, 1).at(mob)))
+        Pursuit(tools, giving, order, taken = give).take(listOf(has.at(mob)))
     }
 }
 

@@ -197,6 +197,24 @@ internal class Debts(
 }
 
 /**
+ * The rollbacks a join is paying a debt to: forgiven already, it may still be on its way out of chest after chest, with
+ * what was taken there not on record yet.
+ */
+internal class Chases {
+    private val runs = ConcurrentHashMap<Long, Int>()
+
+    fun begin(run: Long) {
+        runs.merge(run, 1, Int::plus)
+    }
+
+    fun end(run: Long) {
+        runs.computeIfPresent(run) { _, n -> (n - 1).takeIf { it > 0 } }
+    }
+
+    fun any(of: List<Long>): Boolean = of.any(runs::containsKey)
+}
+
+/**
  * One rollback on record. `end` is when its last row was written; where the server stopped under it, when the next one began,
  * 0 with none since. `undid`, the rollbacks it undid something of.
  */

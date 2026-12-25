@@ -292,7 +292,7 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   container it was put into or whoever took it out of there since, another player, an arrow followed out of its
   slot; a pile a hopper or a mob took is beyond reach), and what went into nothing (eaten,
   burnt, thrown, despawned) out of nothing, as CoreProtect gives it; what came in is taken away. Left alone: their
-  own ender chest, the benches (the result is still in the hands), admin commands (`/clear`, `/give`), creative mode,
+  own ender chest, the benches (the result is still in the hands, an anvil's or a loom's too), admin commands (`/clear`, `/give`), creative mode,
   a join's load, a rollback's own rows, what still sits in a block
   or an entity, whatever went out and came back from one place either way round, and their own pile picked up
   again. What one named player handed another goes back through the giver's half only. A pile's birth is the mark,
