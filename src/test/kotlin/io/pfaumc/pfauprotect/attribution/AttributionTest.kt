@@ -370,6 +370,12 @@ class AttributionTest : BothPlanes() {
         assertEquals(alice, after { ran(alice) })
         assertNull(after { ran(null) })
         assertEquals(bob, attribution.droppedBy(sand, "minecraft:gravel")?.actor, "another block came there since")
+        // Water running by a moment later is not what it stood on.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), bob)
+        clock += 10
+        attribution.removed(at(6, 64, 5), null)
+        assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
     }
 
     // A silverfish appears inside the block that was broken, which is the one cell the support search

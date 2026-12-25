@@ -922,8 +922,6 @@ class EntityCapture(
         )
     }
 
-    /**
-     */
     private fun removed(
         entity: Entity,
         culprit: Culprit,

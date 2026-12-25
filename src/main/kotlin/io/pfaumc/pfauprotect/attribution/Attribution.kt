@@ -37,8 +37,8 @@ internal const val FELLED_MILLIS = 10 * 60 * 1000L
 // wall went; the rest is slack for a server running behind.
 internal const val HANGING_MILLIS = 10_000L
 
-// Long enough for a block to fall from the build limit. An entity that never lands — one that fell
-// out of the world, or that a plugin took away — leaves its note behind, and nothing else drops it. One stuck in the air
+// Long enough for a block to fall from the build limit. An entity that never lands – one that fell
+// out of the world, or that a plugin took away – leaves its note behind, and nothing else drops it. One stuck in the air
 // for longer, or over a restart, is told by what it carries itself ([carryFall]).
 internal const val FLIGHT_MILLIS = 60_000L
 
@@ -277,13 +277,14 @@ class Attribution(
 
     /**
      * Who let the block fall that stands here as [standing]: whoever took its support away, or put it where it had none,
-     * by hand or by a command. The later of the two did: before that it had nothing to fall from.
+     * by hand or by a command. The later of the two did: before that it had nothing to fall from. Its support is the block
+     * under it, and what became of one beside it since is asked only where nothing is known of that.
      */
     fun droppedBy(at: WorldBlock, standing: String): Attributed? {
         val block = blockNameOf(standing)
         val put = noted(placements, at, block)?.let { Removal(it.actor, it.at) }
         val ran = removals[at]?.takeIf { it.state?.let(::blockNameOf) == block }
-        return listOfNotNull(dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
+        return listOfNotNull(removals[at.copy(y = at.y - 1)] ?: dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
     }
 
     private fun dugBeside(at: WorldBlock): Removal? {

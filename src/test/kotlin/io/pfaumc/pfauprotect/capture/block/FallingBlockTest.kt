@@ -76,8 +76,8 @@ class FallingBlockTest : DestructionPlanes() {
     }
 
     /**
-     * The same movement with a flight in the middle of it. The two ends are separate events — nothing
-     * positional survives the flight — and the item plane still books one transfer between the two
+     * The same movement with a flight in the middle of it. The two ends are separate events – nothing
+     * positional survives the flight – and the item plane still books one transfer between the two
      * positions rather than a loss and a birth.
      */
     @Test

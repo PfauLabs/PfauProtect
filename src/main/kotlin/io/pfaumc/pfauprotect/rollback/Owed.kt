@@ -318,6 +318,9 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
 
     private val laid by lazy { ledger.laidSince(since) }
 
+    /** What was settled so far, by the place it came out of: every item followed asks. */
+    val settled by lazy(ledger::settledBySource)
+
     /**
      * As much as [need] of what an earlier rollback, or a command, had taken off the ground by [out], as the piles the undoing
      * of that put down for it.
@@ -355,7 +358,9 @@ internal class Histories(private val ledger: RocksItemLog, private val since: Lo
     /** What went through a player's hands of whatever form, but for the ender chest, hand by hand. */
     fun anyHandRows(player: UUID, from: Long): List<LedgerEntry> = hands.getOrPut(player) {
         listOf(PlayerInv(player, 0), PlayerEquip(player, 0), PlayerCursor(player)).flatMap { hand ->
-            ledger.holderPage(hand, since, Long.MAX_VALUE, limit = STASH_ROWS).also { if (!it.complete) busy += player }.entries
+            val page = ledger.holderPage(hand, since, Long.MAX_VALUE, limit = STASH_ROWS)
+            if (!page.complete || page.unreadable > 0) busy += player
+            page.entries
         }
     }.filter { it.timestamp >= from }
 
@@ -775,11 +780,11 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
             .groupBy { it.counterparty to it.itemFormId }.map { (from, gains) ->
                 val (station, form) = from
                 ledger.holderPage(station, since, gains.maxOf { it.timestamp }, limit = STORE_ROWS, keep = {
-                    making(it) && it.qty > 0 && it.itemFormId == form
+                    making(it) && it.qty > 0 && it.itemFormId == form && (it.actor == null || it.actor == player)
                 }, steps = STORE_STEPS)
             }
         return (made + pages.flatMap { it.entries }).distinctBy { it.ref } to
-            (player !in tracer.histories.busy && pages.all { it.complete })
+            (player !in tracer.histories.busy && pages.all { it.complete && it.unreadable == 0 })
     }
 
     // One and the same, changed: of the same kind, whatever its colour, and a book also with a charm on it.
@@ -833,7 +838,8 @@ private class PutAway(
 
     private fun standing(): List<Stash> {
         if (places.isEmpty()) return emptyList()
-        val taken = ledger.settledOutOf(places.toSet()).filter { it.party.who.isOf(player) }.mapNotNullTo(HashSet()) { it.party.ref }
+        val taken = places.flatMap { tracer.histories.settled[it].orEmpty() }
+            .filter { it.party.who.isOf(player) }.mapNotNullTo(HashSet()) { it.party.ref }
         return places.map { at ->
             // This same rollback may take some of it out there itself.
             val back = tracer.back.filterKeys { it.to == at && it.formId == formId && it.from.isOf(player) }.values.sum()

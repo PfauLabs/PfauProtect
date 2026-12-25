@@ -294,6 +294,12 @@ class ForeignSlotTest {
             listOf(0 to 3, 2 to 2, 0 to 1).map { (slot, n) -> listOf(Void, EntitySlot(cart, slot), n, Cause.LOOT_GENERATE) },
             written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) },
         )
+
+        // With no slot free there was no room for the diamond, and it never was.
+        written.clear()
+        val full = inventoryStub(arrayOf(BukkitItemStack(Material.BONE, 5)), InventoryType.CHEST, Inventory::class.java)
+        loot.recordLoot(full, generated, player) { EntitySlot(cart, it) }
+        assertEquals(listOf(0 to 5), written.flatten().map { it.to.slot to it.qty })
     }
 
     // A box broken under an open window keeps what was in it, and what is read there is nowhere in the world.

@@ -49,8 +49,6 @@ internal const val PENDING_MILLIS = 5 * 60_000L
 
 internal fun nameOrId(uuid: UUID): String = offlineName(uuid) ?: uuid.toString()
 
-// How far around an event's own position and either side of its time a rollback of it reads.
-
 private val CLONED = setOf(Cause.BLK_COMMAND, Cause.CMD_CLONE_CONTAINER)
 
 private const val NANOS_PER_MILLI = 1_000_000L

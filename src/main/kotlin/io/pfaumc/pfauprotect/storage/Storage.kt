@@ -876,6 +876,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     /** What was settled with what came out of these places, whichever rollback took it. */
     internal fun settledOutOf(places: Set<Holder>): List<Settlement> = settlements.since(0).filter { it.party.source in places }
 
+    internal fun settledBySource(): Map<Holder?, List<Settlement>> = settlements.since(0).groupBy { it.party.source }
+
     /** The piles undoings since then put down again, by the posting that had taken each off the ground. */
     internal fun laidSince(since: Long): Map<PostingRef, List<Settlement>> = settlements.since(since)
         .filter { it.share.qty < 0 && it.party.who is ItemEntityRef }
@@ -976,7 +978,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     ) { batch ->
         writing.withLock { writeAll(batch) }
         transactionsWritten.addAndGet(batch.size.toLong())
-    }
+    }.also { debts.kept.lose() }
 
     // Stands in, in tests, for a disk that refuses the batch.
     @Volatile

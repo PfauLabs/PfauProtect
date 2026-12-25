@@ -88,7 +88,9 @@ class LootListener(
                 born(slot, found.key, qty)
             }
         }
-        // Out of it already: the hopper whose look rolled the loot took the first of it along.
+        // Out of it already: the hopper whose look rolled the loot took the first of it along. Of more than there was room for,
+        // the rest never was.
+        if ((0 until inventory.size).none { codec.stackOf(inventory.getItem(it)) == null }) return
         for ((key, qty) in pending) if (qty > 0) born(0, key, qty)
     }
 

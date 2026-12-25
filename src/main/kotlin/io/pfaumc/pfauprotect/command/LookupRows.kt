@@ -253,14 +253,13 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
 /** The same of entity rows, by the story each entity has. */
 internal class MobMarks(private val ledger: RocksItemLog, private val blocks: BlockLogs) {
     fun ofEntities(world: UUID, rows: List<EntityRow>, later: List<EntityRow> = emptyList()): List<Pair<EntityRow, Boolean>> {
-        val newest = compareByDescending(EntityRow::timestamp).thenByDescending(EntityRow::eventId).thenByDescending(EntityRow::ordinal)
         val asked = rows.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.uuid }
         val read = HashMap<Triple<Int, Int, Int>, List<EntityRow>>()
         val there = { at: EntityRow -> read.getOrPut(Triple(at.x, at.y, at.z)) { storiesAt(world, at) } }
         val reaches = (rows + later).filter { it.cause == Cause.ROLLBACK && it.uuid in asked }.distinct().groupBy { it.uuid }
-            .mapValues { (_, all) -> standing(all.sortedWith(newest), EntityRow::cause) { back -> found(there(back), back) } }
+            .mapValues { (_, all) -> standing(all.sortedWith(NEWEST), EntityRow::cause) { back -> found(there(back), back) } }
         return rows.map { row ->
-            val undone = reaches[row.uuid].orEmpty().any { newest.compare(row, it.from) <= 0 && newest.compare(row, it.back) >= 0 }
+            val undone = reaches[row.uuid].orEmpty().any { NEWEST.compare(row, it.from) <= 0 && NEWEST.compare(row, it.back) >= 0 }
             row to (undone && row.cause != Cause.ROLLBACK)
         }
     }
@@ -279,8 +278,8 @@ internal class MobMarks(private val ledger: RocksItemLog, private val blocks: Bl
         // A blow changes nothing but the health, which alone says whether it was healed, and from which blow on.
         val health = healthOf(back.payloadAfter)?.takeIf { it > (healthOf(back.payloadBefore) ?: it) }
         val struck = older.takeWhile { health != null && it.cause != Cause.ROLLBACK }
-            .lastOrNull { it.cause == Cause.ENTITY_HURT && healthOf(it.payloadBefore) == health }
-        return listOfNotNull(changed, struck).minByOrNull { it.timestamp }
+            .firstOrNull { it.cause == Cause.ENTITY_HURT && healthOf(it.payloadBefore) == health }
+        return listOfNotNull(changed, struck).maxWithOrNull(NEWEST)
     }
 
     // One brought back says as what; of one that does not, only the going itself is known to be undone.
@@ -303,14 +302,14 @@ internal class MobMarks(private val ledger: RocksItemLog, private val blocks: Bl
 
 // Where an entity keeps what is in its slots, which the item rows tell of.
 private val CARRIED_KEYS = listOf("Items", "Inventory", "equipment")
+private val NEWEST = compareByDescending(EntityRow::timestamp).thenByDescending(EntityRow::eventId).thenByDescending(EntityRow::ordinal)
 private val REWRITTEN = setOf(EntityKind.CHANGED, EntityKind.MOVED)
 
 /** Which withdrawals took what was somebody else's. */
 internal class Thefts(private val ledger: RocksItemLog, private val blocks: BlockLogs, private val isPlayer: (UUID) -> Boolean) {
     /** To be asked of the rows of one read: whose a chest or a cart was is read once for all of them. */
     fun among(): (LedgerEntry) -> Boolean {
-        val placers = HashMap<Container, Placements>()
-        val theirs = HashMap<UUID, Own>()
+        val read = Seen()
         return { entry ->
             val ends = listOf(entry.holder, entry.counterparty)
             val chest = ends.firstNotNullOfOrNull { it as? Container }?.copy(slot = 0)
@@ -320,21 +319,29 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
                 ?: entry.actor.takeIf { entry.cause == Cause.CONTAINER_THROW }
             when {
                 !Action.REMOVE.takes(entry) -> false
-                chest != null -> fromChest(entry, chest, placers)
+                chest != null -> fromChest(entry, chest, read.placers)
                 cart == null || taker == null -> false
-                else -> notTheirs(cart, taker, theirs)
+                else -> notTheirs(cart, taker, read)
             }
         }
     }
 
+    private class Seen {
+        val placers = HashMap<Container, Placements>()
+        val carts = HashMap<UUID, List<LedgerEntry>>()
+        val theirs = HashMap<UUID, Own>()
+    }
+
     // A cart or a boat keeps the item it was put down from in a slot of its own, and that row says whose it was: unless a purge
     // took the row and left what was in the slot. A donkey has none, nor has what stood there before the plugin.
-    private fun notTheirs(cart: UUID, taker: UUID, known: MutableMap<UUID, Own>): Boolean {
-        val put = ledger.holderPage(EntitySlot(cart, 0), 0, Long.MAX_VALUE, limit = 1, keep = {
-            it.cause == Cause.PLACE_ENTITY_ITEM && it.qty > 0 || it.cause == Cause.PURGE_OPENING
-        }, steps = HOLDER_STEPS).entries.firstOrNull()
+    private fun notTheirs(cart: UUID, taker: UUID, read: Seen): Boolean {
+        val put = read.carts.getOrPut(cart) {
+            ledger.holderPage(EntitySlot(cart, 0), 0, Long.MAX_VALUE, limit = 1, keep = {
+                it.cause == Cause.PLACE_ENTITY_ITEM && it.qty > 0 || it.cause == Cause.PURGE_OPENING
+            }, steps = HOLDER_STEPS).entries
+        }.firstOrNull()
         if (put != null) return put.cause != Cause.PURGE_OPENING && (playerOf(put.counterparty) ?: put.actor) != taker
-        val own = known.getOrPut(taker) { ownOf(taker) }
+        val own = read.theirs.getOrPut(taker) { ownOf(taker) }
         return cart !in own.entities && own.complete
     }
 
@@ -359,9 +366,14 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     private fun ownedBy(player: UUID, row: EntityRow): Boolean = listOfNotNull(row.payloadBefore, row.payloadAfter)
         .any { id -> ledger.payload(id)?.let { nbtOf(it).read("Owner", UUIDUtil.CODEC).orElse(null) } == player }
 
-    // [since], how far back they are read: what stood there earlier may have been another container.
-    private class Placements(val rows: List<BlockRow>, val complete: Boolean, val since: Long) {
+    // [looted]: when loot was first made in it since the oldest of the rows; what stood there earlier may have been another
+    // container.
+    private class Placements(val rows: List<BlockRow>, val complete: Boolean, looted: () -> Long?) {
+        private val looted by lazy(looted)
+
         fun by(at: Long): BlockRow? = rows.firstOrNull { it.timestamp <= at && it.cause in PLACED_BY_PLAYER }
+
+        fun knownBy(at: Long): Boolean = complete || looted.let { it != null && it <= at }
     }
 
     // Taken out of a container somebody else had put down by then, or one nobody did: a chest of the world's own.
@@ -375,18 +387,17 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
             val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
             val whole = log != null && rows.size < PLACER_READ
             val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
-            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true, since)
+            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true) { lootedSince(chest, since) }
         }
         val placed = read.by(entry.timestamp)
         // It names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
-        val known = placed != null || read.complete || generated(chest, read.since..entry.timestamp)
-        return known && taker != null && taker != placed?.actor
+        return (placed != null || read.knownBy(entry.timestamp)) && taker != null && taker != placed?.actor
     }
 
-    private fun generated(chest: Container, within: LongRange): Boolean = ledger
-        .holderPage(chest, within.first, within.last, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS)
-        .entries.isNotEmpty()
+    private fun lootedSince(chest: Container, since: Long): Long? = ledger
+        .holderPage(chest, since, Long.MAX_VALUE, limit = 1, keep = { it.cause == Cause.LOOT_GENERATE }, steps = HOLDER_STEPS)
+        .entries.firstOrNull()?.timestamp
 
     private fun foundContainer(row: BlockRow): Boolean =
         BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock

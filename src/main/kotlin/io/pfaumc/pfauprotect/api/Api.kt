@@ -305,13 +305,13 @@ private const val LEFT = "The player left before the preview could start."
 
 private val CHAT_KINDS = ChatKind.entries.map { it.name.lowercase() }.toSet() + "death"
 
+// Read as of now, for the next page to be read as of then.
+private fun LookupQuery.pinned() = copy(asOf = asOf ?: System.currentTimeMillis())
+
 /**
  * The words as `/pp lookup` reads them, with an absolute window in place of `time:` when one is given: what an
  * investigation is handed is a moment, not how long ago it was.
  */
-// Read as of now, for the next page to be read as of then.
-private fun LookupQuery.pinned() = copy(asOf = asOf ?: System.currentTimeMillis())
-
 internal fun queryOf(words: String, since: Long?, until: Long?, chat: Boolean = false): LookupQuery {
     val parsed = try {
         parseLookupQuery(words, chat = chat)

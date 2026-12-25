@@ -75,11 +75,11 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
     private val refused = ConcurrentLinkedQueue<(WriteBatch) -> Unit>()
 
     // The world has changed by then and nothing else tells of it: one that failed would be settled twice, or never.
-    fun write(fill: (WriteBatch) -> Unit) = try {
+    fun write(what: String, fill: (WriteBatch) -> Unit) = try {
         // Behind those refused before it: it may strike off what one of them has yet to put on record.
         if (refused.isEmpty()) writeSynced(fill) else refused += fill
     } catch (failure: RocksDBException) {
-        LOGGER.log(Level.SEVERE, "a debt could not be written; it is kept and tried again with the ledger's rows", failure)
+        LOGGER.log(Level.SEVERE, "$what could not be written; it is kept and tried again with the ledger's rows", failure)
         refused += fill
     }
 
@@ -89,6 +89,12 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
             writeSynced(refused.peek() ?: return)
             refused.remove()
         }
+    }
+
+    /** The writer has stopped: what the disk still refuses is gone with this run of the server, and the log has to say so. */
+    fun lose() {
+        if (refused.isEmpty()) return
+        LOGGER.severe("${refused.size} records of debts and undone rollbacks are lost: each was logged as refused when it was made")
     }
 }
 
@@ -117,7 +123,9 @@ internal class Debts(
      * and fsynced, because the rollback has already put the items back where they came from and the
      * only other record of the debt is in memory.
      */
-    fun owe(player: UUID, debt: Debt) = kept.write { put(it, player, debt) }
+    fun owe(player: UUID, debt: Debt) = kept.write("a debt of $player, ${debt.qty} of the form ${debt.formId}") {
+        put(it, player, debt)
+    }
 
     // `since`, the slots and the answer each trail what was kept before them, so an older debt reads as one without, and an
     // older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
@@ -182,12 +190,12 @@ internal class Debts(
         if (owed.isEmpty()) return
         // Also where the disk refuses it: they stand no more.
         owed.mapTo(struck) { it.number }
-        gate.reading({}) { kept.write { batch -> for (item in owed) batch.delete(cf, item.key) } }
+        gate.reading({}) { kept.write("the end of ${owed.size} debts") { batch -> for (item in owed) batch.delete(cf, item.key) } }
     }
 
     fun exchange(all: Exchange) {
         all.forgiven.mapTo(struck) { it.number }
-        kept.write { batch ->
+        kept.write("the undoing of a rollback") { batch ->
             for (item in all.forgiven) batch.delete(cf, item.key)
             for ((player, debt) in all.owed) put(batch, player, debt)
             for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)

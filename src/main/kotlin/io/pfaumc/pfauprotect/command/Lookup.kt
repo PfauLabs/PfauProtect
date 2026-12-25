@@ -61,7 +61,10 @@ private const val NEIGHBOURLY_TRANSACTION = 8
 private const val MAX_ENTITY_WALK = 100_000
 
 // The entities whose slots a player opens as a chest.
-private val CARRIERS = listOf("chest_minecart", "hopper_minecart", "_chest_boat", "_chest_raft", "donkey", "mule", "llama")
+private val CARRIERS = listOf(
+    "chest_minecart", "hopper_minecart", "_chest_boat", "_chest_raft", "donkey", "mule", "llama",
+    "horse", "camel", "camel_husk", "nautilus",
+)
 
 internal const val PLACER_READ = 200
 

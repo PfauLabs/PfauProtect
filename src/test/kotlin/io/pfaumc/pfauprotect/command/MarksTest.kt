@@ -161,13 +161,15 @@ internal class MarksTest : ApiFixture() {
             val kind = EntityKind.CHANGED
             log.submit(listOf(EntityChange(1, 64, 1, kind, cause, "minecraft:donkey", donkey, at, actor = by, before = was, after = now)))
         }
+        // Struck by Bob as well, before it healed: that blow stands.
+        row(Cause.ENTITY_HURT, T0 - 1_000, bob, tag(20f, "Old", false), tag(15f, "Old", false))
         row(Cause.ENTITY_CHANGED, T0, bob, tag(20f, "Old", false), tag(20f, "Ia", false))
         row(Cause.ENTITY_HURT, T0 + 1_000, alice, tag(20f, "Ia", false), tag(12f, "Ia", false))
         row(Cause.ENTITY_CHANGED, T0 + 2_000, alice, tag(12f, "Ia", false), tag(12f, null, false))
         row(Cause.ROLLBACK, T0 + 3_000, carol, tag(12f, null, true), tag(20f, "Ia", true))
         log.drain()
         val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
-        assertEquals(listOf(false, true, true), rows.filter { it.cause != "rollback" }.sortedBy { it.time }.map { it.rolledBack })
+        assertEquals(listOf(false, false, true, true), rows.filter { it.cause != "rollback" }.sortedBy { it.time }.map { it.rolledBack })
     }
 
     // A chest with a name: the name is on every row, and tells no filling from another.
