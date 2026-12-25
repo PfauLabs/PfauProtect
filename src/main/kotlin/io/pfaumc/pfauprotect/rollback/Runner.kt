@@ -378,7 +378,8 @@ class Runner(
         repeat(minOf(CONCURRENT_CHUNKS, work.size)) { next() }
     }
 
-    // Once every chunk is put back, the liquid left running goes, and the world is told of it all.
+    // Once every chunk is put back, the liquid left running goes, and the world is told of it all. Told to stop or lost, it
+    // ends what it began all the same, here and in the taking back: left halfway, what it gave back would be there twice.
     private fun settle(ask: Ask, work: Work, then: () -> Unit) {
         fun tried(what: String, act: (ServerLevel, ChunkPlan) -> Unit) = { level: ServerLevel, chunk: ChunkPlan ->
             ask.goesOn()
@@ -687,7 +688,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
                 ),
             )
         } else if (places == 0) {
-            sender.say(tr("  /pp cancel came too late: all of it was done.", "  /pp cancel опоздал: всё уже было сделано."))
+            sender.say(tr("  $by, but all of it was done.", "  $by, но всё уже было сделано."))
         }
     }
 
