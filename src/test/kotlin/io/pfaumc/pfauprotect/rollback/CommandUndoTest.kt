@@ -159,8 +159,10 @@ class CommandUndoTest : PlannedRollbacks() {
             log.submit(listOf(left))
             log.submit(listOf(BlockChange(x, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 5, actor = bob, payloadAfter = loot)))
         }
+        shared.fileRun(RunNote(T0 + 5, T0 + 6, bob))
         block(1, null, null)
         block(3, table, told(103))
+        log.submit(listOf(BlockChange(103, 64, 1, chest, AIR, Cause.ROLLBACK, T0 + 6, actor = bob, payloadBefore = table)))
         block(5, table, null)
         val (here, there) = Container(world, 1, 64, 1, 0) to Container(world, 101, 64, 1, 0)
         shared.submit(Transfer(Cause.CMD_CLONE_CONTAINER, here, there, byteArrayOf(7), null, 10, T0, actor = alice))
@@ -183,8 +185,13 @@ class CommandUndoTest : PlannedRollbacks() {
             log.submit(listOf(gone))
             log.submit(listOf(BlockChange(3, 64, 1, AIR, chest, Cause.ROLLBACK, at + 5, actor = bob, payloadAfter = table)))
         }
+        for (run in listOf(T0 + 5, T0 + 15)) shared.fileRun(RunNote(run, run + 1, bob))
         broke(Cause.BLK_COMMAND, T0, told(103))
+        // Somebody had looked into it there before it went back.
+        log.submit(listOf(BlockChange(103, 64, 1, chest, AIR, Cause.ROLLBACK, T0 + 6, actor = bob)))
         broke(Cause.BLK_PLAYER_BREAK, T0 + 10, null)
+        // What Bob put back over there in the same run is another chest, and none of this one's business.
+        log.submit(listOf(BlockChange(103, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 16, actor = bob, payloadAfter = table)))
         val here = Container(world, 1, 64, 1, 0)
         fun rolled(from: Holder, to: Holder, qty: Int, at: Long, undone: Long?) {
             val back = undone?.let { listOf(shared.holderEntries(here, it, it).single().ref) }.orEmpty()
@@ -202,6 +209,30 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(emptySet<Int>(), ends(T0 + 12, T0 + 17))
         rolled(here, Void, 10, T0 + 20, undone = T0 + 5)
         assertEquals(setOf(101), ends(T0 + 18, T0 + 23))
+    }
+
+    // Alice carried off two chests from one place, and Bob's own stood there for a while after: one rollback undid both moves.
+    @Test
+    fun `an undone rollback finds every move it undid behind what others did there since`() {
+        fun row(x: Int, from: String, to: String, cause: Cause, at: Long, tag: ByteArray? = null) = log.submit(
+            listOf(
+                BlockChange(
+                    x, 64, 1, from, to, cause, at, actor = alice,
+                    payloadBefore = table.takeIf { from == chest }, payloadAfter = tag ?: table.takeIf { to == chest },
+                ),
+            ),
+        )
+        // The server stopped under it.
+        shared.fileRun(RunNote(T0 + 10, 0, bob))
+        row(3, chest, AIR, Cause.BLK_COMMAND, T0, told(103))
+        row(3, chest, AIR, Cause.BLK_COMMAND, T0 + 1, told(203))
+        row(3, AIR, chest, Cause.BLK_PLAYER_PLACE, T0 + 2)
+        row(3, chest, AIR, Cause.BLK_PLAYER_BREAK, T0 + 3)
+        row(3, AIR, chest, Cause.ROLLBACK, T0 + 10)
+        for (x in listOf(103, 203)) row(x, chest, AIR, Cause.ROLLBACK, T0 + 12)
+        drainBoth()
+        val undoing = around(rollbackFilter(alice, causes = setOf(Cause.ROLLBACK)))
+        assertEquals(setOf(103, 203), undoing.halves.mapTo(HashSet()) { it.x })
     }
 
     // Bob put back a chest and ten of what was in it. Two more were put in since, or the ten were not asked for.
@@ -231,6 +262,10 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(T0..T0 + 500, shared.wholeRuns(T0 + 100, T0 + 200))
         assertEquals(T0 + 600..T0 + 700, shared.wholeRuns(T0 + 600, T0 + 700))
         assertEquals(T0 + 900..Long.MAX_VALUE, shared.wholeRuns(T0 + 900, T0 + 1200))
+        // The server stopped under that one, which was over by the time of the next.
+        shared.fileRun(RunNote(T0 + 2000, T0 + 2500, bob))
+        assertEquals(T0 + 900..T0 + 2000, shared.wholeRuns(T0 + 900, T0 + 1200))
+        assertEquals(listOf(T0 + 500, T0 + 2000, T0 + 2500), shared.runs().map { it.end })
     }
 
     @Test

@@ -160,10 +160,12 @@ internal class Debts(
 }
 
 /**
- * One rollback on record. `end` is when its last row was written, 0 where the server stopped under it; `undid`, the rollbacks
- * it undid something of.
+ * One rollback on record. `end` is when its last row was written; where the server stopped under it, when the next one began,
+ * 0 with none since. `undid`, the rollbacks it undid something of.
  */
-class RunNote(val start: Long, val end: Long, val actor: UUID?, val undid: List<Long> = emptyList())
+class RunNote(val start: Long, val end: Long, val actor: UUID?, val undid: List<Long> = emptyList()) {
+    internal fun endedBy(next: RunNote?) = if (end > 0 || next == null) this else RunNote(start, next.start, actor, undid)
+}
 
 // Runs, settlements and hands, each keyed by when the run began.
 private const val UNDO = "undo:"
@@ -294,17 +296,21 @@ internal class UndoBook(
             found += runNote(key, bytes)
             true
         }
-        found
+        found.mapIndexed { i, run -> run.endedBy(found.getOrNull(i + 1)) }
     }
 
     /** The rollbacks that ran at [time]; more than one where one taken for lost was still at work under the next. */
     fun runsAt(time: Long): List<RunNote> = gate.reading({ emptyList() }) {
         val found = ArrayList<RunNote>()
         var seen = 0
+        var next: RunNote? = null
+        db.forEachUnder(cf, RUNS, reverse = false, from = runKey(RUNS, time + 1).toByteArray()) { key, bytes ->
+            next = runNote(key, bytes)
+            false
+        }
         db.forEachUnder(cf, RUNS, reverse = true, from = runKey(RUNS, time).toByteArray()) { key, bytes ->
             val run = runNote(key, bytes)
-            // One the server stopped under ended where the next began.
-            if (run.end >= time || run.end == 0L && seen == 0) found += run
+            if (run.end >= time || run.end == 0L && seen == 0) found += run.endedBy(next)
             ++seen < OVERLAPS
         }
         found
@@ -322,10 +328,7 @@ internal class UndoBook(
      * With them goes what a late join settled for one let go of already.
      */
     fun purge(batch: WriteBatch, cutoff: Long) {
-        val runs = runs()
-        val kept = runs.filterIndexed { i, run ->
-            (if (run.end > 0) run.end else runs.getOrNull(i + 1)?.start ?: Long.MAX_VALUE) >= cutoff
-        }.mapTo(HashSet()) { it.start }
+        val kept = runs().filter { it.end == 0L || it.end >= cutoff }.mapTo(HashSet()) { it.start }
         for (kind in listOf(RUNS, SETTLED, HANDS)) {
             db.forEachUnder(cf, kind, reverse = false) { key, _ ->
                 val run = ByteReader(key.copyOfRange(kind.size, kind.size + Long.SIZE_BYTES)).longBE()

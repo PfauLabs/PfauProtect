@@ -244,7 +244,14 @@ private val LedgerEntry.standsAt get() = holder.block ?: spot
 private const val CARRIED_LAG_MILLIS = 1_000L
 
 // What one rollback asks of one world.
-private class WorldRead(val world: UUID, val log: BlockLog, val fromTs: Long, val toTs: Long, val keeps: RowFilter)
+private class WorldRead(
+    val world: UUID,
+    val logs: BlockLogs,
+    val log: BlockLog,
+    val fromTs: Long,
+    val toTs: Long,
+    val keeps: RowFilter,
+)
 
 // The rows of one rollback's read, gathered window by window against one walk budget: the rows it undoes (those
 // it keeps, except a liquid's flow), the nature it walks past, the changes somebody else made, and the postings.
@@ -354,7 +361,7 @@ class RollbackReader(
     internal fun around(world: UUID, box: Box, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
         val log = blocks.get(world) ?: return closed()
         Debug.log { "rollback read of $world in $box, window $fromTs..$toTs" }
-        val read = Collected(WorldRead(world, log, fromTs, toTs, keeps))
+        val read = Collected(WorldRead(world, blocks, log, fromTs, toTs, keeps))
         return blocksIn(box, read) ?: itemsIn(box, read) ?: planOf(read)
     }
 
@@ -406,7 +413,7 @@ class RollbackReader(
         val log = blocks.get(world) ?: return closed()
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
         Debug.log { "rollback read at ${positions.size} positions of $world, window $fromTs..$toTs" }
-        val read = Collected(WorldRead(world, log, fromTs, toTs, keeps))
+        val read = Collected(WorldRead(world, blocks, log, fromTs, toTs, keeps))
         val refusal = positions.firstNotNullOfOrNull { at ->
             val ranOut = read.collect(at)?.let { tooMuch(it, "walk budget $WALK_BUDGET at ${at.x} ${at.y} ${at.z}") }
             ranOut ?: itemsAt(at, read) ?: read.overCap()
@@ -769,7 +776,7 @@ private class Carried(
     // How many rows of the chests' histories are still looked through, over all of them.
     private var budget = WALK_BUDGET
 
-    fun otherEnds(entries: Collection<LedgerEntry>) = tagged(rows) + tagged(rows.map(::undoneBy)) +
+    fun otherEnds(entries: Collection<LedgerEntry>) = tagged(rows) + rows.flatMap(::endsUndoneBy) +
         opposite(entries) + opposite(rolledBackIn(entries).flatMap { (chest, by) -> givenBack(chest, by.toSet()) })
 
     private fun tagged(rows: List<BlockRow>) =
@@ -779,14 +786,18 @@ private class Carried(
     private fun opposite(entries: Collection<LedgerEntry>) =
         entries.filter { it.cause == Cause.CMD_CLONE_CONTAINER }.mapNotNull { (it.counterparty as? Container)?.block }
 
-    // The rows of a rollback do not say where the other end is, those of the command it undid do: undone from one end alone, a
-    // chest would be lost or there twice. Of no other command: where that carried a chest to is no concern of this undoing.
-    private fun undoneBy(row: BlockRow): BlockRow {
-        val unopened = row.cause == Cause.ROLLBACK && listOf(row.payloadBefore, row.payloadAfter).any { lootWaitsIn(payload(it)) }
-        if (!unopened) return row
-        val older = asked.log.rowsBefore(row.x, row.y, row.z, row.timestamp, WALKS.last())
-        return older.takeWhile { it != null }.filterNotNull().fold(row) { last, next ->
-            if (last.cause == Cause.ROLLBACK && nameAt(next.stateBefore) == nameAt(last.stateAfter)) next else last
+    // The rows of a rollback do not say where the other end is, those of the commands it undid do: undone from one end alone, a
+    // chest would be lost or there twice. Which commands it undid is told by the other end, where the chest went the other way
+    // in the same run: where any other carried a chest to is no concern of this undoing.
+    private fun endsUndoneBy(row: BlockRow): List<WorldBlock> {
+        val back = lootWaitsIn(payload(row.payloadAfter))
+        if (row.cause != Cause.ROLLBACK || !back && !lootWaitsIn(payload(row.payloadBefore))) return emptyList()
+        val run = ledger.wholeRuns(row.timestamp, row.timestamp)
+        val after = run.last.coerceAtMost(Long.MAX_VALUE - 1) + 1
+        val chest = nameAt(if (back) row.stateAfter else row.stateBefore)
+        return tagged(asked.log.rowsBefore(row.x, row.y, row.z, row.timestamp, WALKS.last()).filterNotNull()).distinct().filter { end ->
+            val there = asked.logs.get(end.world)?.rowsBefore(end.x, end.y, end.z, after, WALKS.last()).orEmpty()
+            there.any { it?.cause == Cause.ROLLBACK && it.timestamp in run && nameAt(if (back) it.stateBefore else it.stateAfter) == chest }
         }
     }
 
