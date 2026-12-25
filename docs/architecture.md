@@ -72,7 +72,7 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
 - The form a placed block was built from is a note against its position (`PlacedForms`, `PlacedNotes.kt`): in memory at
   once, in the base through the ledger's writer. What needs the form in the event reads it there (`takeFormsAt`: a blast,
-  a piston, a falling block). A command and a rollback only file what they replaced, so they leave a `writeOff` in the
+  a piston, a falling block). A command, a rollback and `logChange` only file what they replaced, so they leave a `writeOff` in the
   notes' queue, and the writer reads the forms when it gets to it: what was noted before is in the base by then, and a
   block put down after keeps its own note. The rows and the clearing go down in one batch. On the region thread that is
   about 1 ms for 8192 positions and up to 9 ms for 32 768, where the read took 100 and 300 to 700.

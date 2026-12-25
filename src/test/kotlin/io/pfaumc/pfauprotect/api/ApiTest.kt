@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.api
 
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.RegionScheduler
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
@@ -34,6 +35,8 @@ import io.pfaumc.pfauprotect.storage.Hit
 import io.pfaumc.pfauprotect.stub
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.level.block.Blocks
+import org.bukkit.Server
+import org.bukkit.World
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
@@ -46,6 +49,7 @@ import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -63,12 +67,13 @@ class ApiTest : BothPlanes() {
         playerOf: (UUID) -> Player? = { null },
         preview: (CommandSender, LookupTarget, LookupQuery, (PreviewResult) -> Unit) -> Unit = { _, _, _, _ -> },
         pendingSince: (UUID) -> Long? = { null },
+        plugin: Plugin = stub(Plugin::class.java),
     ): Api {
         val names = players.entries.associate { (name, id) -> id to name }
         val lookups = lookupsOf(shared, logs, idOfName = players::get, nameOf = names::get)
         val log = chat ?: ChatLog(dir.resolve("chat")).also { chat = it }
         val changes = PluginChanges(logs, shared)
-        return Api(stub(Plugin::class.java), lookups, log, changes, preview, pendingSince, playerOf, ask)
+        return Api(plugin, lookups, log, changes, preview, pendingSince, playerOf, ask)
     }
 
     // The chat log writes on a thread of its own and has nothing to wait on but its close.
@@ -212,7 +217,11 @@ class ApiTest : BothPlanes() {
         }
         shared.drain()
 
-        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "a:-container"), null).answer().rows
+        val away = stub(World::class.java, mapOf("isChunkLoaded" to false))
+        val regions = stub(RegionScheduler::class.java, mapOf("execute" to { a: Array<out Any?> -> (a.last() as Runnable).run() }))
+        val server = stub(Server::class.java, mapOf("getWorld" to away, "getRegionScheduler" to regions))
+        val api = api(plugin = stub(Plugin::class.java, mapOf("getServer" to server)))
+        val rows = api.lookup(LookupRequest(world, 1, 64, 1, "a:-container"), null).answer().rows
         assertEquals(listOf(3, 1), rows.map { it.amount })
     }
 
@@ -378,6 +387,29 @@ class ApiTest : BothPlanes() {
         pending = null
         assertEquals("none", api.previewStatus(alice).status)
         assertEquals("none", api.previewStatus(bob).status)
+    }
+
+    // Four wide reads hold every thread there is, and the preview waits its turn. One refused leaves the one before.
+    @Test
+    fun `a preview still waiting its turn is running, not the one before`() {
+        val ready = PreviewResult("ready", null, PreviewBlocks(1, 0, 0), 0, PreviewEntities(0, 0, 0, 0), 1_000 + 300_000)
+        val hold = CountDownLatch(1)
+        val api = api(
+            ask = { access, _ -> access.player == alice || hold.await(30, TimeUnit.SECONDS) },
+            playerOf = { online() },
+            preview = { _, _, _, done -> done(ready) },
+            pendingSince = { 1_000 },
+        )
+        assertEquals(ready, api.preview(alice, at("r:5", since = T0)).answer())
+        assertEquals(PfauProtectException.REFUSED, api.preview(alice, at("r:nowhere", since = T0)).refusal().code)
+        assertEquals(ready, api.previewStatus(alice))
+
+        val wide = List(4) { api.lookup(at(), bob) }
+        val asked = api.preview(alice, at("r:5", since = T0))
+        assertEquals("running", api.previewStatus(alice).status)
+        hold.countDown()
+        assertEquals(ready, asked.answer())
+        wide.forEach { it.answer() }
     }
 
     // The status is the newest preview's, even when an older one asked just before finishes after it.

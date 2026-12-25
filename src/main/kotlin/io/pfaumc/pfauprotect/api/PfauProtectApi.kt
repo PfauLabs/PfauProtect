@@ -52,7 +52,8 @@ interface PfauProtectApi {
 
     /**
      * A block another plugin changed, on whoever it names: a row of the block plane, so a lookup shows it
-     * and a rollback of that player puts it back. Called on the block's own region thread.
+     * and a rollback of that player puts it back. The item the block was put down as is written off with it.
+     * Called on the block's own region thread.
      */
     fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData)
 }

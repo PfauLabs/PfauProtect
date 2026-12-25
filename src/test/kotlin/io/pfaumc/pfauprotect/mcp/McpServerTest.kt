@@ -261,12 +261,31 @@ class McpServerTest : BothPlanes() {
     // Unknown world: an argument the tool cannot take, which the protocol answers as invalid params.
     @Test
     fun `bad arguments are an error of the protocol`() {
-        val response = post(
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":""" +
-                """{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}""",
-            *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
-        )
-        assertEquals(-32602, JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error").get("code").asInt)
+        val spot = """"world":"world","x":0,"y":0,"z":0"""
+        for ((tool, arguments) in listOf(
+            "lookup" to """"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5""",
+            "lookup" to """$spot,"radius":-1""",
+            "container_history" to """$spot,"radius":-1""",
+            "chat_pvp_log" to """$spot,"radius":-1""",
+            "lookup" to """$spot,"radius":5,"actions":["-container"],"steal":true""",
+        )) {
+            val response = post(
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"$tool","arguments":{$arguments}}}""",
+                *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
+            )
+            val error = JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error")
+            assertEquals(-32602, error?.get("code")?.asInt, arguments)
+        }
+    }
+
+    // Nobody is online here to be shown one.
+    @Test
+    fun `a preview is started for the moderator the call is made for`() {
+        val may = gateway("X-PfauProtect-Permissions" to "pfauprotect.rollback")
+        val refused = call("start_preview", """{"world":"world","x":0,"y":64,"z":0,"radius":5,"time":"1h"}""", *may)
+        assertTrue(refused.get("isError").asBoolean)
+        assertTrue("offline" in refused.toString(), "$refused")
+        assertEquals("none", call("preview_status", "{}", *may).getAsJsonObject("structuredContent").get("status").asString)
     }
 
     // The owner's own moves are no theft, whether one chest is asked about or all of them around.

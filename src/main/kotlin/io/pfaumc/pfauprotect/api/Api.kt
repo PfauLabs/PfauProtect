@@ -159,6 +159,7 @@ internal class Api(
         val unknown = kinds - CHAT_KINDS
         if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
         if (request.radius != null && request.world == null) refuse("A radius needs a world and x/y/z.")
+        if (request.radius != null && request.radius !in 0..Settings.maxRadius) refuse("A radius is from 0 to ${Settings.maxRadius}.")
         val worldName = request.world?.let { Ui.worldName(it) }
         fun near(world: String, x: Int, y: Int, z: Int): Boolean {
             val radius = request.radius ?: return worldName == null || world == worldName
@@ -192,14 +193,16 @@ internal class Api(
 
     fun previewAs(access: Access, request: LookupRequest): CompletableFuture<PreviewResult> {
         val result = CompletableFuture<PreviewResult>()
+        val id = asks.incrementAndGet()
+        // Before its turn comes: with every thread busy, the status would still tell of the one before.
+        val before = previews.put(access.player, Asked(id, System.currentTimeMillis(), PreviewResult("running")))
         off {
             require(access, ROLLBACK_PERMISSION, ask)
             // No `hide` here: the sender is the online player themselves, whom Rollbacks.preview asks for coordinates.
             val query = queryOf(request.words, request.since, request.until)
             val player = playerOf(access.player)
                 ?: throw PfauProtectException(PfauProtectException.OFFLINE, "A preview is shown in the game, and the player is not online.")
-            val id = asks.incrementAndGet()
-            previews[access.player] = Asked(id, System.currentTimeMillis(), PreviewResult("running"))
+
             // Only this preview's own entry: a newer one asked meanwhile is not this one's to drop or overwrite.
             fun settle(to: PreviewResult?) = previews.computeIfPresent(access.player) { _, current ->
                 if (current.id != id) current else to?.let { Asked(id, current.at, it) }
@@ -221,7 +224,13 @@ internal class Api(
                 }
             }, { left() })
             if (scheduled == null) left()
-        }.whenComplete { _, failure -> if (failure != null) result.completeExceptionally(failure.cause ?: failure) }
+        }.whenComplete { _, failure ->
+            if (failure != null) {
+                // Never begun, it took nothing from the one before.
+                previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
+                result.completeExceptionally(failure.cause ?: failure)
+            }
+        }
         return result
     }
 

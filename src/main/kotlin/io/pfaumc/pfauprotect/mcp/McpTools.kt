@@ -80,7 +80,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
         }
         "lookup" -> wait(api.lookupAs(placed(args, words(args, LOOKUP_WORDS)), access, here = true))
         "container_history" -> {
-            val radius = args.int("radius")?.takeIf { it > 0 }
+            val radius = args.radius()?.takeIf { it > 0 }
             // One position reads its contents alone, which only a read without a radius keeps apart from the block;
             // an area reads the container rows of every chest in it, or the thefts alone: beside `a:container`, one more
             // action only adds its rows.
@@ -102,7 +102,7 @@ internal class McpTools(private val api: Api, private val version: String, priva
             val request = ChatRequest(
                 words = words(args, CHAT_WORDS), since = args.moment("since"), until = args.moment("until"),
                 kinds = args.list("kinds").toSet(), world = onlyWorld ?: spot?.world,
-                x = spot?.x ?: 0, y = spot?.y ?: 0, z = spot?.z ?: 0, radius = args.int("radius"),
+                x = spot?.x ?: 0, y = spot?.y ?: 0, z = spot?.z ?: 0, radius = args.radius(),
             )
             if (request.radius != null && spot == null) throw BadArguments("radius needs world, x, y and z, or place")
             wait(api.chatAs(request, access))
@@ -166,10 +166,14 @@ internal class McpTools(private val api: Api, private val version: String, priva
             "include" -> list("include", "i:")
             "exclude" -> list("exclude", "e:")
             "time" -> args.string("time")?.let { out += "t:" + word(it) }
-            "radius" -> args.int("radius")?.let { out += "r:$it" }
+            "radius" -> args.radius()?.let { out += "r:$it" }
             "amount" -> args.string("amount")?.let { out += "amount:" + word(it) }
             "rolledback" -> args.bool("rolledback")?.let { out += "rolledback:" + if (it) "yes" else "no" }
-            "steal" -> if (args.bool("steal") == true) out += "a:steal"
+            // Beside other actions it adds the thefts to their rows, and the owner's withdrawals would read as thefts.
+            "steal" -> if (args.bool("steal") == true) {
+                if (args.list("actions").any { it.contains("container") }) throw BadArguments("steal takes no container in actions")
+                out += "a:steal"
+            }
             "text" -> args.string("text")?.let { out += "f:" + word(it) }
             "pvp" -> if (args.bool("pvp") == true) out += "a:pvp"
             "global" -> if (args.bool("global") == true) out += "a:global"
@@ -194,6 +198,9 @@ internal class McpTools(private val api: Api, private val version: String, priva
 }
 
 internal fun refusal(code: String, message: String) = ToolResult(tree(mapOf("error" to mapOf("code" to code, "message" to message))), code)
+
+// Below zero the command's word for it means the whole world.
+private fun JsonObject.radius(): Int? = int("radius")?.also { if (it < 0) throw BadArguments("radius must be 0 or more") }
 
 private fun JsonObject.string(key: String): String? = get(key)?.takeIf { !it.isJsonNull }?.let {
     if (!it.isJsonPrimitive) throw BadArguments("$key must be a string")

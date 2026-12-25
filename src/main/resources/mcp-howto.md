@@ -58,7 +58,8 @@ moderator in the game applies it.
 1. Tell the moderator the place: `/pp tp <x> <y> <z> <world>`, or `/pp tp <token>` if you only hold a
    `place` token. Wait until they say they are there.
 2. `start_preview` with the filters you settled on. Read the counts back to them: blocks to change,
-   conflicts (blocks somebody else changed later, which stay as they are), slots, entities.
+   conflicts (blocks somebody else changed later, which stay as they are), slots, entities. What would be handed
+   to players or taken from them is not among the counts: have the moderator read it in their chat.
 3. If it says `running`, ask `preview_status` until it is ready.
 4. The moderator checks the drawn blocks and clicks `[apply]` or `[cancel]` themselves. You cannot apply
    a rollback.
