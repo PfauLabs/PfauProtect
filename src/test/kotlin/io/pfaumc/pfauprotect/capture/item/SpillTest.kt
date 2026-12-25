@@ -1,13 +1,17 @@
 package io.pfaumc.pfauprotect.capture.item
 
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import org.bukkit.Location
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import java.util.UUID
 
 /** A cart that goes unannounced: its chest is put together again from what fell and what was still in it by then. */
 @ExtendWith(Vanilla::class)
@@ -40,6 +44,15 @@ class SpillTest {
         assertRestored(cart(Items.DIAMOND to 7), pile = 10)
         // Too few to be a part of the stack beside it, however well they would fit together.
         assertRestored(cart(stone to 5, stone to 12), pile = 10)
+    }
+
+    // The game turns every pile it drops its own way: compared whole, no two places are ever the same.
+    @Test
+    fun `a pile is the cart's by the block it fell in`() {
+        val world = worldStub(UUID(0, 1))
+        val cart = Location(world, 10.5, -128.4, -7.5, 90f, 0f)
+        assertTrue(fellFrom(Location(world, 10.2, -128.9, -7.9, 211f, 0f), cart))
+        assertFalse(fellFrom(Location(world, 11.2, -128.9, -7.9, 90f, 0f), cart))
     }
 
     // A pile another plugin put in between belongs to no slot, and those after it are still told apart.

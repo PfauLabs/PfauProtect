@@ -3,11 +3,13 @@ package io.pfaumc.pfauprotect.capture.item
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.spotOf
+import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.world.entity.vehicle.ContainerEntity
+import org.bukkit.Location
 import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Item
@@ -82,9 +84,8 @@ class SpillListener(
 
     // The stack is walked only beside a cart that has not said it is going.
     private fun begun(item: Item): Spill? {
-        val at = item.location.toBlockLocation()
         val carts = item.getNearbyEntities(1.0, 1.0, 1.0).filter {
-            it.containerEntity() != null && it.uniqueId !in told && it.location.toBlockLocation() == at
+            it.containerEntity() != null && it.uniqueId !in told && fellFrom(item.location, it.location)
         }
         if (carts.isEmpty() || !insideSpill()) return null
         return Spill(carts.associate { cart -> cart.uniqueId to checkNotNull(cart.containerEntity()).itemStacks.map { it.copy() } })
@@ -123,6 +124,9 @@ class SpillListener(
 
 // The fewest the game lets fall of a stack at once, unless it is the last of it.
 private const val LEAST_PILE = 10
+
+/** The game drops a chest's piles within the block the cart stands in, each turned its own way. */
+internal fun fellFrom(pile: Location, cart: Location) = pile.toWorldBlock() == cart.toWorldBlock()
 
 /**
  * What a cart held, from what was [left] in its slots once the [first] pile had fallen. The slots before that pile's are empty
