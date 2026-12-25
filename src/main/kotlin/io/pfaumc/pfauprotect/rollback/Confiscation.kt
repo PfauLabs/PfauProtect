@@ -158,16 +158,19 @@ class Confiscations(
     private fun collect(player: Player, delay: Long, under: Order? = null) {
         if (!plugin.isEnabled) return
         Bukkit.getAsyncScheduler().runNow(plugin) {
-            val owedItems = ledger.owedBy(player.uniqueId)
-            if (owedItems.isEmpty()) return@runNow
+            val all = ledger.owedBy(player.uniqueId)
+            if (all.isEmpty()) return@runNow
             // Read here, off the player's thread.
-            val trails = trailsOf(ledger, player.uniqueId, owedItems)
+            val trails = trailsOf(ledger, player.uniqueId, all)
             val hold = reach.hold(trails.values.toList())
             if (hold == null) {
                 plugin.logger.warning("what ${player.name} owes a rollback stays owed: the chunks it lies in did not load")
-                return@runNow
+            } else {
+                Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
             }
-            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
+            // What they are to get lies in no chunk.
+            val owedItems = if (hold == null) all.filter { it.qty < 0 } else all
+            if (owedItems.isEmpty()) return@runNow
             // A debt this build cannot name, or whose contents could not be read, stays owed for the next join.
             val failed = unnamed(ledger, owedItems).toHashSet()
             for (item in failed) plugin.logger.warning("still between ${player.name} and a rollback: no item form ${item.formId}")

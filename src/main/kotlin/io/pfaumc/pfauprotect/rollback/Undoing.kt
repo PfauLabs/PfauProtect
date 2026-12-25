@@ -225,7 +225,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
 
     /** The postings the earlier rollback took it out by. */
     fun refsOf(one: Settlement, from: Holder): List<PostingRef> = one.party.ref?.let(::listOf) ?: run {
-        val end = ledger.runsAt(one.run).firstOrNull { it.start == one.run }?.end?.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val end = ledger.runsAt(one.run).firstOrNull { it.start == one.run }?.last?.takeIf { it > 0 } ?: Long.MAX_VALUE
         ledger.holderPage(from, one.run, end, limit = TAKEN_ROWS, keep = {
             it.cause == Cause.ROLLBACK && it.qty < 0 && it.itemFormId == one.formId
         }).entries.map { it.ref }

@@ -402,6 +402,19 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(T0 + 5_000), log.runsAt(T0 + 9_000).map { it.start })
     }
 
+    // A mob led home files its row late, so a rollback is put down as over a second after its last chunk.
+    @Test
+    fun `a rollback over before the next began is not at work under it`() {
+        log.fileRun(RunNote(T0, T0 + 300, bob))
+        log.fileRun(RunNote(T0 + 400, T0 + 2_000, bob))
+        assertEquals(listOf(T0), log.runsAt(T0 + 399).map { it.start })
+        assertEquals(listOf(T0 + 400), log.runsAt(T0 + 400).map { it.start })
+        assertEquals(listOf(T0 + 399, T0 + 3_000), log.runs().map { it.last })
+        // One taken for lost that went on.
+        log.fileRun(RunNote(T0, T0 + 700, bob))
+        assertEquals(listOf(T0 + 400, T0), log.runsAt(T0 + 500).map { it.start })
+    }
+
     // Bob joined long after the rollback, and what he had stashed was taken out of his chest then: its row outlives the run.
     @Test
     fun `a purge leaves what a late join settled for as long as the row it came out by`() {

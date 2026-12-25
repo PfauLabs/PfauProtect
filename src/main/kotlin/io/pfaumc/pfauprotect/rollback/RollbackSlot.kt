@@ -111,7 +111,7 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
     private fun start(key: String, asked: Asked): Taking {
         val now = turn.begin()
         if (now == null) {
-            pending[key] = asked
+            pending.putIfAbsent(key, asked)
             return Taking.Busy
         }
         return Taking.Started(asked, now)

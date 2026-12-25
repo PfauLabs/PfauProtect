@@ -290,14 +290,14 @@ class CommandUndoTest : PlannedRollbacks() {
     @Test
     fun `the other ends of a rollback are looked for in the whole of its run`() {
         shared.fileRun(RunNote(T0, T0 + 500, bob))
-        shared.fileRun(RunNote(T0 + 1000, 0, bob))
-        assertEquals(T0..T0 + 500, shared.wholeRuns(T0 + 100, T0 + 200))
-        assertEquals(T0 + 600..T0 + 700, shared.wholeRuns(T0 + 600, T0 + 700))
-        assertEquals(T0 + 900..Long.MAX_VALUE, shared.wholeRuns(T0 + 900, T0 + 1200))
+        shared.fileRun(RunNote(T0 + 5000, 0, bob))
+        assertEquals(T0..T0 + 1500, shared.wholeRuns(T0 + 100, T0 + 200), "with the second its last rows may be late by")
+        assertEquals(T0 + 1600..T0 + 1700, shared.wholeRuns(T0 + 1600, T0 + 1700))
+        assertEquals(T0 + 1600..Long.MAX_VALUE, shared.wholeRuns(T0 + 1600, T0 + 5200))
         // The server stopped under that one, which was over by the time of the next.
-        shared.fileRun(RunNote(T0 + 2000, T0 + 2500, bob))
-        assertEquals(T0 + 900..T0 + 2000, shared.wholeRuns(T0 + 900, T0 + 1200))
-        assertEquals(listOf(T0 + 500, T0 + 2000, T0 + 2500), shared.runs().map { it.end })
+        shared.fileRun(RunNote(T0 + 6000, T0 + 6500, bob))
+        assertEquals(T0 + 1600..T0 + 6000, shared.wholeRuns(T0 + 1600, T0 + 5200))
+        assertEquals(listOf(T0 + 500, T0 + 6000, T0 + 6500), shared.runs().map { it.end })
     }
 
     @Test

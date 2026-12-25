@@ -633,6 +633,21 @@ class ConfiscationTest : TracedLoot() {
         }
     }
 
+    // An earlier rollback still has five for Bob, for want of room. Two losses of this one look for them.
+    @Test
+    fun `what a player is still to get is asked of them once`() {
+        val gems = Gems()
+        log.owe(bob, Debt(gems.id, -5, alice))
+        val order = Order(alice, sender = null, T0 + 1_000)
+        val gone = ArrayList<Int>()
+        repeat(2) {
+            Pursuit(gems.tools, gems.giving, order, gone = { _, n -> gone += n })
+                .fromPlayer(carrying(arrayOfNulls(1)), listOf(Owed(Carrier(bob), gems.id, 4)))
+        }
+        assertEquals(listOf(-5, 1, 4), log.owedBy(bob).map { it.qty }.sorted())
+        assertEquals(3, gone.sum(), "and the rest is nowhere")
+    }
+
     // Undoing the rollback that left Bob with none, Alice is to get her ten from him before he has got his 32.
     @Test
     fun `an undone giving back waits for what its player is to get`() {

@@ -63,9 +63,6 @@ private const val CONCURRENT_CHUNKS = 8
 
 private const val NANOS_PER_SECOND = 1e9
 
-// How long after its last chunk a rollback may still write a row: a mob it leads home files its own on arrival.
-private const val ROW_LAG_MILLIS = 1_000L
-
 // Canvas loads an unloaded chunk for `canvas$loadOrRunAtChunksAsync` and then never calls back when no
 // player keeps it loaded: the rollback waited for good and answered nothing. So a rollback holds its
 // chunks itself, with a ticket of its own, each run under its own identifier so that two runs over the
@@ -468,7 +465,7 @@ class Runner(
             // What the chunks did is read below: which postings it gave back, and what it put where.
             if (apply) ledger.drain()
             val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
-            val ended = maxOf(System.currentTimeMillis(), total.stamp) + ROW_LAG_MILLIS
+            val ended = maxOf(System.currentTimeMillis(), total.stamp)
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.

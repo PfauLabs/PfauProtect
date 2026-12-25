@@ -152,16 +152,20 @@ internal class Pursuit(
         tools.offThread(
             steps.one {
                 if (later > 0) owe(player, item.of(later))
-                val due = -ledger.owedBy(player, unclaimed = true)
-                    .filter { it.formId == item.formId && it.debt.answer?.run != order.run }
-                    .sumOf { it.qty }
-                val n = minOf(maxOf(due, 0), item.qty)
-                if (waits) {
-                    for (missed in order.missing.claim(player, item.formId, n)) missed.pursuit.owe(player, missed.item)
-                } else {
-                    if (n > 0) owe(player, item.of(n))
-                    if (n < item.qty) gone(item.formId, item.qty - n)
+                // One at a time: what the one before put down to be taken from there is not there for the next.
+                val n = synchronized(order) {
+                    val (own, others) = ledger.owedBy(player, unclaimed = true).filter { it.formId == item.formId }
+                        .partition { it.debt.answer?.run == order.run }
+                    val due = -others.sumOf { it.qty } - maxOf(0, own.sumOf { it.qty })
+                    minOf(maxOf(due, 0), item.qty).also { n ->
+                        if (waits) {
+                            for (missed in order.missing.claim(player, item.formId, n)) missed.pursuit.owe(player, missed.item)
+                        } else if (n > 0) {
+                            owe(player, item.of(n))
+                        }
+                    }
                 }
+                if (!waits && n < item.qty) gone(item.formId, item.qty - n)
             },
         )
     }

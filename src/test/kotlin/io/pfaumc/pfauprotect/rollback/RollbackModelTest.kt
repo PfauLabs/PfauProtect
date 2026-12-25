@@ -28,7 +28,6 @@ import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.stub
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
@@ -141,6 +140,7 @@ private fun Slots.count(goods: Goods) = all().sumOf { if (it.item == goods.item)
 class RollbackModelTest : TracedLoot() {
     companion object {
         private val server = Bukkit::class.java.getDeclaredField("server").apply { isAccessible = true }
+        private val onRegion = ChunkSystem.onRegion
         private lateinit var now: Game
 
         @JvmStatic
@@ -158,6 +158,7 @@ class RollbackModelTest : TracedLoot() {
         @AfterAll
         fun noServer() {
             server.set(null, null)
+            ChunkSystem.onRegion = onRegion
             ChunkSystem.loads = null
         }
     }
@@ -248,7 +249,8 @@ class RollbackModelTest : TracedLoot() {
             "getPlayer" -> people.firstOrNull { it.id == a[0] && it.online }?.player
             "getEntity" -> ground.piles[a[0]]?.item
             "getAsyncScheduler" -> stub(AsyncScheduler::class.java, mapOf("runNow" to later("async")))
-            "getGlobalRegionScheduler" -> stub(GlobalRegionScheduler::class.java, mapOf("execute" to ::runLast))
+            "getGlobalRegionScheduler" ->
+                stub(GlobalRegionScheduler::class.java, mapOf("execute" to ::runLast, "runDelayed" to stub(ScheduledTask::class.java)))
             "getRegionScheduler" -> stub(RegionScheduler::class.java, mapOf("execute" to ::runOnRegion))
             "isOwnedByCurrentRegion" -> true
             "createBlockData" -> CraftBlockData.fromString(null, a[0] as String)
@@ -463,8 +465,11 @@ class RollbackModelTest : TracedLoot() {
         private fun connect(who: Person) {
             who.online = !who.online
             steps += "${who.name} ${if (who.online) "joins" else "leaves"}"
+            // Now and then nothing loads: what they owe waits for the next time.
+            if (said.size % 4 == 0 && Trouble.UNLOADED in troubles) trouble = Trouble.UNLOADED
             if (who.online) confiscations.onJoin(PlayerJoinEvent(who.player, Component.empty()))
             settle()
+            trouble = Trouble.NONE
         }
 
         private fun purge() {
@@ -496,11 +501,8 @@ class RollbackModelTest : TracedLoot() {
                 file(Cause.INVENTORY_LOAD, Void to Void, Some(Items.ENDER_PEARL, 1))
             }
             drain()
-            // Over by now, and not a second later, as it is put down for what may be late.
-            val run = log.runs().lastOrNull().takeIf { log.runs().size > runs }
-            if (run != null) log.fileRun(RunNote(run.start, System.currentTimeMillis(), run.actor, run.undid))
             said.drop(first).forEach(::told)
-            return run != null
+            return log.runs().size > runs
         }
 
         private fun refuseOne() {

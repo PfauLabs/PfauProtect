@@ -231,11 +231,22 @@ internal class Chases {
 }
 
 /**
- * One rollback on record. `end` is when its last row was written; where the server stopped under it, when the next one began,
- * 0 with none since. `undid`, the rollbacks it undid something of.
+ * One rollback on record. `end` is when it was done with; where the server stopped under it, when the next one began,
+ * 0 with none since. `undid`, the rollbacks it undid something of. A row of it may come until `last`.
  */
-class RunNote(val start: Long, val end: Long, val actor: UUID?, val undid: List<Long> = emptyList()) {
-    internal fun endedBy(next: RunNote?) = if (end > 0 || next == null) this else RunNote(start, next.start, actor, undid)
+class RunNote(
+    val start: Long,
+    val end: Long,
+    val actor: UUID?,
+    val undid: List<Long> = emptyList(),
+    val last: Long = if (end == 0L) 0 else end + ROW_LAG_MILLIS,
+) {
+    // Over before the next began, it is not at work under that.
+    internal fun endedBy(next: RunNote?): RunNote = when {
+        next == null || end > next.start -> this
+        end == 0L -> RunNote(start, next.start, actor, undid, next.start)
+        else -> RunNote(start, end, actor, undid, maxOf(end, minOf(last, next.start - 1)))
+    }
 }
 
 // Runs, settlements and hands, each keyed by when the run began.
@@ -243,6 +254,9 @@ private const val UNDO = "undo:"
 private val RUNS = "${UNDO}r".toByteArray()
 private val SETTLED = "${UNDO}s".toByteArray()
 private val HANDS = "${UNDO}h".toByteArray()
+
+// How long after its last chunk a rollback may still write a row: a mob it leads home files its own on arrival.
+private const val ROW_LAG_MILLIS = 1_000L
 
 // How many rollbacks back one that still ran at some moment is looked for: a run taken for lost overlaps the next one or two.
 private const val OVERLAPS = 4
@@ -334,6 +348,7 @@ internal class UndoBook(
      * too: that pile is on the way from the one before it to the one that an undoing of this puts down.
      */
     fun spend(batch: WriteBatch, settlement: Settlement, qty: Int) {
+        if (qty == 0) return
         val key = checkNotNull(settlement.key) { "a settlement that is not on record was undone" }
         val whole = settlement.share.qty
         val pile = whole < 0 && settlement.party.who is ItemEntityRef
@@ -381,14 +396,16 @@ internal class UndoBook(
     fun runsAt(time: Long): List<RunNote> = gate.reading({ emptyList() }) {
         val found = ArrayList<RunNote>()
         var seen = 0
-        var next: RunNote? = null
+        var after: RunNote? = null
         db.forEachUnder(cf, RUNS, reverse = false, from = runKey(RUNS, time + 1).toByteArray()) { key, bytes ->
-            next = runNote(key, bytes)
+            after = runNote(key, bytes)
             false
         }
         db.forEachUnder(cf, RUNS, reverse = true, from = runKey(RUNS, time).toByteArray()) { key, bytes ->
             val run = runNote(key, bytes)
-            if (run.end >= time || run.end == 0L && seen == 0) found += run.endedBy(next)
+            val ended = run.endedBy(after)
+            if (if (run.end == 0L) seen == 0 else ended.last >= time) found += ended
+            after = run
             ++seen < OVERLAPS
         }
         found
@@ -403,7 +420,7 @@ internal class UndoBook(
 
     /** Which rollbacks a purge up to [cutoff] lets go of: those that ended before it. */
     fun endedBefore(cutoff: Long): (Long) -> Boolean {
-        val kept = runs().filter { it.end == 0L || it.end >= cutoff }.mapTo(HashSet()) { it.start }
+        val kept = runs().filter { it.end == 0L || it.last >= cutoff }.mapTo(HashSet()) { it.start }
         return { run -> run < cutoff && run !in kept }
     }
 

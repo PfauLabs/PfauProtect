@@ -161,7 +161,7 @@ internal fun LookupQuery.forHalves(): LookupQuery =
 // A rollback files each chunk as it gets to it: of one the window cuts through, the other ends may be on the far side of the cut.
 internal fun RocksItemLog.wholeRuns(from: Long, to: Long): LongRange {
     val cut = runsAt(from) + runsAt(to)
-    val ends = cut.map { if (it.end == 0L) Long.MAX_VALUE else it.end }
+    val ends = cut.map { if (it.end == 0L) Long.MAX_VALUE else it.last }
     return (cut.map { it.start } + from).min()..(ends + to).max()
 }
 
