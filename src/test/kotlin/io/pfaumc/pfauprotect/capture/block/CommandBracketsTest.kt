@@ -394,7 +394,6 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(WorldBlock(level.uuid, 0, 64, 0), moving.cameFrom(9, 319, 0))
     }
 
-    // A level that only says which it is.
     // The place a command names is another region's, which gets to what waits for it only when told to.
     private class OtherRegion : Threads() {
         private val waiting = ArrayList<() -> Unit>()
@@ -408,6 +407,7 @@ class CommandBracketsTest : BothPlanes() {
         fun catchUp() = waiting.onEach { it() }.clear()
     }
 
+    // A level that only says which it is.
     private fun bareLevel(): ServerLevel {
         fun <T> bare(type: Class<T>): T = type.cast(unsafe.allocateInstance(type))
         fun set(owner: Class<*>, name: String, on: Any, value: Any) =

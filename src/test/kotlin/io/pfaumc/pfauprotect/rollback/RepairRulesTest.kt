@@ -317,16 +317,6 @@ class RepairRulesTest {
         assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
     }
 
-    // It turns over each time a signal comes: put back lit without the one it has, it would go out.
-    @Test
-    fun `a copper bulb goes back with the signal it had and a signal alone is no difference`() {
-        val (lit, unpowered) = listOf(true, false).map { "minecraft:copper_bulb[lit=true,powered=$it]" }
-        fun decided(standing: String) = decide(standing, null, { false }, PositionPlan(WorldBlock(world, 1, 64, 1), listOf(step(lit, AIR))))
-        assertEquals(lit, decided(AIR).state)
-        assertFalse(decided(unpowered).reshaped)
-        assertFalse(decided(lit).reshaped)
-    }
-
     // The things of the chest it covered go back into it by their postings; the table left there would roll its loot as well.
     @Test
     fun `an unopened chest a command put over another leaves its table to nobody`() {

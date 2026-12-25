@@ -918,7 +918,7 @@ class LookupReadTest : BothPlanes() {
 
         val lines = said(parseLookupQuery("a:steal radius:3")).filter { "item_frame" in it }
         assertEquals(1, lines.size, "$lines")
-        assertTrue("- took out" in lines.single())
+        assertTrue("- took out" in lines.single() && "10 64 -3" in lines.single(), "out of the other's frame, not her own: $lines")
     }
 
     // Nobody hung it as far as the journal knows: whoever rolled its breaking back is not its owner.

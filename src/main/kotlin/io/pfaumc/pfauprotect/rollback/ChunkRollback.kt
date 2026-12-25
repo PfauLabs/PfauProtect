@@ -32,6 +32,7 @@ import net.minecraft.world.level.block.BaseRailBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.CarvedPumpkinBlock
+import net.minecraft.world.level.block.CopperBulbBlock
 import net.minecraft.world.level.block.EntityBlock
 import net.minecraft.world.level.block.FireBlock
 import net.minecraft.world.level.block.LeavesBlock
@@ -72,6 +73,9 @@ private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_
 private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE or Block.UPDATE_SKIP_ON_PLACE
 
 private const val DOUSE_REACH = 2
+
+// How long the signals a rollback let in again take to reach a lamp. ponytail: past ten repeaters in a row it is late.
+private const val SIGNAL_TICKS = 20L
 
 // How far above and below the plan's positions running liquid is looked for once the rollback is done: a
 // cast's lava falls from the roofs to the street.
@@ -127,16 +131,32 @@ class ChunkRollback(
 
     /**
      * The world told of what the rollback changed in the chunk, once every chunk is done: told before, a piston's head
-     * takes the base not yet put back, and a bed's half the other one. [changed] is every position of the run in this
-     * world. What the neighbours do now is theirs, and the capture files it.
+     * takes the base not yet put back, and a bed's half the other one. [changed] is every position the run changed in
+     * this world. What the neighbours do now is theirs, and the capture files it.
      */
     fun tell(level: ServerLevel, chunk: ChunkPlan, changed: Set<BlockPos>) {
-        val ours = chunk.changed.keys
+        val told = chunk.changed.filterKeys { owned(level, it) }
+        val ours = told.keys
+        val lamps = ours.associateWith(level::getBlockState).filterValues { it.block is CopperBulbBlock }
         for (pos in ours) settle(level, pos)
         reshapeAround(level, ours, changed)
         settleLeaves(level, ours)
         quietObservers(level, ours)
-        for ((pos, was) in chunk.changed) level.updateNeighboursOnBlockSet(pos, was)
+        for ((pos, was) in told) level.updateNeighboursOnBlockSet(pos, was)
+        if (lamps.isEmpty()) return
+        plugin.server.regionScheduler
+            .runDelayed(plugin, level.world, chunk.chunkX, chunk.chunkZ, { relight(level, lamps) }, SIGNAL_TICKS)
+    }
+
+    // A copper bulb turns over each time a signal comes, and the one it had comes anew once the wires before it are back.
+    private fun relight(level: ServerLevel, lamps: Map<BlockPos, BlockState>) {
+        for ((pos, put) in lamps) {
+            val now = level.getBlockState(pos)
+            val lit = put.getValue(CopperBulbBlock.LIT)
+            if (now.block === put.block && now.getValue(CopperBulbBlock.LIT) != lit) {
+                level.setBlockAndUpdate(pos, now.setValue(CopperBulbBlock.LIT, lit))
+            }
+        }
     }
 
     /** The chunk's plan against what stands there now. */
@@ -368,7 +388,8 @@ class ChunkRollback(
         private fun pairHalves(put: List<BlockPos>): List<Pair<BlockPos, Standing>> =
             pairChests(put, level::getBlockState, ::pairable).map { (pos, state) ->
                 val was = standingAt(level, pos, codec)
-                level.setBlock(pos, state, SHAPE_FLAGS)
+                level.setBlock(pos, state, PLACE_FLAGS)
+                chunk.changed.putIfAbsent(pos, was.state)
                 pos to was
             }
 
