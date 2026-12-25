@@ -65,7 +65,8 @@ data class EntryPage(val entries: List<LedgerEntry>, val complete: Boolean, val 
 // touching the layout; an ordinary entry's header byte is pinned to 0x00, so only this number can refuse
 // such a database. WIDENS_FROM differ only by families this build adds on open, and an older build then
 // refuses the result by the stamp. Version 7 added the chunk-time index, version 9 the actor index, which
-// stays empty for older rows: none of them has a cause it holds.
+// stays empty for older rows: none of them has a cause it holds. The records of rollbacks in `meta` and the index entries of
+// what commands made raise nothing: an older build reads past them, and what its purge leaves of them leads to no row.
 private const val SCHEMA_VERSION = 9L
 private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
 
@@ -690,8 +691,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             if (timeAt(index, prefix.size) < fromTs || found.size > limit) return@forEachUnder false
             if (walked++ >= steps) return@forEachUnder false
             val key = index.copyOfRange(ACTOR_HEAD_SIZE, index.size)
-            // An entry whose posting is gone cannot be shown, and is counted as a row that could not be read.
-            val entry = db.get(entriesCf, key)?.let { EntryCodec.decodeOrNull(key, it, registries) }
+            // Gone with its posting: a purge by an older build leaves the entries it does not know of.
+            val value = db.get(entriesCf, key) ?: return@forEachUnder true
+            val entry = EntryCodec.decodeOrNull(key, value, registries)
             if (entry == null) unreadable++ else if (keep(entry)) found += entry
             true
         }

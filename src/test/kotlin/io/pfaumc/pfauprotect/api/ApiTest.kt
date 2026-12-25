@@ -286,7 +286,8 @@ internal class ApiTest : ApiFixture() {
             assertEquals(listOf("container_remove" to 1), narrowed.map { it.cause to it.amount }, words)
         }
         val both = api().lookup(LookupRequest(world, 500, 64, 500, "p:Bob event:$id@10,64,-3@$T0"), null)
-        assertTrue("player:" in both.refusal().message.orEmpty())
+        val told = both.refusal().message.orEmpty()
+        assertTrue("player:" in told && "10,64" !in told, "a token must not come back as coordinates: $told")
     }
 
     // Folded, a thousand moves are one line: the next page has to read on past them, and the line counts them all.

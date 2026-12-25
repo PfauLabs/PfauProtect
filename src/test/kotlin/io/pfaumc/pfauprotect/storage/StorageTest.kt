@@ -1158,9 +1158,9 @@ class StorageTest : OneLedger() {
     }
 
     // A throw out of a chest touches none of the thrower's slots, so only the actor index leads from them to it:
-    // once per movement, on the chest's side, and a purge takes the entry with the posting.
+    // once per movement, on the chest's side.
     @Test
-    fun `a throw out of a chest is found by its actor and its index entry goes with a purge`() {
+    fun `a throw out of a chest is found by its actor`() {
         log.submit(
             Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt),
         )
@@ -1171,6 +1171,17 @@ class StorageTest : OneLedger() {
         assertTrue(log.actorPage(alice, T0 + 41, Long.MAX_VALUE, 10).entries.isEmpty())
         assertTrue(log.actorPage(bob, 0, Long.MAX_VALUE, 10).entries.isEmpty())
 
+        // An older build's purge knows not every index entry: one left without its row is no row that does not read.
+        reopen { empty("entries") }
+        assertEquals(0 to 0, log.actorPage(alice, 0, Long.MAX_VALUE, 10).let { it.entries.size to it.unreadable })
+    }
+
+    @Test
+    fun `a purge takes the actor's index entry with the posting`() {
+        log.submit(
+            Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt),
+        )
+        log.drain()
         log.purgeBefore(T0 + 100, dryRun = false)
         assertTrue(log.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.isEmpty())
         reopen { assertEquals(emptyMap<String, String>(), rawRowsOf(dir, "by_actor")) }
@@ -1228,6 +1239,18 @@ class StorageTest : OneLedger() {
         reopen { assertEquals(emptyList<Pair<String, String>>(), spotRows()) }
     }
 
+    private fun empty(name: String) = rawEdit(dir) { raw, family ->
+        val keys = ArrayList<ByteArray>()
+        raw.newIterator(family(name)).use {
+            it.seekToFirst()
+            while (it.isValid) {
+                keys += it.key()
+                it.next()
+            }
+        }
+        keys.forEach { raw.delete(family(name), it) }
+    }
+
     // A base stamped older than 7 has no chunk-time index; opening it indexes every posting, spot ones included,
     // so a lost index is rebuilt from the values.
     @Test
@@ -1235,17 +1258,7 @@ class StorageTest : OneLedger() {
         log.submit(dropTransfer(T0 + 40))
         log.drain()
         reopen {
-            rawEdit(dir) { raw, family ->
-                val keys = ArrayList<ByteArray>()
-                raw.newIterator(family("by_chunk")).use {
-                    it.seekToFirst()
-                    while (it.isValid) {
-                        keys += it.key()
-                        it.next()
-                    }
-                }
-                keys.forEach { raw.delete(family("by_chunk"), it) }
-            }
+            empty("by_chunk")
             stampSchema(dir, 6)
         }
         assertEquals(listOf(-2), log.boxPage(world, aroundDrop, 0, Long.MAX_VALUE, 10, Steps(1000)) { true }.entries.map { it.qty })

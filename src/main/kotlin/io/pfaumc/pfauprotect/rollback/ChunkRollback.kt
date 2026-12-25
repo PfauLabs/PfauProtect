@@ -296,6 +296,7 @@ class ChunkRollback(
     private inner class Repair(level: ServerLevel, chunk: ChunkPlan, actor: UUID?, planned: Set<WorldBlock>) :
         Pass(level, chunk, actor, planned) {
         private val touched = BooleanArray(positions.size)
+        private val failed = BooleanArray(positions.size)
         private val givenBack = GivenBack()
 
         private val restocks = Restocks()
@@ -368,6 +369,7 @@ class ChunkRollback(
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
                 if (returnsBlock) restored(plan)
             } catch (failure: Exception) {
+                failed[i] = true
                 tally.failed++
                 plugin.logger.log(Level.WARNING, "a rollback could not put back the block at ${spots[i]}", failure)
             }
@@ -425,8 +427,9 @@ class ChunkRollback(
 
         // After the blocks, so a chest that came back is there to take its contents.
         private fun refill() = positions.forEachIndexed { i, plan ->
-            // Gone with an earlier rollback, or broken by whoever set it up, it is as gone as one taken away here.
-            val asFirst = plan.steps.isNotEmpty() && !decisions[i].settled.conflict
+            // Gone with an earlier rollback, or broken by whoever set it up, it is as gone as one taken away here. One that
+            // would not go back is to: what it held is left for the next rollback, and with whoever has it.
+            val asFirst = plan.steps.isNotEmpty() && !decisions[i].settled.conflict && !failed[i]
             val removed = if (touched[i] || asFirst) Held(before[i].contents) else null
             for (refill in plan.refills) {
                 tally.slots++

@@ -2,15 +2,22 @@ package io.pfaumc.pfauprotect.capture.item
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
+import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import io.pfaumc.pfauprotect.world
+import io.pfaumc.pfauprotect.worldStub
+import net.minecraft.core.BlockPos
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.levelgen.structure.BoundingBox
 import net.minecraft.world.level.storage.loot.BuiltInLootTables
+import org.bukkit.Location
 import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer
@@ -131,13 +138,23 @@ class MobItemsTest {
                 "getUniqueId" to id,
                 "getEntitySpawnReason" to CreatureSpawnEvent.SpawnReason.COMMAND,
                 "getPickItemStack" to CraftItemStack.asBukkitCopy(ItemStack(Items.CHEST_MINECART)),
+                "getLocation" to { _: Array<out Any?> -> Location(worldStub(world), 3.5, 64.0, 3.5) },
                 "getInventory" to CraftInventory(hold),
                 "getPersistentDataContainer" to CraftPersistentDataContainer(CraftPersistentDataTypeRegistry()),
             ),
         )
         val inventories = MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> }
         val listener = MobItemListener(codec, spawns.coalescer, spawns.origins, inventories) { _, _ -> }
-        listener.onSummoned(EntitySpawnEvent(cart))
+        val box = BoundingBox(BlockPos(3, 64, 3))
+        val command = CommandBirths.Area(world, box, Cause.CMD_SUMMON_ITEMS, alice, MobItemsTest::class.java.name)
+        CommandBirths.await(command)
+        try {
+            listener.onSummoned(EntitySpawnEvent(cart))
+        } finally {
+            CommandBirths.written(command)
+        }
+        // The cart itself is on no record: these rows alone say who called it and where.
+        assertEquals(setOf(alice to WorldBlock(world, 3, 64, 3)), spawns.rows().mapTo(HashSet()) { it.actor to it.spot })
         val (own, diamond) = listOf(ItemStack(Items.CHEST_MINECART), gems).map { codec.encode(it).form.toList() }
         val rows = spawns.rows().map { Triple(it.to, it.qty, it.form.toList()) }.sortedBy { it.second }
         assertEquals(listOf(Triple(EntitySlot(id, 16), 1, own), Triple(EntitySlot(id, 16), 3, diamond)), rows)

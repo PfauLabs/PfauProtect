@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Transfer
@@ -64,6 +65,10 @@ class CommandUndoTest : PlannedRollbacks() {
         val loot = made(3, Cause.CMD_LOOT, alice)
         val same = made(5, Cause.CMD_SETBLOCK_FILL_FILL, alice)
         made(7, Cause.CMD_LOOT, bob)
+        // What `/summon` gave a cart stays in the cart, which stays: it lies nowhere to be taken from, nor goes back anywhere.
+        val inCart = EntitySlot(UUID.randomUUID(), 0)
+        val beside = WorldBlock(world, 3, 64, 1)
+        shared.submit(Transfer(Cause.CMD_SUMMON_ITEMS, Void, inCart, byteArrayOf(7), null, 5, T0 + 1, actor = alice, spot = beside))
         shared.drain()
 
         val fallen = mapOf(1 to listOf(dropped.uuid), 5 to emptyList())

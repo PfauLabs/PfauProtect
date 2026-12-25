@@ -172,6 +172,21 @@ internal class MarksTest : ApiFixture() {
         assertEquals(listOf(false, false, true, true), rows.filter { it.cause != "rollback" }.sortedBy { it.time }.map { it.rolledBack })
     }
 
+    // Kept by a build that wrote them otherwise, one of its snapshots does not read any more.
+    @Test
+    fun `a snapshot that does not read costs a mob its mark and nothing else`() {
+        val donkey = UUID.randomUUID()
+        fun row(cause: Cause, at: Long, was: ByteArray, now: ByteArray) {
+            val kind = EntityKind.CHANGED
+            log.submit(listOf(EntityChange(1, 64, 1, kind, cause, "minecraft:donkey", donkey, at, actor = bob, before = was, after = now)))
+        }
+        row(Cause.ENTITY_HURT, T0, byteArrayOf(10, 0), byteArrayOf(10, 0))
+        row(Cause.ROLLBACK, T0 + 1_000, bytesOf(CompoundTag()), bytesOf(CompoundTag().apply { putFloat("Health", 20f) }))
+        log.drain()
+        val rows = api().lookup(LookupRequest(world, 1, 64, 1, "r:1 #all"), null).answer().rows
+        assertEquals(listOf(false, false), rows.map { it.rolledBack })
+    }
+
     // A chest with a name: the name is on every row, and tells no filling from another.
     @Test
     fun `every command that filled a named chest is marked`() {

@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.capture.block.TickCoalescer
 import io.pfaumc.pfauprotect.capture.block.firedBy
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.spotOf
+import io.pfaumc.pfauprotect.capture.block.toWorldBlock
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntitySlot
@@ -366,15 +367,19 @@ class MobItemListener(
             CreatureSpawnEvent.SpawnReason.BUCKET -> Cause.BUCKET_RELEASE_MOB
             else -> return
         }
+        // The entity itself is on no record, so where it stood and who called it are for the rows of its things to say.
+        val at = if (cause == Cause.CMD_SUMMON_ITEMS) entity.location else null
+        val by = at?.let { CommandBirths.at(it.world.uid, it.x, it.y, it.z)?.actor }
+        val book = { slot: Holder, key: ItemKey, n: Int -> pending.add(Void, slot, cause, key, n, by, spot = at?.toWorldBlock()) }
         val carried = carriedBy(entity, cause)
         for ((slot, stack) in carried) {
             val encoded = codec.encodeOrNull(stack) ?: continue
             bookHeld(entity, slot, encoded.form)
-            pending.add(Void, EntitySlot(entity.uniqueId, slot), cause, encoded.key, encoded.count)
+            book(EntitySlot(entity.uniqueId, slot), encoded.key, encoded.count)
         }
         // The window of a mount shows the saddle and the armour it wears too, booked already. A cart's own item is no such slot.
         val worn = if (hasMountWindow(entity)) carried else emptyList()
-        bookInventory(entity, cause, worn.mapTo(HashSet()) { (slot, _) -> EntitySlot(entity.uniqueId, slot) })
+        bookInventory(entity, worn.mapTo(HashSet()) { (slot, _) -> EntitySlot(entity.uniqueId, slot) }, book)
     }
 
     // The gear, a frame's item and a cart's own item, by the slot each is booked into.
@@ -397,14 +402,14 @@ class MobItemListener(
     }
 
     // Loot still to be rolled is booked when it is: read here, it would be rolled, and booked by its event as well.
-    private fun bookInventory(entity: Entity, cause: Cause, worn: Set<Holder>) {
+    private fun bookInventory(entity: Entity, worn: Set<Holder>, book: (Holder, ItemKey, Int) -> Unit) {
         val inventory = (entity as? InventoryHolder)?.inventory
         if (inventory == null || carriesInventory(entity) || lootWaits((inventory as? CraftInventory)?.inventory)) return
         val holders = containerHolders(inventory) ?: return
         for (slot in 0 until inventory.size) {
             val holder = holders(slot)
             val encoded = codec.encodeOrNull(inventory.getItem(slot))
-            if (encoded != null && holder !in worn) pending.add(Void, holder, cause, encoded.key, encoded.count)
+            if (encoded != null && holder !in worn) book(holder, encoded.key, encoded.count)
         }
     }
 

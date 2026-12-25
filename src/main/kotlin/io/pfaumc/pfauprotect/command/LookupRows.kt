@@ -291,14 +291,17 @@ internal class MobMarks(private val ledger: RocksItemLog, private val blocks: Bl
 
     private fun alike(row: EntityRow, back: EntityRow, seen: (CompoundTag) -> CompoundTag): Boolean {
         if (row.kind !in REWRITTEN) return false
-        val (was, now) = listOf(row.payloadBefore, back.payloadAfter).map { id -> id?.let(ledger::payload)?.let(::nbtOf) ?: return false }
+        val (was, now) = listOf(row.payloadBefore, back.payloadAfter).map { ledger.tagOf(it) ?: return false }
         return seen(was) == seen(now) && likedOf(was) == likedOf(now)
     }
 
     private fun bare(tag: CompoundTag) = significant(tag).also { for (key in CARRIED_KEYS) it.remove(key) }
 
-    private fun healthOf(payload: Long?) = payload?.let(ledger::payload)?.let { nbtOf(it).getFloat("Health").orElse(null) }
+    private fun healthOf(payload: Long?) = ledger.tagOf(payload)?.getFloat("Health")?.orElse(null)
 }
+
+// One that does not read says nothing, and costs the rest of the rows nothing.
+private fun RocksItemLog.tagOf(payload: Long?): CompoundTag? = payload?.let(::payload)?.let { runCatching { nbtOf(it) }.getOrNull() }
 
 // Where an entity keeps what is in its slots, which the item rows tell of.
 private val CARRIED_KEYS = listOf("Items", "Inventory", "equipment")
@@ -364,7 +367,7 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
 
     // Before it was tamed it was nobody's.
     private fun ownedBy(player: UUID, row: EntityRow): Boolean = listOfNotNull(row.payloadBefore, row.payloadAfter)
-        .any { id -> ledger.payload(id)?.let { nbtOf(it).read("Owner", UUIDUtil.CODEC).orElse(null) } == player }
+        .any { ledger.tagOf(it)?.read("Owner", UUIDUtil.CODEC)?.orElse(null) == player }
 
     // [looted]: when loot was first made in it since the oldest of the rows; what stood there earlier may have been another
     // container.

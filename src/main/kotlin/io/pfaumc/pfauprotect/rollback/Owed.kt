@@ -339,7 +339,7 @@ internal class Histories(
 
     fun rowsOf(pile: ItemEntityRef): List<LedgerEntry> = piles.getOrPut(pile) {
         val page = ledger.holderPage(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS)
-        if (!page.complete || page.unreadable > 0) page.entries.mapTo(cut) { it.itemFormId }.ifEmpty { cut += UNNAMED }
+        if (!page.complete || page.unreadable > 0) cut += page.entries.map { it.itemFormId }.ifEmpty { listOf(UNNAMED) }
         page.entries
     }
 

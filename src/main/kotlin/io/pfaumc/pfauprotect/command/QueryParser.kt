@@ -294,7 +294,8 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
     private fun finished(): LookupQuery {
         // Page buttons ask again with `asof:` pinned: `t:14:00` typed at 13:59 is yesterday's, and must stay so at 14:01.
         val pinned = query.asOf?.let { Instant.ofEpochMilli(it).atZone(now.zone) } ?: now
-        query.event?.let { if (query.players.isNotEmpty()) fail(EVENT_AND_PLAYER, "$it") }
+        // By its number alone: whoever may not see coordinates typed a token for them.
+        query.event?.let { if (query.players.isNotEmpty()) fail(EVENT_AND_PLAYER, "event:${it.id}") }
         val timed = rawTime?.let { raw -> timeSpanOrNull(raw, pinned)?.let { query.withSpan(it) } } ?: query
         return timed.userEverywhere()
     }

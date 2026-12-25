@@ -710,7 +710,8 @@ class CommandBrackets(
         }
     }
 
-    private fun birthsIn(area: Area, by: By) = CommandBirths.Area(area.level.world.uid, area.box, by.kind.filled, by.actor)
+    private fun birthsIn(area: Area, by: By) =
+        CommandBirths.Area(area.level.world.uid, area.box, by.kind.filled, by.actor, patience = PATIENCE_NANOS)
 
     private fun areasOf(name: String, context: CommandContext<CommandSourceStack>): List<Area>? {
         val level = context.source.level
