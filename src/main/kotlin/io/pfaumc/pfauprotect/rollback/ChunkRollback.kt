@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.attribution.blockOf
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.contentsOf
+import io.pfaumc.pfauprotect.capture.block.goesUnannounced
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.refit
@@ -69,6 +70,18 @@ private const val SHAPE_FLAGS = Block.UPDATE_CLIENTS or Block.UPDATE_SKIP_BLOCK_
 private const val PLACE_FLAGS = SHAPE_FLAGS or Block.UPDATE_KNOWN_SHAPE
 
 private const val DOUSE_REACH = 2
+
+/**
+ * When a block has its turn among those of a chunk. A rail or a wire looks for its support the moment it is set, or one
+ * beside it goes, and falls without it: they leave before the supports do and come back after them. [next] is null where
+ * the block stays.
+ */
+internal fun turnOf(was: Block, next: Block?): Int = when {
+    next == null || next === was -> 1
+    goesUnannounced(next) -> 2
+    goesUnannounced(was) -> 0
+    else -> 1
+}
 
 // How far above and below the plan's positions running liquid is looked for once the rollback is done: a
 // cast's lava falls from the roofs to the street.
@@ -245,7 +258,7 @@ class ChunkRollback(
             // own still pushes them apart.
             val stamp = maxOf(System.currentTimeMillis(), (logs.get(world)?.newestTimestamp ?: 0L) + 1)
             tally.stamp = stamp
-            positions.forEachIndexed { i, plan -> if (changes(i)) change(i, plan, stamp) }
+            for (i in positions.indices.sortedBy(::turn)) if (changes(i)) change(i, positions[i], stamp)
             val put = spots.filterIndexed { i, _ -> touched[i] }
             val paired = pairHalves(put)
             reshapeAround(level, put)
@@ -264,6 +277,11 @@ class ChunkRollback(
             for (i in positions.indices) if (touched[i]) level.updateNeighboursOnBlockSet(spots[i], before[i].state)
             for ((pos, was) in drained) level.updateNeighboursOnBlockSet(pos, was)
             for ((pos, was) in doused) level.updateNeighboursOnBlockSet(pos, was.state)
+        }
+
+        private fun turn(i: Int): Int {
+            val next = decisions[i].state?.let { (Bukkit.createBlockData(it) as CraftBlockData).state.block }
+            return turnOf(before[i].state.block, next)
         }
 
         // After the books: one put back on its lectern opens at the first page.

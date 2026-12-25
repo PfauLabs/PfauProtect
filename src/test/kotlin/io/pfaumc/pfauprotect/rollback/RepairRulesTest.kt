@@ -311,9 +311,20 @@ class RepairRulesTest {
         val over = Step(chestState, chestState, table, payloadAfter = noTable)
         assertTrue(decided(true, noTable, over))
         assertTrue(decided(true, noTable, step(AIR, chestState), Step(chestState, AIR, table)))
+        assertTrue(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = other)), "opened with the command's table")
         assertFalse(decided(false, noTable, over), "a rollback has been here, or its loot fell out")
         assertFalse(decided(true, table, over), "it waits for its loot still")
         assertFalse(decided(true, noTable, Step(chestState, chestState, table, payloadAfter = table)), "opened since")
+    }
+
+    @Test
+    fun `what falls without its support leaves before it and comes back after it`() {
+        val (rail, stone, air) = listOf(Blocks.RAIL, Blocks.STONE, Blocks.AIR)
+        val back = listOf(air to rail, air to stone).sortedBy { (was, next) -> turnOf(was, next) }
+        val gone = listOf(stone to air, rail to air).sortedBy { (was, next) -> turnOf(was, next) }
+        assertEquals(listOf(stone, rail), back.map { it.second })
+        assertEquals(listOf(rail, stone), gone.map { it.first })
+        assertEquals(1, turnOf(rail, null), "one that stays needs no turn")
     }
 
     // The things of the chest it covered go back into it by their postings; the table left there would roll its loot as well.
@@ -324,6 +335,9 @@ class RepairRulesTest {
             decide(chestState, standing, { true }, PositionPlan(WorldBlock(world, 1, 64, 1), listOf(step))).retagged
         assertTrue(retagged(table, over))
         assertFalse(retagged(noTable, over), "its loot was rolled since")
+        val wet = chestState.replace("waterlogged=false", "waterlogged=true")
+        val poured = PositionPlan(WorldBlock(world, 1, 64, 1), listOf(Step(chestState, wet, null), over))
+        assertTrue(decide(chestState, table, { true }, poured).retagged, "water stood in it for a while")
         assertFalse(retagged(table, Step(chestState, chestState, noTable, payloadAfter = noTable)), "the table came later")
         assertTrue(retagged(table, Step(chestState, chestState, other, payloadAfter = table)), "over one with another table")
         assertFalse(retagged(other, over), "another table came later")

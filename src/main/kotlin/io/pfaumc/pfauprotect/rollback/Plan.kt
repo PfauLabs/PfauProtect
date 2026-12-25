@@ -230,7 +230,9 @@ class PositionPlan(
     val retaken: Boolean = around.retaken
 
     // An earlier rollback that took a table away rolled nothing either, so the undoing of it may give the table back.
-    val wiped: Boolean = around.wiped || steps.lastOrNull()?.let { it.rollback && tookTable(it.payloadBefore, it.payloadAfter) } == true
+    val wiped: Boolean = around.wiped || steps.lastOrNull()?.let {
+        it.rollback && tookTable(it.payloadBefore, it.payloadAfter) && !lootWaitsIn(it.payloadAfter)
+    } == true
     private val unopened = around.unopened
 
     /**
@@ -279,8 +281,11 @@ class PositionPlan(
         return origin?.takeIf { reads && (!brought(payload) || tableIn(payload) == tableIn(originTag)) }
     }
 
-    /** Whether the table in the [payload] of what stands there is the one the steps left it with. */
-    internal fun brought(payload: ByteArray?): Boolean = tableIn(payload)?.let { it == tableIn(steps.firstOrNull()?.payloadAfter) } == true
+    /** Whether the table in the [payload] of what stands there is the one the steps left it with, water poured in since or not. */
+    internal fun brought(payload: ByteArray?): Boolean {
+        val left = steps.firstOrNull { it.payloadAfter != null || nameOf(it.before) != nameOf(it.after) }?.payloadAfter
+        return tableIn(payload)?.let { it == tableIn(left) } == true
+    }
 }
 
 class ChunkPlan(val chunkX: Int, val chunkZ: Int, val positions: List<PositionPlan>)

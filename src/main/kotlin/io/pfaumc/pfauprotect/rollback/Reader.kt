@@ -9,7 +9,7 @@ import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.movedTo
 import io.pfaumc.pfauprotect.capture.block.potted
-import io.pfaumc.pfauprotect.capture.block.tookTable
+import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -538,15 +538,19 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
     }
 
     /**
-     * Where a command put another chest over one nobody had opened, and its loot is not given back: no rollback since did, or
-     * that was undone and the last one took the table away again.
+     * Where a command put another chest over one nobody had opened, and its loot is not given back: of the rollbacks since
+     * that gave its table back or took it away, the last one took it, or there is none.
      */
-    fun wiped(): Set<WorldBlock> = read.rows.groupBy { it.spot }.values.map { it.minWith(ROW_ORDER) }.filter { row ->
-        row.cause == Cause.BLK_COMMAND && lootWaitsIn(row.payloadBefore?.let(ledger::payload)) &&
-            asked.log.at(row.x, row.y, row.z, row.timestamp + 1, Long.MAX_VALUE, WALKS.last(), reverse = true)
-                .firstOrNull { it.cause == Cause.ROLLBACK }
-                ?.let { tookTable(it.payloadBefore?.let(ledger::payload), it.payloadAfter?.let(ledger::payload)) } != false
-    }.mapTo(HashSet()) { WorldBlock(asked.world, it.x, it.y, it.z) }
+    fun wiped(): Set<WorldBlock> {
+        val table = { payload: Long? -> tableIn(payload?.let(ledger::payload)) }
+        return read.rows.groupBy { it.spot }.values.map { it.minWith(ROW_ORDER) }.filter { row ->
+            val lost = if (row.cause == Cause.BLK_COMMAND) table(row.payloadBefore) else null
+            lost != null && asked.log.at(row.x, row.y, row.z, row.timestamp + 1, Long.MAX_VALUE, WALKS.last(), reverse = true)
+                .filter { it.cause == Cause.ROLLBACK }
+                .map { (table(it.payloadBefore) == lost) to (table(it.payloadAfter) == lost) }
+                .firstOrNull { (had, has) -> had != has }?.first != false
+        }.mapTo(HashSet()) { WorldBlock(asked.world, it.x, it.y, it.z) }
+    }
 
     // Whose a block is that a rollback put back: whoever had put it there before.
     private fun putBy(row: BlockRow, rows: List<BlockRow>): BlockRow? = if (row.cause != Cause.ROLLBACK) {

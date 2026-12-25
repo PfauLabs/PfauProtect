@@ -126,6 +126,9 @@ class RollbackWindowTest : PlannedRollbacks() {
         }
         // That one was undone.
         over(4, Cause.ROLLBACK, T0 + 600)
+        // The empty one broken since and put back: that rollback had nothing to do with the table.
+        over(6, Cause.BLK_COMMAND, T0)
+        log.submit(listOf(BlockChange(6, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 600, payloadAfter = none)))
         // An unopened chest where Alice had broken one.
         val gone = BlockChange(5, 64, 1, chest, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice, payloadBefore = none)
         log.submit(listOf(gone))
@@ -133,7 +136,7 @@ class RollbackWindowTest : PlannedRollbacks() {
         log.drain()
 
         val wiped = positions(around(rollbackFilter(alice), to = T0 + 100)).associate { it.at.x to it.wiped }
-        assertEquals(mapOf(1 to true, 2 to false, 3 to false, 4 to true, 5 to false), wiped)
+        assertEquals(mapOf(1 to true, 2 to false, 3 to false, 4 to true, 5 to false, 6 to true), wiped)
         val over = positions(around(rollbackFilter(alice))).single { it.at.x == 5 }
         assertTrue(decide(chest, table, { true }, over).retagged, "the table goes with the command that brought it")
     }
