@@ -294,7 +294,7 @@ class Rollbacks(
                     slot.turn.release(taken.at)
                     tellReal?.invoke()
                 }
-                run(Ask(sender, target, query, apply = true, Ends(release)))
+                run(Ask(sender, target, query, apply = true, Ends(release, goesOn = { slot.turn.goesOn(taken.at) })))
             }
         }
     }
@@ -338,7 +338,7 @@ class Rollbacks(
             Debug.log { "rollback ${if (ask.apply) "apply" else "preview"} by ${ask.sender.name} at ${target.label}: ${ask.query}" }
             var handed = false
             try {
-                read(ask, began)?.let { runner.start(ask, it) { slot.turn.stopRequested } }
+                read(ask, began)?.let { runner.start(ask, it) { !ask.goesOn() } }
                 handed = true
             } finally {
                 if (!handed) {

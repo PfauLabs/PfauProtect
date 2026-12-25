@@ -203,12 +203,14 @@ internal val DROPPED = PreviewResult("refused", "The preview was cancelled or re
 
 /**
  * What waits for a preview or an apply: [release] lets the next rollback run, called once, however this one ends. [wanted]
- * says whether anybody still waits: a preview dropped or replaced while it is read is not shown.
+ * says whether anybody still waits: a preview dropped or replaced while it is read is not shown. [goesOn] says whether an
+ * apply is to go on.
  */
 internal class Ends(
     val release: () -> Unit = {},
     val done: (PreviewResult) -> Unit = {},
     val wanted: () -> Boolean = { true },
+    val goesOn: () -> Boolean = { true },
 )
 
 /** One preview or apply on its way: who asked, for what, and who hears how it went. */
@@ -222,6 +224,7 @@ internal class Ask(
     val release = ends.release
     val done = ends.done
     val wanted = ends.wanted
+    val goesOn = ends.goesOn
 
     /** The end of it, with nothing touched: `hint` is one line more for the chat alone. */
     fun refuse(why: Phrase, hint: String? = null) {

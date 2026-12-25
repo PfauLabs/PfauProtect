@@ -148,15 +148,30 @@ class RollbackSlotTest {
         assertNull(slot.turn.runningSince())
     }
 
+    // On a slow server a big one works for longer than that.
+    @Test
+    fun `a run that goes on keeps its slot, and one taken as lost stops`() {
+        val first = started("alice")
+        repeat(3) {
+            now += STALE_MILLIS - 1
+            assertTrue(slot.turn.goesOn(first.at))
+        }
+        shown("bob")
+        assertSame(Taking.Busy, slot.take("bob"))
+        now += STALE_MILLIS
+        val next = started("bob")
+        assertFalse(slot.turn.goesOn(first.at))
+        assertTrue(slot.turn.goesOn(next.at))
+    }
+
     @Test
     fun `a cancel while the rollback still reads holds until the next one starts`() {
         assertFalse(slot.turn.stop(), "nothing runs to stop")
         val first = started("alice")
         assertTrue(slot.turn.stop())
-        assertTrue(slot.turn.stopRequested)
+        assertFalse(slot.turn.goesOn(first.at))
 
         slot.turn.release(first.at)
-        started("bob")
-        assertFalse(slot.turn.stopRequested)
+        assertTrue(slot.turn.goesOn(started("bob").at))
     }
 }

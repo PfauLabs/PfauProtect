@@ -53,6 +53,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Supplier
+import java.util.logging.Level
+import java.util.logging.Logger
 import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
@@ -147,14 +149,24 @@ internal interface Watched {
     fun answered(failed: Boolean, file: () -> Unit)
 }
 
+/** [read][Watched.read], and with nothing to file where it fails: the command itself still has to run. */
+internal fun Watched.tried(): () -> Unit {
+    val file = unlessItFails(::read) ?: return {}
+    return { unlessItFails(file) }
+}
+
+private inline fun <T> unlessItFails(capture: () -> T): T? = runCatching(capture).onFailure {
+    Logger.getLogger("PfauProtect").log(Level.SEVERE, "what a command changed could not be read; it is not on record", it)
+}.getOrNull()
+
 /**
  * What writes with no answer of its own: read right ahead of it and filed right behind it, the way the write itself goes, which
  * is at once where the thread is the right one.
  */
 internal fun around(watched: Watched, write: () -> Unit) {
-    if (watched.owned()) return watched.read().let { file -> write().also { file() } }
+    if (watched.owned()) return watched.tried().let { file -> write().also { file() } }
     var file: (() -> Unit)? = null
-    watched.queue { file = watched.read() }
+    watched.queue { file = watched.tried() }
     write()
     watched.queue { file?.invoke() }
 }
@@ -529,12 +541,12 @@ class CommandBrackets(
         // The first read goes the way the write will go: at once where that is written within the call.
         fun start() {
             births?.let(CommandBirths::await)
-            if (watched.owned()) stood = watched.read() else watched.hop(::again)
+            if (watched.owned()) stood = watched.tried() else watched.hop(::again)
         }
 
         private fun again() {
             if (over.get()) return
-            stood = watched.read()
+            stood = watched.tried()
             val waited = System.nanoTime() - since
             when {
                 if (births != null) asked else !repeats || waited > PATIENCE_NANOS -> Unit
@@ -589,7 +601,7 @@ class CommandBrackets(
         private fun killed(named: Named?, context: CommandContext<CommandSourceStack>): Int {
             val found = named?.found ?: listOfNotNull(context.source.entity).takeIf { context.nodes.size == 1 }.orEmpty()
             for (one in found.map { Edited(it, by(context)) }) {
-                val file = { one.read().invoke() }
+                val file = { one.tried().invoke() }
                 if (one.owned()) file() else one.queue(file)
             }
             return original.run(named?.handedTo(context) ?: context)
@@ -657,10 +669,10 @@ class CommandBrackets(
             // What a clone reads or clears is this region's and changes within the call; its target may be another's.
             val clone = by.kind == Writes.CLONE
             val here = if (clone) areas.dropLast(1) else areas
-            val before = here.map(::read)
-            val moving = here.firstOrNull()?.takeIf { clone }?.let { source ->
+            val before = unlessItFails { here.map(::read) }
+            val moving = here.firstOrNull()?.takeIf { clone && before != null }?.let { source ->
                 val filter = argumentOrNull { BlockPredicateArgument.getBlockPredicate(context, "filter") }
-                Moving(source, before.first(), areas.last(), pickedOf(source, filter))
+                Moving(source, checkNotNull(before).first(), areas.last(), pickedOf(source, filter))
             }
             val late = if (clone) Late(Blocks(areas.last(), by, moving), birthsIn(areas.last(), by)) else null
             val result = try {
@@ -675,7 +687,11 @@ class CommandBrackets(
                 return 0
             }
             // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
-            here.forEachIndexed { index, area -> settle(Before(area, before[index], moving, areas.drop(index + 1)), by) }
+            if (before != null) {
+                unlessItFails {
+                    here.forEachIndexed { index, area -> settle(Before(area, before[index], moving, areas.drop(index + 1)), by) }
+                }
+            }
             return result
         }
 
@@ -691,7 +707,10 @@ class CommandBrackets(
         }
     }
 
-    /** `/execute store` into a block or an entity, which writes once the command behind it has answered. */
+    /**
+     * `/execute store` into a block or an entity, which writes once the command behind it has answered. Canvas looks for the
+     * target then as well, not before the command runs (`ArgProvider.scheduleAndAccess`), so a wrong one is refused as late.
+     */
     private inner class Stored(val original: RedirectModifier<CommandSourceStack>) : RedirectModifier<CommandSourceStack> {
         override fun apply(context: CommandContext<CommandSourceStack>): Collection<CommandSourceStack> =
             listOf(context.source.withCallback({ success, result -> store(context, success, result) }, CommandResultCallback::chain))

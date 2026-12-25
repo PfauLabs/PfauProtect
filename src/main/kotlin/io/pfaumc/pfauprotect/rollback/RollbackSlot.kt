@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 // A chunk task that never runs — its world unloaded under it — would hold the one rollback slot for
-// good. Past this a running rollback is taken as lost and the slot handed on.
+// good. Past this with no sign of life a running rollback is taken as lost and the slot handed on.
 internal const val STALE_MILLIS = 10 * 60_000L
 
 // [at] is when it was asked until it is [shown], then when it was shown.
@@ -25,10 +25,18 @@ internal class Turn(private val clock: () -> Long) {
     // When the rollback running now started, or zero. Below zero a purge holds it: nothing to tell of or to stop.
     private val running = AtomicLong()
 
+    // When it last said that it goes on.
+    private val alive = AtomicLong()
+
     // Asked by /pp cancel while one runs: the chunks not yet begun are left as they are.
     private val stopping = AtomicBoolean()
 
-    val stopRequested: Boolean get() = stopping.get()
+    /** Asked by the run of [startedAt] before each step: false once it was told to stop, or taken as lost and another runs. */
+    fun goesOn(startedAt: Long): Boolean {
+        if (running.get() != startedAt) return false
+        alive.set(clock())
+        return !stopping.get()
+    }
 
     fun runningSince(): Long? = running.get().takeIf { it > 0 }
 
@@ -46,7 +54,7 @@ internal class Turn(private val clock: () -> Long) {
 
     private fun take(mark: Long): Boolean {
         val started = running.get()
-        val busy = started < 0 || started > 0 && clock() - started < STALE_MILLIS
+        val busy = started < 0 || started > 0 && clock() - maxOf(started, alive.get()) < STALE_MILLIS
         return !busy && running.compareAndSet(started, mark)
     }
 

@@ -67,7 +67,8 @@ internal class Passes(
     // names each overdraft once a start: what it names after the first cycle is news.
     private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
 
-    // Of a pass run by hand: from the first row on, and after the round limit from where the last one stopped.
+    // Of a pass run by hand: from the first row on, and after the round limit from where the last one stopped. One at a time,
+    // or each of two would skip what the other read and call it checked.
     private val ledgerWalk = Walk()
     private val planeWalk = Walk()
 
@@ -88,7 +89,9 @@ internal class Passes(
     // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
     fun checkLedger(rounds: Int, report: (String, String) -> Unit, hide: Boolean = false): Boolean {
         val whole = rounds > 1
-        val totals = LedgerTotals(inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES, ledgerWalk.takeIf { whole }) })
+        val totals = LedgerTotals(
+            inRounds(rounds, { it.reachedEnd }, ledgerWalk.takeIf { whole }) { ledger.sweep(SWEEP_ENTRIES, it) },
+        )
         if (!whole && !totals.found && !totals.cameRound) return false
         report(
             "Transaction invariant: ${totals.checked} entries, ${totals.gaps.size} gaps, ${totals.unreadable} unreadable.",
@@ -111,7 +114,9 @@ internal class Passes(
         // touched a moment ago be judged at all.
         val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
         val whole = rounds > 1
-        val totals = PlaneTotals(inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now, planeWalk.takeIf { whole }) })
+        val totals = PlaneTotals(
+            inRounds(rounds, { it.reachedEnd }, planeWalk.takeIf { whole }) { planes.pass(PLANE_POSTINGS, now, it) },
+        )
         if (!whole && !totals.found && !totals.cameRound) return false
         reportPlaneTotals(totals, report)
         reportAll(totals.gaps, report) { gapLine(it, hide) }
@@ -166,8 +171,8 @@ internal class Passes(
             "  перерасход в $world на $spot: в плоскости предметов подтверждённых ${overdraft.fact} и выведенных ${overdraft.inferred}"
     }
 
-    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, round: () -> R): List<R> =
-        buildList { do add(round()) while (size < rounds && !reachedEnd(last())) }
+    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, walk: Walk?, round: (Walk?) -> R): List<R> =
+        synchronized(walk ?: Any()) { buildList { do add(round(walk)) while (size < rounds && !reachedEnd(last())) } }
 
     private inline fun <T> reportAll(items: List<T>, report: Report, line: (T) -> Line) {
         for (item in items.take(SWEEP_GAPS_LOGGED)) {

@@ -60,6 +60,8 @@ import java.util.logging.Level
 // what is taken back has to come after that or the pass reads it as nothing having happened.
 private const val JOIN_DELAY_TICKS = 2L
 
+private const val RESPAWN_DELAY_TICKS = 20L
+
 // The middle of a block.
 private const val HALF = 0.5
 
@@ -156,7 +158,10 @@ class Confiscations(
 
     /** What a player was to get while dead. PlayerRespawnEvent never fires on this fork. */
     @EventHandler(priority = EventPriority.MONITOR)
-    fun onRespawn(event: PlayerPostRespawnAsyncEvent) = collect(event.player, delay = 1)
+    fun onRespawn(event: PlayerPostRespawnAsyncEvent) {
+        // Not at once: what they were to get a moment ago is still being filed.
+        event.player.scheduler.runDelayed(plugin, { collect(event.player, delay = 1) }, null, RESPAWN_DELAY_TICKS)
+    }
 
     // Whatever the take fails with is logged by name, and the debt stays for the next join.
     @Suppress("TooGenericExceptionCaught")

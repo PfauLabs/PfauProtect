@@ -320,6 +320,27 @@ class CommandBracketsTest : BothPlanes() {
         assertEquals(listOf("others", "read", "written", "filed", "others"), seen)
     }
 
+    @Test
+    fun `a command runs also where what it changes cannot be read`() {
+        fun broken(owned: Boolean, line: ArrayDeque<() -> Unit>, whenFiled: Boolean) = object : Watched {
+            override fun owned() = owned
+            override fun hop(task: () -> Unit) = queue(task)
+            override fun queue(task: () -> Unit) = line.addLast(task)
+            override fun read(): () -> Unit = if (whenFiled) ({ error("not to be filed") }) else error("not to be read")
+            override fun answered(failed: Boolean, file: () -> Unit) = file()
+        }
+        for (owned in listOf(true, false)) for (whenFiled in listOf(true, false)) {
+            val line = ArrayDeque<() -> Unit>()
+            var written = 0
+            around(broken(owned, line, whenFiled)) { written++ }
+            val late = CommandBrackets.Late(broken(owned, line, whenFiled), alone = false)
+            late.start()
+            while (line.isNotEmpty()) line.removeFirst()()
+            late.written(failed = false)
+            assertEquals(1, written)
+        }
+    }
+
     // Of two mobs in different regions the near one is written within the call, and the answer comes ticks later: read once
     // more by then, it would be taken as it was left by the command.
     @Test
