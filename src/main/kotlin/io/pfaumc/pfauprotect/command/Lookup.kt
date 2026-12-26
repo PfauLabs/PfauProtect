@@ -365,7 +365,7 @@ class Lookups(
     // ponytail: each pass reads again from the newest row with steps of its own, so an area whose page stays short
     // walks up to five times BOX_STEPS; a cursor kept between passes if that costs too much.
     private fun deepened(query: LookupQuery, read: (LookupQuery) -> Found): Found {
-        var asked = query
+        var asked = if (query.steal) query.copy(stolen = thefts.among()) else query
         while (true) {
             val found = read(asked).copy(reach = asked.reach)
             // Strictly newer, and newer by the reach of withTwins too: an item line just above where a read stopped may
@@ -861,7 +861,7 @@ class Lookups(
         // `steal` is one element of the list like any other: a row another element takes stays, stolen or not.
         // It takes withdrawals only, so any other row `keeps` let through came from another element.
         val rest = if (query.steal) withoutSteal(query)?.let(::rowFilter) else null
-        val stolen = thefts.among()
+        val stolen = query.stolen ?: thefts.among()
         return entries.filter {
             keeps.keeps(it) && (!query.steal || !Action.REMOVE.takes(it) || rest?.keeps(it) == true || stolen(it))
         }

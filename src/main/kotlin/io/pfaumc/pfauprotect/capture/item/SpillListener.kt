@@ -9,6 +9,8 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.world.entity.vehicle.ContainerEntity
+import net.minecraft.world.entity.vehicle.boat.AbstractChestBoat
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer
 import org.bukkit.Location
 import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.entity.Entity
@@ -22,6 +24,7 @@ import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.InventoryHolder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
 /**
@@ -94,7 +97,10 @@ class SpillListener(
 
     // The stack is walked only beside a cart, and none of those there has said it is going: it would be that one's.
     private fun begun(item: Item): Spill? {
-        val carts = item.getNearbyEntities(1.0, 1.0, 1.0).filter { it.containerEntity() != null && fellFrom(item.location, it.location) }
+        val pile = (item as CraftEntity).handle
+        // By their kind: every item there is comes through here, and a list of all that lies around each would be long.
+        val carts = CARTS.flatMap { pile.level().getEntitiesOfClass(it, pile.boundingBox.inflate(1.0)) }
+            .map { it.bukkitEntity }.filter { fellFrom(item.location, it.location) }
         if (carts.isEmpty() || carts.any { it.uniqueId in told } || !insideSpill()) return null
         val first = nmsView(item.itemStack)
         return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks, first) })
@@ -144,6 +150,9 @@ class SpillListener(
 // Where the game empties a cart or a boat that goes, and where it asks of anything new whether it may stand in the world.
 private const val EMPTYING = "chestVehicleRemoved"
 private const val ADDING = "doEntityAddEventCalling"
+
+// Every kind of [ContainerEntity].
+private val CARTS = listOf<Class<out NmsEntity>>(AbstractMinecartContainer::class.java, AbstractChestBoat::class.java)
 
 /** The game drops a chest's piles within the block the cart stands in, each turned its own way. */
 internal fun fellFrom(pile: Location, cart: Location) = pile.toWorldBlock() == cart.toWorldBlock()

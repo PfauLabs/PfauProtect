@@ -357,6 +357,8 @@ data class LookupQuery(
     val click: Long? = null,
     // Rows read per page line; null is 4 where runs fold, 1 under `all`. A lookup of one place raises it while the page is short.
     val reach: Int? = null,
+    // Which withdrawals were thefts, for all the reads of one lookup: whose a donkey is takes a walk through its taker's rows.
+    val stolen: ((LedgerEntry) -> Boolean)? = null,
     // Whether `radius` is global only because `user:` came without `r:`, which a tool about one place turns back into its place.
     val impliedGlobal: Boolean = false,
 ) {
