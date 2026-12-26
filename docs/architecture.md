@@ -214,7 +214,8 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   (`2h-1h`) whose ends are durations or moments (`14:00`, `03.11`, `03.11_14:00`, in the system zone; a date
   alone is its whole day). Moments are kept as epoch millis (`fromMillis`/`untilMillis`) so the page buttons
   keep the same window while `asOf` moves. `page:` pages through the answer, `at:x,y,z` pins the place (the page buttons add it). Runs of
-  the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser or crafter), fold into one `×N` line; `#all` shows each. `action:steal`, `amount:`,
+  the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser, crafter or furnace), fold into one `×N` line;
+  a furnace's rows fold past each other too, input, output and fuel coming in turns, up to the next row of anything else; `#all` shows each. `action:steal`, `amount:`,
   `rolledback:`, `#count`/`#sum` narrow it. Pages are cut by folded runs, so a page is only as good as the lines
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.

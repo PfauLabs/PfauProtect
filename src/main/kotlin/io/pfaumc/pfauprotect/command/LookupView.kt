@@ -187,7 +187,7 @@ private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): 
     tr("  Name* a creeper went off at them", "  Имя* на нём взорвался крипер"),
     tr("+ added, - removed, ~ changed", "+ появилось, - убрано, ~ изменилось"),
     tr("then what was done and to what (hover: more)", "дальше что сделано и с чем (наведи: подробнее)"),
-    tr("×5: that many times in a row", "×5: столько раз подряд"),
+    tr("×5: that many times", "×5: столько раз"),
     tr("A code like K7QM-2XFA-…: the place, click copies it", "Код вида K7QM-2XFA-…: место, клик копирует его").takeIf { hide },
     tr("⌖: where it happened (click: teleport)", "⌖: где это было (клик: телепорт)").takeIf { teleports },
     tr("Struck through: already rolled back", "Зачёркнуто: уже откачено"),
@@ -311,7 +311,7 @@ internal class LookupView(private val names: Names) {
             else -> drawn.append(Ui.text("  (${back[0]})", Ui.FAINT))
         }
         return when {
-            run.rows > 1 -> Ui.hover(out, back + tr("${run.rows} in a row; #all shows each", "${run.rows} подряд; #all покажет каждое"))
+            run.rows > 1 -> Ui.hover(out, back + tr("${run.rows} times; #all shows each", "повторов: ${run.rows}; #all покажет каждое"))
             undone && sender is Player -> Ui.hover(out, back)
             else -> out
         }

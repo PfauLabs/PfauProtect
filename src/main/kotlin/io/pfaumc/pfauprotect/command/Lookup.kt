@@ -99,8 +99,13 @@ internal const val FOLD_MILLIS = 60_000L
 // A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours: at a minute's gap each was a line of its own.
 private const val MACHINE_FOLD_MILLIS = 3_600_000L
 
+// One smelt is a row of what went in and one of what came out, with a row of fuel every so often, and furnaces side by side
+// take turns: a stack smelted was 171 lines of nobody's, and who had filled the furnace stood pages below them.
+private val FURNACE_CAUSES = setOf(Cause.SMELT, Cause.FURNACE_FUEL_CONSUME, Cause.FURNACE_FUEL_REMAINDER)
+
 private val MACHINE_CAUSES =
-    Action.HOPPER.causes + Action.DISPENSER.causes + Cause.DISPENSER_EJECT + Cause.CRAFTER_CONSUME + Cause.CRAFTER_EMIT
+    Action.HOPPER.causes + Action.DISPENSER.causes + Cause.DISPENSER_EJECT + Cause.CRAFTER_CONSUME + Cause.CRAFTER_EMIT +
+        FURNACE_CAUSES
 
 internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldest: Long) {
     val twins: MutableList<LedgerEntry> = ArrayList(first.twins)
@@ -109,8 +114,8 @@ internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldes
 internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
     val out = ArrayList<Folded>()
     for (line in lines) {
-        val run = out.lastOrNull()
-        if (!all && run != null && continues(run, line)) {
+        val run = if (all) null else candidates(out, line).firstOrNull { continues(it, line) }
+        if (run != null) {
             run.rows++
             run.amount += line.fold.amount
             run.oldest = line.timestamp
@@ -120,6 +125,12 @@ internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
         }
     }
     return out
+}
+
+// The runs a line may join: the last one, or for a furnace's line any since the last thing that was not a furnace's.
+private fun candidates(runs: List<Folded>, line: Line): Sequence<Folded> {
+    val newest = runs.asReversed().asSequence()
+    return if (line.cause in FURNACE_CAUSES) newest.takeWhile { it.first.cause in FURNACE_CAUSES } else newest.take(1)
 }
 
 private fun continues(run: Folded, line: Line): Boolean {
@@ -161,6 +172,19 @@ internal fun paged(found: List<Line>, query: LookupQuery): Paged {
     // The read stops before the filter runs, so a cut-short page must say so even when few rows matched.
     val more = runs.size > query.limit * query.page || matched.size > query.wanted
     return Paged(runs.drop(query.limit * (query.page - 1)).take(query.limit), more)
+}
+
+// Whether [lines] hold the page to its end: a run past it, and none on it that an older row could still join. A furnace's
+// run stays open under the runs after it, and a page cut there would count its smelts short.
+// ponytail: a bank of furnaces that writes over MAX_FETCH rows an hour never closes its runs, and the answer says it is not
+// whole; a cursor kept between passes, as for `deepened`, if such banks turn up.
+private fun fills(lines: List<Line>, query: LookupQuery): Boolean {
+    val runs = folded(shownOf(lines, query), query.all)
+    val wanted = query.limit * query.page
+    if (runs.size <= wanted || query.all) return runs.size > wanted
+    val closed = runs.indexOfLast { it.first.cause !in FURNACE_CAUSES } + 1
+    val end = runs.minOf { it.oldest }
+    return runs.subList(minOf(closed, wanted), wanted).none { it.oldest - end <= MACHINE_FOLD_MILLIS }
 }
 
 internal fun Holder.selfOfBlock() = this is WorldBlock || this == Void
@@ -383,7 +407,7 @@ class Lookups(
                 // A count is of what the read saw; a read that stopped nowhere short saw everything. A walk out of steps
                 // ends the loop: deeper it runs out at the same row.
                 asked.count || found.horizon == Long.MIN_VALUE || itemSteps.ranOut || blockSteps.ranOut -> found
-                folded(shownOf(lines, asked), asked.all).size > asked.limit * asked.page -> found.copy(lines = lines)
+                fills(lines, asked) -> found.copy(lines = lines)
                 deeper <= now -> found.copy(complete = false)
                 else -> null
             }
@@ -405,7 +429,7 @@ class Lookups(
         val where = heading(target, query)
         val note = Texts.BLOCK_LOG_CLOSED_EN.takeIf { blocks.get(target.world) == null }
         val lines = withTwins(items, changes, query.rolledBack) + changes
-        val short = query.count || folded(shownOf(lines, query), query.all).size <= query.limit * query.page
+        val short = query.count || !fills(lines, query)
         // A walk of everyone's history in the box runs out of steps on a busy base long before it reaches a grief weeks old.
         // Only then: a player busy elsewhere has more index to step over.
         val byIndex = users.isNotEmpty() && query.radius != null && note == null
@@ -493,7 +517,7 @@ class Lookups(
         val lines = all.filter { it.timestamp > horizon }
         return when {
             horizon == Long.MIN_VALUE -> Found(all, read, heading)
-            !query.count && folded(shownOf(lines, query), query.all).size > query.limit * query.page -> Found(lines, read, heading)
+            !query.count && fills(lines, query) -> Found(lines, read, heading)
             // A count is of what the read saw; at the walk's end the lines are left uncut and the answer says it is not whole.
             // An index walk that ran out of its steps runs out at the same row deeper down.
             query.count || atCap || found.any { it.walkedOut } -> Found(all, false, heading)

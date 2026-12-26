@@ -492,6 +492,11 @@ class LookupTest {
         assertEquals(listOf(1, 1, 1), folded(broken, all = false).map { it.rows })
         val player = listOf(0L, 2).map { line(it, Cause.BLK_PLAYER_BREAK, "break stone") }
         assertEquals(listOf(1, 1), folded(player, all = false).map { it.rows })
+        // A furnace's input, output and fuel come in turns and still fold, up to a player's row between two loads.
+        val smelt = listOf("ore", "ingot", "fuel", "ore", "ingot").mapIndexed { i, same -> line(i.toLong(), Cause.SMELT, same) }
+        val load = smelt + line(5, Cause.CONTAINER_ADD, "put ore") + line(6, Cause.SMELT, "ore") + line(67, Cause.SMELT, "ore")
+        assertEquals(listOf(2, 2, 1, 1, 1, 1), folded(load, all = false).map { it.rows })
+        assertEquals(List(load.size) { 1 }, folded(load, all = true).map { it.rows })
     }
 
     @Test
