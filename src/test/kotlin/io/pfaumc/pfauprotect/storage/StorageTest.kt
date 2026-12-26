@@ -438,7 +438,7 @@ class StorageTest : OneLedger() {
     // What a debt answers for trails the slots, and one written before there was any reads as one without.
     @Test
     fun `a debt keeps what it answers for`() {
-        val swap = Swap(5, 1, 7, 2)
+        val swap = Swap(5, 1, 7, 2, T0)
         val shares = listOf(Share(chest, 3, PostingRef(12, 1)), Share(PlayerInv(bob, 2), -2))
         log.owe(alice, Debt(7, 5, bob, T0, answer = Answer(T0 + 9, 6, shares, swap)))
         log.owe(alice, 8, 1, null, since = T0)
@@ -449,7 +449,10 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(T0 + 9, 6L), listOf(answer.run, answer.formId))
         assertEquals(listOf(chest to 3, PlayerInv(bob, 2) to -2), answer.shares.map { it.place to it.qty })
         assertEquals(listOf(PostingRef(12, 1), null), answer.shares.map { it.got })
-        assertEquals(listOf<Number>(5L, 1, 7L, 2), answer.swap!!.let { listOf(it.tookForm, it.tookQty, it.gaveForm, it.gaveQty) })
+        assertEquals(
+            listOf<Number>(5L, 1, 7L, 2, T0),
+            answer.swap!!.let { listOf(it.tookForm, it.tookQty, it.gaveForm, it.gaveQty, it.since) },
+        )
         assertNull(plain.answer)
     }
 

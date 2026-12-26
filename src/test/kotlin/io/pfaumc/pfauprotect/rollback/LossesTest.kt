@@ -2,9 +2,11 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
@@ -12,15 +14,27 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.Answer
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.core.component.DataComponents
+import net.minecraft.network.chat.Component
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
+import java.util.logging.Handler
+import java.util.logging.LogRecord
 
 /** What a killed player or one whose hands are rolled back lost, and who has it. */
 class LossesTest : TracedLoot() {
@@ -461,5 +475,104 @@ class LossesTest : TracedLoot() {
         gems.giving.give(bob, Gift(gems.id, 7), Order(alice, sender = null))
         gems.tools.filing.rest()
         assertTrue(log.owedBy(bob).any { it.qty == -7 })
+    }
+
+    // Nine stolen diamonds are a block, taken for them by a rollback and given back by its undoing. Undone in its turn, that asks
+    // for the block again: it was made long before Bob got it back.
+    @Test
+    fun `something made of the loot is found again after it was given back`() {
+        val gems = Gems()
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val gem = log.form(gems.id)!!
+        val block = codec.encode(ItemStack(Items.DIAMOND_BLOCK)).form
+        val inBob = PlayerInv(bob, 0)
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, inBob, gem, null, 9, T0 + 1))
+        val used = Transfer(Cause.CRAFT_CONSUME, inBob, Void, gem, null, 9, T0 + 2)
+        log.submit(listOf(used, Transfer(Cause.CRAFT_RESULT, Void, inBob, block, null, 1, T0 + 2)))
+        log.drain()
+        val run = T0 + 5_000
+        val swap = Swap(log.forms.lookup(block)!!, 1, gems.id, 0, T0 + 1)
+        val gift = Gift(swap.tookForm, 1, answer = Answer(run, gems.id, listOf(Share(chest, -9)), swap))
+        gems.giving.toPlayer(carrying(arrayOf(null)), gift, Made(ItemStack(Items.DIAMOND_BLOCK)), Order(alice, sender = null, run))
+        log.fileRun(RunNote(run, System.currentTimeMillis(), alice))
+        log.drain()
+        assertEquals(-9, log.settled(run, chest).single().share.qty)
+
+        val undid = Undid(chest, WorldBlock(world, 1, 64, 1), run + 10, gems.id, 9)
+        val owed = Undoing(log, listOf(undid), emptyList(), Order(alice, sender = null), Spent()).owed.single()
+        assertEquals(Carrier(bob) to 9, owed.taker to owed.qty)
+        assertEquals(listOf(swap.tookForm to 1), owed.trail.conversions.map { it.made to it.outOf(9) })
+    }
+
+    // Bob never came for his block, and of the nine it was made of the chest has room for five again: he is owed the other four.
+    @Test
+    fun `of something made of the loot that is owed only what does not go back stays owed`() {
+        val gems = Gems()
+        val (run, again) = T0 + 5_000 to T0 + 6_000
+        log.fileRun(RunNote(run, run + 100, alice))
+        val swap = Swap(gems.id + 1, 1, gems.id, 0, T0)
+        log.owe(bob, Debt(swap.tookForm, -1, alice, T0, answer = Answer(run, gems.id, listOf(Share(chest, -9)), swap)))
+        val undid = Undid(chest, WorldBlock(world, 1, 64, 1), run + 10, gems.id, 5)
+        log.exchange(Undoing(log, listOf(undid), emptyList(), Order(alice, sender = null, again), Spent()).exchange())
+        log.drain()
+        assertEquals(listOf(gems.id to -4), log.owedBy(bob).map { it.formId to it.qty })
+        assertEquals(listOf(5 to null), log.settled(again, chest).map { it.share.qty to it.swap })
+    }
+
+    // Nothing is put into a world that is saved: whoever asked is told, and the log says what was lost.
+    @Test
+    fun `what does not lie there when the server stops is told of as lost`() {
+        val gems = Gems()
+        gems.held = ArrayDeque()
+        var failed = 0
+        val laid = Laid(WorldBlock(world, 1, 64, 1), Gift(gems.id, 2))
+        gems.giving.layDown(laid, Order(alice, sender = null)) { failed++ }
+        assertEquals(0, failed)
+        gems.stopping = true
+        gems.tools.filing.rest()
+        assertEquals(1, failed)
+        gems.giving.layDown(laid, Order(alice, sender = null)) { failed++ }
+        assertEquals(2, failed)
+    }
+
+    // A command took six picks off a pile. The rollback of it says that they lie there again only once they do: stopped before
+    // that, it left no row of them, and run again it puts down all six. By the log they can be handed out as they were.
+    @Test
+    fun `what did not get to lie there before a stop is put down by the same rollback run again`() {
+        val gems = Gems()
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val pick = codec.encode(ItemStack(Items.DIAMOND_PICKAXE).apply { set(DataComponents.CUSTOM_NAME, Component.literal("Zorro")) }).form
+        val pile = pile()
+        val spot = WorldBlock(world, 1, 64, 1)
+        log.submit(Transfer(Cause.PICKUP, Void, pile, pick, 7, 2, T0))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, pile, Void, pick, 7, 2, T0 + 1, actor = alice, spot = spot))
+        log.drain()
+        val out = log.holderEntries(pile, T0 + 1, T0 + 1)
+        val logged = ArrayList<String>()
+        gems.tools.plugin.logger.addHandler(
+            object : Handler() {
+                override fun publish(record: LogRecord) = Unit.also { logged += record.message }
+
+                override fun flush() = Unit
+
+                override fun close() = Unit
+            },
+        )
+        gems.held = ArrayDeque()
+        HandWork(gems.tools, gems.giving).unmake(out, Commanded(out).laid(Spent(), 7), Order(alice, sender = null, run = 7))
+        log.drain()
+        assertEquals(out.map { it.ref }.toSet(), log.compensated(out.map { it.ref }).keys)
+        gems.stopping = true
+        gems.tools.filing.rest()
+        reopen()
+
+        assertTrue(log.compensated(out.map { it.ref }).isEmpty())
+        assertEquals(listOf(2), Commanded(log.holderEntries(pile, T0 + 1, T0 + 1)).laid(Spent(), 8).map { it.gift.qty })
+        assertEquals(0, log.holderEntries(pile, 0, Long.MAX_VALUE).sumOf { it.qty })
+        assertEquals(emptyList<String>(), log.sweep(100).gaps)
+        val said = logged.single { "could not be put down" in it }
+        val parts = listOf("1 64 1 in ", "rollback 7", "minecraft:diamond_pickaxe", "Zorro", "\"minecraft:damage\":7")
+        for (part in parts) assertTrue(part in said) { said }
+        assertEquals(2, said.split("Zorro").size - 1)
     }
 }

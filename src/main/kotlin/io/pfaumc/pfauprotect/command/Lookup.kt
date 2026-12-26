@@ -100,50 +100,6 @@ internal class Line(
     val twins: MutableList<LedgerEntry> = ArrayList()
 }
 
-internal const val FOLD_MILLIS = 60_000L
-
-// A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours: at a minute's gap each was a line of its own.
-private const val MACHINE_FOLD_MILLIS = 3_600_000L
-
-// One smelt is a row of what went in and one of what came out, with a row of fuel every so often, and furnaces side by side
-// take turns: a stack smelted was 171 lines of nobody's, and who had filled the furnace stood pages below them.
-private val FURNACE_CAUSES = setOf(Cause.SMELT, Cause.FURNACE_FUEL_CONSUME, Cause.FURNACE_FUEL_REMAINDER)
-
-private val MACHINE_CAUSES =
-    Action.HOPPER.causes + Action.DISPENSER.causes + Cause.DISPENSER_EJECT + Cause.CRAFTER_CONSUME + Cause.CRAFTER_EMIT +
-        FURNACE_CAUSES
-
-internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldest: Long) {
-    val twins: MutableList<LedgerEntry> = ArrayList(first.twins)
-}
-
-internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
-    val out = ArrayList<Folded>()
-    for (line in lines) {
-        val run = if (all) null else candidates(out, line).firstOrNull { continues(it, line) }
-        if (run != null) {
-            run.rows++
-            run.amount += line.fold.amount
-            run.oldest = line.timestamp
-            run.twins += line.twins
-        } else {
-            out += Folded(line, 1, line.fold.amount, line.timestamp)
-        }
-    }
-    return out
-}
-
-// The runs a line may join: the last one, or for a furnace's line any since the last thing that was not a furnace's.
-private fun candidates(runs: List<Folded>, line: Line): Sequence<Folded> {
-    val newest = runs.asReversed().asSequence()
-    return if (line.cause in FURNACE_CAUSES) newest.takeWhile { it.first.cause in FURNACE_CAUSES } else newest.take(1)
-}
-
-private fun continues(run: Folded, line: Line): Boolean {
-    val window = if (line.cause in MACHINE_CAUSES) MACHINE_FOLD_MILLIS else FOLD_MILLIS
-    return run.first.fold.same == line.fold.same && run.first.fold.undone == line.fold.undone && run.oldest - line.timestamp <= window
-}
-
 internal data class Found(
     val lines: List<Line>,
     val complete: Boolean,
@@ -166,32 +122,6 @@ internal fun uuidOrNull(word: String): UUID? =
     if (word.length == UUID_TEXT_LENGTH) runCatching { UUID.fromString(word) }.getOrNull() else null
 
 private const val UUID_TEXT_LENGTH = 36
-
-internal class Paged(val runs: List<Folded>, val more: Boolean)
-
-internal fun shownOf(found: List<Line>, query: LookupQuery): List<Line> =
-    (query.rolledBack?.let { wanted -> found.filter { it.fold.undone == wanted } } ?: found).sortedByDescending { it.timestamp }
-
-internal fun paged(found: List<Line>, query: LookupQuery): Paged {
-    val matched = shownOf(found, query)
-    val runs = folded(matched, query.all)
-    // The read stops before the filter runs, so a cut-short page must say so even when few rows matched.
-    val more = runs.size > query.limit * query.page || matched.size > query.wanted
-    return Paged(runs.drop(query.limit * (query.page - 1)).take(query.limit), more)
-}
-
-// Whether [lines] hold the page to its end: a run past it, and none on it that an older row could still join. A furnace's
-// run stays open under the runs after it, and a page cut there would count its smelts short.
-// ponytail: a bank of furnaces that writes over MAX_FETCH rows an hour never closes its runs, and the answer says it is not
-// whole; a cursor kept between passes, as for `deepened`, if such banks turn up.
-private fun fills(lines: List<Line>, query: LookupQuery): Boolean {
-    val runs = folded(shownOf(lines, query), query.all)
-    val wanted = query.limit * query.page
-    if (runs.size <= wanted || query.all) return runs.size > wanted
-    val closed = runs.indexOfLast { it.first.cause !in FURNACE_CAUSES } + 1
-    val end = runs.minOf { it.oldest }
-    return runs.subList(minOf(closed, wanted), wanted).none { it.oldest - end <= MACHINE_FOLD_MILLIS }
-}
 
 internal fun Holder.selfOfBlock() = this is WorldBlock || this == Void
 

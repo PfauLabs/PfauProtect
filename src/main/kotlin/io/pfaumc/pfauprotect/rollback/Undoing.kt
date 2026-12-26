@@ -102,7 +102,13 @@ private class Pending(val item: OwedItem) {
 
     fun at(site: Site) = if (answer.run in site.runs) shares.filter { it.place == site.place }.sumOf { it.qty } else 0
 
-    /** [n] of what it answers for at a place is not owed any more; one that gives back something made of it goes whole. */
+    /** Whether something made of the item is given back for it. */
+    private val swapped = answer.swap != null
+
+    /**
+     * [n] of what it answers for at a place is not owed any more. Something made of it is given back only whole: of the rest
+     * the item itself is owed.
+     */
     fun drop(place: Holder, n: Int) {
         var left = n
         shares = shares.mapNotNull { share ->
@@ -110,14 +116,14 @@ private class Pending(val item: OwedItem) {
             left -= part
             share.of(if (share.qty > 0) share.qty - part else share.qty + part).takeIf { it.qty != 0 }
         }
-        qty = if (answer.swap != null) 0 else qty - n
+        qty = if (swapped) shares.sumOf { abs(it.qty) } else qty - n
     }
 
     fun rest(): Debt? {
         val left = Answer(answer.run, answer.formId, shares)
         val signed = if (item.qty > 0) qty else -qty
-        val kept = item.debt.kept.after(abs(item.qty) - qty)
-        return if (qty > 0) Debt(item.formId, signed, item.actor, item.since, kept, left) else null
+        val kept = if (swapped) Kept() else item.debt.kept.after(abs(item.qty) - qty)
+        return if (qty > 0) Debt(answer.formId.takeIf { swapped } ?: item.formId, signed, item.actor, item.since, kept, left) else null
     }
 }
 
@@ -384,13 +390,16 @@ internal class Undoing(
     private fun strike(debt: Pending, site: Site, want: Int): Int {
         val here = debt.at(site)
         val n = minOf(abs(here), want)
-        if (n <= 0 || debt.answer.swap != null && n < debt.shares.sumOf { abs(it.qty) }) return 0
+        if (n <= 0) return 0
+        val swap = debt.answer.swap
+        val whole = swap == null || n == debt.shares.sumOf { abs(it.qty) }
         debt.drop(site.place, n)
         released += Owed(Carrier(debt.item.player), debt.answer.formId, n)
         // What was to be given back was kept with the moment it was taken at, what was to be paid with when to look from.
-        val worn = debt.item.debt.kept.after(abs(debt.item.qty) - debt.qty - n).worn.take(n)
+        val kept = if (whole) debt.item.debt.kept else Kept()
+        val worn = kept.after(abs(debt.item.qty) - debt.qty - n).worn.take(n)
         val party = Party(PlayerInv(debt.item.player, 0), debt.item.since, if (here < 0) debt.item.since else 0, worn = worn)
-        file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party, debt.answer.swap)
+        file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party, swap.takeIf { whole })
         return n
     }
 

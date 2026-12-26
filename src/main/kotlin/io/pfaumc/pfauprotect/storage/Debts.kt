@@ -513,11 +513,11 @@ private fun ByteReader.intsIfAny(): List<Int> = if (remaining > 0) List(varInt()
 
 private fun ByteWriter.swap(swap: Swap?): ByteWriter {
     if (swap == null) return byte(0)
-    return byte(1).varLong(swap.tookForm).varInt(swap.tookQty).varLong(swap.gaveForm).varInt(swap.gaveQty)
+    return byte(1).varLong(swap.tookForm).varInt(swap.tookQty).varLong(swap.gaveForm).varInt(swap.gaveQty).varLong(swap.since)
 }
 
 private fun ByteWriter.ref(ref: PostingRef?): ByteWriter = if (ref == null) byte(0) else byte(1).longBE(ref.txId).byte(ref.ordinal)
 
 private fun ByteReader.ref(): PostingRef? = if (byte() == 0) null else PostingRef(longBE(), byte())
 
-private fun ByteReader.swap(): Swap? = if (byte() == 0) null else Swap(varLong(), varInt(), varLong(), varInt())
+private fun ByteReader.swap(): Swap? = if (byte() == 0) null else Swap(varLong(), varInt(), varLong(), varInt(), varLong())

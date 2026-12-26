@@ -233,7 +233,7 @@ internal class Pursuit(
             val n = minOf(covered, need)
             taken(item.formId, n, party.worn.take(n))
             // Theirs, wherever it was: undone, it comes back into their hands.
-            val swap = Swap(conversion.made, got, item.formId, covered - n)
+            val swap = Swap(conversion.made, got, item.formId, covered - n, item.since)
             tools.note(ledger.form(item.formId), order.settle(item, n, party, swap))
         }
         val rest = need - covered

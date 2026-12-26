@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.rollback
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
+import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -42,6 +43,8 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.nmsView
+import io.pfaumc.pfauprotect.storage.written
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.core.component.DataComponents
 import org.bukkit.Bukkit
@@ -690,7 +693,9 @@ internal class Giving(private val tools: Tools) {
         // ponytail: one made of several goes as a whole even where some of it did not fit; the rest is still given later.
         val given = shares.take(if (answer.swap == null) added else Int.MAX_VALUE)
         val now = System.currentTimeMillis()
-        val party = Party(PlayerInv(player.uniqueId, 0), now, now)
+        // Asked for again, something made of the loot is found by its making.
+        val since = answer.swap?.since?.takeIf { it > 0 } ?: now
+        val party = Party(PlayerInv(player.uniqueId, 0), since, now)
         val places = given.filter { (it.place as? PlayerHolder)?.uuid != player.uniqueId }
         tools.note(form, places.map { Settlement(answer.run, answer.formId, it, party) })
         return shares.rest.takeIf { it.isNotEmpty() }?.let { Answer(answer.run, answer.formId, it) }
@@ -700,33 +705,43 @@ internal class Giving(private val tools: Tools) {
      * Puts items down where they lay when they were taken: nobody is there to hand them to. [failed] where none of it was to be;
      * whoever asked is told how many are theirs to hand out.
      */
-    fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) = tools.offThread(
-        order.errands.one {
-            val gift = laid.gift
-            val lost = { n: Int, why: Throwable? ->
-                val what = "$n ${tools.name(gift.formId)}"
-                val place = { hide: Boolean -> laid.at.let { placeText(it.world, it.x, it.y, it.z, hide) } }
-                tools.plugin.logger.log(Level.SEVERE, "$what could not be put down at ${place(false)}", why)
-                order.sender?.let { sender ->
-                    val at = place(Places.hidden(sender))
-                    sender.sayNamed(tr("  $what could not be put down at $at.", "  не удалось положить $what на $at."))
-                }
-                if (n == gift.qty) failed()
+    fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) {
+        val gift = laid.gift
+        // Read off the region threads.
+        val read = { madeOwed(OwedItem(NOBODY, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))) {} }
+        // Whoever runs the server is to be able to hand it out by what the log says.
+        val lost = { n: Int, made: Made?, why: Throwable? ->
+            val what = "$n ${tools.name(gift.formId)}"
+            val place = { hide: Boolean -> laid.at.let { placeText(it.world, it.x, it.y, it.z, hide) } }
+            val whole = made?.last(gift, n).orEmpty().joinToString { codec.written(nmsView(it)) }
+            val where = "${place(false)} in ${Ui.worldName(laid.at.world)}"
+            tools.plugin.logger.log(Level.SEVERE, "$what could not be put down at $where by the rollback ${order.run}: $whole", why)
+            order.sender?.let { sender ->
+                val at = place(Places.hidden(sender))
+                sender.sayNamed(tr("  $what could not be put down at $at.", "  не удалось положить $what на $at."))
             }
-            val owed = OwedItem(NOBODY, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
-            val made = madeOwed(owed) {} ?: return@one lost(gift.qty, null)
-            val world = Bukkit.getWorld(laid.at.world) ?: return@one lost(gift.qty, null)
-            val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
-            order.errands.begin()
-            world.getChunkAtAsync(at).whenComplete { _, failure ->
-                order.errands.end {
-                    if (failure != null) return@end lost(gift.qty, failure)
-                    val dropping = order.errands.one { drop(at, laid, made, order) { n -> lost(n, null) } }
-                    Bukkit.getRegionScheduler().execute(tools.plugin, at, dropping)
+            if (n == gift.qty) failed()
+        }
+        // The server may stop before its chunk is there, and nothing is put into a world that is saved by then.
+        val still = tools.filing.unless { lost(gift.qty, read(), null) }
+        val none = { made: Made?, why: Throwable? -> if (still()) lost(gift.qty, made, why) }
+        if (!tools.plugin.isEnabled) return none(read(), null)
+        tools.offThread(
+            order.errands.one {
+                val made = read() ?: return@one none(null, null)
+                val world = Bukkit.getWorld(laid.at.world) ?: return@one none(made, null)
+                val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
+                order.errands.begin()
+                world.getChunkAtAsync(at).whenComplete { _, failure ->
+                    order.errands.end {
+                        if (failure != null) return@end none(made, failure)
+                        val dropping = order.errands.one { if (still()) drop(at, laid, made, order) { n -> lost(n, made, null) } }
+                        Bukkit.getRegionScheduler().execute(tools.plugin, at, dropping)
+                    }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 
     private fun drop(at: Location, laid: Laid, made: Made, order: Order, lost: (Int) -> Unit) {
         val gift = laid.gift
@@ -849,6 +864,10 @@ private fun Made.piece(gift: Gift, first: Int, n: Int): ItemStack {
     wornAs(gift, first)?.let { piece.set(DataComponents.DAMAGE, it) }
     return CraftItemStack.asBukkitCopy(piece)
 }
+
+// The last [n] of the gift, pile by pile.
+private fun Made.last(gift: Gift, n: Int): List<ItemStack> = (gift.qty - n until gift.qty step stack.maxStackSize)
+    .map { first -> piece(gift, first, minOf(stack.maxStackSize, gift.qty - first)) }
 
 // The last [qty] of the gift. What did not fit.
 private fun addTo(inventory: Inventory, made: Made, gift: Gift, qty: Int): Int {

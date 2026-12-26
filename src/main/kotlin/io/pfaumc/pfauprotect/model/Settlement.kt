@@ -48,8 +48,11 @@ class Kept(val slots: List<Int> = emptyList(), val worn: List<Int> = emptyList()
 /** What rows of one form tell of the wear, each of them of one item where there is any. */
 fun wornOf(damages: List<Int?>): List<Int> = if (damages.all { it == null || it == 0 }) emptyList() else damages.map { it ?: 0 }
 
-/** What was taken in place of the item itself, and what was given for it: a block made of nine for nine, a bucket for a bucket. */
-class Swap(val tookForm: Long, val tookQty: Int, val gaveForm: Long, val gaveQty: Int)
+/**
+ * What was taken in place of the item itself, and what was given for it: a block made of nine for nine, a bucket for a bucket.
+ * `since` is when whoever made it had the item: with that made before it was given back to them, it is followed from there.
+ */
+class Swap(val tookForm: Long, val tookQty: Int, val gaveForm: Long, val gaveQty: Int, val since: Long = 0)
 
 /** That [party] answers for so many of [formId] at a place. `key` is where it is kept, null until it is. */
 class Settlement(
