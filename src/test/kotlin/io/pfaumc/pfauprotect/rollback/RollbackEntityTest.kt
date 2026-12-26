@@ -348,6 +348,26 @@ class RollbackEntityTest : PlannedRollbacks() {
         assertEquals(listOf(1), undo.slots.map { it.qty })
     }
 
+    // Its age goes on by itself: put back once, it is no reason to do that again.
+    @Test
+    fun `an entity a rollback set back is not set back again for what changes by itself`() {
+        val cow = UUID.randomUUID()
+        fun aged(age: Int) = bytesOf(CompoundTag().apply { putInt("Age", age) })
+        fun row(cause: Cause, at: Long, was: Int, now: Int) = log.submit(
+            listOf(
+                EntityChange(
+                    4, 64, 3, EntityKind.CHANGED, cause, "minecraft:cow", cow, at, actor = alice, before = aged(was), after = aged(now),
+                ),
+            ),
+        ).also { log.drain() }
+        fun again(asked: RowFilter = rollbackFilter(alice)) = positions(around(asked)).flatMap { it.entities }.single()
+        row(Cause.ENTITY_COMMAND, T0, was = 0, now = -6_000)
+        assertTrue(again().differs(aged(-5_000)))
+        row(Cause.ROLLBACK, T0 + 1_000, was = -5_000, now = 0)
+        assertFalse(again().differs(aged(100)))
+        assertTrue(again(rollbackFilter(causes = Action.ROLLBACK.causes)).differs(aged(100)), "undone, it is as young as it was")
+    }
+
     // Alice took a diamond out of the cart, Bob put three in and took one, and somebody's guess found one more. Alice's way
     // out is undone, Bob's things are done to it again; once she breaks it, all that falls out goes with the breaking.
     @Test

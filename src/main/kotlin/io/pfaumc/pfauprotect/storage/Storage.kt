@@ -944,7 +944,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.takeFormsAt(positions)
 
-    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) = notes.writeOff(positions, row)
+    override fun writeOff(positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) =
+        notes.writeOff(positions, some, row)
 
     override fun close() {
         intake.withLock { running = false }

@@ -424,7 +424,7 @@ internal class Undoing(
             owing += who.uuid to if (swap == null) {
                 Debt(one.formId, -rest, order.actor, one.party.at, kept, answer)
             } else {
-                Debt(swap.tookForm, -swap.tookQty, order.actor, answer = Answer(order.run, one.formId, answer.shares, swap))
+                Debt(swap.tookForm, -swap.tookQty, order.actor, one.party.at, kept, Answer(order.run, one.formId, answer.shares, swap))
             }
         } else if (who != Void && lay != null) {
             laid += Laid(lay, Gift(one.formId, rest, kept, one.party.at, answer), one.party.ref)

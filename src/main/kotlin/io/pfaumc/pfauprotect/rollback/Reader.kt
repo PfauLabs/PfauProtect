@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.capture.block.movedTo
 import io.pfaumc.pfauprotect.capture.block.partnerFace
 import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.block.tableIn
+import io.pfaumc.pfauprotect.capture.entity.VOLATILE
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -277,6 +278,9 @@ private class Collected(val asked: WorldRead) {
 
     // Every entity's appearance in the window, whatever the filter keeps: what was not there when it opened.
     val created = ArrayList<EntityRow>()
+
+    // Every setting back of an entity by an earlier rollback, likewise.
+    val setBack = ArrayList<EntityRow>()
     val slots = ArrayList<LedgerEntry>()
     val losses = ArrayList<LedgerEntry>()
 
@@ -321,6 +325,7 @@ private class Collected(val asked: WorldRead) {
         entities.filterTo(entityRows) { keeps.keeps(it) && it.cause != Cause.CP_ENTITY_KILLED }
         // A rollback's own bringing back is nobody's placing: a frame it put back and the griefer blew up again comes back.
         entities.filterTo(created) { it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }
+        entities.filterTo(setBack) { it.kind == EntityKind.CHANGED && it.cause == Cause.ROLLBACK }
     }
 
     // Of the postings of a position itself only what it gave up is wanted.
@@ -879,6 +884,7 @@ private class Carried(
 private class Stories(private val ledger: RocksItemLog, private val read: Collected) {
     private val asked = read.asked
     private val appeared = read.created.groupBy { it.uuid }
+    private val setBack = read.setBack.groupBy { it.uuid }
     var unnamed = 0
         private set
     var refused: Refused? = null
@@ -939,15 +945,22 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left, commandedIn(story))
     }
 
-    // What a command changed, and what a rollback put back of it, for undoing that rollback.
+    // What a command changed, and what a rollback put back of it, for undoing that rollback. What changes by itself has gone on
+    // since a rollback set it back, and is no reason to do that again.
     private fun commandedIn(story: List<EntityRow>): Set<String> {
         val rewritten = story.filter { it.cause == Cause.ENTITY_COMMAND || it.cause == Cause.ROLLBACK }
         return rewritten.flatMapTo(HashSet()) { row ->
-            val (before, after) = listOf(row.payloadBefore, row.payloadAfter).map { id ->
-                id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
-            }
-            if (before == null || after == null) emptyList() else commandedKeys(nbtOf(before), nbtOf(after))
+            val later = setBack[row.uuid].orEmpty().filter { ENTITY_ROW_ORDER.compare(it, row) > 0 }
+            val again = later.flatMapTo(HashSet()) { rewrittenBy(it) {} }
+            rewrittenBy(row) { unnamed++ }.filterNot { it in VOLATILE && it in again }
         }
+    }
+
+    private fun rewrittenBy(row: EntityRow, unread: () -> Unit): List<String> {
+        val (before, after) = listOf(row.payloadBefore, row.payloadAfter).map { id ->
+            id?.let { ledger.payload(it) ?: null.also { unread() } }
+        }
+        return if (before == null || after == null) emptyList() else commandedKeys(nbtOf(before), nbtOf(after))
     }
 
     // Whatever its own slots did after the moment it goes back to is undone with it: the NBT it goes back to already holds them

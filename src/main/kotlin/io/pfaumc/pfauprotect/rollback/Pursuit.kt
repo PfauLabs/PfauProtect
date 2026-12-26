@@ -58,6 +58,7 @@ import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryHolder
 import org.bukkit.inventory.ItemStack
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -212,25 +213,28 @@ internal class Pursuit(
         // A carrier who leaves first keeps what they made: a debt names only the item, and their next join would take
         // whatever of it they hold then instead of the result. Gone, which a restitution gives out of nothing.
         steps.onPlayer(tools, player, { gone(item.formId, need) }) {
-            val got = AtomicInteger()
+            // How worn each of the made ones taken was, wherever that was.
+            val got = Collections.synchronizedList(ArrayList<Int>())
+            val taking = { _: Long, n: Int, worn: List<Int> -> got += worn.ifEmpty { List(n) { 0 } } }
             val made = Owed(item.taker, conversion.made, conversion.outOf(need), conversion.trail, item.since)
-            val covered = steps.one { covered(item, need, conversion, got.get()) }
-            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = { _, n, _ -> got.addAndGet(n) }, ended = covered)
-                .fromPlayer(player, listOf(made))
+            // Undone, a box comes back with what it held by now.
+            val party = Party(PlayerInv(player.uniqueId, 0), item.since, System.currentTimeMillis() - 1)
+            val covered = steps.one { covered(item, need, conversion, got.size, party.wearing(wornOf(got))) }
+            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = taking, ended = covered).fromPlayer(player, listOf(made))
         }
     }
 
-    // [got] is how many of the made ones were taken, wherever they were.
-    private fun covered(item: Owed, need: Int, conversion: Conversion, got: Int) {
+    // [got] is how many of the made ones were taken, and [party] who gave them up, and how they were.
+    private fun covered(item: Owed, need: Int, conversion: Conversion, got: Int, party: Party) {
         val carrier = (item.taker as Carrier).player
         val covered = conversion.standsFor(got)
         if (covered > need) giving.give(carrier, Gift(item.formId, covered - need), order)
         if (covered > 0) {
             val n = minOf(covered, need)
-            taken(item.formId, n, emptyList())
+            taken(item.formId, n, party.worn.take(n))
             // Theirs, wherever it was: undone, it comes back into their hands.
             val swap = Swap(conversion.made, got, item.formId, covered - n)
-            tools.note(ledger.form(item.formId), order.settle(item, n, Party(PlayerInv(carrier, 0), item.since), swap))
+            tools.note(ledger.form(item.formId), order.settle(item, n, party, swap))
         }
         val rest = need - covered
         if (rest > 0) {
@@ -641,7 +645,12 @@ class EntityHold(
             if (place.pocket.worn) bookHeld(entity, place.under.slot, net.form)
             went += place.under to n
         }
-        if (left > 0) went += (lay(entity, stack.clone().apply { amount = left }) ?: Void) to left
+        // What came and went in turn may be more than one pile can hold.
+        while (left > 0) {
+            val n = minOf(left, stack.maxStackSize)
+            went += (lay(entity, stack.clone().apply { amount = n }) ?: Void) to n
+            left -= n
+        }
         return went
     }
 }

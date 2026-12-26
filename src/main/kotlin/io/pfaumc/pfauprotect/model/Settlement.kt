@@ -42,7 +42,7 @@ class Party(
  */
 class Kept(val slots: List<Int> = emptyList(), val worn: List<Int> = emptyList()) {
     /** What is left of it once the first [n] are given. */
-    fun after(n: Int) = if (worn.isEmpty()) this else Kept(slots, worn.drop(n))
+    fun after(n: Int) = if (worn.isEmpty()) this else Kept(slots, worn.drop(maxOf(n, 0)))
 }
 
 /** What rows of one form tell of the wear, each of them of one item where there is any. */

@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Nested
@@ -23,13 +24,16 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Location
+import org.bukkit.World
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.Entity
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.util.UUID
 import java.util.function.Consumer
 import java.util.logging.Logger
 import kotlin.math.abs
+import org.bukkit.entity.Item as BukkitItem
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 /** What a rollback takes off the ground: piles as they lie, and what commands made of them. */
@@ -226,4 +230,25 @@ class GroundPilesTest : TracedLoot() {
     }
 
     private fun commandedOn(pile: ItemEntityRef) = log.holderEntries(pile, 0, Long.MAX_VALUE).filter { it.commanded }
+
+    // Emptied by a thief each time it was filled, a slot had more through it than fits into one pile.
+    @Test
+    fun `what others put into an entity is laid down in piles of no more than a stack`() {
+        val gems = Gems()
+        val fell = ArrayList<Int>()
+        val drop = { a: Array<out Any?> ->
+            fell += (a[1] as BukkitItemStack).amount
+            stub(BukkitItem::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "isInWorld" to true))
+        }
+        val ground = stub(World::class.java, mapOf("dropItem" to drop))
+        val cart = stub(Entity::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "getLocation" to null, "getWorld" to ground))
+        val slot = EntitySlot(cart.uniqueId, 3)
+        log.submit(Transfer(Cause.HOPPER_PUSH, chest, slot, log.form(gems.id)!!, null, 150, T0))
+        log.drain()
+        val rows = ArrayList<Transfer>()
+        val others = log.holderEntries(slot, 0, Long.MAX_VALUE)
+        EntityHold(gems.tools.codec, gems.tools.captures, log::form) { rows += it }.keeping(cart, others, null, null)
+        assertEquals(listOf(64, 64, 22), fell)
+        assertEquals(fell, rows.map { it.qty })
+    }
 }

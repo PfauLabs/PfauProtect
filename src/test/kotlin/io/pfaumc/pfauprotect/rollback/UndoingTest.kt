@@ -22,6 +22,9 @@ import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.RunNote
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -211,10 +214,11 @@ class UndoingTest : TracedLoot() {
         log.submit(Transfer(Cause.CRAFT_RESULT, Void, inBob, stone, null, 1, T0 + 1))
         log.drain()
         val block = log.forms.lookup(stone)!!
-        filed(first, paid(first, 7, Party(PlayerInv(bob, 0), T0), swap = Swap(block, 1, id, 2)))
+        filed(first, paid(first, 7, Party(PlayerInv(bob, 0), T0, first, worn = listOf(9)), swap = Swap(block, 1, id, 2)))
 
         val whole = undo(0, undid(first, -7)).owing.single().second
         assertEquals(block to -1, whole.formId to whole.qty)
+        assertEquals(first to listOf(9), whole.since to whole.kept.worn, "as worn as it was, and with what it held")
         assertEquals(id to 2, whole.answer!!.swap!!.let { it.gaveForm to it.gaveQty })
 
         val part = undo(0, undid(first, -4)).owing.single().second
@@ -721,6 +725,24 @@ class UndoingTest : TracedLoot() {
         assertEquals(listOf(third), standing(listOf(given, undone, anew)))
         assertEquals(emptyList<Long>(), standing(listOf(undone, anew)))
         assertEquals(listOf(third), standing(listOf(anew)))
+    }
+
+    // He made a better sword of the stolen one, and it is as worn as it was once he gets it back.
+    @Test
+    fun `how worn it was is kept of what was made of the loot`() {
+        val gems = Gems()
+        val order = Order(alice, sender = null, first)
+        val sword = ItemStack(Items.NETHERITE_SWORD).apply { damageValue = 300 }
+        log.submit(Transfer(Cause.CRAFT_RESULT, Void, PlayerInv(bob, 0), gems.tools.codec.encode(sword).form, null, 1, T0))
+        log.drain()
+        gems.online = carrying(arrayOf(CraftItemStack.asBukkitCopy(sword)))
+        val made = log.forms.lookup(gems.tools.codec.encode(sword).form)!!
+        val owed = Owed(Carrier(bob), gems.id, 1, Trail(conversions = listOf(Conversion(made, 1, 1)))).at(chest)
+        Pursuit(gems.tools, gems.giving, order).fromPlayer(gems.online!!, listOf(owed))
+        log.drain()
+        val party = log.settled(first, chest).single().party
+        assertEquals(listOf(300), party.worn)
+        assertTrue(party.at > first)
     }
 
     // An undoing begun by then would not find it.

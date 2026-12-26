@@ -821,6 +821,19 @@ class StorageTest : OneLedger() {
         }
     }
 
+    // The writer is the one to tell whose the form is, and until then it is there to be broken with the block.
+    @Test
+    fun `a form that may stay is there until the writer has told`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        log.setFormAt(at, pickaxe)
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { _, _ -> null }
+            assertArrayEquals(pickaxe, log.formAt(at))
+        }
+        log.drain()
+        assertArrayEquals(pickaxe, log.formAt(at))
+    }
+
     // A command takes a block away, a player puts the very same one down, and only then the writer gets to either.
     @Test
     fun `a block put down after a write-off keeps its own form`() {

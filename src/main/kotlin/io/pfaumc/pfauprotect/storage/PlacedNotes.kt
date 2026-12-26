@@ -22,10 +22,11 @@ interface PlacedForms {
     fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray>
 
     /**
-     * Forgets the forms of [positions] and files a [row] for each there was; one that gets none stays. Read off the region
-     * thread, and still only what stood before the call: a block put down right after it keeps its own.
+     * Forgets the forms of [positions] and files a [row] for each there was. Read off the region thread, and still only what
+     * stood before the call: a block put down right after it keeps its own. With [some] a form that gets no row stays, and
+     * all of them read as they are until that is known.
      */
-    fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?)
+    fun writeOff(positions: List<WorldBlock>, some: Boolean = false, row: (WorldBlock, ByteArray) -> Transfer?)
 
     fun takeFormAt(at: WorldBlock): ByteArray? = formAt(at).also { clearFormAt(at) }
 }
@@ -94,10 +95,10 @@ internal class NoteOverlay(
         progress.offer(noteQueue, write, 1, bounded = false)
     }
 
-    fun writeOff(family: Int, positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) {
+    fun writeOff(family: Int, positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) {
         if (gate.closed || positions.isEmpty()) return
         val cleared = positions.map { NoteWrite(NoteKey(family, it), null) }
-        for (note in cleared) pendingNotes[note.key] = note
+        if (!some) for (note in cleared) pendingNotes[note.key] = note
         progress.offer(noteQueue, NoteWriteOff(cleared, row), 1, bounded = false)
     }
 
@@ -201,5 +202,6 @@ internal class PlacedNotes(
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
         overlay.notes(FORMS, positions).also { found -> found.keys.forEach(::clearFormAt) }
 
-    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) = overlay.writeOff(FORMS, positions, row)
+    override fun writeOff(positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) =
+        overlay.writeOff(FORMS, positions, some, row)
 }
