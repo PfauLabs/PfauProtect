@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityRow
@@ -53,6 +54,7 @@ import org.bukkit.entity.Llama
 import org.bukkit.entity.LlamaSpit
 import org.bukkit.entity.Player
 import org.bukkit.entity.Wither
+import org.bukkit.event.entity.EntityCombustByBlockEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
@@ -89,8 +91,10 @@ class EntityCaptureTest : BothPlanes() {
     // Entities a test puts on another region, where Folia forbids reading them.
     private val elsewhere = HashSet<UUID>()
 
+    private val attribution by lazy { Attribution(shared.registries, logs) }
+
     private fun capture(spawns: Spawns = Spawns()) = EntityCapture(
-        logs, spawns.origins, Attribution(shared.registries, logs), summoned,
+        logs, spawns.origins, attribution, summoned,
         later = { _, task -> tasks += task }, laterOn = { _, task, _ -> tasks += task }, offThread = { tasks += it },
         clock = { clock },
         owned = { it.uniqueId !in elsewhere },
@@ -452,7 +456,7 @@ class EntityCaptureTest : BothPlanes() {
             val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
             mob.hitter = hitter
             capture.touch(mob)
-            // Set alight before that, which a console's command has nothing to do with.
+            // Named in one it lived through before that, which a console's has nothing to do with.
             capture.ending(mob, alice)
             capture.ending(mob, by)
             die(capture, mob)
@@ -464,6 +468,23 @@ class EntityCaptureTest : BothPlanes() {
         val hitter = playerStub(UUID.randomUUID())
         assertEquals(alice, diesOf(DamageCause.KILL, hitter = hitter).actor)
         assertNull(diesOf(DamageCause.KILL, by = null, hitter = hitter).actor)
+    }
+
+    // Another plugin may kill by itself what burns, and may refuse a command's kill.
+    @Test
+    fun `whoever set a mob alight is behind its burning and not behind a kill`() {
+        val lava = Blocks.LAVA.defaultBlockState().asBlockData()
+        attribution.placed(WorldBlock(world, 3, 64, 3), lava.asString, alice)
+        fun diesOf(cause: DamageCause, by: UUID? = null) = capture().let { capture ->
+            val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
+            capture.touch(mob)
+            capture.onCombust(EntityCombustByBlockEvent(blockStub(world, 3, 64, 3, lava), mob, 15f))
+            by?.let { capture.ending(mob, it) }
+            die(capture, mob)
+            rowsHere().single { it.uuid == mob.uniqueId }.actor
+        }
+        assertNull(diesOf(DamageCause.KILL))
+        assertEquals(alice, diesOf(DamageCause.FIRE_TICK, by = UUID.randomUUID()))
     }
 
     // The game hands a mob's things to what it turns into before it says so: the one brought back has to wear them.

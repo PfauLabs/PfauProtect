@@ -218,6 +218,30 @@ internal fun keepsItsPlace(entity: NmsEntity): Boolean =
 // written when none of them does.
 private class Doubt(val around: List<WorldBlock> = emptyList(), val worth: Boolean = true)
 
+// A map held over its cap by entries too young to drop would otherwise be scanned whole on every event.
+private fun sweepDue(last: AtomicLong, now: Long): Boolean {
+    val then = last.get()
+    return now - then >= SWEEP_MILLIS && last.compareAndSet(then, now)
+}
+
+/** Who is behind what may yet be an entity's end, until it dies or that is long over. */
+private class Behind {
+    private val notes = ConcurrentHashMap<UUID, Pair<Attributed, Long>>()
+    private val swept = AtomicLong()
+
+    operator fun set(entity: Entity, by: Attributed?) {
+        val now = System.currentTimeMillis()
+        if (notes.size > SEEN_CAP && sweepDue(swept, now)) notes.values.removeIf { now - it.second > BURN_MILLIS }
+        if (by == null) notes.remove(entity.uniqueId) else notes[entity.uniqueId] = by to now
+    }
+
+    operator fun get(entity: Entity): Attributed? = fresh(notes[entity.uniqueId])
+
+    fun taken(entity: Entity): Attributed? = fresh(notes.remove(entity.uniqueId))
+
+    private fun fresh(note: Pair<Attributed, Long>?) = note?.takeIf { System.currentTimeMillis() - it.second <= BURN_MILLIS }?.first
+}
+
 private fun Attribution.burntBy(damage: EntityDamageEvent?, entity: Entity, lit: Attributed?): Attributed? = when (damage?.cause) {
     DamageCause.FIRE, DamageCause.FIRE_TICK, DamageCause.LAVA ->
         // Lava burns from the block it touches, which is not always the block the mob stands in.
@@ -260,9 +284,11 @@ class EntityCapture(
     private val seen = ConcurrentHashMap<UUID, Long>()
     private val seenSwept = AtomicLong()
 
-    // Who set an entity alight, and when, until it dies or the burning is long over.
-    private val alight = ConcurrentHashMap<UUID, Pair<Attributed, Long>>()
-    private val alightSwept = AtomicLong()
+    // Who set an entity alight.
+    private val alight = Behind()
+
+    // Whose `/kill` named an entity. Apart from the fire: another plugin may refuse the one or kill by itself.
+    private val ordered = Behind()
 
     // When a striker's blows on a pet or a named mob were last written, keyed by the two.
     private val hurt = ConcurrentHashMap<Pair<UUID, UUID>, Long>()
@@ -556,7 +582,7 @@ class EntityCapture(
     fun onDeath(event: EntityDeathEvent) {
         val entity = event.entity
         if (entity is Player) return
-        val lit = alight.remove(entity.uniqueId)
+        val lit = alight.taken(entity)
         // A mob a player brought into the world that dies of nothing anybody did is still theirs, or its drops
         // outlive a rollback of them.
         val found = culpritOf(entity, Cause.ENTITY_KILLED, lit)
@@ -743,7 +769,7 @@ class EntityCapture(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerDeath(event: PlayerDeathEvent) {
         val victim = event.entity
-        val culprit = culpritOf(victim, Cause.PLAYER_KILLED, alight.remove(victim.uniqueId))
+        val culprit = culpritOf(victim, Cause.PLAYER_KILLED, alight.taken(victim))
         val killer = culprit.by.culprit()?.takeIf { it != victim.uniqueId }
         val log = logs.get(victim.world.uid) ?: return
         val block = victim.location.block
@@ -846,12 +872,8 @@ class EntityCapture(
      */
     fun ending(entity: Entity, actor: UUID?) {
         val by = actor?.let { Attributed(it, Confidence.FACT) }
-        // A console's is nobody's: whoever had set it alight before is not behind it.
-        when {
-            entity !is LivingEntity -> Unit
-            by == null -> alight.remove(entity.uniqueId)
-            else -> alight[entity.uniqueId] = by to System.currentTimeMillis()
-        }
+        // A console's is nobody's.
+        if (entity is LivingEntity) ordered[entity] = by
         if (isFrameOrVehicle(entity)) removed(entity, Culprit(Cause.ENTITY_BROKEN, by))
     }
 
@@ -969,33 +991,24 @@ class EntityCapture(
     fun onCombust(event: EntityCombustByBlockEvent) {
         val block = event.combuster ?: return
         val by = attribution.placerAt(positionOf(block), block) ?: return
-        val now = System.currentTimeMillis()
-        if (alight.size > SEEN_CAP && sweepDue(alightSwept, now)) alight.values.removeIf { now - it.second > BURN_MILLIS }
-        alight[event.entity.uniqueId] = by to now
-    }
-
-    // A map held over its cap by entries too young to drop would otherwise be scanned whole on every event.
-    private fun sweepDue(last: AtomicLong, now: Long): Boolean {
-        val then = last.get()
-        return now - then >= SWEEP_MILLIS && last.compareAndSet(then, now)
+        alight[event.entity] = by
     }
 
     /**
-     * Who killed it: the player the game names as killer; else what hit it last, followed to whoever stands
-     * behind that; else the fire or the lava it burned in, to whoever put that down. `lit` is who set it
-     * alight or named it in a `/kill`, taken off the table by the death.
+     * Who killed it: whoever named it in a `/kill`; else the player the game names as killer; else what hit it
+     * last, followed to whoever stands behind that; else the fire or the lava it burned in, to whoever put that
+     * down. `lit` is who set it alight, taken off the table by the death.
      */
-    private fun culpritOf(entity: Entity, own: Cause, lit: Pair<Attributed, Long>? = alight[entity.uniqueId]): Culprit {
+    private fun culpritOf(entity: Entity, own: Cause, lit: Attributed? = alight[entity]): Culprit {
         val killer = (entity as? LivingEntity)?.killer
         val damage = entity.lastDamageCause
         val damager = (damage as? EntityDamageByEntityEvent)?.damager
-        val fresh = lit?.takeIf { System.currentTimeMillis() - it.second <= BURN_MILLIS }?.first
         return when {
             // Ahead of the last to have hit it, whom the game still names.
-            damage?.cause == DamageCause.KILL -> Culprit(own, fresh)
+            damage?.cause == DamageCause.KILL -> Culprit(own, ordered.taken(entity))
             killer != null -> Culprit(own, killer.witnessed())
             damager != null -> byEntity(damager, own)
-            else -> Culprit(own, attribution.burntBy(damage, entity, fresh)?.inferred())
+            else -> Culprit(own, attribution.burntBy(damage, entity, lit)?.inferred())
         }
     }
 
