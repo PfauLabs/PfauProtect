@@ -151,7 +151,7 @@ internal class Api(
     }
 
     /** Whether a word of `action:` takes withdrawals by whatever name: beside `steal` the owner's would read as thefts. */
-    fun takesContainers(word: String) = word.split(',', '&').any { Action.of(it) in setOf(Action.CONTAINER, Action.REMOVE) }
+    fun takesContainers(word: String) = word.split(',', '&').any { Action.of(it)?.withdraws == true }
 
     fun actorActionsAs(request: LookupRequest, access: Access?): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)

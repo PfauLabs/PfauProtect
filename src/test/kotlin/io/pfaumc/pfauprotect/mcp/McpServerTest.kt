@@ -299,6 +299,8 @@ class McpServerTest : BothPlanes() {
             "lookup" to """$spot,"radius":5,"actions":["-container"],"steal":true""",
             "lookup" to """$spot,"radius":5,"actions":["withdraw"],"steal":true""",
             "lookup" to """$spot,"radius":5,"actions":["drop,chest"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["+inventory"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["drop"],"steal":true""",
             "lookup" to """$spot,"radius":5,"words":"#all a:-container","steal":true""",
         )) {
             val response = post(
@@ -314,8 +316,10 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `thefts are asked for by what was stolen`() {
         val reader = gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup")
-        val answer = call("lookup", """{"world":"world","x":0,"y":0,"z":0,"radius":5,"words":"i:chest","steal":true}""", *reader)
-        assertFalse(answer.get("isError")?.asBoolean == true, "$answer")
+        for (beside in listOf(""""words":"i:chest"""", """"actions":["+container","-inventory","item","steal"]""")) {
+            val answer = call("lookup", """{"world":"world","x":0,"y":0,"z":0,"radius":5,$beside,"steal":true}""", *reader)
+            assertFalse(answer.get("isError")?.asBoolean == true, "$answer")
+        }
     }
 
     // Nobody is online here to be shown one.

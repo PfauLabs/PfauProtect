@@ -212,7 +212,7 @@ private class ArgumentWords(private val args: JsonObject, private val takesConta
         if (args.bool("steal") != true) return null
         val named = args.list("actions") + args.string("words").orEmpty().split(' ')
             .filter { it.substringBefore(':').lowercase() in ACTION_KEYS }.map { it.substringAfter(':') }
-        if (named.any(takesContainers)) throw BadArguments("steal takes no container in actions")
+        if (named.any(takesContainers)) throw BadArguments("steal takes no action with withdrawals in it: container, inventory, drop")
         return "a:steal"
     }
 }

@@ -409,11 +409,12 @@ class Runner(
     }
 
     /**
-     * Lets go of the chunks once all of the taking back is through. The piles it takes back lie in them, and taking them is
-     * queued on the global region and then on the pile's own, after the rollback itself is done: let go of before, they would
-     * read as gone while they still lie there.
+     * Lets go of the chunks once all of the taking back of a [run] is through. The piles it takes back lie in them, and taking
+     * them is queued on the global region and then on the pile's own, after the rollback itself is done: let go of before,
+     * they would read as gone while they still lie there.
      */
-    private fun held(holds: () -> List<ChunkHold>) = Errands {
+    private fun held(run: Long, holds: () -> List<ChunkHold>) = Errands {
+        ledger.chases.end(run)
         Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { holds().forEach(ChunkHold::release) }, HOLD_LINGER_TICKS)
     }
 
@@ -425,7 +426,8 @@ class Runner(
         private val say = Handover(sender, apply, confiscations)
 
         // On record before anything of it is, under when it began.
-        private val order = Order(actor, sender, if (apply) begun() else 0, errands = held { listOfNotNull(hold, beyond) })
+        private val began = if (apply) begun() else 0
+        private val order = Order(actor, sender, began, errands = held(began) { listOfNotNull(hold, beyond) })
 
         private fun begun(): Long = System.currentTimeMillis().also { ledger.fileRun(RunNote(it, 0, actor)) }
 
@@ -491,6 +493,8 @@ class Runner(
         private fun letGo() {
             val took = (System.nanoTime() - found.began) / NANOS_PER_SECOND
             Metrics.rollbacks.labelValues(if (apply) "apply" else "preview").observe(took)
+            // What it takes is on its way from chest to chest still, and an undoing of it waits for that.
+            if (apply) ledger.chases.begin(order.run)
             ask.release()
             order.errands.end()
         }

@@ -250,8 +250,8 @@ internal class Debts(
 }
 
 /**
- * The rollbacks a join is paying a debt to: forgiven already, it may still be on its way out of chest after chest, with
- * what was taken there not on record yet.
+ * The rollbacks something is still being taken for, by themselves or by a join that pays a debt to them: it may be on its way
+ * out of chest after chest, with what was taken there not on record yet.
  */
 internal class Chases {
     private val runs = ConcurrentHashMap<Long, Int>()

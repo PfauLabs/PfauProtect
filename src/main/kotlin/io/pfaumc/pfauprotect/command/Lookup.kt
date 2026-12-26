@@ -414,7 +414,8 @@ class Lookups(
             return besideIndex(own, lines, where)
         }
         val complete = page.complete && planesComplete && spotsComplete && !ranOut
-        return Found(lines, complete, where, note, horizon = maxOf(readCut, itemCut, planeCut), walkedOut = ranOut)
+        val horizon = maxOf(readCut, itemCut, planeCut)
+        return Found(lines, complete, where, note, horizon, walkedOut = ranOut || page.spentAt(readCut, horizon))
     }
 
     // An item row carries no event of its own: one event's are those at the places the event changed, whatever else is asked.
@@ -675,7 +676,7 @@ class Lookups(
             page.complete && deaths.complete,
             Ui.text(tr("what $who carried", "вещи $who")),
             horizon = horizon,
-            walkedOut = page.walkedOut && readCut == horizon,
+            walkedOut = page.spentAt(readCut, horizon),
         )
     }
 
@@ -818,7 +819,9 @@ class Lookups(
         val (inside, cut) = pagesOf(rows.map { it.uuid }.distinct().map { EntitySlot(it, 0) }, query)
         val whole = page.complete && inside.complete && opened?.complete != false
         val openedCut = if (opened?.complete != false) Long.MIN_VALUE else rows.minOfOrNull { it.timestamp } ?: Long.MIN_VALUE
-        return EntryPage((page.entries + inside.entries).distinctBy { it.ref }, whole) to maxOf(stoppedAt(page), cut, openedCut)
+        val stopped = maxOf(stoppedAt(page), cut, openedCut)
+        val entries = (page.entries + inside.entries).distinctBy { it.ref }
+        return EntryPage(entries, whole, walkedOut = inside.spentAt(cut, stopped)) to stopped
     }
 
     // Each holder apart: each stops at its own depth.
@@ -830,6 +833,9 @@ class Lookups(
 
     private fun stoppedAt(page: EntryPage) =
         if (page.complete) Long.MIN_VALUE else page.entries.minOfOrNull { it.timestamp } ?: Long.MIN_VALUE
+
+    // Whether what stopped the lines at [horizon] is this read, [cut] short there, that gets no further however deep.
+    private fun EntryPage.spentAt(cut: Long, horizon: Long) = walkedOut && cut == horizon
 
     // Whether that is where the lines are cut, by a read that gets no further however deep.
     private fun ranOutAt(page: EntryPage, cut: Long) = page.walkedOut && cut != Long.MIN_VALUE && stoppedAt(page) == cut

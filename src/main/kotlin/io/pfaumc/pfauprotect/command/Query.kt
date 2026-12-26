@@ -250,6 +250,10 @@ internal enum class Action(val causes: Set<Cause>, vararg val keys: String, val 
     val reads: Set<Cause>
         get() = if (boxed.isEmpty()) causes else causes + BOXED + (if (true in boxed) KEPT else emptySet())
 
+    /** Whether what anybody takes out of a container is among it, their own included. */
+    val withdraws: Boolean
+        get() = this != STEAL && causes.any(WITHDRAW_CAUSES::contains) && crossing?.let { it.containers && it.inward } != false
+
     fun takes(entry: LedgerEntry): Boolean = entry.cause in causes || deposited(entry)?.let { it in boxed } == true
 
     companion object {

@@ -608,13 +608,14 @@ class RollbackModelTest : TracedLoot() {
             extra.merge(goods.single { item in "${it.item}" }, of.toInt() - has.toInt(), Int::plus)
         }
 
-        private fun settle() {
+        private fun settle(each: () -> Unit = {}) {
             var ran = 0
             while (true) {
                 val thread = tasks.filterValues { it.isNotEmpty() }.keys.randomOrNull(random) ?: return
                 tasks.getValue(thread).removeFirst()()
                 pass(Cause.ROLLBACK)
                 if (unwritten) drain()
+                each()
                 check(ran++ < 5_000) { "it goes on for ever" }
             }
         }
@@ -744,6 +745,26 @@ class RollbackModelTest : TracedLoot() {
             assertEquals(0 to 0, thief.count(Goods.PEARL) to log.owedBy(thief.id).size)
         }
 
+        // Another may undo it as soon as it is through itself, with what it takes still to come out of the chest it went to.
+        fun undoingWaitsForWhatIsStillTaken(): Boolean {
+            repeat(3) { steal(Goods.PEARL) }
+            repeat(3) { hoard(Goods.PEARL) }
+            val query = parseLookupQuery("$CHEST_OF_BOB t:1h").copy(secondsBack = null, fromMillis = start)
+            rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
+            settle()
+            rollbacks.applyPreview(console)
+            // How much is on record as paid, and whether an undoing would wait for more, once one may begin.
+            val seen = ArrayList<Pair<Int, Boolean>>()
+            settle {
+                val run = log.runs().last().start
+                if (rollbacks.runningSince() == null) seen += log.settled(run, chest).sumOf { it.share.qty } to log.chases.any(listOf(run))
+            }
+            val all = seen.last().first
+            assertTrue(all > 0 && seen.none { (paid, waits) -> paid < all && !waits }) { "$seen" }
+            assertTrue(!seen.last().second) { "it is never through" }
+            return seen.first().first < all
+        }
+
         fun previewDroppedWhileItIsRead() {
             steal(Goods.PEARL)
             tick()
@@ -851,6 +872,13 @@ class RollbackModelTest : TracedLoot() {
 
     @Test
     fun `who joined while an undoing held their debt is asked once it lets go of it`() = played(1) { joinedWhileTheDebtWasHeld() }
+
+    @Test
+    fun `an undoing waits for what the rollback is still taking`() {
+        var late = 0
+        for (seed in 1..5) played(seed) { if (undoingWaitsForWhatIsStillTaken()) late++ }
+        assertTrue(late > 0, "each of them was through with the taking before it let go")
+    }
 
     @Test
     fun `a preview dropped while it is read is not told`() = played(1) { previewDroppedWhileItIsRead() }
