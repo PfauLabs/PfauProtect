@@ -679,24 +679,26 @@ class CommandBrackets(
                 Moving(source, checkNotNull(before).first(), areas.last(), pickedOf(source, filter))
             }
             val late = if (clone) Late(Blocks(areas.last(), by, moving), birthsIn(areas.last(), by)) else null
-            val result = try {
+            var ran = false
+            return try {
                 CommandBirths.during(areas.map { birthsIn(it, by) }) {
                     if (late == null) original.run(context) else answered(listOf(late), context)
-                }
+                }.also { ran = true }
             } catch (failure: CommandSyntaxException) {
                 if (rethrow) throw failure
                 // Thrown on the region rather than to the dispatcher, so it is reported the way the
                 // server reports a failure once it has hopped.
                 context.source.sendFailure(ComponentUtils.fromMessage(failure.rawMessage))
-                return 0
-            }
-            // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
-            if (before != null) {
-                unlessItFails {
-                    here.forEachIndexed { index, area -> settle(Before(area, before[index], moving, areas.drop(index + 1)), by) }
+                0
+            } finally {
+                // A feature may say it failed with some of its blocks put; a clone refused has moved nothing.
+                // Moved onto part of its own source, a block is the target's: read in both, it would be filed twice.
+                if (before != null && (ran || !clone)) {
+                    unlessItFails {
+                        here.forEachIndexed { index, area -> settle(Before(area, before[index], moving, areas.drop(index + 1)), by) }
+                    }
                 }
             }
-            return result
         }
 
         private fun answered(lates: List<Late>, context: CommandContext<CommandSourceStack>): Int {

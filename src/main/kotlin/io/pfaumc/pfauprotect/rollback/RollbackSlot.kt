@@ -138,5 +138,6 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
         return Taking.Started(asked, now)
     }
 
-    fun drop(key: String): Boolean = pending.remove(key) != null
+    /** Whether there was one still: past its time, what a cancel is to stop is the rollback that runs. */
+    fun drop(key: String): Boolean = pending.remove(key)?.let { !it.shown || clock() - it.at <= PENDING_MILLIS } == true
 }

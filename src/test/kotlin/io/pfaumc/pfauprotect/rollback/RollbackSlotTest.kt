@@ -111,6 +111,17 @@ class RollbackSlotTest {
     }
 
     @Test
+    fun `a preview past its time is none to drop`() {
+        shown("alice")
+        shown("bob")
+        now += PENDING_MILLIS
+        assertTrue(slot.drop("bob"))
+        now += 1
+        assertFalse(slot.drop("alice"))
+        assertNull(slot.pendingAt("alice"))
+    }
+
+    @Test
     fun `a preview dropped or replaced while it read does not come back when ready`() {
         val dropped = slot.preview("alice", here, LookupQuery())
         assertTrue(slot.waits("alice", dropped))
