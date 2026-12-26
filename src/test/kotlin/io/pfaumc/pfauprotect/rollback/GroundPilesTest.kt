@@ -7,15 +7,19 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.item.NestedItems
+import io.pfaumc.pfauprotect.capture.item.bookHeld
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.worldStub
@@ -26,7 +30,10 @@ import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Location
 import org.bukkit.World
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry
 import org.bukkit.entity.Entity
+import org.bukkit.entity.ItemFrame
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.util.UUID
@@ -250,5 +257,51 @@ class GroundPilesTest : TracedLoot() {
         EntityHold(gems.tools.codec, gems.tools.captures, log::form) { rows += it }.keeping(cart, others, null, null)
         assertEquals(listOf(64, 64, 22), fell)
         assertEquals(fell, rows.map { it.qty })
+    }
+
+    // A rollback gave the frame its three back, and somebody added two and took one. Undone, the three go to whoever they were taken from:
+    // laid down as well, they would be there twice.
+    @Test
+    fun `what a rollback put into an entity goes with it when that is undone, and only the rest is laid down`() {
+        val gems = Gems()
+        val gem = log.form(gems.id)!!
+        val fell = ArrayList<Int>()
+        val drop = { a: Array<out Any?> ->
+            fell += (a[1] as BukkitItemStack).amount
+            stub(BukkitItem::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "isInWorld" to true))
+        }
+        var held: BukkitItemStack? = stackOf(Items.DIAMOND, 4)
+        val frame = stub(
+            ItemFrame::class.java,
+            mapOf(
+                "getUniqueId" to UUID.randomUUID(),
+                "getLocation" to null,
+                "getWorld" to stub(World::class.java, mapOf("dropItem" to drop)),
+                "getPersistentDataContainer" to CraftPersistentDataContainer(CraftPersistentDataTypeRegistry()),
+                "getItem" to { _: Array<out Any?> -> held },
+                "setItem" to { a: Array<out Any?> -> null.also { held = a[0] as BukkitItemStack? } },
+            ),
+        )
+        bookHeld(frame, 0, gem)
+        val slot = EntitySlot(frame.uniqueId, 0)
+        log.submit(Transfer(Cause.ROLLBACK, Void, slot, gem, null, 3, T0))
+        log.submit(Transfer(Cause.HOPPER_PUSH, chest, slot, gem, null, 2, T0 + 1))
+        log.submit(Transfer(Cause.HOPPER_PUSH, slot, chest, gem, null, 1, T0 + 2))
+        log.drain()
+        val (given, others) = log.holderEntries(slot, 0, Long.MAX_VALUE).partition { it.cause == Cause.ROLLBACK }
+        val back = EntityRow(1, 64, 1, T0, 1, 0, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:item_frame", frame.uniqueId)
+        fun put(since: List<LedgerEntry>) =
+            EntityPlan(WorldBlock(world, 1, 64, 1), listOf(back), back, EntityTags(null, null, null), SlotMoves(given, since), null).put
+        assertEquals(mapOf(gems.id to 2), put(others.filter { it.qty < 0 }), "one of the three is somebody's by now")
+
+        val hold = EntityHold(gems.tools.codec, gems.tools.captures, log::form) { log.submit(it) }
+        hold.layOut(frame, alice, T0 + 5, put(others))
+        assertEquals(listOf(1) to 3, fell to held?.amount)
+        hold.empty(frame, alice, T0 + 6, given)
+        log.drain()
+        assertEquals(null, held)
+        assertEquals(1, fell.size)
+        assertEquals(0, log.holderEntries(slot, 0, Long.MAX_VALUE).sumOf { it.qty })
+        assertEquals(given.map { it.ref }.toSet(), log.compensated(given.map { it.ref }).keys, "the next rollback asks for them again")
     }
 }

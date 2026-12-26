@@ -156,6 +156,18 @@ class EntityPlan(
     /** What this undoes of an earlier rollback with the whole of it; nothing where it undoes none. */
     val undid: List<Undid> = listOfNotNull(undoes?.let { Undid(place, at, it) })
 
+    /**
+     * So many of each form the earlier rollback undone here put into its slots and nobody took out since. That is not to be
+     * laid down when the entity is taken away: whoever it was taken from gets it again.
+     */
+    internal val put: Map<Long, Int>
+        get() {
+            val (given, since) = (moves.undone + moves.others).partition { it.cause == Cause.ROLLBACK }
+            return given.groupBy { it.itemFormId }.mapValues { (form, all) ->
+                all.sumOf { it.qty } + minOf(0, since.filter { it.itemFormId == form }.sumOf { it.qty })
+            }
+        }
+
     /** Whether [now] is another entity than the one to go back to, by what a hand or a command can change. */
     internal fun differs(now: ByteArray): Boolean {
         val wanted = nbtOf(checkNotNull(before) { "$type $uuid has nothing to go back to" })

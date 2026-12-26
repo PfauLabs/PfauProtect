@@ -27,6 +27,7 @@ import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
@@ -41,7 +42,6 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.tr
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
-import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -552,25 +552,52 @@ class EntityHold(
 
     /**
      * Lays what an entity holds on the ground before a rollback takes it out of the world, at [at]: others' things would be
-     * gone with it, and a cart would spill its chest with nobody to write that. What is loot there is found lying.
+     * gone with it. What is loot there is found lying. All but what the rollback undone with it had [put] there, so many of
+     * each form.
      */
-    fun layOut(entity: Entity, actor: UUID?, at: Long) {
-        // One nobody opened yet has nothing in it, and only looking would roll its loot.
-        ((entity as CraftEntity).handle as? ContainerEntity)?.takeIf(::lootWaits)?.setContainerLootTable(null)
+    fun layOut(entity: Entity, actor: UUID?, at: Long, put: Map<Long, Int>) {
         captures.pockets.caughtUp(entity)
-        val booked = heldBy(entity).keys
-        val rows = placesIn(entity).mapNotNull { place ->
-            val stack = place.stack
-            // What it came into the world wearing is its own, and on no record.
-            val encoded = codec.encodeOrNull(stack)?.takeIf { !place.pocket.worn || place.under.slot in booked }
-            if (stack == null || encoded == null) return@mapNotNull null
+        val stays = put.mapNotNull { (id, n) -> formOf(id)?.let { Staying(it, n) } }
+        val rows = booked(entity).mapNotNull { (place, item) ->
+            val stack = checkNotNull(place.stack)
+            val own = stays.firstOrNull { it.form.contentEquals(item.form) }?.take(item.count) ?: 0
+            val n = item.count - own
+            if (n == 0) return@mapNotNull null
             // Where nothing may lie it goes with the entity, and comes back with it.
-            val pile = lay(entity, stack) ?: return@mapNotNull null
+            val pile = lay(entity, stack.clone().apply { amount = n }) ?: return@mapNotNull null
+            place.stack = if (own == 0) null else stack.clone().apply { amount = own }
+            Transfer(Cause.CONTAINER_BREAK_DROP, place.under, pile, item.form, item.damage, n, at, actor = actor)
+        }
+        captures.pockets.rebook(entity)
+        if (rows.isNotEmpty()) sink(rows)
+    }
+
+    private class Staying(val form: ByteArray, private var qty: Int) {
+        fun take(n: Int): Int = minOf(n, maxOf(0, qty)).also { qty -= it }
+    }
+
+    // What is in its slots and on record. What it came into the world wearing is its own, and is not.
+    private fun booked(entity: Entity): List<Pair<Place, EncodedItem>> {
+        val held = heldBy(entity).keys
+        return placesIn(entity).filter { !it.pocket.worn || it.under.slot in held }
+            .mapNotNull { place -> codec.encodeOrNull(place.stack)?.let { place to it } }
+    }
+
+    /**
+     * Writes off at [at] what is still in the slots of an entity as it goes, and takes it out: a cart would spill its chest with
+     * nobody to write that. The rows an earlier rollback had [given] it are undone with this, also where nothing is left there.
+     */
+    fun empty(entity: Entity, actor: UUID?, at: Long, given: List<LedgerEntry>) {
+        fun gone(from: Holder, form: ByteArray, damage: Int?, n: Int, reverts: List<PostingRef>) =
+            Transfer(Cause.ROLLBACK, from, Void, form, damage, n, at, actor = actor, reverts = reverts)
+        val refs = given.map { it.ref }
+        val rows = booked(entity).mapIndexed { i, (place, item) ->
             place.stack = null
-            Transfer(Cause.CONTAINER_BREAK_DROP, place.under, pile, encoded.form, encoded.damage, encoded.count, at, actor = actor)
+            gone(place.under, item.form, item.damage, item.count, if (i == 0) refs else emptyList())
         }
         captures.pockets.forget(entity)
-        if (rows.isNotEmpty()) sink(rows)
+        val form = given.firstNotNullOfOrNull { formOf(it.itemFormId) }
+        sink(if (rows.isEmpty() && form != null) listOf(gone(Void, form, null, 1, refs)) else rows)
     }
 
     // Null where another plugin would not have it there.

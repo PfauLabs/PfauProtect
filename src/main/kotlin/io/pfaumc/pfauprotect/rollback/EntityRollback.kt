@@ -28,6 +28,7 @@ import net.minecraft.world.entity.EntitySpawnReason
 import net.minecraft.world.entity.EntitySpawnRequest
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.decoration.LeashFenceKnotEntity
+import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.level.storage.TagValueInput
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -194,25 +195,24 @@ class EntityRollback(
             file(listOf(rowOf(plan, EntityKind.CREATED, after = plan.before, at = at)))
         }
 
-        // On the entity's own thread. What it held is laid on the ground first: brought back by an undoing, it comes empty, as
-        // that lies where it lay.
+        // On the entity's own thread. What others put into it is laid on the ground first: brought back by an undoing, it comes
+        // without that, as it lies where it lay.
         private fun takeAway(entity: Entity, plan: EntityPlan, total: Tally) {
             val now = System.currentTimeMillis()
             // One nobody opened yet holds nothing but the table its loot is still to be rolled from, and laying it out drops that.
-            val unopened = if (lootWaits((entity as CraftEntity).handle)) snapshotOf(entity) else null
-            hold.layOut(entity, actor, now)
+            val handle = (entity as CraftEntity).handle
+            val unopened = if (lootWaits(handle)) snapshotOf(entity) else null
+            if (unopened != null) (handle as ContainerEntity).setContainerLootTable(null)
+            hold.layOut(entity, actor, now, plan.put)
             val before = unopened ?: snapshotOf(entity)
             forget(entity.uniqueId, true)
+            // From the moment of its own row on: undoing this puts them back as that has them. What an earlier rollback gave
+            // its slots counts as given back no more, and the next one asks for it again.
+            hold.empty(entity, actor, now + 1, plan.slots.filter { it.cause == Cause.ROLLBACK })
             entity.remove()
             synchronized(total) {
                 total.entitiesTaken++
                 total.undid += plan.undid
-            }
-            // What an earlier rollback gave its slots back counts as given back no more, though nothing moves: the next one
-            // asks for it again.
-            val given = plan.slots.filter { it.cause == Cause.ROLLBACK }
-            given.firstNotNullOfOrNull { formOf(it.itemFormId) }?.let { form ->
-                sink(listOf(Transfer(Cause.ROLLBACK, Void, Void, form, null, 1, now, actor = actor, reverts = given.map { it.ref })))
             }
             // After what it was emptied of, which undoing this leaves be.
             file(listOf(rowOf(plan, EntityKind.REMOVED, before = before, at = now + 1)))
