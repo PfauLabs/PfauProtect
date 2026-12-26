@@ -154,7 +154,30 @@ internal class Shares(all: List<Share> = emptyList()) {
  * A container or an entity a carrier put their loot into, and how many there are theirs by the record: past those it is
  * others'. With [inside] they are in the bundle or the shulker box of that name, which is there as an item.
  */
-data class Stash(val at: Holder, val most: Int, val inside: UUID? = null)
+data class Stash(val at: Holder, val most: Int, val inside: UUID? = null) {
+    private var room: Room? = null
+
+    internal constructor(at: Holder, room: Room, inside: UUID? = null) : this(at, room.most, inside) {
+        this.room = room
+    }
+
+    /** As much of [need] as may still be looked for there; what is not found is [unused] again. */
+    internal fun claim(need: Int): Int = room?.claim(need) ?: minOf(need, most)
+
+    internal fun unused(n: Int) {
+        room?.unused(n)
+    }
+}
+
+/** How many of what lies in one place are a carrier's loot, [most] as one loss counts them, for all the losses together. */
+internal class Room(val most: Int, private val key: Any, private val spent: Spent) {
+    fun claim(need: Int): Int = spent.within(key, most, need)
+
+    fun unused(n: Int) = spent.add(key, -n)
+}
+
+/** A bundle or a shulker box with loot in it that was left lying. */
+class Boxed internal constructor(val pile: Lying, internal val room: Room)
 
 /**
  * Where a carrier's loot went since the window opened. `stashes` are where they put it, newest first: what is not in their
@@ -166,7 +189,7 @@ data class Stash(val at: Holder, val most: Int, val inside: UUID? = null)
 class Trail(
     val stashes: List<Stash> = emptyList(),
     val conversions: List<Conversion> = emptyList(),
-    val boxes: List<Lying> = emptyList(),
+    val boxes: List<Boxed> = emptyList(),
     val passed: List<Owed> = emptyList(),
     internal val ways: List<Way> = emptyList(),
     val inside: UUID? = null,
@@ -185,7 +208,7 @@ internal class Gate(val key: Any, val whole: Int)
  * asked for once between them, by the one that comes to need it first.
  */
 class Way internal constructor(internal val qty: Int, private val gates: List<Gate>, private val spent: Spent) {
-    /** The posting by which whoever has it got it, where it came out of a pile or a chest. */
+    /** The posting by which whoever has it got it, where it came out of a pile or a chest or is in a bundle. */
     internal val got: PostingRef? get() = gates.lastOrNull()?.key as? PostingRef
 
     /** As much of [need] as nobody has asked for along this way. */
@@ -236,7 +259,7 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { Triple(it.tak
     val trail = Trail(
         trails.flatMap { it.stashes }.groupBy { it.at to it.inside }.map { (_, same) -> same.maxBy { it.most } },
         trails.flatMap { it.conversions }.groupBy { it.made }.map { (_, same) -> same.maxBy { it.most } },
-        trails.flatMap { it.boxes }.distinct(),
+        trails.flatMap { it.boxes }.groupBy { it.pile }.map { (_, same) -> same.maxBy { it.room.most } },
         trails.flatMap { it.passed },
         trails.flatMap { it.ways },
         key.third,
@@ -253,6 +276,7 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { Triple(it.tak
  */
 internal class Spent(asked: Map<out Any, Int> = emptyMap()) {
     private val amounts = HashMap<Any, Int>(asked)
+    private val wholes = HashMap<Any, Int>()
 
     @Synchronized
     fun of(key: Any): Int = amounts.getOrDefault(key, 0)
@@ -278,6 +302,13 @@ internal class Spent(asked: Map<out Any, Int> = emptyMap()) {
         add(key, n)
         return n
     }
+
+    /**
+     * The same where [most] is only what one of those who ask knows of: a loss of later on knows nothing of what was put
+     * there before it. The whole is the most any of them knew of.
+     */
+    @Synchronized
+    fun within(key: Any, most: Int, need: Int): Int = take(key, wholes.merge(key, most, ::maxOf) ?: most, minOf(need, most))
 
     /** `need` covered out of `rows` in their order, `each` told what came out of which. How much was covered. */
     inline fun share(rows: List<LedgerEntry>, need: Int, each: (LedgerEntry, Int) -> Unit): Int {
@@ -763,7 +794,7 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
         search.forms += load.formId
         val found = PutAway(ledger, tracer, player, load.formId, search.since)
         val passed = if (search.onward) passedBy(player, load, search.since, found.places) + found.others else emptyList()
-        val trail = Trail(found.stashes, conversionsOf(player, load, search), found.piles.toList(), passed, ways)
+        val trail = Trail(found.stashes, conversionsOf(player, load, search), found.piles, passed, ways)
         return Owed(Carrier(player), load.formId, load.qty, trail, search.since)
     }
 
@@ -853,7 +884,7 @@ private class PutAway(
 ) {
     val places: List<Holder>
     val stashes = ArrayList<Stash>()
-    val piles = LinkedHashSet<Lying>()
+    val piles = ArrayList<Boxed>()
     val others = ArrayList<Owed>()
 
     // The boxes that were broken with some of it inside.
@@ -885,7 +916,7 @@ private class PutAway(
         return places.map { at ->
             // This same rollback may take some of it out there itself.
             val back = tracer.back.filterKeys { it.to == at && it.formId == formId && it.from.isOf(player) }.values.sum()
-            Stash(at, leftIn(at, taken) - back)
+            Stash(at, Room(leftIn(at, taken) - back, Triple(player, at, formId), tracer.whole))
         }.filter { it.most > 0 }
     }
 
@@ -938,11 +969,11 @@ private class PutAway(
     // left lying is a pile to take the loot out of. One back in the carrier's own hands is emptied there. Where they stand.
     private fun followBoxes(put: List<Container>): List<Container> {
         val setDown = ArrayList<Container>()
-        val queue = ArrayDeque(put)
-        val seen = HashSet(queue)
-        val most = seen.size + MAX_HOPS
-        while (queue.isNotEmpty() && seen.size <= most) {
-            val stash = queue.removeFirst()
+        // How many times over a box was set down is counted for each chest by itself: they may be many.
+        val queue = ArrayDeque(put.map { it to 0 })
+        val seen = HashSet(put)
+        while (queue.isNotEmpty()) {
+            val (stash, hops) = queue.removeFirst()
             val packs = ledger.holderEntries(stash, since, Long.MAX_VALUE, limit = STASH_ROWS)
                 .filter { it.cause == Cause.CONTAINER_BREAK_PACK && it.qty < 0 && it.itemFormId == formId && it.counterparty is Nested }
             for ((box, all) in packs.groupBy { (it.counterparty as Nested).ownerId }) {
@@ -951,11 +982,12 @@ private class PutAway(
                 val again = setDownAgain(box, all.minOf { it.timestamp })
                 if (again.none { it.timestamp >= last }) {
                     val packed = -all.filter { it.timestamp == last }.sumOf { it.qty }
-                    for (now in boxNow(stash, last)) nowAt(now, box, packed)
+                    val key = Triple(player, box, formId)
+                    for (now in boxNow(stash, last)) nowAt(now, Packed(box, packed, Gate(key, packed), Room(packed, key, tracer.whole)))
                 }
                 val stands = again.map { (it.counterparty as Container).copy(slot = 0) }
                 setDown += stands
-                queue += stands.filter(seen::add)
+                if (hops < MAX_HOPS) queue += stands.filter(seen::add).map { it to hops + 1 }
             }
         }
         return setDown
@@ -984,26 +1016,45 @@ private class PutAway(
                 .filter { row -> ledger.form(row.itemFormId)?.let(NestedItems::ownerIn) == bundle }
                 .maxByOrNull { it.txId }
             val held = -all.sumOf { it.qty }
-            if (out == null || held <= 0) continue
+            val packed = inBundle(bundle, held)
+            if (out == null || packed == null) continue
             val left = Leaving(null, out.txId, out.timestamp)
-            for (now in Tracer(tracer.histories).trace(out.counterparty, Load(out.itemFormId, 1), left)) nowAt(now, bundle, held)
+            for (now in Tracer(tracer.histories).trace(out.counterparty, Load(out.itemFormId, 1), left)) nowAt(now, packed)
         }
     }
 
-    // [n] of it are in the bundle or the box of that name, which is there now as an item.
-    private fun nowAt(item: Owed, name: UUID, n: Int) {
+    // How much of what is in a bundle they put there is told by its own rows: [held] is what one loss knows of. What rollbacks
+    // took out of it, or asked for of who had it, is off; what was paid out of it by who had it is on record as both.
+    private fun inBundle(name: UUID, held: Int): Packed? {
+        val page = ledger.holderPage(Nested(name, 0), 0, Long.MAX_VALUE, limit = STASH_ROWS, keep = { it.itemFormId == formId })
+        val (back, moved) = page.entries.partition { it.cause == Cause.ROLLBACK }
+        val theirs = moved.filter { it.counterparty.isOf(player) }
+        val key = theirs.lastOrNull { it.qty > 0 }?.ref ?: Triple(player, name, formId)
+        val asked = tracer.whole.of(key)
+        val put = if (page.complete) maxOf(held, theirs.sumOf { it.qty }) else held
+        val whole = put - maxOf(asked, -back.sumOf { it.qty })
+        val n = minOf(held, whole)
+        return if (n <= 0) null else Packed(name, n, Gate(key, whole + asked), Room(n, name to key, tracer.whole))
+    }
+
+    // [n] of a loss are in the bundle or the box of that name; all the losses share the [gate] and the [room].
+    private class Packed(val name: UUID, val n: Int, val gate: Gate, val room: Room)
+
+    // It is there now as an item.
+    private fun nowAt(item: Owed, packed: Packed) {
+        val (name, n) = packed.name to packed.n
         when (val now = item.taker) {
-            is Lying -> piles += now
-            is Stored -> stashes += Stash(now.at, n, name)
+            is Lying -> piles += Boxed(now, packed.room)
+            is Stored -> stashes += Stash(now.at, packed.room, name)
             is Vanished -> Unit
             is Carrier -> {
-                val away = placesOf(now.player, item.formId).map { Stash(it, n, name) }
+                val away = placesOf(now.player, item.formId)
                 if (now.player == player) {
-                    stashes += away
+                    stashes += away.map { Stash(it, packed.room, name) }
                 } else {
-                    // No more than went in is asked for there, over all the losses that lead there.
-                    val way = Way(n, listOf(Gate(Triple(player, name, formId), n)), tracer.whole)
-                    others += Owed(Carrier(now.player), formId, n, Trail(away, ways = listOf(way), inside = name))
+                    val way = Way(n, listOf(packed.gate), tracer.whole)
+                    val trail = Trail(away.map { Stash(it, n, name) }, ways = listOf(way), inside = name)
+                    others += Owed(Carrier(now.player), formId, n, trail)
                 }
             }
         }

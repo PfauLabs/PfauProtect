@@ -212,7 +212,8 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     /** How many of the form an entity's slots lost since to somebody: that is not taken away with it. */
     fun goneFrom(site: Site, formId: Long): Int {
         val until = if (order.run == 0L) Long.MAX_VALUE else order.run - 1
-        val rows = ledger.holderPage(site.place, site.runs.min(), until, limit = ENTITY_ROWS, keep = {
+        // All of them: a cart over a hopper has a row for each item, and one left out would be given or taken twice.
+        val rows = ledger.holderPage(site.place, site.runs.min(), until, limit = Int.MAX_VALUE - 1, keep = {
             it.itemFormId == formId && it.cause != Cause.ROLLBACK
         }).entries
         return maxOf(0, -rows.sumOf { it.qty })

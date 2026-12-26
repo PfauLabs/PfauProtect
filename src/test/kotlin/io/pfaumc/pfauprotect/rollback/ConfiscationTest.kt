@@ -30,6 +30,7 @@ import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Transfer
@@ -43,6 +44,7 @@ import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.Exchange
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
 import net.minecraft.core.component.DataComponents
@@ -280,7 +282,7 @@ class ConfiscationTest : TracedLoot() {
         val tally = returned(PlayerInv(bob, 4), 16).apply { since = T0 }
 
         val lying = owedFor(log, tally).single()
-        assertEquals(listOf(Lying(pile.uuid)), lying.trail.boxes)
+        assertEquals(listOf(Lying(pile.uuid)), lying.trail.boxes.map { it.pile })
 
         val far = Container(world, 900, 64, 900, 5)
         log.submit(Transfer(Cause.PICKUP, pile, PlayerInv(bob, 7), box, null, 1, T0 + 200))
@@ -1110,7 +1112,7 @@ class PutAwayTest : TracedLoot() {
         val fell = pile()
         move(bundle, his to PlayerInv(bob, 5), 1, 3, Cause.CONTAINER_REMOVE)
         move(bundle, PlayerInv(bob, 5) to fell, 1, 4, Cause.DROP_FROM_HAND)
-        assertEquals(listOf(Lying(fell.uuid)), follow(7).boxes)
+        assertEquals(listOf(Lying(fell.uuid)), follow(7).boxes.map { it.pile })
 
         move(bundle, fell to PlayerInv(charlie, 0), 1, 5, Cause.PICKUP)
         move(bundle, PlayerInv(charlie, 0) to older, 1, 6)
@@ -1118,11 +1120,85 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(Carrier(charlie), 7, name), listOf(passed.taker, passed.qty, passed.trail.inside))
         assertEquals(listOf(Stash(older, 7, name)), passed.trail.stashes)
         assertEquals(7, passed.claim(7).sumOf { it.second })
+    }
 
-        // Two losses that both lead there ask Charlie for what is in it once between them: the rest would be his own.
-        val trails = Trails(log, Tracer(Histories(log, T0)))
-        val both = List(2) { trails.pursue(bob, id, 5, T0).trail.passed.single() }
-        assertEquals(listOf(5, 2), both.map { one -> one.claim(5).sumOf { it.second } })
+    // Bob paid for five that were in a cart; it stands over a hopper line since, and three of them are gone with it.
+    @Test
+    fun `what left a cart after a long history is not given back with it`() {
+        val cart = EntitySlot(UUID.randomUUID(), 0)
+        val (first, second) = T0 + 10_000 to T0 + 20_000
+        move(chest, inBob, 5, 0, cause = Cause.CONTAINER_REMOVE)
+        log.drain()
+        log.fileRun(RunNote(first, first + 100, alice))
+        val paid = Settlement(first, id, Share(cart, 5), Party(PlayerInv(bob, 0), T0))
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, first + 50, notes = listOf(paid)))
+        for (i in 0 until 600L) {
+            move(his, cart, 1, 10_200 + i, Cause.HOPPER_PUSH)
+            move(cart, his, 1, 10_200 + i, Cause.HOPPER_PULL_CONTAINER)
+        }
+        move(cart, his, 3, 10_900, Cause.HOPPER_PULL_CONTAINER)
+        log.drain()
+        val undid = listOf(Undid(cart, WorldBlock(world, 1, 64, 1), first + 10))
+        val undoing = Undoing(log, undid, emptyList(), Order(alice, sender = null, second), Spent(), hands = false)
+        assertEquals(listOf(bob to -2), undoing.owing.map { (who, debt) -> who to debt.qty })
+    }
+
+    // Six shulker boxes with some of it in each, every one broken and set down again elsewhere.
+    @Test
+    fun `loot is followed into every box it was put into however many they are`() {
+        move(chest, inBob, 6, 0, cause = Cause.CONTAINER_REMOVE)
+        val far = List(6) { Container(world, 900 + it, 64, 0, 0) }
+        for ((i, stands) in far.withIndex()) {
+            val (stood, box) = Container(world, 700 + i, 64, 0, 0) to Nested(UUID.randomUUID(), 0)
+            move(inBob, stood, 1, 10L + i)
+            move(stood, box, 1, 20L + i, Cause.CONTAINER_BREAK_PACK)
+            move(box, stands, 1, 30L + i, Cause.CONTAINER_PLACE_UNPACK)
+        }
+        assertEquals(far.toSet(), follow(6).stashes.mapTo(HashSet()) { it.at })
+    }
+
+    // Bob put five into the bundle and two later on. What others have in it besides is theirs: all the losses that lead there,
+    // each counting from when it was, take no more than seven of it between them, and nor does the next rollback.
+    @Test
+    fun `what is in a bundle is asked for once over all the losses and all the rollbacks`() {
+        val name = UUID.randomUUID()
+        val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).key.form
+        for ((at, qty) in listOf(0L to 5, 50L to 2)) {
+            move(chest, inBob, qty, at, cause = Cause.CONTAINER_REMOVE)
+            move(inBob, Nested(name, 0), qty, at + 1, cause = Cause.BUNDLE_INSERT)
+        }
+        val fell = pile()
+        move(bundle, PlayerInv(bob, 5) to his, 1, 60)
+        log.drain()
+        fun trails(asked: Map<PostingRef, Int> = emptyMap()): List<Trail> {
+            val trails = Trails(log, Tracer(Histories(log, T0), Spent(asked)))
+            return listOf(5 to T0, 6 to T0, 2 to T0 + 40).map { (qty, since) -> trails.pursue(bob, id, qty, since).trail }
+        }
+        val put = trails().map { it.stashes.single() }
+        assertEquals(listOf(7, 7, 2), put.map { it.most })
+        assertEquals(listOf(5, 2, 0), put.map { it.claim(5) })
+        // What was not found there after all is the others' to look for.
+        put[0].unused(4)
+        assertEquals(listOf(2, 2), listOf(put[2].claim(6), put[1].claim(6)))
+
+        move(bundle, his to PlayerInv(bob, 5), 1, 70, Cause.CONTAINER_REMOVE)
+        move(bundle, PlayerInv(bob, 5) to fell, 1, 71, Cause.DROP_FROM_HAND)
+        log.drain()
+        assertEquals(listOf(5, 2, 0), trails().map { it.boxes.single().room.claim(5) })
+
+        move(bundle, fell to PlayerInv(charlie, 0), 1, 72, Cause.PICKUP)
+        log.drain()
+        val passed = trails().map { it.passed.single() }
+        val asked = passed[0].claim(5) + passed[2].claim(5)
+        assertEquals(listOf(5, 2), asked.map { it.second })
+        // On record with what was asked for, it is known to the rollback after this one.
+        val ref = asked.map { it.first!! }.distinct().single()
+        fun next() = trails(mapOf(ref to 5)).map { it.passed.single() }.map { one -> one.claim(5).sumOf { it.second } }
+        assertEquals(listOf(2, 0, 0), next())
+        // Paid out of the bundle itself, it is off only once.
+        move(Nested(name, 0), Void, 5, 80, cause = Cause.ROLLBACK)
+        log.drain()
+        assertEquals(listOf(2, 0, 0), next())
     }
 
     // A block taken apart is nine diamonds, here in two slots, and they stand for it wherever Bob put them.

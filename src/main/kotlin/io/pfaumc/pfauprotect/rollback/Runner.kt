@@ -169,7 +169,7 @@ internal class Reach(private val plugin: Plugin, private val blocks: BlockLogs) 
     fun hold(owed: List<Owed>, work: Work = emptyList()): ChunkHold? {
         val trails = owed.flatMap { it.trail.all }
         val all = owed + trails.flatMap { it.passed }
-        val piles = (all.mapNotNull { it.taker as? Lying } + trails.flatMap { it.boxes })
+        val piles = (all.mapNotNull { it.taker as? Lying } + trails.flatMap { it.boxes }.map { it.pile })
             .mapNotNull { pile -> pile.spot?.let { pile.entity to it } }.toMap()
         val stores = all.mapNotNull { (it.taker as? Stored)?.at } + trails.flatMap { it.stashes }.map { it.at }
         val mobs = parked(stores.filterIsInstance<EntitySlot>().map { it.uuid })

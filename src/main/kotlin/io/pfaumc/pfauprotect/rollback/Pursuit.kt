@@ -180,10 +180,14 @@ internal class Pursuit(
         fun next(left: Int) {
             if (left <= 0) return
             val stash = places.removeFirstOrNull() ?: return fromBoxes(item, left)
-            val haul = Haul(tools.codec, form, minOf(left, stash.most), order.actor, inside = stash.inside)
+            val haul = Haul(tools.codec, form, stash.claim(left), order.actor, inside = stash.inside)
+            val then = {
+                stash.unused(haul.left)
+                next(left - haul.got)
+            }
             when (val at = stash.at) {
-                is Container -> stashes.fromContainer(at, item, haul) { next(left - haul.got) }
-                is EntitySlot -> stashes.fromEntity(at, item, haul) { next(left - haul.got) }
+                is Container -> stashes.fromContainer(at, item, haul, then)
+                is EntitySlot -> stashes.fromEntity(at, item, haul, then)
                 else -> next(left)
             }
         }
@@ -198,8 +202,11 @@ internal class Pursuit(
         fun next(left: Int) {
             if (left <= 0) return
             val box = boxes.removeFirstOrNull() ?: return fromConversions(item, left)
-            val haul = Haul(tools.codec, form, left, order.actor)
-            stashes.fromBox(box.entity, item, haul) { next(haul.left) }
+            val haul = Haul(tools.codec, form, box.room.claim(left), order.actor)
+            stashes.fromBox(box.pile.entity, item, haul) {
+                box.room.unused(haul.left)
+                next(left - haul.got)
+            }
         }
         next(need)
     }
