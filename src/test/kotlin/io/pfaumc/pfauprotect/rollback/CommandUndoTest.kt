@@ -309,26 +309,26 @@ class CommandUndoTest : PlannedRollbacks() {
         fun door(half: String) = "minecraft:oak_door[facing=north,half=$half,hinge=left,open=false,powered=false]"
         val filter = rollbackFilter(causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_PLACE, Cause.BLK_PLAYER_BREAK))
         val (window, runs) = T0 + 50..T0 + 200 to T0..Long.MAX_VALUE
-        val upper = WorldBlock(world, 1, 80, 1)
-        fun read(filter: RowFilter) =
-            positions(OtherHalves(shared, RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned).single()
-        fun undone() = read(filter).steps.size
-        for ((y, half) in listOf(79 to "lower", 80 to "upper")) {
-            log.submit(listOf(BlockChange(1, y, 1, AIR, door(half), Cause.BLK_PLAYER_PLACE, T0 + 10, actor = alice)))
-            log.submit(listOf(BlockChange(1, y, 1, door(half), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = alice)))
+        fun read(filter: RowFilter, x: Int) = OtherHalves(shared, RollbackReader(shared, logs), window, runs, filter)
+            .at(log, setOf(WorldBlock(world, x, 80, 1))).let { positions(it as Planned).single() }
+        fun undone(x: Int) = read(filter, x).steps.map { it.by to it.timestamp - T0 }
+        // In the order of time, as the journal takes them: a row filed late is no older than the one before it.
+        for (x in listOf(1, 3)) {
+            log.submit(listOf(BlockChange(x, 80, 1, AIR, door("upper"), Cause.BLK_PLAYER_PLACE, T0 + 10, actor = alice)))
+            if (x == 3) log.submit(listOf(BlockChange(x, 80, 1, door("upper"), door("upper"), Cause.ROLLBACK, T0 + 20, actor = bob)))
+            log.submit(listOf(BlockChange(x, 80, 1, door("upper"), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = alice)))
         }
         log.drain()
-        assertEquals(1, undone())
-        log.submit(listOf(BlockChange(1, 80, 1, door("upper"), door("upper"), Cause.ROLLBACK, T0 + 20, actor = bob)))
-        log.drain()
-        assertEquals(2, undone(), "with what it did, and not with what a player did on the far side of the window")
+        assertEquals(listOf(By.ANYONE to 100L), undone(1))
+        val both = listOf(By.ANYONE to 100L, By.ROLLBACK to 20L)
+        assertEquals(both, undone(3), "with what it did, and not with what a player did on the far side of the window")
 
         // Bob put one there since, which is not alice's to lose.
         val hers = rollbackFilter(alice, causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_BREAK))
-        assertFalse(read(hers).retaken)
-        log.submit(listOf(BlockChange(1, 80, 1, AIR, door("upper"), Cause.BLK_PLAYER_PLACE, T0 + 300, actor = bob)))
+        assertFalse(read(hers, 3).retaken)
+        log.submit(listOf(BlockChange(3, 80, 1, AIR, door("upper"), Cause.BLK_PLAYER_PLACE, T0 + 300, actor = bob)))
         log.drain()
-        assertTrue(read(hers).retaken)
+        assertTrue(read(hers, 3).retaken)
     }
 
     @Test

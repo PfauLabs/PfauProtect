@@ -397,6 +397,12 @@ class AttributionTest : BothPlanes() {
         clock += 10
         attribution.removed(at(6, 64, 5), null)
         assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
+        // Nor is whoever digs beside it later the one who took what it stood on.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 64, 5), bob)
+        assertEquals(alice, attribution.droppedBy(sand, SAND)?.actor)
         // Nor does a console take anything away by setting a block into the air beside.
         clock += SUPPORT_MILLIS + 1
         attribution.removed(at(5, 63, 5), bob)
