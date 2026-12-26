@@ -1118,6 +1118,11 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(Carrier(charlie), 7, name), listOf(passed.taker, passed.qty, passed.trail.inside))
         assertEquals(listOf(Stash(older, 7, name)), passed.trail.stashes)
         assertEquals(7, passed.claim(7).sumOf { it.second })
+
+        // Two losses that both lead there ask Charlie for what is in it once between them: the rest would be his own.
+        val trails = Trails(log, Tracer(Histories(log, T0)))
+        val both = List(2) { trails.pursue(bob, id, 5, T0).trail.passed.single() }
+        assertEquals(listOf(5, 2), both.map { one -> one.claim(5).sumOf { it.second } })
     }
 
     // A block taken apart is nine diamonds, here in two slots, and they stand for it wherever Bob put them.

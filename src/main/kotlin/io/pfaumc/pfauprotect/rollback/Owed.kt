@@ -444,7 +444,7 @@ internal class Tracer(
     val spent: Spent = Spent(),
     val back: Map<Hop, Int> = emptyMap(),
     // What the ways found are claimed from.
-    private val whole: Spent = spent,
+    val whole: Spent = spent,
 ) {
 
     /**
@@ -1001,7 +1001,9 @@ private class PutAway(
                 if (now.player == player) {
                     stashes += away
                 } else {
-                    others += Owed(Carrier(now.player), formId, n, Trail(away, ways = listOf(Way(n, emptyList(), Spent())), inside = name))
+                    // No more than went in is asked for there, over all the losses that lead there.
+                    val way = Way(n, listOf(Gate(Triple(player, name, formId), n)), tracer.whole)
+                    others += Owed(Carrier(now.player), formId, n, Trail(away, ways = listOf(way), inside = name))
                 }
             }
         }
