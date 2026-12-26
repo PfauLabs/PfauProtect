@@ -170,6 +170,9 @@ private class PassedBy(kept: List<BlockRow>, private val nature: List<BlockRow>)
 // slot runs a tick or so after the event that writes the row.
 private const val BUCKETING_MILLIS = 5_000L
 
+// Changes of an entity that no hand made.
+private val NOT_BY_HAND = setOf(Cause.ROLLBACK, Cause.ENTITY_COMMAND)
+
 // What falls out of an entity is written a moment before or after the row that says it went.
 private const val GOING_MILLIS = 50L
 
@@ -1014,8 +1017,8 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         val went = story.filter { it.kind == EntityKind.REMOVED }.map { it.timestamp - GOING_MILLIS..it.timestamp + GOING_MILLIS }
         fun going(row: LedgerEntry) = went.any { row.timestamp in it }
         // `action:` and `include:` may name the entity's row and not what its slot was written by: an item hung in a frame, or
-        // knocked out of it. Whoever the row is on did both.
-        val hands = story.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.actor }
+        // knocked out of it. Whoever the row is on did both. What a command moved is told by its facing the void.
+        val hands = story.filter { it.kind == EntityKind.CHANGED && it.cause !in NOT_BY_HAND }.mapTo(HashSet()) { it.actor }
         val along = { row: LedgerEntry ->
             val theirs = row.actor in hands || namesUser(row, hands.filterNotNullTo(HashSet()))
             theirs && row.cause != Cause.ROLLBACK && asked.keeps.keeps(row, withRow = true)
