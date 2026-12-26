@@ -120,7 +120,8 @@ class SpillListener(
         val gone = event.entity
         val cart = gone.containerEntity() ?: return
         told.remove(gone.uniqueId)
-        val spill = spilling.get() ?: return
+        // Another one may be removed by whoever heard of a pile of the spilling one falling: that goes on.
+        val spill = spilling.get()?.takeUnless { gone.uniqueId !in it.left && insideSpill() } ?: return
         spilling.remove()
         // Not the one that spilled, or only its chunk unloads: what is in it is its own.
         val left = spill.left[gone.uniqueId]?.takeIf { (gone as CraftEntity).handle.removalReason?.shouldDestroy() == true }

@@ -596,7 +596,8 @@ class CommandBrackets(
                 name == "kill" -> killed(named, context)
                 named != null && entities.isNotEmpty() ->
                     answered(entities.map { Late(Edited(it, by(context)), alone = named.found.size == 1) }, named.handedTo(context))
-                else -> overBlocks(context)
+                // Only players: a selector that picks at random is not to pick a mob the second time.
+                else -> overBlocks(named?.handedTo(context) ?: context)
             }
         }
 

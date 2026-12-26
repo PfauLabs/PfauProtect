@@ -343,7 +343,7 @@ internal class Histories(
     /** Whose hands were to give up what [out] took, or, where it was put down again since, what took it then. */
     fun paidFor(out: LedgerEntry): UUID? {
         if (out.cause != Cause.ROLLBACK) return null
-        val later = laid[out.ref].orEmpty().flatMap { rowsOf(it.party.who as ItemEntityRef) }.filter { it.qty < 0 }
+        val later = laid[out.ref].orEmpty().flatMap { rowsOf(it.party.who as ItemEntityRef, out.itemFormId) }.filter { it.qty < 0 }
         return dues[out.ref] ?: later.firstNotNullOfOrNull(::paidFor)
     }
 
@@ -361,7 +361,7 @@ internal class Histories(
             if (n > 0) found += pile to n
             // The rest was taken from there by the undoing of that, and put down anew where this was undone in its turn; or
             // somebody had picked it up, got it back with that, and has it still.
-            for (row in rowsOf(pile)) if (row.qty < 0 && left() > 0) {
+            for (row in rowsOf(pile, out.itemFormId)) if (row.qty < 0 && left() > 0) {
                 val taken = row.cause == Cause.ROLLBACK || row.commandTaken
                 if (taken) found += laidAgain(row, left()) else if (n == 0) found += pile to minOf(left(), -row.qty)
             }
@@ -369,9 +369,10 @@ internal class Histories(
         return found
     }
 
-    fun rowsOf(pile: ItemEntityRef): List<LedgerEntry> = piles.getOrPut(pile) {
+    /** What happened to a pile, asked for the sake of [form]: it is what is cut where not one of the rows reads. */
+    fun rowsOf(pile: ItemEntityRef, form: Long = UNNAMED): List<LedgerEntry> = piles.getOrPut(pile) {
         val page = ledger.holderPage(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS)
-        if (!page.complete || page.unreadable > 0) cut += page.entries.map { it.itemFormId }.ifEmpty { listOf(UNNAMED) }
+        if (!page.complete || page.unreadable > 0) cut += page.entries.map { it.itemFormId }.ifEmpty { listOf(form) }
         page.entries
     }
 
@@ -495,7 +496,7 @@ internal class Tracer(
     }
 
     private fun outOfPile(pile: ItemEntityRef, load: Load, leaving: Leaving, hops: Int): List<Owed> {
-        val all = histories.rowsOf(pile)
+        val all = histories.rowsOf(pile, load.formId)
         val rows = all.filter { it.itemFormId == load.formId }
         val whole = rows.sumOf { it.qty }
         val lying = spent.take(pile.uuid, whole, load.qty)

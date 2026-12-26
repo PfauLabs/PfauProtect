@@ -137,7 +137,7 @@ internal class HandReader(
     // given back twice, whichever rollback comes first.
     private fun markOf(entry: LedgerEntry, histories: Histories): PostingRef {
         val pile = (entry.counterparty as? ItemEntityRef)?.takeIf { entry.qty < 0 } ?: return entry.ref
-        return histories.rowsOf(pile).firstOrNull { it.txId == entry.txId && it.qty > 0 }?.ref ?: entry.ref
+        return histories.rowsOf(pile, entry.itemFormId).firstOrNull { it.txId == entry.txId && it.qty > 0 }?.ref ?: entry.ref
     }
 
     private fun giveBack(player: UUID, entry: LedgerEntry, owed: List<Owed>, mark: PostingRef): HandMove? {
@@ -209,7 +209,7 @@ private class Gains(
     // Less what pickups of this rollback already counted as theirs, in this pile or one merged on from it. Only
     // what was in it by `before`: what merged in later was not there to be picked up.
     private fun handedShare(pile: ItemEntityRef, form: Long, before: Long, hops: Int = 0): Int {
-        val share = histories.rowsOf(pile).filter { it.qty > 0 && it.itemFormId == form && it.txId < before }.sumOf { birth ->
+        val share = histories.rowsOf(pile, form).filter { it.qty > 0 && it.itemFormId == form && it.txId < before }.sumOf { birth ->
             val from = birth.counterparty
             when {
                 birth.cause != Cause.ITEM_MERGE -> if (theirs((from as? PlayerHolder)?.uuid, birth)) birth.qty else 0

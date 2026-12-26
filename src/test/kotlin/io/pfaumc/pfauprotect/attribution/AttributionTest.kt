@@ -362,6 +362,12 @@ class AttributionTest : BothPlanes() {
         clock += 10
         attribution.removed(at(6, 65, 5), null)
         assertNull(attribution.supportRemoverAt(at(6, 66, 5)))
+
+        // Or at its corner.
+        attribution.removed(at(21, 64, 5), alice)
+        clock += 10
+        attribution.removed(at(21, 65, 5), null)
+        assertEquals(alice, attribution.supportRemoverAt(at(20, 65, 5))?.actor)
     }
 
     // Bob digs beside. Sand put into the air falls because it was put there, by whatever means; standing sand, because of him.

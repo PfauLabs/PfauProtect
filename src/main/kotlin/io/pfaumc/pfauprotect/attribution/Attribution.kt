@@ -275,7 +275,7 @@ class Attribution(
      * Who took away the support under a block that has just given way. The six faces are what carries
      * support and are searched first; a corner neighbour counts as a hit, which is a guess and reads as one.
      * Within either ring the most recent removal is the answer, but one that went by itself beside the block, as a leaf
-     * decays, comes after any somebody stands behind. A command nobody answers for did take the support, and so did what
+     * decays, comes after any somebody stands behind, at a corner too. A command nobody answers for did take the support, and so did what
      * became of the block right under it.
      */
     fun supportRemoverAt(at: WorldBlock): Attributed? = dugBeside(at)?.actor?.let(::Attributed)
@@ -295,14 +295,14 @@ class Attribution(
     private fun tookAt(at: WorldBlock): Removal? = removals[at]?.takeUnless { it.empty }
 
     private fun dugBeside(at: WorldBlock): Removal? {
-        val newest = { ring: List<Triple<Int, Int, Int>> ->
+        val newest = listOf(FACES, DIAGONALS).mapNotNull { ring ->
             ring.mapNotNull { (dx, dy, dz) ->
                 val took = tookAt(at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz))
                 val under = dx == 0 && dz == 0 && dy < 0
                 took?.let { it to (under || it.actor != null || it.state != null) }
-            }.maxWithOrNull(compareBy({ (_, counts) -> counts }, { (took, _) -> took.at }))?.first
+            }.maxWithOrNull(compareBy({ (_, counts) -> counts }, { (took, _) -> took.at }))
         }
-        return newest(FACES) ?: newest(DIAGONALS)
+        return (newest.firstOrNull { (_, counts) -> counts } ?: newest.firstOrNull())?.first
     }
 
     /**

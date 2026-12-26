@@ -754,7 +754,7 @@ internal class Giving(private val tools: Tools) {
             val stack = made.piece(gift, gift.qty - left, n)
             val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
             // Another plugin would not have it there.
-            if (!pile.isInWorld) return lost(left)
+            if (!pile.isInWorld) break
             val worn = gift.kept.worn.drop(gift.qty - left).take(n)
             val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out, worn)
             val notes = shares.take(n).map { Settlement(order.run, gift.formId, it, party) }
@@ -762,7 +762,8 @@ internal class Giving(private val tools: Tools) {
             tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), key, n, order, notes)))
             left -= n
         }
-        if (made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
+        if (left > 0) lost(left)
+        if (left < gift.qty && made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
     }
 
     /** On the player's own thread. `made` is one of the form, made off it. */

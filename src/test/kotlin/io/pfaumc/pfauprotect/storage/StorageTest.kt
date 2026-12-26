@@ -843,6 +843,17 @@ class StorageTest : OneLedger() {
         }
         log.drain()
         assertEquals(null to emptyList<Any>(), formsOf(at))
+
+        // Nor with another block there since.
+        log.setFormAt(at, pickaxe)
+        log.drain()
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { where, form -> Transfer(Cause.BLK_PLUGIN, where, Void, form, null, 1, T0 + 50) }
+            assertEquals(1, log.takeFormsAt(listOf(at)).size)
+            log.setFormAt(at, cobblestone)
+        }
+        log.drain()
+        assertEquals(cobblestone.toList() to emptyList<Any>(), formsOf(at))
     }
 
     // A command takes a block away, a player puts the very same one down, and only then the writer gets to either.

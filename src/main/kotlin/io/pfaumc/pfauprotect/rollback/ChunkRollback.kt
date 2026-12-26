@@ -617,6 +617,7 @@ private fun settleLeaves(level: ServerLevel, put: Set<BlockPos>) {
 private fun quietObservers(level: ServerLevel, put: Set<BlockPos>) {
     for (spot in put) for (face in Direction.entries) {
         val at = spot.relative(face)
+        if (!owned(level, at)) continue
         val state = level.getBlockState(at)
         if (state.block is ObserverBlock && at.relative(state.getValue(ObserverBlock.FACING)) == spot) {
             level.blockTicks.clearArea(BoundingBox(at))

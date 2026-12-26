@@ -44,7 +44,8 @@ private data class NoteKey(val family: Int, val at: WorldBlock)
 private sealed interface Queued
 
 // Compared by identity: the writer takes a note off the overlay only if it is still this very write.
-private class NoteWrite(val key: NoteKey, val value: ByteArray?) : Queued
+// [cleared], what was there had just been taken, which the writer has not come to either.
+private class NoteWrite(val key: NoteKey, val value: ByteArray?, val cleared: Boolean = false) : Queued
 
 // Notes to be cleared, and the rows for what they turn out to hold: with [some] not of all, which read as they are till then.
 private class NoteWriteOff(val cleared: List<NoteWrite>, val some: Boolean, val row: (WorldBlock, ByteArray) -> Transfer?) : Queued
@@ -90,8 +91,9 @@ internal class NoteOverlay(
 
     fun putNote(family: Int, at: WorldBlock, value: ByteArray?) {
         if (gate.closed) return
-        val write = NoteWrite(NoteKey(family, at), value)
-        pendingNotes[write.key] = write
+        val key = NoteKey(family, at)
+        val write = NoteWrite(key, value, cleared = pendingNotes[key]?.let { it.value == null } == true)
+        pendingNotes[key] = write
         // Never dropped: a note is one per placed container or form, far fewer than the rows, and one left
         // only on the overlay would be gone after a restart.
         progress.offer(noteQueue, write, 1, bounded = false)
@@ -125,8 +127,9 @@ internal class NoteOverlay(
         val lost = HashSet<Int>()
         fun <T> alone(i: Int, read: () -> T?): T? = orNull({ lost += i }) { read() }
         val stood = orNull({}) { db.multiGetAsList(cfs, keys) } ?: keys.indices.map { alone(it) { db.get(cfs[it], keys[it]) } }
-        // Read as it was, one may have been taken since by who broke the block, and is accounted for by that.
-        val taken = { note: NoteWrite -> off.some && pendingNotes[note.key]?.let { it.value == null } == true }
+        // Read as it was, one may have been taken since by who broke the block, and is accounted for by that, whatever
+        // stands there now.
+        val taken = { note: NoteWrite -> off.some && pendingNotes[note.key]?.let { it.value == null || it.cleared } == true }
         val rows = off.cleared.mapIndexed { i, note -> stood[i]?.takeUnless { taken(note) }?.let { alone(i) { off.row(note.key.at, it) } } }
         // One that is lost goes too, but where what it is of may stand there still.
         val gone = off.cleared.indices.filter { rows[it] != null || !off.some && it in lost }

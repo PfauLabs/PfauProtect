@@ -347,15 +347,16 @@ class Lookups(
         // A budget each: a busy item history that spends them all would leave the block log of the box unread.
         val itemSteps = Steps(BOX_STEPS)
         val blockSteps = Steps(BOX_STEPS)
+        val cartSteps = Steps(BOX_STEPS)
         val (changes, planesComplete, planeCut) = blockLines(target, query, blockSteps)
-        val (page, readCut) = read(target, query, itemSteps)
+        val (page, readCut) = read(target, query, itemSteps, cartSteps)
         val (spots, spotsComplete) = spotsOf(target, query, blockSteps)
         val moved = if (spots == null) page.entries else page.entries.filter { it.standsAt in spots }
         val (items, itemCut) = itemLines(moved, query)
-        val ranOut = itemSteps.ranOut || blockSteps.ranOut
+        val ranOut = listOf(itemSteps, blockSteps, cartSteps).any { it.ranOut }
         Debug.log {
             "  ${page.entries.size} postings (complete ${page.complete}), ${items.size} item and ${changes.size} block lines " +
-                "(complete $planesComplete), steps ${itemSteps.used} and ${blockSteps.used} of $BOX_STEPS each" +
+                "(complete $planesComplete), steps ${itemSteps.used}, ${blockSteps.used} and ${cartSteps.used} of $BOX_STEPS each" +
                 if (ranOut) " (ran out)" else ""
         }
         val where = heading(target, query)
@@ -756,7 +757,7 @@ class Lookups(
         return blockRows.map { (row, back) -> lineOf(world, row, back) } + entityRows.map { (row, back) -> lineOf(world, row, back) }
     }
 
-    private fun read(target: LookupTarget, query: LookupQuery, steps: Steps): Pair<EntryPage, Long> {
+    private fun read(target: LookupTarget, query: LookupQuery, steps: Steps, cartSteps: Steps): Pair<EntryPage, Long> {
         val fromTs = query.fromTs()
         val toTs = query.toTs()
         val radius = query.radius
@@ -772,7 +773,7 @@ class Lookups(
         val named = query.causes.orEmpty().any { it == Cause.CONTAINER_REMOVE || it == Cause.CONTAINER_ADD }
         val carts = { row: EntityRow -> row.cause == Cause.ENTITY_CHANGED && CARRIERS.any(row.type::endsWith) }
         val opened = blocks.get(target.world)?.takeIf { named }
-            ?.newestInBox(target.box(radius), fromTs, toTs, boxWanted(query), steps, { false }, carts)
+            ?.newestInBox(target.box(radius), fromTs, toTs, boxWanted(query), cartSteps, { false }, carts)
         val rows = opened?.entities.orEmpty().filter(carts)
         val (inside, cut) = pagesOf(rows.map { it.uuid }.distinct().map { EntitySlot(it, 0) }, query)
         val whole = page.complete && inside.complete && opened?.complete != false

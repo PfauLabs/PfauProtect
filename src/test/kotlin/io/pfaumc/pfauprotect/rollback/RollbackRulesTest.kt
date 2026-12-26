@@ -191,6 +191,14 @@ class RollbackRulesTest {
     }
 
     @Test
+    fun `a vine back with fewer sides than at the origin is not as it was`() {
+        val (both, one) = listOf(true, false).map { "minecraft:vine[east=$it,north=true,south=false,up=false,west=false]" }
+        val regrown = listOf(step(AIR, one), step(both, AIR))
+        assertEquals(both, settle(one, regrown, both).back?.before)
+        assertNull(settle(both, regrown, both).back)
+    }
+
+    @Test
     fun `a block only changed within the window and standing as at first is left alone`() {
         val joined = "minecraft:diorite_wall[east=low,north=none,south=none,up=false,waterlogged=false,west=low]"
         val loose = "minecraft:diorite_wall[east=low,north=none,south=none,up=true,waterlogged=false,west=none]"

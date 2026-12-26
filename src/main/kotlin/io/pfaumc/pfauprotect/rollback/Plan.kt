@@ -431,7 +431,9 @@ fun settle(standing: String, steps: List<Step>, origin: String?): Settled {
     val rewritten = steps.any { it.before == it.after }
     val asBefore = when {
         origin == null -> false
-        replaced -> name == nameOf(origin) && mountOf(standing) == mountOf(origin) && !reshaped(standing, origin)
+        replaced -> name == nameOf(origin) && mountOf(standing) == mountOf(origin) &&
+            // Both ways: of a vine only a lost side counts as reshaped.
+            !reshaped(standing, origin) && !reshaped(origin, standing)
         else -> !rewritten && quiet(standing) == quiet(origin)
     }
     return if (asBefore) Settled(null, conflict = false) else settle(standing, steps)
