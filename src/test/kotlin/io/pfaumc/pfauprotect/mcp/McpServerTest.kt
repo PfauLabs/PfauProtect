@@ -143,6 +143,8 @@ class McpServerTest : BothPlanes() {
             stuck.forEach(Socket::close)
         }
         assertTrue(until(200))
+        val turnedAway = audit().first { it.get("outcome").asString == "too_many" }
+        assertEquals(alice.toString(), turnedAway.get("player").asString)
     }
 
     // One left waiting for as long as a request may take would be answered by a failure that says nothing.
@@ -202,6 +204,7 @@ class McpServerTest : BothPlanes() {
             assertTrue(error.has("id") && error.get("id").isJsonNull, answered.body())
             assertEquals(code, error.getAsJsonObject("error").get("code").asInt)
         }
+        assertEquals(listOf("bad_request", "bad_request"), audit().map { it.get("outcome").asString })
     }
 
     @Test
@@ -232,6 +235,8 @@ class McpServerTest : BothPlanes() {
         assertEquals(401, post(ping, "Authorization" to "Bearer $second").statusCode())
     }
 
+    private fun audit() = Files.readAllLines(dir.resolve("audit.log")).map { JsonParser.parseString(it).asJsonObject }
+
     // The gateway found no permission for the player: the call is refused, and the next one with it goes through.
     @Test
     fun `a call without the permission is refused as the tool's own error`() {
@@ -243,7 +248,7 @@ class McpServerTest : BothPlanes() {
         val answered = call("lookup", arguments, *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"))
         assertFalse(answered.get("isError").asBoolean, "$answered")
 
-        val audit = Files.readAllLines(dir.resolve("audit.log")).map { JsonParser.parseString(it).asJsonObject }
+        val audit = audit()
         assertEquals(listOf("forbidden", "ok"), audit.map { it.get("outcome").asString })
         assertEquals("req-1", audit.first().get("request_id").asString)
         assertEquals("lookup", audit.first().get("tool").asString)

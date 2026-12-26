@@ -52,7 +52,6 @@
     <ID>LongParameterList:Intents.kt:Intent</ID>
     <ID>LongParameterList:Intents.kt:Intents$fun explain: List&lt;Move&gt;</ID>
     <ID>LongParameterList:McpServer.kt:McpServer</ID>
-    <ID>LongParameterList:McpServer.kt:McpServer$private fun record</ID>
     <ID>LongParameterList:MechanismCapture.kt:MechanismCaptureListener$private fun submit</ID>
     <ID>LongParameterList:MechanismCapture.kt:TickCoalescer$fun add</ID>
     <ID>LongParameterList:MobInventories.kt:PocketLabel</ID>

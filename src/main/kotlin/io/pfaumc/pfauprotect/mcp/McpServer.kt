@@ -134,6 +134,7 @@ internal class McpServer(
                     open.release()
                 }
             } else {
+                record(who, exchange.requestId, "too_many")
                 send(exchange, TOO_MANY, null)
             }
         }
@@ -141,9 +142,13 @@ internal class McpServer(
 
     private fun converse(exchange: HttpExchange, caller: Caller) {
         val body = exchange.requestBody.readNBytes(MAX_BODY + 1)
-        if (body.size > MAX_BODY) return send(exchange, 413, null)
+        if (body.size > MAX_BODY) {
+            record(caller, exchange.requestId, "too_large")
+            return send(exchange, 413, null)
+        }
         val message = runCatching { JsonParser.parseString(body.toString(Charsets.UTF_8)) }.getOrNull()
         if (message == null || !message.isJsonObject) {
+            record(caller, exchange.requestId, "bad_request")
             return send(
                 exchange,
                 400,
@@ -159,7 +164,7 @@ internal class McpServer(
         // A notification, or a response to something this server never asks, wants no answer.
         if (method == null || id == null || id.isJsonNull) return send(exchange, 202, null)
         val params = request.get("params")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-        val answer = answer(id, method, params, caller, exchange.requestHeaders.getFirst("X-Request-Id"))
+        val answer = answer(id, method, params, caller, exchange.requestId)
         send(exchange, 200, answer)
     }
 
@@ -221,7 +226,7 @@ internal class McpServer(
             outcome = FAILED
             result(id, toolResult(refusal(FAILED, "The call failed; the server log has the details.")))
         }
-        record(caller, method, tool, arguments, requestId, outcome)
+        record(caller, requestId, outcome) { addCall(method, tool, arguments) }
         return response
     }
 
@@ -246,26 +251,14 @@ internal class McpServer(
         ),
     )
 
-    private fun record(caller: Caller, method: String, tool: String?, arguments: JsonObject?, requestId: String?, outcome: String) {
+    // What was asked is left out where the request was turned away unread.
+    private fun record(caller: Caller, requestId: String?, outcome: String, asked: JsonObject.() -> Unit = {}) {
         val line = JsonObject().apply {
             addProperty("time", Instant.now().toString())
             addProperty("mode", caller.mode)
             addProperty("player", caller.access.player.toString())
             nameOf(caller.access.player)?.let { addProperty("name", it) }
-            addProperty("method", method.take(MAX_AUDIT_FIELD))
-            tool?.let { addProperty("tool", it.take(MAX_AUDIT_FIELD)) }
-            // A caller's arguments are as long as it likes; past the cap they are kept as cut text.
-            arguments?.let {
-                val text = GSON.toJson(it)
-                if (text.length <= MAX_AUDIT_ARGUMENTS) {
-                    add(
-                        "arguments",
-                        it,
-                    )
-                } else {
-                    addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
-                }
-            }
+            asked()
             requestId?.let { addProperty("request_id", it.take(MAX_AUDIT_FIELD)) }
             addProperty("outcome", outcome)
         }
@@ -365,3 +358,15 @@ private const val INVALID_REQUEST = -32600
 private const val METHOD_NOT_FOUND = -32601
 private const val INVALID_PARAMS = -32602
 private const val INTERNAL_ERROR = -32603
+
+private val HttpExchange.requestId: String? get() = requestHeaders.getFirst("X-Request-Id")
+
+private fun JsonObject.addCall(method: String, tool: String?, arguments: JsonObject?) {
+    addProperty("method", method.take(MAX_AUDIT_FIELD))
+    tool?.let { addProperty("tool", it.take(MAX_AUDIT_FIELD)) }
+    // A caller's arguments are as long as it likes; past the cap they are kept as cut text.
+    arguments?.let {
+        val text = GSON.toJson(it)
+        if (text.length <= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
+    }
+}
