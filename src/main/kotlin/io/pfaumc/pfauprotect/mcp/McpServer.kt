@@ -78,7 +78,7 @@ internal class McpServer(
     // How many tool calls run at once: the lookups behind them share a few threads with everybody else's. Whose key is good is
     // known by then. The first to wait is the first to go.
     private val calls = Semaphore(CALLS, true)
-    private val open = Semaphore(MAX_OPEN)
+    private val open = Openings()
 
     // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
@@ -125,11 +125,11 @@ internal class McpServer(
                 send(exchange, who.status, null)
             }
             // Each holds its body until it is answered, and a caller may send any number at once.
-            is Caller -> if (open.tryAcquire()) {
+            is Caller -> if (open.enter(who.access.player)) {
                 try {
                     converse(exchange, who)
                 } finally {
-                    open.release()
+                    open.leave(who.access.player)
                 }
             } else {
                 tooMany.due(who.access.player)?.let { n -> record(who, exchange.requestId, "too_many") { addProperty("rejected", n) } }
@@ -343,6 +343,9 @@ private const val TOO_MANY = 429
 
 // Requests of known callers read or answered at once, with a body of up to MAX_BODY each.
 internal const val MAX_OPEN = 64
+
+// And of one of them, or whoever sends slowly enough would keep everybody else out.
+internal const val MAX_OPEN_EACH = 16
 private const val MAX_AUDIT_FIELD = 128
 private const val MAX_AUDIT_ARGUMENTS = 4096
 private const val REJECTED_EVERY_MILLIS = 1000L
@@ -351,6 +354,24 @@ private const val INVALID_REQUEST = -32600
 private const val METHOD_NOT_FOUND = -32601
 private const val INVALID_PARAMS = -32602
 private const val INTERNAL_ERROR = -32603
+
+// Who has how many requests open.
+private class Openings {
+    private val each = HashMap<UUID, Int>()
+
+    @Synchronized
+    fun enter(player: UUID): Boolean {
+        val mine = each[player] ?: 0
+        if (mine >= MAX_OPEN_EACH || each.values.sum() >= MAX_OPEN) return false
+        each[player] = mine + 1
+        return true
+    }
+
+    @Synchronized
+    fun leave(player: UUID) {
+        each.computeIfPresent(player) { _, n -> (n - 1).takeIf { it > 0 } }
+    }
+}
 
 // Requests turned away unread, which cost whoever sends them next to nothing: at most one line a second for each [K].
 // ponytail: the tail of a burst waits for the next one to be counted.

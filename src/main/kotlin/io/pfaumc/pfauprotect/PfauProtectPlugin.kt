@@ -660,6 +660,7 @@ class PfauProtectPlugin : JavaPlugin() {
                     thread.join(IMPORT_STOP_MILLIS)
                 }
             }
+            closeReporting("what rollbacks settled") { running.rollbacks.close() }
             closeReporting("the world block bases") { running.blocks.close() }
             closeReporting("the ledger") { running.ledger.close() }
             closeReporting("the chat log") { running.chat.close() }

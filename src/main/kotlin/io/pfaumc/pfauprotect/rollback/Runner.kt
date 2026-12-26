@@ -306,6 +306,8 @@ class Runner(
 ) {
     val ghosts = Ghosts(plugin)
 
+    internal fun close() = confiscations.close()
+
     /** What is not begun by the time the apply is told to stop stays as it is. */
     internal fun start(ask: Ask, found: Found) {
         // It has read what it needs, and waits for its chunks.

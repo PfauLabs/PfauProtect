@@ -425,4 +425,18 @@ class LossesTest : TracedLoot() {
         assertEquals(Lying(thrown.uuid), lying)
         assertEquals(far, lying.spot)
     }
+
+    // Whose hands it went through is saved as the server stops, and a debt still to be written then would be lost or paid twice.
+    @Test
+    fun `what was settled is on record by the time the server has stopped`() {
+        val gems = Gems()
+        val late = ArrayDeque<() -> Unit>().also { gems.held = it }
+        gems.giving.give(bob, Gift(gems.id, 3), Order(alice, sender = null))
+        assertTrue(log.owedBy(bob).isEmpty())
+        gems.tools.filing.rest()
+        assertEquals(listOf(-3), log.owedBy(bob).map { it.qty })
+        // Its own turn come after all, it is not owed twice.
+        late.forEach { it() }
+        assertEquals(1, log.owedBy(bob).size)
+    }
 }

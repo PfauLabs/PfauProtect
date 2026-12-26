@@ -129,7 +129,8 @@ class McpServerTest : BothPlanes() {
         }
     }
 
-    // Each request holds its body until it is answered: any number of them at once would fill the memory of the game.
+    // Each request holds its body until it is answered: any number of them at once would fill the memory of the game. One who
+    // sends too many keeps nobody else out.
     @Test
     fun `a caller who sends more at once than there is room for is told to come again`() {
         val key = "Authorization: Bearer $SECRET\r\nX-PfauProtect-Player: $alice\r\n"
@@ -139,6 +140,8 @@ class McpServerTest : BothPlanes() {
         val stuck = List(MAX_OPEN) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(half.toByteArray()) } }
         try {
             assertTrue(until(429))
+            val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+            assertEquals(200, post(ping, "Authorization" to "Bearer $SECRET", "X-PfauProtect-Player" to bob.toString()).statusCode())
         } finally {
             stuck.forEach(Socket::close)
         }

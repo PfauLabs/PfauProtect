@@ -1,15 +1,20 @@
 package io.pfaumc.pfauprotect.capture.block
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
+import io.pfaumc.pfauprotect.ServerRegistries
+import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
+import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.BlockPos
@@ -84,6 +89,12 @@ class BlockCaptureTest : BothPlanes() {
         log.drain()
 
         assertTrue(rowsAt(at).isEmpty())
+        // Nor does the position take over the item, which goes back to the hand.
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        ContainerCaptureListener(disabledPlugin(), {}, codec, shared.registries, Spawns().origins, shared)
+            .onBlockPlace(placement(at, canBuild = false))
+        shared.drain()
+        assertNull(shared.formAt(WorldBlock(world, at.x, at.y, at.z)))
         // A refusal leaves the position as it was, so it must lend its player to nothing there either.
         assertNull(attribution.builderNear(WorldBlock(world, at.x, at.y, at.z), 0))
     }

@@ -95,9 +95,9 @@ internal class Pursuit(
                     val oweAll = { all.forEach { owe(taker.player, it) } }
                     val player = tools.plugin.server.getPlayer(taker.player)
                     if (player == null) {
-                        tools.offThread(steps.one(oweAll))
+                        tools.filing(steps.one(oweAll))
                     } else {
-                        steps.onPlayer(tools, player, { tools.offThread(steps.one(oweAll)) }) { fromPlayer(player, all) }
+                        steps.onPlayer(tools, player, { tools.filing(steps.one(oweAll)) }) { fromPlayer(player, all) }
                     }
                 }
                 is Lying -> fromLying(taker.entity, all)
@@ -152,7 +152,7 @@ internal class Pursuit(
     // that is taken once they have it.
     private fun lacks(player: UUID, item: Owed) {
         val later = if (waits) order.missing.short(player, Missed(this, item)) else 0
-        tools.offThread(
+        tools.filing(
             steps.one {
                 if (later > 0) owe(player, item.of(later))
                 // One at a time: what the one before put down to be taken from there is not there for the next.

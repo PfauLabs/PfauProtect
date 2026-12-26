@@ -58,9 +58,11 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
+import java.util.logging.Logger
 
 // A joining player's slots are taken as the starting point of their first pass on the join itself, and
 // what is taken back has to come after that or the pass reads it as nothing having happened.
@@ -109,6 +111,9 @@ class Confiscations(
         order.letGo(ledger)
         collectOf(held, order)
     }
+
+    /** The server stops: what was settled with players is on record by the time the ledger closes. */
+    internal fun close() = tools.filing.rest()
 
     private fun collectOf(players: List<UUID>, order: Order) {
         for (player in players.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
@@ -177,7 +182,7 @@ class Confiscations(
                         // After the hands and not before: a server that dies in between loses what the hands got with the rest of
                         // them unsaved, and the debt is still there to settle.
                         val forgive = { done: List<OwedItem> ->
-                            tools.offThread {
+                            tools.filing {
                                 ledger.forgive(done)
                                 ledger.release(claimed)
                             }
@@ -312,7 +317,7 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
             ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
         }
         val marks = laid.map { tools.marksOf(it.undoes) }
-        for ((one, mine) in laid.zip(marks)) giving.layDown(one, order) { tools.offThread { tools.strike(mine, order.actor) } }
+        for ((one, mine) in laid.zip(marks)) giving.layDown(one, order) { tools.filing { tools.strike(mine, order.actor) } }
     }
 
     // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.
@@ -482,6 +487,41 @@ internal class Order(
 private fun Transfer.part(n: Int, notes: List<Settlement>) =
     Transfer(cause, from, to, form, damage, n, timestamp, kind, confidence, actor, reverts, spot, notes)
 
+/**
+ * What only the ledger is to be told, off the region threads. Whose hands it was settled with is saved as the server stops,
+ * and a debt still on record then would be settled again: [rest] has all of it on record before the ledger closes.
+ */
+internal class Filings(private val logger: () -> Logger, private val offThread: (() -> Unit) -> Unit) {
+    private class Filing(private val action: () -> Unit) {
+        private var done = false
+
+        @Synchronized
+        fun run() {
+            if (!done) action().also { done = true }
+        }
+    }
+
+    private val waiting = ConcurrentLinkedQueue<Filing>()
+
+    operator fun invoke(action: () -> Unit) {
+        val one = Filing(action).also { waiting += it }
+        offThread {
+            try {
+                one.run()
+            } finally {
+                waiting -= one
+            }
+        }
+    }
+
+    fun rest() {
+        while (true) {
+            val one = waiting.poll() ?: return
+            runCatching { one.run() }.onFailure { logger().log(Level.SEVERE, "what a rollback settled was not filed", it) }
+        }
+    }
+}
+
 /** What taking from players and giving to them work with. */
 internal class Tools(
     val plugin: Plugin,
@@ -496,6 +536,7 @@ internal class Tools(
 ) {
     val capture get() = captures.slots
     val items get() = captures.items
+    val filing = Filings({ plugin.logger }, ::offThread)
 
     fun name(formId: Long): String = itemKey(ledger, formId) ?: "item form $formId"
 
@@ -580,7 +621,7 @@ internal class Giving(private val tools: Tools) {
      */
     fun give(player: UUID, gift: Gift, order: Order) {
         val errands = order.errands
-        val oweLater = { tools.offThread(errands.one { owe(player, gift, order) }) }
+        val oweLater = { tools.filing(errands.one { owe(player, gift, order) }) }
         val online = tools.plugin.server.getPlayer(player)
         val form = ledger.form(gift.formId)
         if (online == null || form == null) {
@@ -715,7 +756,7 @@ internal class Giving(private val tools: Tools) {
         val rest = got(player, gift, added, form)
         if (left > 0) {
             val later = Gift(gift.formId, left, gift.kept.after(added), gift.asOf, rest)
-            tools.offThread(order.errands.one { owe(player.uniqueId, later, order) })
+            tools.filing(order.errands.one { owe(player.uniqueId, later, order) })
         }
         val change = gift.answer?.swap?.takeIf { added > 0 && it.gaveQty > 0 }
         if (change != null) {

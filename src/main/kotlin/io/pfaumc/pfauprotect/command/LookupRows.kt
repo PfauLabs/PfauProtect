@@ -211,8 +211,10 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
     fun ofBlocks(world: UUID, rows: List<BlockRow>, later: List<BlockRow>): List<Pair<BlockRow, Boolean>> {
         val asked = rows.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.spot }
         val newest = compareByDescending(BlockRow::timestamp).thenByDescending(BlockRow::eventId)
+        // The long reads, one for all the rollbacks of a place: the newest of them, which is asked for first, reads for the rest.
+        val read = HashMap<Triple<Int, Int, Int>, List<BlockRow>>()
         val reaches = (rows + later).filter { it.cause == Cause.ROLLBACK && it.spot in asked }.distinct().groupBy { it.spot }
-            .mapValues { (_, all) -> standing(all.sortedWith(newest), BlockRow::cause) { back -> found(world, back) } }
+            .mapValues { (_, all) -> standing(all.sortedWith(newest), BlockRow::cause) { back -> found(world, back, read) } }
         return rows.map { row -> row to (row.cause != Cause.ROLLBACK && reaches[row.spot].orEmpty().any { covers(it, row) }) }
     }
 
@@ -225,12 +227,12 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
     // Whatever the window, the page or a filter leaves out, the newest row that found it so is in the journal: mostly among
     // the last ones there.
     // ponytail: past HOLDER_STEPS edits, of a command block's sign, it reads as standing; to say it is not known takes a third mark.
-    private fun found(world: UUID, back: BlockRow): BlockRow? {
+    private fun found(world: UUID, back: BlockRow, read: MutableMap<Triple<Int, Int, Int>, List<BlockRow>>): BlockRow? {
         val log = blocks.get(world) ?: return null
         fun last(limit: Int) = log.at(back.x, back.y, back.z, 0, back.timestamp, limit, reverse = true)
         fun undone(rows: List<BlockRow>) = rows.firstOrNull { back.isAfter(it) && fills(it) == fills(back) && putBack(back, it) }
         val near = last(PLACER_READ)
-        return undone(near) ?: if (near.size < PLACER_READ) null else undone(last(HOLDER_STEPS))
+        return undone(near) ?: if (near.size < PLACER_READ) null else undone(read.getOrPut(back.spot) { last(HOLDER_STEPS) })
     }
 
     private fun writtenOf(payload: Long) = ledger.payload(payload)?.let(::writtenIn)

@@ -736,6 +736,8 @@ class ContainerCaptureListener(
     // is already rolled back to its pre-consumption count, so it has to be read here and now.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockPlace(event: BlockPlaceEvent) {
+        // Refused without being cancelled, as by the spawn's protection: the old block comes back, and the item to the hand.
+        if (!event.canBuild()) return
         val inHand = event.itemInHand
         // A tool wears instead of being used up and stays in the hand afterwards, so a block put down
         // with one — fire struck from a flint and steel — was paid for with nothing. Booked as what

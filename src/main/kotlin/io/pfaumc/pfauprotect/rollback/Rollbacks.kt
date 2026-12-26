@@ -236,6 +236,9 @@ class Rollbacks(
     )
     val ghosts: Ghosts get() = runner.ghosts
 
+    /** Before the ledger closes: what was settled with players goes on record. */
+    fun close() = runner.close()
+
     /**
      * [done] hears what the preview would do once it has read it, or why it was refused; a preview waiting for
      * apply is said to lapse [PENDING_MILLIS] after it was read.

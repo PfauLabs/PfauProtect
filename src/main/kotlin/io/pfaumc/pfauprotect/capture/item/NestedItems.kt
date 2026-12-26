@@ -214,7 +214,7 @@ class NestedCaptureListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlace(event: BlockPlaceEvent) {
         val block = event.block
-        if (!Tag.SHULKER_BOXES.isTagged(block.type)) return
+        if (!event.canBuild() || !Tag.SHULKER_BOXES.isTagged(block.type)) return
         unpackShulker(owners, block, nmsView(event.itemInHand)) { from, to, child ->
             move(from, to, Cause.CONTAINER_PLACE_UNPACK, child, event.player)
         }
