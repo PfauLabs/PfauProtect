@@ -275,10 +275,12 @@ internal class Api(
     override fun previewStatus(player: UUID): PreviewResult {
         val asked = generateSequence(previews[player]) { it.instead }.lastOrNull() ?: return NONE
         val last = asked.result
-        if (last.status == "running") return if (System.currentTimeMillis() - asked.at > READ_MILLIS) NONE else last
-        val expires = last.expiresAt ?: return last
-        val pending = pendingSince(player)
-        return if (pending != null && pending + PENDING_MILLIS == expires) last else NONE
+        val stands = when {
+            last.status == "running" -> System.currentTimeMillis() - asked.at <= READ_MILLIS
+            last.expiresAt == null -> true
+            else -> pendingSince(player)?.let { it + PENDING_MILLIS } == last.expiresAt
+        }
+        return if (stands) last else NONE
     }
 
     private fun entryOf(run: ChatRun, hide: Boolean): ChatEntry {

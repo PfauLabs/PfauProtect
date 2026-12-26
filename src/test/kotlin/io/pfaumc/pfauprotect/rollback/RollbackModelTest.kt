@@ -30,6 +30,7 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -730,6 +731,19 @@ class RollbackModelTest : TracedLoot() {
             assertEquals(was, picture(), ::story)
         }
 
+        // An undoing took the debt away from the join, and then came to nothing.
+        fun joinedWhileTheDebtWasHeld() {
+            log.owe(thief.id, Debt(checkNotNull(log.forms.lookup(codec.encode(Items.ENDER_PEARL.defaultInstance).form)), 5, null))
+            val order = Order(null, sender = null, tick())
+            order.holding += log.owedBy(thief.id).onEach { assertTrue(log.claim(it)) }
+            confiscations.onJoin(PlayerJoinEvent(thief.player, Component.empty()))
+            settle()
+            assertEquals(5, thief.count(Goods.PEARL))
+            confiscations.letGo(order)
+            settle()
+            assertEquals(0 to 0, thief.count(Goods.PEARL) to log.owedBy(thief.id).size)
+        }
+
         fun previewDroppedWhileItIsRead() {
             steal(Goods.PEARL)
             tick()
@@ -834,6 +848,9 @@ class RollbackModelTest : TracedLoot() {
     // Alice is to give up six and has three, Carol pays the rest, and that does not land.
     @Test
     fun `what another paid and did not land is nobody's however often it is undone`() = played(1) { undoneOverWhatDidNotLand() }
+
+    @Test
+    fun `who joined while an undoing held their debt is asked once it lets go of it`() = played(1) { joinedWhileTheDebtWasHeld() }
 
     @Test
     fun `a preview dropped while it is read is not told`() = played(1) { previewDroppedWhileItIsRead() }

@@ -281,13 +281,14 @@ internal class Pursuit(
 
     // On the thread of the region the pile lies in.
     private fun fromPile(pile: Item, owed: Owed) {
-        if (!pile.isValid) {
+        val stack = pile.itemStack
+        // Another plugin may have made something else of the pile, which is nobody's loot.
+        val encoded = tools.codec.encodeOrNull(stack)?.takeIf { pile.isValid && it.form.contentEquals(ledger.form(owed.formId)) }
+        if (encoded == null) {
             goneSince(tools, order, owed.qty, owed.formId)
             gone(owed.formId, owed.qty)
             return
         }
-        val stack = pile.itemStack
-        val encoded = tools.codec.encodeOrNull(stack) ?: return gone(owed.formId, owed.qty)
         val n = minOf(owed.qty, stack.amount)
         if (n < owed.qty) gone(owed.formId, owed.qty - n)
         val now = System.currentTimeMillis()

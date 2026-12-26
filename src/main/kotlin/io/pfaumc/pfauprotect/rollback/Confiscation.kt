@@ -89,42 +89,8 @@ class Confiscations(
     private val tools = Tools(plugin, ledger, codec, captures, sink = sink)
     private val giving = Giving(tools)
     internal val hands = HandWork(tools, giving)
+    internal val words = Words(tools)
     internal val reach = Reach(plugin, journal.blocks)
-
-    // Players one by one; piles together, since there can be dozens of them and none has a name.
-    fun describe(owed: List<Owed>, hide: Boolean = false): String {
-        val players = owed.filter { it.taker is Carrier }.groupBy { it.taker as Carrier }.map { (taker, all) ->
-            val offline = tr(" (offline, at their next join)", " (не в сети, при следующем входе)")
-            val who = nameOrId(taker.player) + if (Bukkit.getPlayer(taker.player) == null) offline else ""
-            "$who: ${amounts(all)}"
-        }
-        val (chests, carried) = owed.filter { it.taker is Stored }.groupBy { (it.taker as Stored).at }.toList()
-            .partition { (at, _) -> at is Container }
-        val stored = chests.map { (at, all) ->
-            val place = (at as Container).let { placeText(it.world, it.x, it.y, it.z, hide) }
-            tr("container at $place: ${amounts(all)}", "контейнер в $place: ${amounts(all)}")
-        }
-        val held = if (carried.isEmpty()) {
-            emptyList()
-        } else {
-            val all = amounts(carried.flatMap { it.second })
-            listOf(tr("${carried.size} entities carrying it: $all", "сущности, у которых это лежит (${carried.size}): $all"))
-        }
-        val piles = owed.filter { it.taker is Lying }
-        val gone = owed.filter { it.taker is Vanished }
-        val lying = if (piles.isEmpty()) {
-            emptyList()
-        } else {
-            val n = piles.map { it.taker }.distinct().size
-            listOf(tr("$n items lying in the world: ${amounts(piles)}", "предметов в мире ($n): ${amounts(piles)}"))
-        }
-        val vanished = if (gone.isEmpty()) {
-            emptyList()
-        } else {
-            listOf(tr("gone for good: ${amounts(gone)}", "пропало насовсем: ${amounts(gone)}"))
-        }
-        return (players + stored + held + lying + vanished).joinToString("; ")
-    }
 
     /** What undoing an earlier rollback comes to, on record first and then handed out. Off the region threads. */
     internal fun carryOut(undoing: Undoing, order: Order) {
@@ -134,8 +100,18 @@ class Confiscations(
         if (undoing.again.isNotEmpty()) takenAgain(undoing.again, order)
         for (laid in undoing.laid) giving.layDown(laid, order)
         // Also whoever joined while it held what they owe, and was not asked.
-        val owing = undoing.owing.map { it.first } + undoing.asked
-        for (player in owing.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
+        collectOf(undoing.owing.map { it.first } + undoing.asked, order)
+    }
+
+    /** Lets go of the debts [order] still holds, and asks whoever joined while it did. */
+    internal fun letGo(order: Order) {
+        val held = order.holding.map { it.player }
+        order.letGo(ledger)
+        collectOf(held, order)
+    }
+
+    private fun collectOf(players: List<UUID>, order: Order) {
+        for (player in players.distinct()) Bukkit.getPlayer(player)?.let { collect(it, delay = 1, order) }
     }
 
     // Given back once more and that undone at once: the postings stand as if nothing had given them back.
@@ -150,9 +126,6 @@ class Confiscations(
         val party = Party(PlayerInv(taker.player, 0), item.since, order.run, from)
         tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, share, party)))
     }
-
-    private fun amounts(owed: List<Owed>) =
-        owed.groupBy { it.formId }.entries.joinToString(", ") { (form, all) -> "${all.sumOf { it.qty }} ${name(form)}" }
 
     internal fun take(owed: List<Owed>, order: Order) {
         if (owed.isNotEmpty()) Pursuit(tools, giving, order).take(owed)
@@ -245,6 +218,47 @@ class Confiscations(
     private fun lettingGo(hold: ChunkHold?) {
         if (hold != null) Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
     }
+}
+
+/** Who has what a rollback asks for, as the chat says it. */
+internal class Words(private val tools: Tools) {
+    // Players one by one; piles together, since there can be dozens of them and none has a name.
+    fun describe(owed: List<Owed>, hide: Boolean = false): String {
+        val players = owed.filter { it.taker is Carrier }.groupBy { it.taker as Carrier }.map { (taker, all) ->
+            val offline = tr(" (offline, at their next join)", " (не в сети, при следующем входе)")
+            val who = nameOrId(taker.player) + if (Bukkit.getPlayer(taker.player) == null) offline else ""
+            "$who: ${amounts(all)}"
+        }
+        val (chests, carried) = owed.filter { it.taker is Stored }.groupBy { (it.taker as Stored).at }.toList()
+            .partition { (at, _) -> at is Container }
+        val stored = chests.map { (at, all) ->
+            val place = (at as Container).let { placeText(it.world, it.x, it.y, it.z, hide) }
+            tr("container at $place: ${amounts(all)}", "контейнер в $place: ${amounts(all)}")
+        }
+        val held = if (carried.isEmpty()) {
+            emptyList()
+        } else {
+            val all = amounts(carried.flatMap { it.second })
+            listOf(tr("${carried.size} entities carrying it: $all", "сущности, у которых это лежит (${carried.size}): $all"))
+        }
+        val piles = owed.filter { it.taker is Lying }
+        val gone = owed.filter { it.taker is Vanished }
+        val lying = if (piles.isEmpty()) {
+            emptyList()
+        } else {
+            val n = piles.map { it.taker }.distinct().size
+            listOf(tr("$n items lying in the world: ${amounts(piles)}", "предметов в мире ($n): ${amounts(piles)}"))
+        }
+        val vanished = if (gone.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(tr("gone for good: ${amounts(gone)}", "пропало насовсем: ${amounts(gone)}"))
+        }
+        return (players + stored + held + lying + vanished).joinToString("; ")
+    }
+
+    private fun amounts(owed: List<Owed>) =
+        owed.groupBy { it.formId }.entries.joinToString(", ") { (form, all) -> "${all.sumOf { it.qty }} ${name(form)}" }
 
     fun name(formId: Long): String = tools.name(formId)
 }

@@ -73,23 +73,26 @@ internal const val VAR_INT_SIZE = 5
 private const val NO_RUN = 0L
 private const val NOTE_SIZE = 48
 
-/** Writes that go down at once, each on its own; one the disk refuses is kept for [retry]. */
+/** Writes that go down at once, each on its own; one the disk refuses is kept for [retry], and [write] says so. */
 internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Unit) {
     // In order.
     private val refused = ConcurrentLinkedQueue<(WriteBatch) -> Unit>()
 
     // The world has changed by then and nothing else tells of it: one that failed would be settled twice, or never.
-    fun write(what: String, fill: (WriteBatch) -> Unit) = try {
+    fun write(what: String, fill: (WriteBatch) -> Unit): Boolean = try {
         // Behind those refused before it: it may strike off what one of them has yet to put on record.
-        if (refused.isEmpty()) {
+        val first = refused.isEmpty()
+        if (first) {
             writeSynced(fill)
         } else {
             LOGGER.severe("$what waits with those the disk refused before it")
             refused += fill
         }
+        first
     } catch (failure: RocksDBException) {
         LOGGER.log(Level.SEVERE, "$what could not be written; it is kept and tried again with the ledger's rows", failure)
         refused += fill
+        false
     }
 
     /** Writes what the disk refused before; throws while it still refuses. On the ledger's writer. */
@@ -107,20 +110,66 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
     }
 }
 
+/** The value a [Debt] is kept as. */
+private class DebtCodec(private val registries: Registries) {
+    // `since`, the slots, the answer and the wear each trail what was kept before them, so an older debt reads as one without,
+    // and an older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
+    fun write(debt: Debt): ByteArray {
+        val (slots, worn) = debt.kept.slots to debt.kept.worn
+        val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * (slots.size + worn.size))
+            .varLong(debt.formId).varInt(debt.qty).byte(if (debt.actor == null) 0 else 1)
+        debt.actor?.let { value.uuid(it) }
+        val answer = debt.answer ?: if (worn.isEmpty()) null else Answer(NO_RUN, debt.formId, emptyList())
+        val listed = slots.isNotEmpty() || answer != null
+        if (debt.since > 0 || listed) value.varLong(debt.since)
+        if (listed) value.ints(slots)
+        if (answer != null) {
+            value.varLong(answer.run).varLong(answer.formId).varInt(answer.shares.size)
+            for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty).ref(share.got)
+            value.swap(answer.swap)
+        }
+        if (worn.isNotEmpty()) value.ints(worn)
+        return value.toByteArray()
+    }
+
+    fun read(bytes: ByteArray): Debt {
+        val value = ByteReader(bytes)
+        val formId = value.varLong()
+        val qty = value.varInt()
+        val actor = if (value.byte() == 1) value.uuid() else null
+        val since = if (value.remaining > 0) value.varLong() else 0
+        val slots = value.intsIfAny()
+        val answer = if (value.remaining > 0) answerIn(value).takeIf { it.run != NO_RUN } else null
+        val kept = Kept(slots, value.intsIfAny())
+        return Debt(formId, qty, actor, since, kept, answer)
+    }
+
+    private fun answerIn(value: ByteReader): Answer {
+        val run = value.varLong()
+        val formId = value.varLong()
+        val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt(), value.ref()) }
+        return Answer(run, formId, shares, value.swap())
+    }
+}
+
 // What rollbacks owe players who were not there to give it back, kept until they join: the player and an
 // ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
 internal class Debts(
     private val db: RocksDB,
     private val cf: ColumnFamilyHandle,
     private val gate: BaseGate,
-    private val registries: Registries,
+    registries: Registries,
     private val book: UndoBook,
     writeSynced: ((WriteBatch) -> Unit) -> Unit,
 ) {
     val kept = KeptWrites(writeSynced)
+    private val codec = DebtCodec(registries)
 
     // Struck off, on disk or still among the kept.
     private val struck = ConcurrentHashMap.newKeySet<Long>()
+
+    // Those the disk refused so far: whoever they are of may join before it takes them.
+    private val unwritten = ConcurrentHashMap<Long, OwedItem>()
 
     private val nextOwed = AtomicLong(System.currentTimeMillis() * 1000)
 
@@ -132,62 +181,41 @@ internal class Debts(
      * and fsynced, because the rollback has already put the items back where they came from and the
      * only other record of the debt is in memory.
      */
-    fun owe(player: UUID, debt: Debt) = kept.write("a debt of $player, ${debt.qty} of the form ${debt.formId}") {
-        put(it, player, debt)
+    fun owe(player: UUID, debt: Debt) = putting(listOf(player to debt)) { (item) ->
+        kept.write("a debt of $player, ${debt.qty} of the form ${debt.formId}") { it.put(cf, item.key, codec.write(debt)) }
     }
 
-    // `since`, the slots, the answer and the wear each trail what was kept before them, so an older debt reads as one without,
-    // and an older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
-    private fun put(batch: WriteBatch, player: UUID, debt: Debt) {
-        val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement()).toByteArray()
-        val (slots, worn) = debt.kept.slots to debt.kept.worn
-        val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * (slots.size + worn.size))
-            .varLong(debt.formId).varInt(debt.qty).byte(if (debt.actor == null) 0 else 1)
-        debt.actor?.let { value.uuid(it) }
-        val answer = debt.answer ?: if (worn.isEmpty()) null else Answer(NO_RUN, debt.formId, emptyList())
-        val listed = slots.isNotEmpty() || answer != null
-        if (debt.since > 0 || listed) value.varLong(debt.since)
-        if (listed) {
-            value.ints(slots)
+    private fun putting(owed: List<Pair<UUID, Debt>>, write: (List<OwedItem>) -> Boolean) {
+        val items = owed.map { (player, debt) ->
+            val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement())
+            OwedItem(player, key.toByteArray(), debt)
         }
-        if (answer != null) {
-            value.varLong(answer.run).varLong(answer.formId).varInt(answer.shares.size)
-            for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty).ref(share.got)
-            value.swap(answer.swap)
-        }
-        if (worn.isNotEmpty()) value.ints(worn)
-        batch.put(cf, key, value.toByteArray())
+        items.associateByTo(unwritten) { it.number }
+        if (write(items)) items.forEach { unwritten.remove(it.number) }
     }
 
     /** [unclaimed]: without what is being settled right now. */
     fun owedBy(player: UUID, unclaimed: Boolean): List<OwedItem> =
-        under(ByteWriter(UUID_SIZE).uuid(player).toByteArray()).filterNot { unclaimed && it.number in claimed }
+        under(ByteWriter(UUID_SIZE).uuid(player).toByteArray()) { it.player == player }.filterNot { unclaimed && it.number in claimed }
 
     /** What everybody owes and is owed: as few as are offline between a rollback and their next join. */
-    fun all(): List<OwedItem> = under(ByteArray(0))
+    fun all(): List<OwedItem> = under(ByteArray(0)) { true }
 
-    private fun under(prefix: ByteArray): List<OwedItem> = gate.reading({ emptyList() }) {
+    private fun under(prefix: ByteArray, theirs: (OwedItem) -> Boolean): List<OwedItem> = gate.reading({ emptyList() }) {
+        // Before the disk is read: one it takes meanwhile is found there or here.
+        val waiting = unwritten.values.filter(theirs)
         val found = ArrayList<OwedItem>()
         db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
-            val value = ByteReader(bytes)
-            val formId = value.varLong()
-            val qty = value.varInt()
-            val actor = if (value.byte() == 1) value.uuid() else null
-            val since = if (value.remaining > 0) value.varLong() else 0
-            val slots = value.intsIfAny()
-            val answer = if (value.remaining > 0) answerIn(value).takeIf { it.run != NO_RUN } else null
-            val kept = Kept(slots, value.intsIfAny())
-            found += OwedItem(ByteReader(key).uuid(), key, Debt(formId, qty, actor, since, kept, answer))
+            found += OwedItem(ByteReader(key).uuid(), key, codec.read(bytes))
             true
         }
+        if (waiting.isNotEmpty()) {
+            val written = found.mapTo(HashSet()) { it.number }
+            val (done, still) = waiting.partition { it.number in written || it.number in struck }
+            done.forEach { unwritten.remove(it.number) }
+            found += still.sortedBy { it.number }
+        }
         if (struck.isEmpty()) found else found.filterNot { it.number in struck }
-    }
-
-    private fun answerIn(value: ByteReader): Answer {
-        val run = value.varLong()
-        val formId = value.varLong()
-        val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt(), value.ref()) }
-        return Answer(run, formId, shares, value.swap())
     }
 
     /** Whether the caller is the one to settle this debt: a join, or an undoing that takes it off the record. */
@@ -197,7 +225,9 @@ internal class Debts(
     fun release(items: List<OwedItem>) = items.filter(::stands).forEach { claimed.remove(it.number) }
 
     /** Whether it is on record still. */
-    fun stands(item: OwedItem): Boolean = gate.reading({ false }) { item.number !in struck && db.get(cf, item.key) != null }
+    fun stands(item: OwedItem): Boolean = gate.reading({ false }) {
+        item.number !in struck && (unwritten.containsKey(item.number) || db.get(cf, item.key) != null)
+    }
 
     fun forgive(owed: List<OwedItem>) {
         if (owed.isEmpty()) return
@@ -208,11 +238,13 @@ internal class Debts(
 
     fun exchange(all: Exchange) {
         all.forgiven.mapTo(struck) { it.number }
-        kept.write("the undoing of a rollback") { batch ->
-            for (item in all.forgiven) batch.delete(cf, item.key)
-            for ((player, debt) in all.owed) put(batch, player, debt)
-            for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
-            for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
+        putting(all.owed) { items ->
+            kept.write("the undoing of a rollback") { batch ->
+                for (item in all.forgiven) batch.delete(cf, item.key)
+                for (item in items) batch.put(cf, item.key, codec.write(item.debt))
+                for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
+                for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
+            }
         }
     }
 }

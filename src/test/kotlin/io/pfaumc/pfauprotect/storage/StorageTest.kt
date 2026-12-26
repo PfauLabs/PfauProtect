@@ -390,6 +390,26 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(6, 0), log.settled(T0, chest).first { it.share.qty == 2 }.party.worn)
     }
 
+    // Whoever it is of may join before the disk has room again, and is asked for it all the same.
+    @Test
+    fun `a debt the disk refused is on record until it is written`() {
+        log.beforeWrite = { throw RocksDBException("No space left on device") }
+        log.owe(alice, Debt(7, 5, bob, T0))
+        log.owe(bob, Debt(8, 2, bob, T0))
+        val refused = log.owedBy(alice).single()
+        assertTrue(log.stands(refused))
+        assertEquals(listOf(7L to 5, 8L to 2), log.allOwed().map { it.formId to it.qty })
+        log.forgive(listOf(refused))
+        assertTrue(log.owedBy(alice).isEmpty())
+
+        log.beforeWrite = {}
+        log.submit(dropTransfer(T0))
+        log.drain()
+        assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
+        reopen()
+        assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
+    }
+
     // What a debt answers for trails the slots, and one written before there was any reads as one without.
     @Test
     fun `a debt keeps what it answers for`() {
@@ -493,8 +513,8 @@ class StorageTest : OneLedger() {
 
         full.set(false)
         val deadline = System.nanoTime() + 10_000_000_000L
-        while (log.owedBy(alice).isEmpty()) {
-            check(System.nanoTime() < deadline) { "the refused debt was not written again" }
+        while (log.runs().isEmpty()) {
+            check(System.nanoTime() < deadline) { "what was refused was not written again" }
             Thread.sleep(5)
         }
         reopen()

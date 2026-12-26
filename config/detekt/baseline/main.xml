@@ -330,7 +330,6 @@
     <ID>MemberNameEqualsClassName:Attribution.kt:Notes$private val notes = ConcurrentHashMap&lt;K, V&gt;()</ID>
     <ID>NoNameShadowing:Confiscation.kt:Confiscations${ it.qty &lt; 0 }</ID>
     <ID>ReturnCount:Access.kt:internal fun allowed: Boolean?</ID>
-    <ID>ReturnCount:Api.kt:Api$override fun previewStatus: PreviewResult</ID>
     <ID>ReturnCount:Attribution.kt:Attribution$fun carriedTo: Attributed?</ID>
     <ID>ReturnCount:Attribution.kt:Attribution$fun placerOrJournal: Attributed?</ID>
     <ID>ReturnCount:Attribution.kt:Attribution$fun planterAt: Attributed?</ID>

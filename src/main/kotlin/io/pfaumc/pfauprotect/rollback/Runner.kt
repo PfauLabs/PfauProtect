@@ -479,7 +479,7 @@ class Runner(
                     }
                 } finally {
                     try {
-                        order.letGo(ledger)
+                        confiscations.letGo(order)
                         if (!finished) ask.done(PreviewResult("refused", Texts.ROLLBACK_FAILED_EN))
                     } finally {
                         letGo()
@@ -531,7 +531,7 @@ class Runner(
                 carryOut(given)
                 undoHands()
             } else {
-                order.letGo(ledger)
+                confiscations.letGo(order)
             }
             // Once it is known who has what commands made, and what of what they took goes back with a block. Whatever could be
             // got to: what they made is taken below all the same, and is not to be asked for again.
@@ -596,8 +596,8 @@ class Runner(
         private fun swapBack(one: Pair<Bucketed, Owed>) {
             val (bucket, has) = one
             val who = nameOrId(bucket.player)
-            val full = confiscations.name(bucket.withMob)
-            val empty = confiscations.name(bucket.empty)
+            val full = confiscations.words.name(bucket.withMob)
+            val empty = confiscations.words.name(bucket.empty)
             if (!apply) {
                 sender.sayNamed(
                     tr("  would swap back $full from $who for $empty.", "  будет обменено обратно у $who: $full на $empty."),
@@ -618,7 +618,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
             undoing.laid.map(::lying)
         returning(back)
         if (undoing.released.isNotEmpty()) {
-            val what = confiscations.describe(undoing.released, hide)
+            val what = confiscations.words.describe(undoing.released, hide)
             sender.sayNamed(tr("  debts to the undone rollback struck off: $what", "  снимаются долги по отменяемому откату: $what"))
         }
         if (undoing.late.isNotEmpty()) {
@@ -644,7 +644,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
 
     private fun returning(back: List<Owed>) {
         if (back.isEmpty()) return
-        val what = confiscations.describe(back, Places.hidden(sender))
+        val what = confiscations.words.describe(back, Places.hidden(sender))
         sender.sayNamed(
             if (apply) {
                 tr("  giving back what the undone rollback took: $what", "  возвращаю изъятое отменённым откатом: $what")
@@ -678,7 +678,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
     /** What commands had taken off piles. */
     fun layingBack(laid: List<Laid>) {
         if (laid.isEmpty()) return
-        val what = confiscations.describe(laid.map(::lying), Places.hidden(sender))
+        val what = confiscations.words.describe(laid.map(::lying), Places.hidden(sender))
         sender.sayNamed(
             if (apply) {
                 tr("  putting back on the ground what a command took: $what", "  возвращаю на землю убранное командой: $what")
@@ -705,7 +705,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
     fun unread(player: UUID, forms: Collection<Long>) {
         if (forms.isEmpty()) return
         val who = nameOrId(player)
-        val what = forms.map(confiscations::name).distinct().joinToString(", ")
+        val what = forms.map(confiscations.words::name).distinct().joinToString(", ")
         sender.sayNamed(
             tr(
                 "  left as it is for $who: $what; more happened to it than one rollback reads.",
@@ -716,7 +716,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
 
     fun givingBack(player: UUID, back: List<Owed>) {
         val who = nameOrId(player)
-        val what = confiscations.describe(back, Places.hidden(sender))
+        val what = confiscations.words.describe(back, Places.hidden(sender))
         sender.sayNamed(
             if (apply) {
                 tr("  giving back to $who what they lost: $what", "  возвращаю игроку $who потерянное: $what")
@@ -728,7 +728,7 @@ private class Handover(private val sender: CommandSender, private val apply: Boo
 
     fun takingBack(owed: List<Owed>) {
         if (owed.isEmpty()) return
-        val whom = confiscations.describe(owed, Places.hidden(sender))
+        val whom = confiscations.words.describe(owed, Places.hidden(sender))
         sender.sayNamed(
             if (apply) {
                 tr("  taking back from $whom:", "  изымаю: $whom:")

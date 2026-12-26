@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.util.UUID
 import java.util.function.Consumer
+import java.util.logging.Logger
 import kotlin.math.abs
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -97,6 +98,25 @@ class GroundPilesTest : TracedLoot() {
 
         assertEquals(Triple(7, listOf(3), emptyList<Int>()), Triple(lies, taken, missing))
         assertEquals(listOf(-3), log.holderEntries(ItemEntityRef(into), 0, Long.MAX_VALUE).map { it.qty })
+    }
+
+    @Test
+    fun `a pile another plugin made something else of is left lying`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val form = codec.encode(ItemStack(Items.DIAMOND)).form
+        val some = pile()
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 0), some, form, null, 3, T0))
+        log.drain()
+        // It answers nothing else: it is not to be touched.
+        val pile = lying(some.uuid, "getItemStack" to stackOf(Items.EMERALD, 3))
+        val tools = toolsOf(codec, "getLogger" to Logger.getAnonymousLogger(), entities = mapOf(some.uuid to pile))
+        val missing = ArrayList<Int>()
+        Pursuit(tools, Giving(tools), Order(alice, sender = null), { _, n -> missing += n })
+            .take(listOf(Owed(Lying(some.uuid), log.forms.lookup(form)!!, 3)))
+        log.drain()
+
+        assertEquals(listOf(3), missing)
+        assertEquals(3, log.holderEntries(some, 0, Long.MAX_VALUE).sumOf { it.qty })
     }
 
     // `/data` made Bob's three on the ground ten, and Alice picked four of them up: only what the command made is asked for.
