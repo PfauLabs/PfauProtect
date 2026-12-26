@@ -59,7 +59,11 @@ internal class Api(
 ) : PfauProtectApi {
     // The newest preview asked through the API, per player. Two asked within one millisecond share a time, so each
     // gets its own id to tell whose entry it is.
-    private class Asked(val id: Long, val at: Long, @Volatile var result: PreviewResult = PreviewResult("running"))
+    private class Asked(val id: Long, val at: Long, @Volatile var result: PreviewResult = PreviewResult("running")) {
+        // The one before it, once this one is refused: whoever still falls back to it is told of that one as it stands.
+        @Volatile
+        var instead: Asked? = null
+    }
     private val previews = ConcurrentHashMap<UUID, Asked>()
     private val asks = AtomicLong()
 
@@ -252,7 +256,8 @@ internal class Api(
         }.whenComplete { _, failure ->
             if (failure != null) {
                 // Never begun, it took nothing from the one before.
-                mine.result = before?.result ?: NONE
+                mine.result = NONE
+                mine.instead = before
                 previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
                 result.completeExceptionally(failure.cause ?: failure)
             }
@@ -268,7 +273,7 @@ internal class Api(
     // A ready preview stops being one once it is applied, dropped, replaced or lapses; one still running past what
     // a read takes has failed somewhere that could not say so. A long window reads for minutes.
     override fun previewStatus(player: UUID): PreviewResult {
-        val asked = previews[player] ?: return NONE
+        val asked = generateSequence(previews[player]) { it.instead }.lastOrNull() ?: return NONE
         val last = asked.result
         if (last.status == "running") return if (System.currentTimeMillis() - asked.at > READ_MILLIS) NONE else last
         val expires = last.expiresAt ?: return last

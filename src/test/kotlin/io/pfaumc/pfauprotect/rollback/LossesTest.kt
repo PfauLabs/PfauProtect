@@ -33,7 +33,7 @@ class LossesTest : TracedLoot() {
         log.drain()
 
         val worn = mapOf(log.forms.lookup(helmet) to listOf(39), log.forms.lookup(shield) to listOf(40))
-        assertEquals(worn, Fallen(log, deathOf(head, hand)).slots())
+        assertEquals(worn, Fallen(log, deathOf(head, hand)).kept().mapValues { it.value.slots })
     }
 
     // Bob killed Alice. Of what fell out of her, Bob picked one pile up, one burned in lava, and one she
@@ -99,7 +99,7 @@ class LossesTest : TracedLoot() {
             owedByForm(out),
         )
         // Back into the slot it fell out of.
-        assertEquals(listOf(7), out.first { it.owed.any { owed -> owed.taker == Carrier(bob) } }.origin.slots[id(diamond)])
+        assertEquals(listOf(7), out.first { it.owed.any { owed -> owed.taker == Carrier(bob) } }.origin.kept[id(diamond)]?.slots)
 
         log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, T0 + 5, reverts = out.flatMap { it.marks }))
         log.drain()
@@ -320,7 +320,7 @@ class LossesTest : TracedLoot() {
         val id = log.forms.lookup(totem)!!
 
         assertEquals(listOf(Vanished(alice) to 1), fallen.restitution().map { it.taker to it.qty })
-        assertEquals(mapOf(id to listOf(40)), fallen.slots())
+        assertEquals(mapOf(id to listOf(40)), fallen.kept().mapValues { it.value.slots })
         log.submit(Transfer(Cause.ROLLBACK, Void, Void, totem, null, 1, T0 + 100, reverts = fallen.births().values.flatten()))
         log.drain()
         assertTrue(Fallen(log, popped).restitution().isEmpty())
@@ -344,7 +344,7 @@ class LossesTest : TracedLoot() {
 
         assertEquals(listOf(log.forms.lookup(plain)), first.restitution().map { it.formId })
         assertEquals(listOf(log.forms.lookup(named)), second.restitution().map { it.formId })
-        assertEquals(mapOf(log.forms.lookup(named) to listOf(0)), second.slots())
+        assertEquals(mapOf(log.forms.lookup(named) to listOf(0)), second.kept().mapValues { it.value.slots })
         log.submit(Transfer(Cause.ROLLBACK, Void, Void, plain, null, 1, T0 + 2000, reverts = first.births().values.flatten()))
         log.drain()
         assertTrue(Fallen(log, pop(T0)).restitution().isEmpty())

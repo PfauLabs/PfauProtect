@@ -31,6 +31,7 @@ import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.wornOf
 import io.pfaumc.pfauprotect.rewriteStash
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.stashContents
@@ -66,8 +67,8 @@ import net.minecraft.world.item.ItemStack as NmsItemStack
  * Takes what is owed from wherever it is: a player's hands first, then the containers and the entities they put it into,
  * the shulker boxes they left lying, what they made of it, and last whoever has what they let go of.
  *
- * [taken] hears of every amount actually taken, or owed by a player who will hand it over on joining; [gone], of
- * what was there at the read and could not be taken: a pile gone since, or what a player no longer holds and put
+ * [taken] hears of every amount actually taken, and how worn it was, or owed by a player who will hand it over on joining;
+ * [gone], of what was there at the read and could not be taken: a pile gone since, or what a player no longer holds and put
  * nowhere it could be followed. Not of what a container no longer has: somebody moved it on, and it still exists.
  * Where nobody listens for it, what a player turned out not to have is taken once the same rollback gives it to them.
  * [ended] is told once, when there is nowhere left to look and all of it is written, on whatever thread that was.
@@ -78,7 +79,7 @@ internal class Pursuit(
     private val order: Order,
     gone: ((Long, Int) -> Unit)? = null,
     ended: () -> Unit = {},
-    private val taken: (Long, Int) -> Unit = { _, _ -> },
+    private val taken: (Long, Int, List<Int>) -> Unit = { _, _, _ -> },
 ) {
     private val ledger = tools.ledger
     private val steps = Steps(order.errands, ended)
@@ -111,7 +112,7 @@ internal class Pursuit(
     /** Leaves it to be taken on their next join. Off the region threads. */
     fun owe(carrier: UUID, item: Owed) {
         ledger.owe(carrier, Debt(item.formId, item.qty, order.actor, item.since, answer = order.answer(item)))
-        taken(item.formId, item.qty)
+        taken(item.formId, item.qty, emptyList())
     }
 
     /** What they hold no more is looked for in what they put it into. On the player's own thread. */
@@ -131,8 +132,9 @@ internal class Pursuit(
                 tools.capture.intend(player, Intent(Cause.ROLLBACK, to = Void, form = form, qty = haul.seen, actor = order.actor))
             }
             if (haul.got > 0) {
-                taken(item.formId, haul.got)
-                tools.note(form, order.settle(item, haul.got, Party(PlayerInv(player.uniqueId, 0), item.since, now - 1)))
+                taken(item.formId, haul.got, haul.worn)
+                val party = Party(PlayerInv(player.uniqueId, 0), item.since, now - 1, worn = haul.worn)
+                tools.note(form, order.settle(item, haul.got, party))
             }
             tools.tell(order, tookBack(player.name, item, tools.name(item.formId), haul.got))
             // Nowhere else to look: gone, which a restitution gives out of nothing.
@@ -213,7 +215,7 @@ internal class Pursuit(
             val got = AtomicInteger()
             val made = Owed(item.taker, conversion.made, conversion.outOf(need), conversion.trail, item.since)
             val covered = steps.one { covered(item, need, conversion, got.get()) }
-            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = { _, n -> got.addAndGet(n) }, ended = covered)
+            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = { _, n, _ -> got.addAndGet(n) }, ended = covered)
                 .fromPlayer(player, listOf(made))
         }
     }
@@ -225,7 +227,7 @@ internal class Pursuit(
         if (covered > need) giving.give(carrier, Gift(item.formId, covered - need), order)
         if (covered > 0) {
             val n = minOf(covered, need)
-            taken(item.formId, n)
+            taken(item.formId, n, emptyList())
             // Theirs, wherever it was: undone, it comes back into their hands.
             val swap = Swap(conversion.made, got, item.formId, covered - n)
             tools.note(ledger.form(item.formId), order.settle(item, n, Party(PlayerInv(carrier, 0), item.since), swap))
@@ -304,7 +306,7 @@ internal class Pursuit(
             pile.itemStack = stack.clone().apply { amount -= n }
         }
         tools.sink(rows)
-        taken(owed.formId, n)
+        taken(owed.formId, n, wornOf(listOf(encoded.damage)))
         val name = tools.name(owed.formId)
         order.sender?.sayNamed(tr("  took back $n $name lying in the world.", "  изъято $n $name, лежавших в мире."))
     }
@@ -415,7 +417,7 @@ private class Stashes(
     private val tools: Tools,
     private val order: Order,
     private val steps: Steps,
-    private val taken: (Long, Int) -> Unit,
+    private val taken: (Long, Int, List<Int>) -> Unit,
 ) {
     fun fromContainer(stash: Container, item: Owed, haul: Haul, then: () -> Unit) {
         val world = Bukkit.getWorld(stash.world) ?: return then()
@@ -460,7 +462,7 @@ private class Stashes(
         if (haul.got == 0) return
         val who = (item.taker as? Carrier)?.let { PlayerInv(it.player, 0) } ?: source ?: Void
         tools.sink(order.answered(item, haul.rows, Party(who, item.since, haul.now - 1, source)) + haul.shifts)
-        taken(item.formId, haul.got)
+        taken(item.formId, haul.got, haul.worn)
         val place = placeText(at.world.uid, at.blockX, at.blockY, at.blockZ, Places.hidden(order.sender))
         order.sender?.sayNamed(message("${haul.got} ${tools.name(item.formId)}", place))
     }
@@ -676,10 +678,15 @@ internal class Haul(
         private set
     val left: Int get() = want - got
 
+    // One for each taking: what wears lies one to a slot.
+    private val damages = ArrayList<Int?>()
+    val worn: List<Int> get() = wornOf(damages)
+
     private fun matching(stack: ItemStack?) = codec.encodeOrNull(stack)?.takeIf { it.form.contentEquals(form) }
 
     private fun took(n: Int, from: Holder?, damage: Int?) {
         got += n
+        damages += damage
         if (from == null) seen += n else rows += Transfer(Cause.ROLLBACK, from, Void, form, damage, n, now, actor = actor)
     }
 

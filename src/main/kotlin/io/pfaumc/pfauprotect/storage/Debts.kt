@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.storage
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Settlement
@@ -32,15 +33,15 @@ class Answer(val run: Long, val formId: Long, val shares: List<Share>, val swap:
 
 /**
  * How many of a form a player owes a rollback, or below zero is owed by it, and who ran it. `since`, when the rollback's
- * window opened, lets the join follow what the player no longer holds into where they put it. `slots` is where something owed
- * to the player goes back to (a totem into the hand it was spent from).
+ * window opened, lets the join follow what the player no longer holds into where they put it. `kept` is how something owed
+ * to the player was with them, and goes back (a totem into the hand it was spent from).
  */
 class Debt(
     val formId: Long,
     val qty: Int,
     val actor: UUID?,
     val since: Long = 0,
-    val slots: List<Int> = emptyList(),
+    val kept: Kept = Kept(),
     val answer: Answer? = null,
 )
 
@@ -50,7 +51,6 @@ class OwedItem(val player: UUID, val key: ByteArray, val debt: Debt) {
     val qty: Int get() = debt.qty
     val actor: UUID? get() = debt.actor
     val since: Long get() = debt.since
-    val slots: List<Int> get() = debt.slots
 
     // The number the key ends in is never used again.
     internal val number: Long get() = ByteReader(key.copyOfRange(UUID_SIZE, key.size)).longBE()
@@ -68,6 +68,9 @@ class Exchange(
 // What to make room for in a debt's value: its own numbers, then each slot's.
 private const val DEBT_SIZE = 34
 internal const val VAR_INT_SIZE = 5
+
+// The answer of a debt that has none, where something is written behind it.
+private const val NO_RUN = 0L
 private const val NOTE_SIZE = 48
 
 /** Writes that go down at once, each on its own; one the disk refuses is kept for [retry]. */
@@ -133,25 +136,26 @@ internal class Debts(
         put(it, player, debt)
     }
 
-    // `since`, the slots and the answer each trail what was kept before them, so an older debt reads as one without, and an
-    // older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
+    // `since`, the slots, the answer and the wear each trail what was kept before them, so an older debt reads as one without,
+    // and an older build reads the value up to what it knows and stops there. One that comes later is written with those before it.
     private fun put(batch: WriteBatch, player: UUID, debt: Debt) {
         val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement()).toByteArray()
-        val slots = debt.slots
-        val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * slots.size)
+        val (slots, worn) = debt.kept.slots to debt.kept.worn
+        val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * (slots.size + worn.size))
             .varLong(debt.formId).varInt(debt.qty).byte(if (debt.actor == null) 0 else 1)
         debt.actor?.let { value.uuid(it) }
-        val listed = slots.isNotEmpty() || debt.answer != null
+        val answer = debt.answer ?: if (worn.isEmpty()) null else Answer(NO_RUN, debt.formId, emptyList())
+        val listed = slots.isNotEmpty() || answer != null
         if (debt.since > 0 || listed) value.varLong(debt.since)
         if (listed) {
-            value.varInt(slots.size)
-            for (slot in slots) value.varInt(slot)
+            value.ints(slots)
         }
-        debt.answer?.let { answer ->
+        if (answer != null) {
             value.varLong(answer.run).varLong(answer.formId).varInt(answer.shares.size)
             for (share in answer.shares) value.holder(share.place, registries).zigZagInt(share.qty).ref(share.got)
             value.swap(answer.swap)
         }
+        if (worn.isNotEmpty()) value.ints(worn)
         batch.put(cf, key, value.toByteArray())
     }
 
@@ -170,9 +174,10 @@ internal class Debts(
             val qty = value.varInt()
             val actor = if (value.byte() == 1) value.uuid() else null
             val since = if (value.remaining > 0) value.varLong() else 0
-            val slots = if (value.remaining > 0) List(value.varInt()) { value.varInt() } else emptyList()
-            val answer = if (value.remaining > 0) answerIn(value) else null
-            found += OwedItem(ByteReader(key).uuid(), key, Debt(formId, qty, actor, since, slots, answer))
+            val slots = value.intsIfAny()
+            val answer = if (value.remaining > 0) answerIn(value).takeIf { it.run != NO_RUN } else null
+            val kept = Kept(slots, value.intsIfAny())
+            found += OwedItem(ByteReader(key).uuid(), key, Debt(formId, qty, actor, since, kept, answer))
             true
         }
         if (struck.isEmpty()) found else found.filterNot { it.number in struck }
@@ -274,9 +279,10 @@ private fun settlement(key: ByteArray, value: ByteReader, registries: Registries
     val asItWas = value.varLong()
     val swap = value.swap()
     val got = value.ref()
-    val source = if (value.remaining > 0) value.holder(registries) else null
-    val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()) else null
-    return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref), swap, key)
+    // The void and the transaction 0 stand for none, where something is written behind them.
+    val source = if (value.remaining > 0) value.holder(registries).takeIf { it != Void } else null
+    val ref = if (value.remaining > 0) PostingRef(value.longBE(), value.byte()).takeIf { it.txId != 0L } else null
+    return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref, value.intsIfAny()), swap, key)
 }
 
 /** Reads the settlements [UndoBook] files. */
@@ -354,7 +360,8 @@ internal class UndoBook(
         val pile = whole < 0 && settlement.party.who is ItemEntityRef
         if (qty >= abs(whole) && !pile) return batch.delete(cf, key)
         // What was made of it went back in part, as the item itself: so does the rest.
-        val rest = Settlement(settlement.run, settlement.formId, settlement.share, settlement.party)
+        val party = settlement.party.wearing(settlement.party.worn.drop(qty))
+        val rest = Settlement(settlement.run, settlement.formId, settlement.share, party)
         batch.put(cf, key, valueOf(rest, if (whole > 0) whole - qty else whole + qty, settlement.party.ref))
     }
 
@@ -362,8 +369,11 @@ internal class UndoBook(
         val value = ByteWriter(NOTE_SIZE).varLong(note.formId).zigZagInt(qty).holder(note.party.who, registries)
         value.varLong(note.party.since).varLong(note.party.at)
         value.swap(note.swap).ref(note.share.got)
-        note.party.source?.let { value.holder(it, registries) }
-        if (note.party.source != null && ref != null) value.longBE(ref.txId).byte(ref.ordinal)
+        val (source, worn) = note.party.source to note.party.worn
+        val from = ref.takeIf { source != null }
+        if (source != null || worn.isNotEmpty()) value.holder(source ?: Void, registries)
+        if (from != null || worn.isNotEmpty()) value.longBE(from?.txId ?: 0).byte(from?.ordinal ?: 0)
+        if (worn.isNotEmpty()) value.ints(worn)
         return value.toByteArray()
     }
 
@@ -442,6 +452,13 @@ internal class UndoBook(
 }
 
 // With a leading byte that says whether there is one, as more may follow it.
+private fun ByteWriter.ints(all: List<Int>) {
+    varInt(all.size)
+    for (one in all) varInt(one)
+}
+
+private fun ByteReader.intsIfAny(): List<Int> = if (remaining > 0) List(varInt()) { varInt() } else emptyList()
+
 private fun ByteWriter.swap(swap: Swap?): ByteWriter {
     if (swap == null) return byte(0)
     return byte(1).varLong(swap.tookForm).varInt(swap.tookQty).varLong(swap.gaveForm).varInt(swap.gaveQty)

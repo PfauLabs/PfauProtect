@@ -80,6 +80,7 @@ internal class McpServer(
     // How many tool calls run at once: the lookups behind them share a few threads with everybody else's. Whose key is good is
     // known by then. The first to wait is the first to go.
     private val calls = Semaphore(CALLS, true)
+    private val open = Semaphore(MAX_OPEN)
 
     // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
@@ -119,14 +120,26 @@ internal class McpServer(
             exchange.responseHeaders.add("Allow", "POST")
             return send(exchange, 405, null)
         }
-        val caller = when (val who = callerOf(exchange)) {
+        when (val who = callerOf(exchange)) {
             is Rejected -> {
                 if (who.status == 401) exchange.responseHeaders.add("WWW-Authenticate", "Bearer")
                 rejected(who.status)
-                return send(exchange, who.status, null)
+                send(exchange, who.status, null)
             }
-            is Caller -> who
+            // Each holds its body until it is answered, and a caller may send any number at once.
+            is Caller -> if (open.tryAcquire()) {
+                try {
+                    converse(exchange, who)
+                } finally {
+                    open.release()
+                }
+            } else {
+                send(exchange, TOO_MANY, null)
+            }
         }
+    }
+
+    private fun converse(exchange: HttpExchange, caller: Caller) {
         val body = exchange.requestBody.readNBytes(MAX_BODY + 1)
         if (body.size > MAX_BODY) return send(exchange, 413, null)
         val message = runCatching { JsonParser.parseString(body.toString(Charsets.UTF_8)) }.getOrNull()
@@ -137,7 +150,10 @@ internal class McpServer(
                 error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"),
             )
         }
-        val request = message.asJsonObject
+        reply(exchange, caller, message.asJsonObject)
+    }
+
+    private fun reply(exchange: HttpExchange, caller: Caller, request: JsonObject) {
         val method = request.get("method")?.takeIf { it.isJsonPrimitive }?.asString
         val id = request.get("id")
         // A notification, or a response to something this server never asks, wants no answer.
@@ -337,6 +353,10 @@ private val PROTOCOL_VERSIONS = listOf("2025-06-18", "2025-03-26")
 
 private const val MAX_BODY = 1 shl 20
 private const val CALLS = 4
+private const val TOO_MANY = 429
+
+// Requests of known callers read or answered at once, with a body of up to MAX_BODY each.
+internal const val MAX_OPEN = 64
 private const val MAX_AUDIT_FIELD = 128
 private const val MAX_AUDIT_ARGUMENTS = 4096
 private const val REJECTED_EVERY_MILLIS = 1000L

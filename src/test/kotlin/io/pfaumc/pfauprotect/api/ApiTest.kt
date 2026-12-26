@@ -44,6 +44,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 
 internal class ApiTest : ApiFixture() {
@@ -499,6 +500,35 @@ internal class ApiTest : ApiFixture() {
         assertEquals("running", api.previewStatus(alice).status)
         hold.countDown()
         assertEquals(PfauProtectException.REFUSED, newer.refusal().code)
+        assertEquals(ready, api.previewStatus(alice))
+    }
+
+    // The second of three was refused while the first still read, and the third fell back to it.
+    @Test
+    fun `two previews refused one after the other give the status back to the one that is left`() {
+        val ready = PreviewResult("ready", null, PreviewBlocks(1, 0, 0), 0, PreviewEntities(0, 0, 0, 0), 1_000 + 300_000)
+        val gates = List(3) { CountDownLatch(1) }
+        val asked = AtomicInteger()
+        val started = LinkedBlockingQueue<(PreviewResult) -> Unit>()
+        val api = api(
+            ask = { _, _ -> gates.getOrNull(asked.getAndIncrement())?.await(30, TimeUnit.SECONDS) != false },
+            playerOf = { online() },
+            preview = { _, _, _, done -> started.put(done) },
+            pendingSince = { 1_000 },
+        )
+        gates[0].countDown()
+        val first = api.preview(alice, at("r:5", since = T0))
+        val finish = started.poll(30, TimeUnit.SECONDS)!!
+        val (second, third) = List(2) { i ->
+            api.preview(alice, at("r:nowhere", since = T0)).also { while (asked.get() < i + 2) Thread.onSpinWait() }
+        }
+        gates[1].countDown()
+        assertEquals(PfauProtectException.REFUSED, second.refusal().code)
+        gates[2].countDown()
+        assertEquals(PfauProtectException.REFUSED, third.refusal().code)
+        assertEquals("running", api.previewStatus(alice).status)
+        finish(ready)
+        assertEquals(ready, first.answer())
         assertEquals(ready, api.previewStatus(alice))
     }
 

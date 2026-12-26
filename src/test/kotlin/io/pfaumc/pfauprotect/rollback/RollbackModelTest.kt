@@ -37,6 +37,7 @@ import io.pfaumc.pfauprotect.stub
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.minecraft.core.BlockPos
+import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
@@ -81,6 +82,10 @@ private const val STONE = "minecraft:cobblestone"
 // How many games are played, and how many of the last lines the moderator read are in a failure.
 private const val GAMES = 400
 private const val GAMES_ON_A_FULL_DISK = 12
+private const val WORN_GAMES = 100
+
+// Found one that was given out of nothing for one that had not landed.
+private const val WORN_RARE = 358
 
 // Games past those that once came out wrong where none of the first did. What is changed in how a game is played makes others of them.
 private val RARE = listOf(630, 731, 1338, 1358)
@@ -95,10 +100,21 @@ private val TROUBLES = listOf(Trouble.NO_PILES, Trouble.FEW_PILES, Trouble.FEW_P
 private enum class Goods(val item: Item, val said: String) {
     PEARL(Items.ENDER_PEARL, "Ender Pearl"),
     STONE(Items.COBBLESTONE, "Cobblestone"),
+
+    // Takes the place of the pearls in some of the games: one to a slot, and no two as worn.
+    PICK(Items.DIAMOND_PICKAXE, "Diamond Pickaxe"),
 }
 
-// So many of an item.
-private data class Some(val item: Item, val n: Int)
+private val PLAIN = listOf(Goods.PEARL, Goods.STONE)
+
+// So many of an item, and how worn.
+private data class Some(val item: Item, val n: Int, val damage: Int? = null) {
+    fun stack() = ItemStack(item, n).also { if (damage != null) it.set(DataComponents.DAMAGE, damage) }
+}
+
+private fun someOf(stack: ItemStack, n: Int = stack.count) = Some(stack.item, n, stack.get(DataComponents.DAMAGE)?.takeIf { it > 0 })
+
+private fun someOf(stack: BukkitItemStack) = someOf(CraftItemStack.asNMSCopy(stack))
 
 private class Person(val id: UUID, val name: String) {
     lateinit var player: Player
@@ -112,25 +128,27 @@ private class Person(val id: UUID, val name: String) {
     fun count(goods: Goods) = slots.sumOf { countOf(it, goods) }
 
     /** Which slot so many went into, or null with no room for them. */
-    fun give(goods: Goods, n: Int): Int? {
-        val most = goods.item.defaultMaxStackSize
-        val slot = slots.indices.firstOrNull { countOf(slots[it], goods) in 1..most - n } ?: slots.indexOfFirst { it == null || it.isEmpty }
-        if (slot >= 0) put(slot, goods, countOf(slots[slot], goods) + n)
+    fun give(some: Some): Int? {
+        val had = { slot: Int -> holds(slot)?.takeIf { it.item == some.item }?.n ?: 0 }
+        val most = some.item.defaultMaxStackSize
+        val slot = slots.indices.firstOrNull { had(it) in 1..most - some.n } ?: slots.indexOfFirst { it == null || it.isEmpty }
+        if (slot >= 0) put(slot, some.copy(n = had(slot) + some.n))
         return slot.takeIf { it >= 0 }
     }
 
-    /** Which slot so many came out of, or null where none has them. */
-    fun take(goods: Goods, n: Int): Int? {
+    /** Which slot so many came out of, and what, or null where none has them. */
+    fun take(goods: Goods, n: Int): Pair<Int, Some>? {
         val slot = slots.indices.firstOrNull { countOf(slots[it], goods) >= n } ?: return null
-        put(slot, goods, countOf(slots[slot], goods) - n)
-        return slot
+        val had = checkNotNull(holds(slot))
+        put(slot, had.copy(n = had.n - n))
+        return slot to had.copy(n = n)
     }
 
-    fun put(slot: Int, goods: Goods, n: Int) {
-        slots[slot] = if (n == 0) null else CraftItemStack.asBukkitCopy(ItemStack(goods.item, n))
+    fun put(slot: Int, some: Some) {
+        slots[slot] = if (some.n == 0) null else CraftItemStack.asBukkitCopy(some.stack())
     }
 
-    fun holds(slot: Int): Some? = slots[slot]?.takeIf { !it.isEmpty }?.let { Some(CraftItemStack.asNMSCopy(it).item, it.amount) }
+    fun holds(slot: Int): Some? = slots[slot]?.takeIf { !it.isEmpty }?.let(::someOf)
 }
 
 private fun countOf(stack: BukkitItemStack?, goods: Goods) =
@@ -173,7 +191,12 @@ class RollbackModelTest : TracedLoot() {
     }
 
     // One ledger and one world for all of the games, each at a place and with players of its own.
-    private inner class Game(private val seed: Int, private val logs: BlockLogs, private val troubles: List<Trouble>) {
+    private inner class Game(
+        private val seed: Int,
+        private val logs: BlockLogs,
+        private val troubles: List<Trouble>,
+        private val goods: List<Goods> = PLAIN,
+    ) {
         private val random = Random(seed)
         private val west = seed * 1600
         private val chest = Container(world, west + 1, 64, 1, 0)
@@ -231,6 +254,10 @@ class RollbackModelTest : TracedLoot() {
 
         // How much there was of everything right before each rollback, but for what a purge has let go of since.
         private val sums = HashMap<Long, Map<Goods, Int>>()
+
+        // How worn all there are were by then, where nobody owed or was owed anything.
+        private val wears = HashMap<Long, List<Int>>()
+        private val made = ArrayList<Int>()
 
         init {
             now = this
@@ -324,15 +351,22 @@ class RollbackModelTest : TracedLoot() {
                 filed(pos, AIR to STONE, hers)
                 file(Cause.BLOCK_PLACE, Void to placeOf(pos), Some(Goods.STONE.item, 1), hers.id)
             }
-            for ((i, some) in listOf(Some(Items.ENDER_PEARL, 16), Some(Items.ENDER_PEARL, 16), Some(Items.COBBLESTONE, 40)).withIndex()) {
-                ground.slotsAt(chest).set(i, ItemStack(some.item, some.n))
+            for ((i, some) in listOf(first(16), first(16), Some(Items.COBBLESTONE, 40)).withIndex()) {
+                ground.slotsAt(chest).set(i, some.stack())
                 file(Cause.INVENTORY_LOAD, Void to chest.copy(slot = i), some)
             }
             for (one in people) {
-                one.put(0, Goods.PEARL, 5)
-                one.put(1, Goods.STONE, 9)
+                one.put(0, first(5))
+                one.put(1, Some(Items.COBBLESTONE, 9))
             }
             pass(Cause.INVENTORY_LOAD)
+        }
+
+        // So many pearls, or a pick more worn than any before it.
+        private fun first(n: Int) = if (Goods.PICK !in goods) {
+            Some(Items.ENDER_PEARL, n)
+        } else {
+            Some(Goods.PICK.item, 1, (made.size + 1) * 10).also { made += checkNotNull(it.damage) }
         }
 
         private fun filed(pos: BlockPos, turned: Pair<String, String>, by: Person) {
@@ -346,7 +380,8 @@ class RollbackModelTest : TracedLoot() {
         private fun file(cause: Cause, way: Pair<Holder, Holder>, some: Some, by: UUID? = null, spot: WorldBlock? = null) {
             val form = codec.encode(some.item.defaultInstance).form
             unwritten = true
-            log.submit(Transfer(cause, way.first, way.second, form, null, some.n, System.currentTimeMillis(), actor = by, spot = spot))
+            val now = System.currentTimeMillis()
+            log.submit(Transfer(cause, way.first, way.second, form, some.damage, some.n, now, actor = by, spot = spot))
         }
 
         // A disk that refused a row is asked for it again a second later.
@@ -404,7 +439,18 @@ class RollbackModelTest : TracedLoot() {
             return chests + hands + blocks + ground.piles.values.sumOf { countOf(it.stack, goods) }
         }
 
-        private fun sumOfAll() = Goods.entries.associateWith(::sum)
+        private fun sumOfAll() = goods.associateWith(::sum)
+
+        private fun worn(): List<Int> {
+            val lying = people.flatMap { it.slots.toList() } + ground.piles.values.map { it.stack }
+            val stacks = listOf(chest, stash).flatMap { ground.slotsAt(it).all() } + lying.filterNotNull().map(CraftItemStack::asNMSCopy)
+            return stacks.filter { it.item == Goods.PICK.item }.map { someOf(it).damage ?: 0 }.sorted()
+        }
+
+        private fun remember(at: Long) {
+            sums[at] = sumOfAll()
+            if (log.allOwed().isEmpty()) wears[at] = worn()
+        }
 
         private fun steal(goods: Goods) {
             val slots = ground.slotsAt(chest)
@@ -412,51 +458,53 @@ class RollbackModelTest : TracedLoot() {
             if (i < 0) return
             val held = slots.get(i).count
             val n = random.nextInt(1, minOf(held, 9) + 1)
-            val to = thief.give(goods, n) ?: return
+            val some = someOf(slots.get(i), n)
+            val to = thief.give(some) ?: return
             slots.set(i, slots.get(i).copyWithCount(held - n))
             got.merge(goods, n, Int::plus)
-            moved(Cause.CONTAINER_REMOVE, chest.copy(slot = i) to PlayerInv(thief.id, to), Some(goods.item, n), thief)
+            moved(Cause.CONTAINER_REMOVE, chest.copy(slot = i) to PlayerInv(thief.id, to), some, thief)
             steps += "Bob takes $n $goods from the chest"
         }
 
         private fun hoard(goods: Goods) {
             val slots = ground.slotsAt(stash)
-            val n = random.nextInt(1, 6)
+            val n = minOf(random.nextInt(1, 6), goods.item.defaultMaxStackSize)
             val most = goods.item.defaultMaxStackSize - n
             val i = slots.all().indexOfFirst { it.isEmpty || it.item == goods.item && it.count <= most }
-            val from = thief.take(goods, n) ?: return
-            slots.set(i, ItemStack(goods.item, slots.get(i).count + n))
+            val (from, some) = thief.take(goods, n) ?: return
+            slots.set(i, some.copy(n = slots.get(i).count + n).stack())
             hoarded.merge(goods, n, Int::plus)
-            moved(Cause.CONTAINER_ADD, PlayerInv(thief.id, from) to stash.copy(slot = i), Some(goods.item, n), thief)
+            moved(Cause.CONTAINER_ADD, PlayerInv(thief.id, from) to stash.copy(slot = i), some, thief)
             steps += "Bob puts $n $goods into his chest"
         }
 
         private fun drop(who: Person, goods: Goods) {
             val spot = WorldBlock(world, west + if (random.nextInt(4) == 0) 18 else 3, 64, 3)
-            val n = random.nextInt(1, 9)
-            val from = who.take(goods, n) ?: return
+            val n = minOf(random.nextInt(1, 9), goods.item.defaultMaxStackSize)
+            val (from, some) = who.take(goods, n) ?: return
             val at = Location(ground.bukkit, spot.x + 0.5, 64.5, 3.5)
-            val pile = ground.lay(at, stackOf(goods.item, n))
-            moved(Cause.DROP_FROM_HAND, PlayerInv(who.id, from) to ItemEntityRef(pile.id), Some(goods.item, n), who, spot)
+            val pile = ground.lay(at, CraftItemStack.asBukkitCopy(some.stack()))
+            moved(Cause.DROP_FROM_HAND, PlayerInv(who.id, from) to ItemEntityRef(pile.id), some, who, spot)
             steps += "${who.name} drops $n $goods"
         }
 
         private fun pick(who: Person) {
             val pile = ground.piles.values.randomOrNull(random) ?: return
-            val goods = Goods.entries.single { countOf(pile.stack, it) > 0 }
+            val goods = this.goods.single { countOf(pile.stack, it) > 0 }
             val n = pile.stack.amount
-            val to = who.give(goods, n) ?: return
+            val some = someOf(pile.stack)
+            val to = who.give(some) ?: return
             ground.piles.remove(pile.id)
             if (who == thief) got.merge(goods, n, Int::plus)
             val spot = pile.item.location.let { WorldBlock(world, it.blockX, it.blockY, it.blockZ) }
-            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), Some(goods.item, n), who, spot)
+            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), some, who, spot)
             steps += "${who.name} picks up $n $goods"
         }
 
         private fun place() {
             // Never twice in one place: one that a rollback took away is to be counted.
             val pos = BlockPos(west + 5 + placed.size, 64, 5)
-            val from = thief.take(Goods.STONE, 1) ?: return
+            val from = thief.take(Goods.STONE, 1)?.first ?: return
             placed += pos
             ground.put(pos, Blocks.COBBLESTONE.defaultBlockState())
             filed(pos, AIR to STONE, thief)
@@ -493,6 +541,7 @@ class RollbackModelTest : TracedLoot() {
             steps += "/pp purge"
             purged = true
             sums.clear()
+            wears.clear()
             // What is older is not rolled back any more: the newest row of a block stays, and nothing of what fell out of it.
             val until = tick()
             start = until
@@ -513,7 +562,7 @@ class RollbackModelTest : TracedLoot() {
             if (trouble == Trouble.FULL_DISK) refuseOne()
             // In some of the games she looks at the death screen all the while.
             hers.dead = hers.online && seed % 5 == 4
-            val had = Goods.entries.map(hers::count)
+            val had = goods.map(hers::count)
             rollbacks.applyPreview(console)
             settle()
             if (hers.dead) revive(had)
@@ -529,7 +578,7 @@ class RollbackModelTest : TracedLoot() {
 
         // What she was given since would be gone with it.
         private fun revive(had: List<Int>) {
-            for ((goods, n) in Goods.entries.zip(had)) if (hers.count(goods) > n) failures += "the dead are given $goods"
+            for ((goods, n) in goods.zip(had)) if (hers.count(goods) > n) failures += "the dead are given $goods"
             hers.dead = false
             val at = Location(ground.bukkit, west.toDouble(), 64.0, 0.0)
             confiscations.onRespawn(PlayerPostRespawnAsyncEvent(hers.player, at, false, false, false, RespawnReason.DEATH))
@@ -546,7 +595,7 @@ class RollbackModelTest : TracedLoot() {
         private fun told(line: String) {
             unrecorded = unrecorded || "an undone rollback has no records" in line
             halfway = halfway || line.startsWith("Taking back what the rollback gave back failed")
-            for (goods in Goods.entries) {
+            for (goods in this.goods) {
                 val n = Regex("^\\s*(\\d+) ${goods.said} (.*)").find(line)?.groupValues ?: continue
                 if (n[2].startsWith("are beyond") || n[2].startsWith("were lying")) extra.merge(goods, n[1].toInt(), Int::plus)
                 if (n[2].startsWith("could not be put down")) lost.merge(goods, n[1].toInt(), Int::plus)
@@ -555,7 +604,7 @@ class RollbackModelTest : TracedLoot() {
 
         private fun beyondAtJoin(line: String) {
             val (has, of, item) = BEYOND_AT_JOIN.find(line)?.destructured ?: return
-            extra.merge(Goods.entries.single { item in "${it.item}" }, of.toInt() - has.toInt(), Int::plus)
+            extra.merge(goods.single { item in "${it.item}" }, of.toInt() - has.toInt(), Int::plus)
         }
 
         private fun settle() {
@@ -569,7 +618,7 @@ class RollbackModelTest : TracedLoot() {
             }
         }
 
-        private fun picture(): List<String> = Goods.entries.flatMap { goods ->
+        private fun picture(): List<String> = goods.flatMap { goods ->
             val hands = people.map { "${it.name} ${it.count(goods)} owes ${owed(it, goods)}" }
             val lying = ground.piles.values.sumOf { countOf(it.stack, goods) }
             val stored = "chest ${ground.slotsAt(chest).count(goods)}, Bob's ${ground.slotsAt(stash).count(goods)}"
@@ -582,13 +631,14 @@ class RollbackModelTest : TracedLoot() {
             pass(Cause.ROLLBACK)
             tick()
             assertEquals(emptyList<String>(), failures, ::story)
-            for (goods in Goods.entries) {
+            for (goods in this.goods) {
                 val blocks = if (goods == Goods.STONE) blocksGone() else 0
                 val taken = (if (emptied) hoarded[goods] ?: 0 else 0) + if (stripped) got[goods] ?: 0 else 0
                 val gone = blocks + (lost[goods] ?: 0) + taken
                 val bounds = total.getValue(goods) - gone..total.getValue(goods) + (extra[goods] ?: 0) + if (unrecorded) blocks else 0
                 assertTrue(halfway || sum(goods) in bounds) { "$goods: ${sum(goods)} and not $bounds${story()}" }
             }
+            assertEquals(emptyList<Int>(), worn().filter { it !in made }) { "nobody made one as worn as that${story()}" }
             val places = listOf(chest, stash)
                 .flatMap { at -> ground.slotsAt(at).all().mapIndexed { i, stack -> at.copy(slot = i) to stack } }
             val lying = ground.piles.values.map { ItemEntityRef(it.id) to CraftItemStack.asNMSCopy(it.stack) }
@@ -604,7 +654,7 @@ class RollbackModelTest : TracedLoot() {
 
         // What players do, whoever of them is there.
         private fun act() {
-            val goods = Goods.entries.random(random)
+            val goods = this.goods.random(random)
             when (random.nextInt(14)) {
                 0 -> pick(people[2])
                 1, 2, 3 -> if (hers.online) drop(hers, goods)
@@ -658,7 +708,7 @@ class RollbackModelTest : TracedLoot() {
             fun drops() {
                 val at = Location(ground.bukkit, west + 3.5, 64.5, 3.5)
                 val pile = ground.lay(at, stackOf(Goods.STONE.item, 6))
-                val way = PlayerInv(hers.id, checkNotNull(hers.take(Goods.STONE, 6))) to ItemEntityRef(pile.id)
+                val way = PlayerInv(hers.id, checkNotNull(hers.take(Goods.STONE, 6)).first) to ItemEntityRef(pile.id)
                 moved(Cause.DROP_FROM_HAND, way, Some(Goods.STONE.item, 6), hers, WorldBlock(world, west + 3, 64, 3))
             }
 
@@ -721,7 +771,7 @@ class RollbackModelTest : TracedLoot() {
         // she is there again; not all of it lands.
         private fun undoneScattered(last: Long): Long {
             val got = rolledBack(HANDS_OF_ALICE, start, last, Trouble.NONE)
-            if (hers.online) for (goods in Goods.entries) drop(hers, goods)
+            if (hers.online) for (goods in this.goods) drop(hers, goods)
             if (random.nextBoolean()) pick(people.drop(1).filter { it.online }.random(random))
             if (random.nextInt(3) == 0) connect(hers)
             val undone = rolledBack(UNDO, got, got, listOf(Trouble.NONE, Trouble.FEW_PILES).filter { it in troubles }.randomOrNull(random))
@@ -732,7 +782,7 @@ class RollbackModelTest : TracedLoot() {
         // and then; what went smoothly is run once more or undone at once.
         private fun rolledBack(words: String, since: Long, last: Long, wrong: Trouble? = null): Long {
             val before = tick()
-            sums[before] = sumOfAll()
+            remember(before)
             val (was, talk) = picture() to said.size
             trouble = wrong ?: if (random.nextBoolean()) Trouble.NONE else troubles.random(random)
             if (trouble != Trouble.NONE) steps += "with $trouble:"
@@ -749,6 +799,7 @@ class RollbackModelTest : TracedLoot() {
         // Whatever went wrong with what is undone, all of it is there again.
         private fun undone(since: Long) {
             sums[since]?.let { assertEquals(it, sumOfAll()) { "not all is back${story()}" } }
+            if (log.allOwed().isEmpty()) wears[since]?.let { assertEquals(it, worn()) { "not as worn as they were${story()}" } }
             halfway = false
         }
 
@@ -757,7 +808,7 @@ class RollbackModelTest : TracedLoot() {
             val then = picture()
             val owing = { of: List<String> -> of.any { "owes" in it && !it.endsWith(" 0") } }
             val now = tick()
-            sums[now] = sumOfAll()
+            remember(now)
             return when (random.nextInt(9)) {
                 0, 1 -> {
                     val anew = rollback(words, since)
@@ -796,14 +847,16 @@ class RollbackModelTest : TracedLoot() {
         for (saddle in listOf(true, false)) played(if (saddle) 1 else 2) { previewOfAHorseKilled(saddle) }
     }
 
-    private fun play(seeds: Iterable<Int>, troubles: List<Trouble>) = BlockLogs(dir.resolve("blocks"), log).use { logs ->
-        logs.open(world)
-        val one = System.getenv("MODEL_SEED")?.toInt()
-        for (seed in if (one == null) seeds else listOf(one)) {
-            try {
-                Game(seed, logs, troubles).play()
-            } catch (failure: Throwable) {
-                throw AssertionError("MODEL_SEED=$seed: ${failure.message}", failure)
+    private fun play(seeds: Iterable<Int>, troubles: List<Trouble>, goods: List<Goods> = PLAIN) {
+        BlockLogs(dir.resolve("blocks"), log).use { logs ->
+            logs.open(world)
+            val one = System.getenv("MODEL_SEED")?.toInt()
+            for (seed in if (one == null) seeds else listOf(one)) {
+                try {
+                    Game(seed, logs, troubles, goods).play()
+                } catch (failure: Throwable) {
+                    throw AssertionError("MODEL_SEED=$seed: ${failure.message}", failure)
+                }
             }
         }
     }
@@ -811,6 +864,10 @@ class RollbackModelTest : TracedLoot() {
     @Test
     fun `nothing is made and nothing is lost by rollbacks and their undoing`() =
         play((1..(System.getenv("MODEL_SEEDS")?.toInt() ?: GAMES)).toSet() + RARE, TROUBLES)
+
+    @Test
+    fun `nothing worn comes back repaired`() =
+        play((1..(System.getenv("MODEL_SEEDS")?.toInt() ?: WORN_GAMES)).toSet() + WORN_RARE, TROUBLES, listOf(Goods.PICK, Goods.STONE))
 
     @Test
     fun `nor where the disk refuses a write halfway`() = play(1..GAMES_ON_A_FULL_DISK, listOf(Trouble.FULL_DISK))

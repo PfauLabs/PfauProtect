@@ -91,7 +91,7 @@ class GroundPilesTest : TracedLoot() {
         tools.items.mergedInto.put(gone.uuid, into)
         val missing = ArrayList<Int>()
         val taken = ArrayList<Int>()
-        Pursuit(tools, Giving(tools), Order(alice, sender = null), { _, n -> missing += n }) { _, n -> taken += n }
+        Pursuit(tools, Giving(tools), Order(alice, sender = null), { _, n -> missing += n }) { _, n, _ -> taken += n }
             .take(listOf(Owed(Lying(gone.uuid), log.forms.lookup(form)!!, 3)))
         log.drain()
 

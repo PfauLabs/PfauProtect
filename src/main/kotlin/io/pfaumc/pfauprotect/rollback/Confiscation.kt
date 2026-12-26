@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerHolder
@@ -31,15 +32,18 @@ import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.UndoNote
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.wornOf
 import io.pfaumc.pfauprotect.rewriteStash
 import io.pfaumc.pfauprotect.sayNamed
 import io.pfaumc.pfauprotect.stashContents
 import io.pfaumc.pfauprotect.storage.Answer
 import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
+import net.minecraft.core.component.DataComponents
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.command.CommandSender
@@ -220,7 +224,7 @@ class Confiscations(
                                     Pursuit(tools, giving, order, ended = { ledger.chases.end(run) })
                                         .fromPlayer(player, listOf(trails.getValue(item)))
                                 } else {
-                                    val gift = Gift(item.formId, -item.qty, item.slots, item.since, item.debt.answer)
+                                    val gift = Gift(item.formId, -item.qty, item.debt.kept, item.since, item.debt.answer)
                                     giving.toPlayer(player, gift, made, order)
                                 }
                             }
@@ -252,17 +256,18 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     /** Takes away what came into a player's hands, its postings marked as given back. [hands] are theirs, by the move's number. */
     fun takeAway(move: HandMove, hands: PlayerInv, order: Order) {
         val lay = move.origin.lay
-        val taken = { formId: Long, n: Int ->
-            if (lay != null) {
-                val gift = Gift(formId, n, asOf = move.origin.at, answer = got(order, formId, hands, n))
-                giving.layDown(Laid(lay, gift, move.origin.out), order)
+        val wear = Wear(move.origin)
+        val taken = { formId: Long, n: Int, worn: List<Int> ->
+            wear.next(formId, n, worn).also { kept ->
+                val gift = Gift(formId, n, kept, move.origin.at, got(order, formId, hands, n))
+                if (lay != null) giving.layDown(Laid(lay, gift, move.origin.out), order)
             }
         }
-        Pursuit(tools, giving, order, taken = taken).take(move.owed.map { it.at(hands) })
+        Pursuit(tools, giving, order) { formId, n, worn -> taken(formId, n, worn) }.take(move.owed.map { it.at(hands) })
         // What they were to get and never got is as good as taken.
         for (item in move.owed.filter { it.taker is Vanished }) {
-            taken(item.formId, item.qty)
-            paidBy(payerOf(item), item, hands, order)
+            val worn = taken(item.formId, item.qty, emptyList()).worn
+            paidBy(payerOf(item), item, hands, order, worn)
         }
         mark(move, hands, order)
     }
@@ -273,9 +278,9 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     private fun payerOf(item: Owed) = (item.taker as Vanished).entity.let { if (it == NOBODY) Void else PlayerInv(it, 0) }
 
     // On record as paid for what the hands of the move got, with nothing moved now.
-    private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order) {
+    private fun paidBy(who: Holder, item: Owed, hands: PlayerInv, order: Order, worn: List<Int> = emptyList()) {
         if (order.run == 0L) return
-        val party = Party(who, since = if (item.since > 0) item.since else order.run)
+        val party = Party(who, since = if (item.since > 0) item.since else order.run, worn = worn)
         tools.note(ledger.form(item.formId), listOf(Settlement(order.run, item.formId, Share(hands, item.qty), party)))
     }
 
@@ -308,13 +313,14 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
      * out of nothing.
      */
     fun restore(move: HandMove, hands: PlayerInv, order: Order) {
-        val back = { formId: Long, n: Int ->
-            val answer = got(order, formId, hands, n)
-            giving.give(move.player, Gift(formId, n, move.origin.slots[formId].orEmpty(), move.origin.at, answer), order)
+        val wear = Wear(move.origin)
+        val giveBack = { formId: Long, n: Int, worn: List<Int> ->
+            wear.next(formId, n, worn).also { kept ->
+                giving.give(move.player, Gift(formId, n, kept, move.origin.at, got(order, formId, hands, n)), order)
+            }
         }
         val fromNothing = { formId: Long, n: Int ->
-            back(formId, n)
-            paidBy(Void, Owed(Carrier(move.player), formId, n), hands, order)
+            paidBy(Void, Owed(Carrier(move.player), formId, n), hands, order, giveBack(formId, n, emptyList()).worn)
         }
         // What went between the read and the take (a pile no longer there, what its taker used up and put
         // nowhere to be found) is gone for good like a burned pile, and given out of nothing the same way,
@@ -325,10 +331,10 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         // One let off a debt they had not paid gets nothing: they have it.
         val (own, others) = held.partition { move.origin.undoes && it.taker == Carrier(move.player) }
         for (item in own) paidBy(PlayerInv(move.player, 0), item, hands, order)
-        Pursuit(tools, giving, order, gone = gone, taken = back).take(others.map { it.at(hands) })
+        Pursuit(tools, giving, order, gone = gone) { formId, n, worn -> giveBack(formId, n, worn) }.take(others.map { it.at(hands) })
         for (item in vanished) {
-            back(item.formId, item.qty)
-            paidBy(if (move.origin.undoes) payerOf(item) else Void, item, hands, order)
+            val worn = giveBack(item.formId, item.qty, emptyList()).worn
+            paidBy(if (move.origin.undoes) payerOf(item) else Void, item, hands, order, worn)
         }
         mark(move, hands, order)
     }
@@ -340,10 +346,25 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
     /** Takes the bucket with the mob from whoever [has] it and gives as many of the one it was back. */
     fun exchange(bucket: Bucketed, has: Owed, order: Order) {
         val mob = EntitySlot(bucket.mob, 0)
-        val give = { _: Long, n: Int ->
+        val give = { _: Long, n: Int, _: List<Int> ->
             giving.give(bucket.player, Gift(bucket.empty, n, answer = got(order, bucket.empty, mob, n)), order)
         }
         Pursuit(tools, giving, order, taken = give).take(listOf(has.at(mob)))
+    }
+}
+
+/**
+ * Hands out how what one move gives back was, in the order it was lost in, whichever threads ask. Where that is not on
+ * record it is as it was taken.
+ */
+private class Wear(origin: Origin) {
+    private val left = HashMap(origin.kept)
+
+    @Synchronized
+    fun next(formId: Long, n: Int, taken: List<Int>): Kept {
+        val kept = left[formId] ?: Kept()
+        left[formId] = kept.after(n)
+        return Kept(kept.slots, kept.worn.take(n).ifEmpty { taken })
     }
 }
 
@@ -414,12 +435,17 @@ internal class Order(
     /** What [n] of [item] taken from [party] settle, place by place. With [swap] they were taken as something made of them. */
     fun settle(item: Owed, n: Int, party: Party, swap: Swap? = null): List<Settlement> {
         val shares = answers(item, n).orEmpty()
-        return shares.map { Settlement(run, item.formId, it, party, swap.takeIf { shares.size == 1 }) }
+        var worn = party.worn
+        return shares.map { share ->
+            val theirs = party.wearing(worn.take(share.qty))
+            worn = worn.drop(share.qty)
+            Settlement(run, item.formId, share, theirs, swap.takeIf { shares.size == 1 })
+        }
     }
 
     /** The rows of a take, cut where one place's share ends and the next one's begins, each with what it settles. */
     fun answered(item: Owed, rows: List<Transfer>, party: Party): List<Transfer> = rows.flatMap { row ->
-        val settled = settle(item, row.qty, party)
+        val settled = settle(item, row.qty, party.wearing(wornOf(listOf(row.damage))))
         val rest = row.qty - settled.sumOf { it.share.qty }
         settled.map { row.part(it.share.qty, listOf(it)) } + listOfNotNull(if (rest > 0) row.part(rest, emptyList()) else null)
     }
@@ -504,14 +530,14 @@ internal class Tools(
 }
 
 /**
- * So many of a form for a player, into the slots it left first. A box or a bundle among them comes back as it
- * was at `asOf`; at 0, which is also what a debt from before that moment was kept says, as its form alone. `answer` is what
- * an earlier rollback took it for.
+ * So many of a form for a player, [kept] as they had them: into the slots they left first. A box or a bundle among them
+ * comes back as it was at `asOf`; at 0, which is also what a debt from before that moment was kept says, as its form alone.
+ * `answer` is what an earlier rollback took it for.
  */
 internal class Gift(
     val formId: Long,
     val qty: Int,
-    val slots: List<Int> = emptyList(),
+    val kept: Kept = Kept(),
     val asOf: Long = 0,
     val answer: Answer? = null,
 )
@@ -562,7 +588,7 @@ internal class Giving(private val tools: Tools) {
     }
 
     private fun owe(player: UUID, gift: Gift, order: Order) {
-        ledger.owe(player, Debt(gift.formId, -gift.qty, order.actor, gift.asOf, gift.slots, gift.answer))
+        ledger.owe(player, Debt(gift.formId, -gift.qty, order.actor, gift.asOf, gift.kept, gift.answer))
         for (missed in order.missing.postpone(player, gift.formId, gift.qty)) missed.pursuit.owe(player, missed.item)
     }
 
@@ -608,20 +634,23 @@ internal class Giving(private val tools: Tools) {
     }
 
     private fun drop(at: Location, laid: Laid, made: Made, order: Order, lost: (Int) -> Unit) {
-        val form = ledger.form(laid.gift.formId) ?: return
+        val gift = laid.gift
+        val form = ledger.form(gift.formId) ?: return
         val now = System.currentTimeMillis()
-        val shares = Shares(laid.gift.answer?.shares.orEmpty())
-        var left = laid.gift.qty
+        val shares = Shares(gift.answer?.shares.orEmpty())
+        var left = gift.qty
         while (left > 0) {
             val n = minOf(left, made.stack.maxStackSize)
-            val stack = CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n))
+            val stack = made.piece(gift, gift.qty - left, n)
             val pile = at.world.dropItem(at, stack) { tools.items.forgetBirth(it.uniqueId, n) }
             // Another plugin would not have it there.
             if (!pile.isInWorld) return lost(left)
+            val worn = gift.kept.worn.drop(gift.qty - left).take(n)
             left -= n
-            val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out)
-            val notes = shares.take(n).map { Settlement(order.run, laid.gift.formId, it, party) }
-            tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), form, n, order, notes)))
+            val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out, worn)
+            val notes = shares.take(n).map { Settlement(order.run, gift.formId, it, party) }
+            val key = ItemKey(form, worn.firstOrNull()?.takeIf { it > 0 })
+            tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), key, n, order, notes)))
         }
         if (made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
     }
@@ -644,7 +673,7 @@ internal class Giving(private val tools: Tools) {
         }
         if (added > 0 && made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(System.currentTimeMillis(), order.actor) })
         val rest = got(player, gift, added, form)
-        if (left > 0) tools.offThread { owe(player.uniqueId, Gift(gift.formId, left, gift.slots, gift.asOf, rest), order) }
+        if (left > 0) tools.offThread { owe(player.uniqueId, Gift(gift.formId, left, gift.kept.after(added), gift.asOf, rest), order) }
         val change = gift.answer?.swap?.takeIf { added > 0 && it.gaveQty > 0 }
         if (change != null) {
             Pursuit(tools, this, order).fromPlayer(player, listOf(Owed(Carrier(player.uniqueId), change.gaveForm, change.gaveQty)))
@@ -665,17 +694,17 @@ internal class Giving(private val tools: Tools) {
     // Back where it was first, while that slot is empty, the rest wherever it fits. What did not fit.
     private fun fill(inventory: Inventory, made: Made, gift: Gift): Int {
         val free = { slot: Int -> slot in 0 until inventory.size && inventory.getItem(slot)?.type?.isAir != false }
-        return addTo(inventory, made, intoFirstSlots(made, gift, free, inventory::setItem))
+        return addTo(inventory, made, gift, intoFirstSlots(made, gift, free, inventory::setItem))
     }
 
     // Into the slots it was first in, while they are free. What is left.
     private fun intoFirstSlots(made: Made, gift: Gift, free: (Int) -> Boolean, put: (Int, ItemStack) -> Unit): Int {
         var rest = gift.qty
-        for (slot in gift.slots.distinct()) {
+        for (slot in gift.kept.slots.distinct()) {
             if (rest == 0) break
             if (free(slot)) {
                 val n = minOf(rest, made.stack.maxStackSize)
-                put(slot, CraftItemStack.asBukkitCopy(made.stack.copyWithCount(n)))
+                put(slot, made.piece(gift, gift.qty - rest, n))
                 rest -= n
             }
         }
@@ -694,7 +723,7 @@ internal class Giving(private val tools: Tools) {
         if (rest > 0) {
             val storage = Bukkit.createInventory(null, player.inventory.storageContents.size)
             for (i in 0 until storage.size) storage.setItem(i, after.getOrNull(i))
-            rest = addTo(storage, made, rest)
+            rest = addTo(storage, made, gift, rest)
             for (i in 0 until storage.size) after[i] = storage.getItem(i)
         }
         val now = System.currentTimeMillis()
@@ -712,8 +741,19 @@ internal class Giving(private val tools: Tools) {
     }
 }
 
-// What did not fit.
-private fun addTo(inventory: Inventory, made: Made, qty: Int): Int {
-    if (qty == 0) return 0
-    return inventory.addItem(CraftItemStack.asBukkitCopy(made.stack.copyWithCount(qty))).values.sumOf { it.amount }
+// [n] of it from the [first] of the gift on, as worn as that one was.
+private fun Made.piece(gift: Gift, first: Int, n: Int): ItemStack {
+    val piece = stack.copyWithCount(n)
+    gift.kept.worn.getOrNull(first)?.takeIf { it > 0 }?.let { piece.set(DataComponents.DAMAGE, it) }
+    return CraftItemStack.asBukkitCopy(piece)
+}
+
+// The last [qty] of the gift. What did not fit.
+private fun addTo(inventory: Inventory, made: Made, gift: Gift, qty: Int): Int {
+    val pieces = when {
+        qty == 0 -> emptyList()
+        gift.kept.worn.isEmpty() -> listOf(made.piece(gift, 0, qty))
+        else -> (gift.qty - qty until gift.qty).map { made.piece(gift, it, 1) }
+    }
+    return pieces.sumOf { piece -> inventory.addItem(piece).values.sumOf { it.amount } }
 }

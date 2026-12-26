@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerHolder
@@ -18,9 +19,11 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.model.wornOf
 import io.pfaumc.pfauprotect.storage.Answer
 import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.Exchange
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.RunNote
@@ -40,8 +43,10 @@ private const val TAKEN_ROWS = 1000
  */
 internal class Laid(val at: WorldBlock, val gift: Gift, val out: PostingRef? = null, val undoes: List<PostingRef> = emptyList()) {
     /** The one row of a [pile] put down there. It says where, for its chunk to be held once the pile is looked for. */
-    fun row(pile: ItemEntityRef, form: ByteArray, n: Int, order: Order, notes: List<Settlement>) =
-        Transfer(Cause.ROLLBACK, Void, pile, form, null, n, System.currentTimeMillis(), actor = order.actor, spot = at, notes = notes)
+    fun row(pile: ItemEntityRef, item: ItemKey, n: Int, order: Order, notes: List<Settlement>): Transfer {
+        val now = System.currentTimeMillis()
+        return Transfer(Cause.ROLLBACK, Void, pile, item.form, item.damage, n, now, actor = order.actor, spot = at, notes = notes)
+    }
 }
 
 /** What commands did to piles, each form of a pile by itself: what one took off it and another put back comes to nothing. */
@@ -66,7 +71,8 @@ internal class Commanded(rows: List<LedgerEntry>) {
             val answer = Answer(run, out.itemFormId, listOf(Share(out.holder, -n))).takeIf { run != 0L }
             val whole = if (n == -out.qty) listOf(out) else all.filter { it !in put } + out
             val undoes = if (whole.sumOf { it.qty } == -n) whole.map { it.ref } else emptyList()
-            Laid(checkNotNull(out.spot), Gift(out.itemFormId, n, asOf = out.timestamp, answer = answer), out.ref, undoes)
+            val kept = Kept(worn = wornOf(listOf(out.damage)))
+            Laid(checkNotNull(out.spot), Gift(out.itemFormId, n, kept, out.timestamp, answer), out.ref, undoes)
         }
     }
 }
@@ -110,7 +116,8 @@ private class Pending(val item: OwedItem) {
     fun rest(): Debt? {
         val left = Answer(answer.run, answer.formId, shares)
         val signed = if (item.qty > 0) qty else -qty
-        return if (qty > 0) Debt(item.formId, signed, item.actor, item.since, item.slots, left) else null
+        val kept = item.debt.kept.after(abs(item.qty) - qty)
+        return if (qty > 0) Debt(item.formId, signed, item.actor, item.since, kept, left) else null
     }
 }
 
@@ -381,7 +388,8 @@ internal class Undoing(
         debt.drop(site.place, n)
         released += Owed(Carrier(debt.item.player), debt.answer.formId, n)
         // What was to be given back was kept with the moment it was taken at, what was to be paid with when to look from.
-        val party = Party(PlayerInv(debt.item.player, 0), debt.item.since, if (here < 0) debt.item.since else 0)
+        val worn = debt.item.debt.kept.after(abs(debt.item.qty) - debt.qty - n).worn.take(n)
+        val party = Party(PlayerInv(debt.item.player, 0), debt.item.since, if (here < 0) debt.item.since else 0, worn = worn)
         file(debt.answer.formId, Share(site.place, if (here > 0) -n else n), party, debt.answer.swap)
         return n
     }
@@ -408,16 +416,18 @@ internal class Undoing(
     // To who paid for it, on their next join if need be; what no player did, to where it lay.
     private fun returning(one: Settlement, rest: Int, answer: Answer, lay: WorldBlock?) {
         val who = one.party.who
+        // The last of what is undone of it: the rest of that went back with its own rows.
+        val kept = Kept(worn = one.party.worn.drop(undone.getValue(one) - rest).take(rest))
         if (who is PlayerHolder) {
             // What was made of it goes back as it was, and what was given for that is taken again; a part of it cannot.
             val swap = one.swap?.takeIf { rest == one.share.qty }
             owing += who.uuid to if (swap == null) {
-                Debt(one.formId, -rest, order.actor, one.party.at, answer = answer)
+                Debt(one.formId, -rest, order.actor, one.party.at, kept, answer)
             } else {
                 Debt(swap.tookForm, -swap.tookQty, order.actor, answer = Answer(order.run, one.formId, answer.shares, swap))
             }
         } else if (who != Void && lay != null) {
-            laid += Laid(lay, Gift(one.formId, rest, asOf = one.party.at, answer = answer), one.party.ref)
+            laid += Laid(lay, Gift(one.formId, rest, kept, one.party.at, answer), one.party.ref)
         }
     }
 
@@ -569,7 +579,8 @@ internal class Undoing(
             if (owed.isEmpty()) return
             val nowhere = back || party.who is PlayerHolder || party.who == Void
             val lay = if (nowhere) null else party.source as? WorldBlock ?: party.who.block ?: note.spot
-            moves += HandMove(to, back, owed, marks, Origin(at = party.at, spot = note.spot, undoes = true, lay = lay, out = party.ref))
+            val kept = mapOf(owed.first().formId to Kept(worn = party.worn))
+            moves += HandMove(to, back, owed, marks, Origin(kept, party.at, note.spot, undoes = true, lay, party.ref))
         }
     }
 }

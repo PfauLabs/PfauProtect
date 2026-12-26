@@ -6,6 +6,7 @@ import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.MenuSlot
 import io.pfaumc.pfauprotect.model.PlayerCursor
@@ -16,6 +17,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.model.wornOf
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import java.util.UUID
@@ -37,12 +39,12 @@ internal class HandMove(
 )
 
 /**
- * The slots a player lost each form from, and when: it goes back there, as it was then. [spot] is where it happened. [undoes]
+ * How each form a player lost was with them, and when: it goes back there, as it was then. [spot] is where it happened. [undoes]
  * is set where an earlier rollback's move is undone: only what is really got back goes on, to the player or, taken off the
  * ground or out of a chest then, to where it lay.
  */
 internal class Origin(
-    val slots: Map<Long, List<Int>> = emptyMap(),
+    val kept: Map<Long, Kept> = emptyMap(),
     val at: Long = 0,
     val spot: WorldBlock? = null,
     val undoes: Boolean = false,
@@ -141,7 +143,8 @@ internal class HandReader(
     private fun giveBack(player: UUID, entry: LedgerEntry, owed: List<Owed>, mark: PostingRef): HandMove? {
         if (owed.isEmpty()) return null
         val slot = (entry.holder as? PlayerInv ?: entry.holder as? PlayerEquip)?.slot
-        val origin = Origin(slot?.let { mapOf(entry.itemFormId to listOf(it)) }.orEmpty(), entry.timestamp, spotOf(entry))
+        val kept = Kept(listOfNotNull(slot), wornOf(listOf(entry.damage)))
+        val origin = Origin(mapOf(entry.itemFormId to kept), entry.timestamp, spotOf(entry))
         return HandMove(player, back = true, owed, listOf(mark), origin)
     }
 }
@@ -359,7 +362,7 @@ internal class Fallen(
     /** The whole of `back` returned to the victim, every birth of a pile marked by it but what is [cut]. */
     fun move(back: List<Owed>): HandMove {
         val left = read.values.flatten().filter { it.itemFormId in cut }.mapTo(HashSet()) { it.ref }
-        return HandMove(death.uuid, back = true, back, births().values.flatten() - left, Origin(slots(), death.timestamp, fell))
+        return HandMove(death.uuid, back = true, back, births().values.flatten() - left, Origin(kept(), death.timestamp, fell))
     }
 
     /**
@@ -370,14 +373,14 @@ internal class Fallen(
         ?: death.drops.associateWith { pile -> birthsOf(read.getValue(pile)).map { it.ref } }
 
     /**
-     * Where on the victim each item fell out of, by form: the slots its piles were born from. Armour goes
-     * back onto the body and a shield into the off hand, not into the first free pocket.
+     * How each item was on the victim, by form: where it fell out of, the slots its piles were born from, and how worn.
+     * Armour goes back onto the body and a shield into the off hand, not into the first free pocket.
      */
-    fun slots(): Map<Long, List<Int>> =
-        totem?.let { mapOf(it.itemFormId to listOf(it.holder.slot)) } ?: death.drops.flatMap { read.getValue(it) }
-            .filter { it.qty > 0 && it.cause == Cause.DEATH_DROP }
-            .mapNotNull { row -> (row.counterparty as? PlayerHolder)?.takeIf { it.uuid == death.uuid }?.let { row.itemFormId to it.slot } }
-            .groupBy({ it.first }, { it.second })
+    fun kept(): Map<Long, Kept> =
+        totem?.let { mapOf(it.itemFormId to Kept(listOf(it.holder.slot))) } ?: death.drops.flatMap { read.getValue(it) }
+            .filter { it.qty > 0 && it.cause == Cause.DEATH_DROP && (it.counterparty as? PlayerHolder)?.uuid == death.uuid }
+            .groupBy { it.itemFormId }
+            .mapValues { (_, all) -> Kept(all.map { it.counterparty.slot }, wornOf(all.map { it.damage })) }
 
     // Piles an earlier rollback already gave the victim back.
     private fun restituted(): Set<UUID> {

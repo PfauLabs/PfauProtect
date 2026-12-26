@@ -9,6 +9,7 @@ import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Nested
@@ -27,6 +28,7 @@ import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -352,12 +354,40 @@ class StorageTest : OneLedger() {
     // value after `since`, which is written as zero to keep its place.
     @Test
     fun `a debt keeps the slots it goes back to`() {
-        log.owe(alice, Debt(7, -1, bob, slots = listOf(40)))
-        log.owe(alice, Debt(8, -1, null, T0, listOf(3, 4)))
+        log.owe(alice, Debt(7, -1, bob, kept = Kept(listOf(40))))
+        log.owe(alice, Debt(8, -1, null, T0, Kept(listOf(3, 4))))
         log.owe(alice, 9, 2, null)
 
-        assertEquals(listOf(listOf(40), listOf(3, 4), emptyList()), log.owedBy(alice).map { it.slots })
+        assertEquals(listOf(listOf(40), listOf(3, 4), emptyList()), log.owedBy(alice).map { it.debt.kept.slots })
         assertEquals(listOf(0L, T0, 0L), log.owedBy(alice).map { it.since })
+    }
+
+    // By its form alone a worn tool would come back as good as new, out of a debt and out of what a rollback settled.
+    @Test
+    fun `a debt and a settlement keep how worn an item was`() {
+        log.owe(alice, Debt(7, -2, bob, T0, Kept(listOf(40), listOf(0, 12))))
+        val answer = Answer(T0 + 9, 7, listOf(Share(chest, -1)))
+        log.owe(alice, Debt(7, -1, bob, T0, Kept(worn = listOf(300)), answer))
+        val party = Party(PlayerInv(alice, 0), T0, T0 + 1, worn = listOf(5, 6, 0))
+        val pile = Party(PlayerInv(bob, 0), T0, source = chest.copy(slot = 0), worn = listOf(9))
+        val notes = listOf(party, pile).map { Settlement(T0, 7, Share(chest, it.worn.size), it) }
+        log.submit(Transfer(Cause.ROLLBACK, chest, Void, byteArrayOf(1), null, 1, T0, notes = notes))
+        reopen()
+
+        val (bare, answering) = log.owedBy(alice).map { it.debt }
+        assertEquals(listOf(listOf(40), listOf(0, 12)), listOf(bare.kept.slots, bare.kept.worn))
+        assertNull(bare.answer)
+        assertEquals(listOf(listOf(300), listOf(7L)), listOf(answering.kept.worn, listOf(answering.answer!!.formId)))
+        val (first, second) = log.settled(T0, chest).sortedBy { -it.share.qty }
+        assertEquals(listOf(5, 6, 0), first.party.worn)
+        assertNull(first.party.source ?: first.party.ref)
+        assertEquals(listOf(9), second.party.worn)
+        assertEquals(chest.copy(slot = 0), second.party.source)
+        assertNotNull(second.party.ref)
+        // The first of them went back: the rest are as they were.
+        log.exchange(Exchange(undone = mapOf(first to 1)))
+        log.drain()
+        assertEquals(listOf(6, 0), log.settled(T0, chest).first { it.share.qty == 2 }.party.worn)
     }
 
     // What a debt answers for trails the slots, and one written before there was any reads as one without.

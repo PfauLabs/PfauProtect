@@ -561,7 +561,7 @@ class ConfiscationTest : TracedLoot() {
         )
         val tools = toolsOf(testCodec(), "getServer" to stub(Server::class.java, mapOf("getAsyncScheduler" to async)))
         val heard = ArrayList<Int>()
-        Pursuit(tools, Giving(tools), Order(alice, sender = null)) { _, n -> heard += n }.take(listOf(Owed(Carrier(bob), 5, 3)))
+        Pursuit(tools, Giving(tools), Order(alice, sender = null)) { _, n, _ -> heard += n }.take(listOf(Owed(Carrier(bob), 5, 3)))
 
         assertEquals(0 to emptyList<Int>(), log.owedBy(bob).size to heard)
         queued.single()()
@@ -630,7 +630,7 @@ class ConfiscationTest : TracedLoot() {
             val steps = listOf(
                 { gems.give(player, 10, order) },
                 {
-                    Pursuit(gems.tools, gems.giving, order) { _, n -> taken += n }
+                    Pursuit(gems.tools, gems.giving, order) { _, n, _ -> taken += n }
                         .fromPlayer(player, listOf(Owed(Carrier(bob), gems.id, 32)))
                 },
             )
@@ -985,7 +985,7 @@ class PutAwayTest : TracedLoot() {
         val grid = arrayOf(stackOf(Items.DIAMOND, 1), stackOf(Items.DIAMOND, 20), null)
         val taken = ArrayList<Int>()
         val player = carrying(arrayOf(stackOf(Items.DIAMOND, 5)), grid)
-        Pursuit(gems.tools, gems.giving, Order(alice, sender = null, T0 + 1_000)) { _, n -> taken += n }
+        Pursuit(gems.tools, gems.giving, Order(alice, sender = null, T0 + 1_000)) { _, n, _ -> taken += n }
             .fromPlayer(player, listOf(Owed(Carrier(bob), gems.id, 12)))
 
         assertEquals(listOf(12), taken)
@@ -1008,7 +1008,7 @@ class PutAwayTest : TracedLoot() {
         val taken = ArrayList<Int>()
         val trail = Trail(conversions = listOf(Conversion(log.forms.lookup(block)!!, 9, 1)))
         val owed = listOf(Owed(Carrier(bob), gems.id, 7, trail).at(chest))
-        Pursuit(gems.tools, gems.giving, order, ended = { ended++ }) { _, n -> taken += n }.fromPlayer(gems.online!!, owed)
+        Pursuit(gems.tools, gems.giving, order, ended = { ended++ }) { _, n, _ -> taken += n }.fromPlayer(gems.online!!, owed)
 
         assertEquals(listOf(7) to 1, taken to ended)
         assertEquals(listOf(Material.DIAMOND_BLOCK to 1, Material.DIAMOND to 2), slots.map { it?.type to it?.amount })

@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.Answer
 import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.Exchange
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.RunNote
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -113,6 +114,22 @@ class UndoingTest : TracedLoot() {
         assertEquals(mapOf(Carrier(bob) to 5), summed(again.owed))
         assertEquals(listOf(chest to 5), again.owed.flatMap { it.shares.rest }.map { it.place to it.qty })
         assertTrue(again.owing.isEmpty())
+    }
+
+    // The same tool all three of them, but for the wear: each comes back as it was, whichever part of them is undone first.
+    @Test
+    fun `what was taken comes back as worn as it was`() {
+        steal(3)
+        filed(first, paid(first, 3, Party(PlayerInv(bob, 0), T0, worn = listOf(5, 0, 7))))
+
+        undo(second, undid(first, -2)).done()
+        assertEquals(listOf(5, 0), log.owedBy(bob).single().debt.kept.worn)
+        // They did not get it yet, and one of them is not to: the other is still owed as it was, and so is the one let off.
+        val struck = undo(third, undid(second, 1)).done(third)
+        assertEquals(listOf(listOf(5)), struck.exchange().filed.map { it.party.worn })
+        assertEquals(listOf(0), log.owedBy(bob).single().debt.kept.worn)
+        val rest = undo(third + 10_000, undid(first, -1))
+        assertEquals(listOf(listOf(7)), rest.owing.map { (_, debt) -> debt.kept.worn })
     }
 
     @Test
@@ -248,7 +265,7 @@ class UndoingTest : TracedLoot() {
         val laid = undo(second, Undid(spot, spot, first + 10)).done().laid.single()
         val again = pile()
         val party = Party(again, second, second, spot, laid.out)
-        log.submit(laid.row(again, diamond, 5, Order(alice, null, second), listOf(paid(second, -5, party, spot))))
+        log.submit(laid.row(again, ItemKey(diamond, null), 5, Order(alice, null, second), listOf(paid(second, -5, party, spot))))
         log.drain()
         assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), anew())
 
@@ -260,7 +277,7 @@ class UndoingTest : TracedLoot() {
         log.exchange(Exchange(emptyList(), emptyList(), mapOf(undone to 5), emptyList()))
         val last = pile()
         val put = Party(last, third, third, spot, posting(again, third + 10))
-        log.submit(laid.row(last, diamond, 5, Order(alice, null, third), listOf(paid(third, -5, put, spot))))
+        log.submit(laid.row(last, ItemKey(diamond, null), 5, Order(alice, null, third), listOf(paid(third, -5, put, spot))))
         log.drain()
         assertEquals(mapOf<Taker, Int>(Lying(last.uuid) to 5), anew())
     }
@@ -292,7 +309,7 @@ class UndoingTest : TracedLoot() {
         val again = pile()
         filed(second)
         val put = listOf(paid(second, -5, Party(again, second, second, spot), made))
-        log.submit(undoing.laid.single().row(again, diamond, 5, Order(alice, null, second), put))
+        log.submit(undoing.laid.single().row(again, ItemKey(diamond, null), 5, Order(alice, null, second), put))
         log.drain()
         val redone = Undoing(log, emptyList(), log.handsOf(second), Order(alice, sender = null, third), Spent())
         assertEquals(mapOf<Taker, Int>(Lying(again.uuid) to 5), summed(redone.owed))
@@ -366,7 +383,7 @@ class UndoingTest : TracedLoot() {
         val lay = WorldBlock(world, 160, 64, 160)
         val party = Party(pile, second + 20, second + 20, lay)
         log.fileRun(RunNote(second, second + 100, alice))
-        log.submit(Laid(lay, Gift(id, 5)).row(pile, diamond, 5, Order(alice, null), listOf(paid(second, -5, party))))
+        log.submit(Laid(lay, Gift(id, 5)).row(pile, ItemKey(diamond, null), 5, Order(alice, null), listOf(paid(second, -5, party))))
         log.drain()
 
         val found = undo(0, undid(second, 5)).owed.single().taker as Lying

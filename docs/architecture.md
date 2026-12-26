@@ -201,7 +201,7 @@ and no actor, and only `action:-inventory` gives its loss back. A death and a po
 victim, so `p:` finds them, while `u:` still names only what the victim did.
 
 What a rollback takes is settled place by place (`Settlement`: which place got it back, who paid, when they had come by it,
-through which posting) and filed with its rows under `undo:s` in `meta`; `undo:r` holds the runs, `undo:h` what was
+through which posting, how worn it was) and filed with its rows under `undo:s` in `meta`; `undo:r` holds the runs, `undo:h` what was
 put into players' hands. An offline payer's debt carries the same (`Answer`). Nobody is asked twice: what a posting out of a
 pile or a chest already paid for, in this rollback or an earlier one, counts against it (`Way`, `Spent`, `askedSince`).
 Undoing a rollback (`action:rollback`, `Undoing.kt`) goes by those records: what it takes out of a place again goes back to

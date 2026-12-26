@@ -129,6 +129,22 @@ class McpServerTest : BothPlanes() {
         }
     }
 
+    // Each request holds its body until it is answered: any number of them at once would fill the memory of the game.
+    @Test
+    fun `a caller who sends more at once than there is room for is told to come again`() {
+        val key = "Authorization: Bearer $SECRET\r\nX-PfauProtect-Player: $alice\r\n"
+        val half = "POST /mcp HTTP/1.1\r\nHost: x\r\n${key}Content-Length: 100\r\n\r\n"
+        fun ping() = post("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", *gateway()).statusCode()
+        fun until(status: Int) = (0..5_000).any { ping() == status }
+        val stuck = List(MAX_OPEN) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(half.toByteArray()) } }
+        try {
+            assertTrue(until(429))
+        } finally {
+            stuck.forEach(Socket::close)
+        }
+        assertTrue(until(200))
+    }
+
     // One left waiting for as long as a request may take would be answered by a failure that says nothing.
     @Test
     fun `a call that does not get its turn is told to come again`() {
