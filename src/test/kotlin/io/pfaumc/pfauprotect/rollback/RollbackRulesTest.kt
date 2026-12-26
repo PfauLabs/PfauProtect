@@ -104,6 +104,12 @@ class RollbackRulesTest {
         val settled = settle(LAVA, listOf(lava, step(STONE, AIR)))
         assertSame(lava, settled.back)
         assertTrue(settled.conflict)
+
+        // He put dynamite there and she set it off. It is his work she would be taken back over, and no dynamite goes back.
+        val fuse = Step("minecraft:tnt[unstable=false]", AIR, null, by = By.FUSE)
+        val blown = settle(AIR, listOf(fuse, step(STONE, AIR)))
+        assertNull(blown.back)
+        assertTrue(blown.conflict)
     }
 
     // A fence joins its new neighbours without a row of its own, and it is still the fence the row put
