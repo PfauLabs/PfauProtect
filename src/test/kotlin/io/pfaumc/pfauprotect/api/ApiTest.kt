@@ -6,6 +6,7 @@ import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.STONE
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
@@ -28,9 +29,12 @@ import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLine
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.Hit
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
 import net.minecraft.core.UUIDUtil
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.Server
 import org.bukkit.World
@@ -109,11 +113,15 @@ internal class ApiTest : ApiFixture() {
             drainBoth()
             assertArrayEquals(form, shared.formAt(WorldBlock(world, x, 64, -3)), "$over")
         }
-        // Mown, there is none.
+        // Grass somebody planted is gone with whatever a plugin puts in its place.
         val grass = Blocks.SHORT_GRASS.defaultBlockState().asBlockData()
-        api().logChange(bob, blockAt(world, 21, 64, -3), grass, Blocks.AIR.defaultBlockState().asBlockData())
-        drainBoth()
-        assertNull(shared.formAt(WorldBlock(world, 21, 64, -3)))
+        val planted = ItemFormCodec(shared.registries, ServerRegistries.access).encode(ItemStack(Items.SHORT_GRASS)).form
+        for ((x, put) in listOf(22 to chest, 23 to Blocks.AIR.defaultBlockState().asBlockData())) {
+            shared.setFormAt(WorldBlock(world, x, 64, -3), planted)
+            api().logChange(bob, blockAt(world, x, 64, -3), grass, put)
+            drainBoth()
+            assertNull(shared.formAt(WorldBlock(world, x, 64, -3)), "$put")
+        }
     }
 
     @Test
@@ -234,6 +242,19 @@ internal class ApiTest : ApiFixture() {
         taken(boat, bob, 7)
         taken(boat, alice, 8)
         taken(purged, alice, 9)
+        // Out of a dispenser it is hers who powered it, and his who had put that there.
+        val dispensed = UUID.randomUUID()
+        log.submit(listOf(BlockChange(3, 64, 3, AIR, "minecraft:dispenser", Cause.BLK_PLAYER_PLACE, T0 - 1, actor = bob)))
+        log.drain()
+        fun out(by: UUID, cart: UUID, x: Int) = shared.submit(
+            Transfer(Cause.DISPENSER_EJECT, Container(world, x, 64, 3, 0), EntitySlot(cart, 16), form, null, 1, T0, actor = by),
+        )
+        out(alice, dispensed, x = 3)
+        taken(dispensed, alice, 20)
+        taken(dispensed, bob, 21)
+        val hers = UUID.randomUUID()
+        out(alice, hers, x = 4)
+        taken(hers, bob, 22)
         // Knocked out of a frame, it lies there: the frame's own row says whose that was.
         shared.submit(
             Transfer(
@@ -247,7 +268,7 @@ internal class ApiTest : ApiFixture() {
         val stolen = listOf("Alice", "Bob").flatMap { name ->
             api().actorActions(LookupRequest(words = "u:$name a:steal"), null).answer().rows.map { it.amount }
         }
-        assertEquals(setOf(2, 4, 5, 8), stolen.toSet())
+        assertEquals(setOf(2, 4, 5, 8, 22), stolen.toSet())
 
         // Asked for around the place: a window's click names no place, and the cart that was opened there does.
         shared.submit(Transfer(Cause.QUICK_MOVE, EntitySlot(cart, 4), PlayerInv(bob, 0), form, null, 12, T0 + 1_000))

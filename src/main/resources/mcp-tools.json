@@ -27,7 +27,7 @@
         "exclude": {"type": "array", "items": {"type": "string"}, "description": "Leave out these players, blocks, items, entities or actions."},
         "amount": {"type": "string", "description": "Item rows of this many: 5, >=5, <10, 5-10."},
         "rolledback": {"type": "boolean", "description": "true: only rows a rollback has put back; false: only those it has not."},
-        "steal": {"type": "boolean", "description": "Only withdrawals from a container somebody else placed (or the world generated): who took what was not theirs. Not with container, -container, inventory, +inventory or drop in actions: those take the owner's withdrawals too. Beside other actions it adds its rows to theirs. A generated container broken since is missed once its history was purged."},
+        "steal": {"type": "boolean", "description": "Only withdrawals from a container somebody else placed (or the world generated): who took what was not theirs. Not with container, -container, inventory, +inventory or drop in actions: those take the owner's withdrawals too. Beside other actions it adds its rows to theirs. A generated container broken since is missed once its history was purged; so are a donkey, and a cart nobody is on record as putting down, where the taker has more than 50,000 rows in a world."},
         "page": {"type": "integer", "minimum": 1, "maximum": 335544},
         "as_of": {"type": "integer", "description": "`as_of` of the first page, given with page 2 and on: what was written since is left out and the pages do not shift."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Rows per page, 10 by default."},

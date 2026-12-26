@@ -244,15 +244,16 @@ class Rollbacks(
         // The one place that decides what the sender may read: the heading and every later line of this rollback,
         // apply included (the slot keeps what was asked here), come off this query and target.
         val (query, target) = previewAsk(sender, where, wanted)
+        val key = keyOf(sender)
+        // The one before is not to be applied any more, whether this one comes to be shown or is refused.
+        hide(sender)
         refusalOf(query)?.let {
+            slot.drop(key)
             sender.say(it.text)
             done(PreviewResult("refused", it.en))
             return
         }
-        val key = keyOf(sender)
         val asked = slot.preview(key, target, query)
-        // The one before is not to be applied any more, whether this one comes to be shown or is refused.
-        hide(sender)
         // Once: a failure after the counts were told must not take them back.
         val told = AtomicBoolean()
         val answer = { result: PreviewResult ->

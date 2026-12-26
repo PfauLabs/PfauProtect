@@ -72,5 +72,5 @@ internal object NoPlacedForms : PlacedForms {
     override fun setFormAt(at: WorldBlock, form: ByteArray) = Unit
     override fun clearFormAt(at: WorldBlock) = Unit
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = emptyMap()
-    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) = Unit
+    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) = Unit
 }

@@ -523,12 +523,13 @@ class PfauProtectPlugin : JavaPlugin() {
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),
+            // Before the capture of entities and the spills: a cart broken unopened is read with its loot rolled.
+            loot,
             // After the attribution of entities, whose notes it reads for who brought a mob in, and before the
             // item capture, which takes the marks off a dying mob's slots that its snapshot has to keep.
             entityCapture,
             capture,
             ItemUseListener(capture, codec),
-            loot,
             ProjectileListener(capture, codec, mechanisms, origins),
         )
     }
@@ -653,7 +654,8 @@ class PfauProtectPlugin : JavaPlugin() {
             closeReporting("the API's threads") { running.api?.close() }
             // It writes into the bases straight, so it has to be off them before they close; its marks let it go on later.
             closeReporting("the CoreProtect import") {
-                running.cpImport?.let { (job, thread) ->
+                // One about to start is waited for; one that comes later finds the plugin off.
+                synchronized(running) { running.cpImport }?.let { (job, thread) ->
                     job.stop()
                     thread.join(IMPORT_STOP_MILLIS)
                 }
@@ -1196,7 +1198,7 @@ class PfauProtectPlugin : JavaPlugin() {
             sender,
             "the import did not start",
             tr("The import did not start; the server log has the details.", "Импорт не начался; подробности в логе сервера."),
-        ) { synchronized(running) { startImport(running, sender, until, from, path) } }
+        ) { synchronized(running) { if (isEnabled) startImport(running, sender, until, from, path) } }
     }
 
     private fun startImport(running: Running, sender: CommandSender, until: String, from: String, path: String) {

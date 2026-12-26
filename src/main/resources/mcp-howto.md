@@ -31,7 +31,8 @@ moderator in the game applies it.
 
 1. `container_history` at the chest, with a time that covers it. Read who put what in and who took it out.
 2. Run it again with `steal: true`. That keeps only the withdrawals by players other than whoever placed the
-   chest. A chest whose placement is older than the read says nothing either way.
+   chest. A chest whose placement is older than the read says nothing either way; nor does a donkey, or a cart nobody is on
+   record as putting down, where the taker has more than 50,000 rows in a world.
 3. For each taker, `actor_actions` with `actions: ["+container", "drop"]` shows where the loot went.
 
 ## A griefing chain

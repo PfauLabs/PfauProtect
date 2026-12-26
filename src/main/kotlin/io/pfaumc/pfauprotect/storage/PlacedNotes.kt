@@ -22,10 +22,10 @@ interface PlacedForms {
     fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray>
 
     /**
-     * Forgets the forms of [positions] and files a [row] for each there was. Read off the region thread, and still only what
-     * stood before the call: a block put down right after it keeps its own.
+     * Forgets the forms of [positions] and files a [row] for each there was; one that gets none stays. Read off the region
+     * thread, and still only what stood before the call: a block put down right after it keeps its own.
      */
-    fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer)
+    fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?)
 
     fun takeFormAt(at: WorldBlock): ByteArray? = formAt(at).also { clearFormAt(at) }
 }
@@ -44,7 +44,7 @@ private sealed interface Queued
 private class NoteWrite(val key: NoteKey, val value: ByteArray?) : Queued
 
 // Notes to be cleared, and the rows for what they turn out to hold.
-private class NoteWriteOff(val cleared: List<NoteWrite>, val row: (WorldBlock, ByteArray) -> Transfer) : Queued
+private class NoteWriteOff(val cleared: List<NoteWrite>, val row: (WorldBlock, ByteArray) -> Transfer?) : Queued
 
 /** The notes against block positions, on their way to the base through the ledger's writer. */
 internal class NoteOverlay(
@@ -94,7 +94,7 @@ internal class NoteOverlay(
         progress.offer(noteQueue, write, 1, bounded = false)
     }
 
-    fun writeOff(family: Int, positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) {
+    fun writeOff(family: Int, positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) {
         if (gate.closed || positions.isEmpty()) return
         val cleared = positions.map { NoteWrite(NoteKey(family, it), null) }
         for (note in cleared) pendingNotes[note.key] = note
@@ -119,9 +119,10 @@ internal class NoteOverlay(
     private fun writeOff(off: NoteWriteOff) = gate.reading({}) {
         val keys = off.cleared.map { blockKey(it.key.at) }
         val stood = db.multiGetAsList(off.cleared.map { families[it.key.family] }, keys)
-        val rows = off.cleared.mapIndexedNotNull { i, note -> stood[i]?.let { off.row(note.key.at, it) } }
-        if (rows.isNotEmpty()) {
-            file(rows) { batch -> off.cleared.forEachIndexed { i, note -> batch.delete(families[note.key.family], keys[i]) } }
+        val rows = off.cleared.mapIndexed { i, note -> stood[i]?.let { off.row(note.key.at, it) } }
+        val gone = off.cleared.indices.filter { rows[it] != null }
+        if (gone.isNotEmpty()) {
+            file(rows.filterNotNull()) { batch -> for (i in gone) batch.delete(families[off.cleared[i].key.family], keys[i]) }
         }
         for (note in off.cleared) pendingNotes.remove(note.key, note)
     }
@@ -200,5 +201,5 @@ internal class PlacedNotes(
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
         overlay.notes(FORMS, positions).also { found -> found.keys.forEach(::clearFormAt) }
 
-    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer) = overlay.writeOff(FORMS, positions, row)
+    override fun writeOff(positions: List<WorldBlock>, row: (WorldBlock, ByteArray) -> Transfer?) = overlay.writeOff(FORMS, positions, row)
 }

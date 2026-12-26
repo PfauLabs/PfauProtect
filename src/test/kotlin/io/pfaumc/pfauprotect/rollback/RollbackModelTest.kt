@@ -775,6 +775,16 @@ class RollbackModelTest : TracedLoot() {
             assertEquals(listOf("Rollback preview dropped."), said, ::story)
         }
 
+        // What was asked for instead cannot be read, and the one before is not what is applied then.
+        fun previewThenARefusedOne() {
+            steal(Goods.PEARL)
+            assertTrue("Bob" in previewed().orEmpty(), ::story)
+            rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), parseLookupQuery("r:5"))
+            said.clear()
+            rollbacks.applyPreview(console)
+            assertTrue(said.single().startsWith("Nothing to apply"), ::story)
+        }
+
         fun previewWhereTheChestIsGone() {
             steal(Goods.PEARL)
             assertTrue("Bob" in previewed().orEmpty(), ::story)
@@ -882,6 +892,9 @@ class RollbackModelTest : TracedLoot() {
 
     @Test
     fun `a preview dropped while it is read is not told`() = played(1) { previewDroppedWhileItIsRead() }
+
+    @Test
+    fun `a preview refused for its words takes the one before it along`() = played(1) { previewThenARefusedOne() }
 
     // Carol has built a wall where it stood: nothing is put back there, so nothing is taken for it.
     @Test

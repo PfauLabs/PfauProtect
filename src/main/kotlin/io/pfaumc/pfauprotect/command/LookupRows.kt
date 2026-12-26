@@ -308,6 +308,9 @@ private val CARRIED_KEYS = listOf("Items", "Inventory", "equipment")
 private val NEWEST = compareByDescending(EntityRow::timestamp).thenByDescending(EntityRow::eventId).thenByDescending(EntityRow::ordinal)
 private val REWRITTEN = setOf(EntityKind.CHANGED, EntityKind.MOVED)
 
+// How the item a cart or a boat is made of comes into its own slot.
+private val PUT_DOWN = setOf(Cause.PLACE_ENTITY_ITEM, Cause.DISPENSER_EJECT)
+
 /** Which withdrawals took what was somebody else's. */
 internal class Thefts(private val ledger: RocksItemLog, private val blocks: BlockLogs, private val isPlayer: (UUID) -> Boolean) {
     /** To be asked of the rows of one read: whose a chest or a cart was is read once for all of them. */
@@ -336,14 +339,19 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     }
 
     // A cart or a boat keeps the item it was put down from in a slot of its own, and that row says whose it was: unless a purge
-    // took the row and left what was in the slot. A donkey has none, nor has what stood there before the plugin.
+    // took the row and left what was in the slot. Out of a dispenser it is whoever's set that off or had put that there. A
+    // donkey has none, nor has what stood there before the plugin.
     private fun notTheirs(cart: UUID, taker: UUID, read: Seen): Boolean {
         val put = read.carts.getOrPut(cart) {
             ledger.holderPage(EntitySlot(cart, 0), 0, Long.MAX_VALUE, limit = 1, keep = {
-                it.cause == Cause.PLACE_ENTITY_ITEM && it.qty > 0 || it.cause == Cause.PURGE_OPENING
+                it.cause in PUT_DOWN && it.qty > 0 || it.cause == Cause.PURGE_OPENING
             }, steps = HOLDER_STEPS).entries
         }.firstOrNull()
-        if (put != null) return put.cause != Cause.PURGE_OPENING && (playerOf(put.counterparty) ?: put.actor) != taker
+        if (put != null) {
+            val dispenser = (put.counterparty as? Container)?.let { placementsOf(it.copy(slot = 0), read.placers).by(put.timestamp) }
+            val owners = listOfNotNull(playerOf(put.counterparty) ?: put.actor, dispenser?.actor)
+            return owners.isNotEmpty() && taker !in owners
+        }
         val own = read.theirs.getOrPut(taker) { ownOf(taker) }
         return cart !in own.entities && own.complete
     }
@@ -390,17 +398,19 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     // oldest row found a container there already, which is how a purge leaves a chest whose placement it took. Unless its
     // loot was made in it by then: that is a chest of the world's own, broken since.
     private fun fromChest(entry: LedgerEntry, chest: Container, placers: MutableMap<Container, Placements>): Boolean {
-        val read = placers.getOrPut(chest) {
-            val log = blocks.get(chest.world)
-            val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
-            val whole = log != null && rows.size < PLACER_READ
-            val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
-            Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true) { lootedSince(chest, since) }
-        }
+        val read = placementsOf(chest, placers)
         val placed = read.by(entry.timestamp)
         // It names whoever took it as where it went rather than as its actor.
         val taker = entry.actor ?: playerOf(entry.counterparty) ?: playerOf(entry.holder)
         return (placed != null || read.knownBy(entry.timestamp)) && taker != null && taker != placed?.actor
+    }
+
+    private fun placementsOf(chest: Container, placers: MutableMap<Container, Placements>) = placers.getOrPut(chest) {
+        val log = blocks.get(chest.world)
+        val rows = log?.at(chest.x, chest.y, chest.z, 0, Long.MAX_VALUE, limit = PLACER_READ, reverse = true).orEmpty()
+        val whole = log != null && rows.size < PLACER_READ
+        val since = if (whole) 0 else rows.lastOrNull()?.timestamp ?: Long.MAX_VALUE
+        Placements(rows, whole && rows.lastOrNull()?.let(::foundContainer) != true) { lootedSince(chest, since) }
     }
 
     private fun lootedSince(chest: Container, since: Long): Long? = ledger

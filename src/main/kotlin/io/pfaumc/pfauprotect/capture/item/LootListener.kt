@@ -95,8 +95,9 @@ class LootListener(
     }
 
     // Broken unopened, a cart or a boat rolls its loot as it falls out, with nothing to say whose it was, and its snapshot
-    // would come back with the table still to be rolled. Before the handlers that read it.
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    // would come back with the table still to be rolled. Registered before the handlers that read it, and no sooner than they
+    // hear of it: one somebody still refuses to have broken keeps its loot.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onVehicleBreaks(event: VehicleDestroyEvent) = rolls(event.vehicle, (event.attacker as? Player)?.uniqueId)
 
     /** Rolls the loot of a cart or a boat about to go, if it has any still to roll. */
