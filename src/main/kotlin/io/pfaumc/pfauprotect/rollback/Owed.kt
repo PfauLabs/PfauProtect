@@ -313,7 +313,7 @@ internal class Histories(
     private val since: Long,
     settled: Lazy<Map<Holder?, List<Settlement>>> = lazy(ledger::settledBySource),
 ) {
-    private val piles = HashMap<Holder, List<LedgerEntry>>()
+    private val piles = HashMap<Holder, EntryPage>()
     private val stores = HashMap<Pair<Holder, Long>, EntryPage>()
 
     /**
@@ -370,10 +370,10 @@ internal class Histories(
     }
 
     /** What happened to a pile, asked for the sake of [form]: it is what is cut where not one of the rows reads. */
-    fun rowsOf(pile: ItemEntityRef, form: Long = UNNAMED): List<LedgerEntry> = piles.getOrPut(pile) {
-        val page = ledger.holderPage(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS)
+    fun rowsOf(pile: ItemEntityRef, form: Long = UNNAMED): List<LedgerEntry> {
+        val page = piles.getOrPut(pile) { ledger.holderPage(pile, 0, Long.MAX_VALUE, limit = ENTITY_ROWS) }
         if (!page.complete || page.unreadable > 0) cut += page.entries.map { it.itemFormId }.ifEmpty { listOf(form) }
-        page.entries
+        return page.entries
     }
 
     private fun pageOf(at: Holder, formId: Long): EntryPage = stores.getOrPut(at to formId) {

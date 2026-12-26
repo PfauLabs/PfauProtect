@@ -12,6 +12,7 @@ import org.rocksdb.WriteOptions
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 
 // A block can't say which item it was built from (a named box reads as a plain one), so the placed form
@@ -44,11 +45,16 @@ private data class NoteKey(val family: Int, val at: WorldBlock)
 private sealed interface Queued
 
 // Compared by identity: the writer takes a note off the overlay only if it is still this very write.
-// [cleared], what was there had just been taken, which the writer has not come to either.
-private class NoteWrite(val key: NoteKey, val value: ByteArray?, val cleared: Boolean = false) : Queued
+// [takenAt], when what was there was last taken, by the order of asking, where the writer has not come to that either.
+private class NoteWrite(val key: NoteKey, val value: ByteArray?, val takenAt: Long) : Queued
 
 // Notes to be cleared, and the rows for what they turn out to hold: with [some] not of all, which read as they are till then.
-private class NoteWriteOff(val cleared: List<NoteWrite>, val some: Boolean, val row: (WorldBlock, ByteArray) -> Transfer?) : Queued
+private class NoteWriteOff(
+    val cleared: List<NoteWrite>,
+    val some: Boolean,
+    val at: Long,
+    val row: (WorldBlock, ByteArray) -> Transfer?,
+) : Queued
 
 /** The notes against block positions, on their way to the base through the ledger's writer. */
 internal class NoteOverlay(
@@ -63,6 +69,7 @@ internal class NoteOverlay(
 ) {
     private val pendingNotes = ConcurrentHashMap<NoteKey, NoteWrite>()
     private val noteQueue = LinkedBlockingQueue<Queued>()
+    private val asked = AtomicLong()
 
     // What the writer took off `noteQueue` and could not write yet; the writer's alone.
     private val held = ArrayDeque<Queued>()
@@ -92,7 +99,7 @@ internal class NoteOverlay(
     fun putNote(family: Int, at: WorldBlock, value: ByteArray?) {
         if (gate.closed) return
         val key = NoteKey(family, at)
-        val write = NoteWrite(key, value, cleared = pendingNotes[key]?.let { it.value == null } == true)
+        val write = NoteWrite(key, value, if (value == null) asked.incrementAndGet() else pendingNotes[key]?.takenAt ?: 0)
         pendingNotes[key] = write
         // Never dropped: a note is one per placed container or form, far fewer than the rows, and one left
         // only on the overlay would be gone after a restart.
@@ -101,9 +108,10 @@ internal class NoteOverlay(
 
     fun writeOff(family: Int, positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) {
         if (gate.closed || positions.isEmpty()) return
-        val cleared = positions.map { NoteWrite(NoteKey(family, it), null) }
+        val at = asked.incrementAndGet()
+        val cleared = positions.map { NoteWrite(NoteKey(family, it), null, at) }
         if (!some) for (note in cleared) pendingNotes[note.key] = note
-        progress.offer(noteQueue, NoteWriteOff(cleared, some, row), 1, bounded = false)
+        progress.offer(noteQueue, NoteWriteOff(cleared, some, at, row), 1, bounded = false)
     }
 
     /**
@@ -129,7 +137,7 @@ internal class NoteOverlay(
         val stood = orNull({}) { db.multiGetAsList(cfs, keys) } ?: keys.indices.map { alone(it) { db.get(cfs[it], keys[it]) } }
         // Read as it was, one may have been taken since by who broke the block, and is accounted for by that, whatever
         // stands there now.
-        val taken = { note: NoteWrite -> off.some && pendingNotes[note.key]?.let { it.value == null || it.cleared } == true }
+        val taken = { note: NoteWrite -> off.some && (pendingNotes[note.key]?.takenAt ?: 0) > off.at }
         val rows = off.cleared.mapIndexed { i, note -> stood[i]?.takeUnless { taken(note) }?.let { alone(i) { off.row(note.key.at, it) } } }
         // One that is lost goes too, but where what it is of may stand there still.
         val gone = off.cleared.indices.filter { rows[it] != null || !off.some && it in lost }
