@@ -57,6 +57,7 @@ import org.bukkit.event.player.PlayerRespawnEvent.RespawnReason
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -696,14 +697,24 @@ class RollbackModelTest : TracedLoot() {
             check()
         }
 
-        private fun previewed(): String? {
+        private fun previewed(words: String = CHEST_OF_BOB): String? {
             tick()
             val first = said.size
-            val query = parseLookupQuery("$CHEST_OF_BOB t:1h").copy(secondsBack = null, fromMillis = start)
+            val query = parseLookupQuery("$words t:1h").copy(secondsBack = null, fromMillis = start)
             rollbacks.preview(console, LookupTarget(world, west + 1, 64, 1, "here"), query)
             settle()
             assertEquals(emptyList<String>(), failures, ::story)
-            return said.drop(first).firstOrNull { "would take back" in it }
+            return said.drop(first).filter { "would take back" in it }.joinToString("\n").ifEmpty { null }
+        }
+
+        // What Bob hid is not in his chest any more, by whatever took it: he is asked for all of it.
+        fun previewWhereTheLootWentOn() {
+            repeat(3) { steal(Goods.PEARL) }
+            hoard(Goods.PEARL)
+            val hidden = ground.slotsAt(stash)
+            val before = previewed(ALL_OF_BOB)
+            for (i in 0 until hidden.size) hidden.set(i, ItemStack.EMPTY)
+            assertNotEquals(before, previewed(ALL_OF_BOB), ::story)
         }
 
         fun undoneOverWhatDidNotLand() {
@@ -895,6 +906,9 @@ class RollbackModelTest : TracedLoot() {
 
     @Test
     fun `a preview refused for its words takes the one before it along`() = played(1) { previewThenARefusedOne() }
+
+    @Test
+    fun `a preview does not count on what is not in the chest any more`() = played(1) { previewWhereTheLootWentOn() }
 
     // Carol has built a wall where it stood: nothing is put back there, so nothing is taken for it.
     @Test

@@ -57,6 +57,7 @@ import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.logging.Level
 import kotlin.math.floor
+import kotlin.math.sign
 
 // How far before a restored row a creative mark still counts as the restored block's.
 // ponytail: a fixed slack; a clock stepped back further than this between a mark and its row escapes it.
@@ -256,13 +257,16 @@ class ChunkRollback(
                 tally.slots += plan.refills.size
                 val held = Held(before[i].contents)
                 if (plan.refills.isEmpty()) return@forEachIndexed
-                val left = HashSet<Refill>()
-                val contents = contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], left)
+                val moved = HashMap<Refill, Int>()
+                val contents = contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], moved)
                 if (contents != null) tally.contents[plan.at.copy(world = world)] = contents
                 // Nothing goes back where somebody else's block stands now, and nobody is asked for it.
                 val changes = decisions[i].reshaped || decisions[i].retagged
                 if (contents == null && !changes && !asFirst(i)) return@forEachIndexed
-                for (refill in plan.refills) if (refill !in left) tally.follow(refill, held.movedOf(refill))
+                for (refill in plan.refills) {
+                    val n = moved[refill] ?: held.movedOf(refill)
+                    if (n != 0) tally.follow(refill, n)
+                }
             }
             undoEntities(apply = false)
         }
@@ -282,14 +286,15 @@ class ChunkRollback(
         /**
          * What a container will hold once the rollback is through, for the preview: what it holds now, or nothing
          * where the block goes back anew, and then the slot postings given back, on a copy that no world knows. [shown] is the
-         * block the preview draws there, a chest's half paired. What there is no room for is [left], and asked of nobody.
+         * block the preview draws there, a chest's half paired. [moved] is told how much of each got there, below zero out of
+         * there: what there is no room for is asked of nobody, and what is not there any more is no payment.
          */
         private fun contentsAfter(
             pos: BlockPos,
             plan: PositionPlan,
             decision: Decision,
             shown: BlockState?,
-            left: MutableSet<Refill>,
+            moved: MutableMap<Refill, Int>,
         ): Contents? {
             val target = decision.state
             val standing = level.getBlockState(pos)
@@ -304,7 +309,7 @@ class ChunkRollback(
             val changed = decision.reshaped || decision.retagged
             val unrolled = changed && plan.unrolls(tag, if (kept) contentsOf(level.getBlockEntity(pos), codec) else null)
             if (now != null && kept && !unrolled) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
-            if (!unrolled) plan.refills.filterTo(left) { move(it, copy) == 0 && it.qty > 0 }
+            if (!unrolled) for (refill in plan.refills) moved[refill] = move(refill, copy) * refill.qty.sign
             return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
         }
     }

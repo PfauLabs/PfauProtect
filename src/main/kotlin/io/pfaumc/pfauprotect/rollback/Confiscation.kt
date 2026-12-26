@@ -319,7 +319,9 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
             ledger.form(birth.itemFormId)?.let { tools.mark(it, order.actor, listOf(birth.ref), listOf(note)) }
         }
         val marks = laid.map { tools.marksOf(it.undoes) }
-        for ((one, mine) in laid.zip(marks)) giving.layDown(one, order) { tools.filing { tools.strike(mine, order.actor) } }
+        for ((one, mine) in laid.zip(marks)) giving.layDown(one, order) {
+            tools.filing(order.errands.one { tools.strike(mine, order.actor) })
+        }
     }
 
     // Nothing moves, so no posting is written: only the mark, and what undoing this goes by.
