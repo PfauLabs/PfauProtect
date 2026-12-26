@@ -572,9 +572,13 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
     }
 
     private fun after(at: Triple<Int, Int, Int>): List<BlockRow> {
-        if (asked.toTs == Long.MAX_VALUE) return emptyList()
+        val closes = asked.within.own.last
+        if (closes == Long.MAX_VALUE) return emptyList()
         val (x, y, z) = at
-        return walkBack({ asked.log.at(x, y, z, asked.toTs + 1, Long.MAX_VALUE, it, reverse = true) }, ::puts).orEmpty()
+        // What an earlier rollback did past the window's end is undone too, where all of it is asked for.
+        val stands = { row: BlockRow -> row.cause != Cause.ROLLBACK || row.timestamp > asked.toTs }
+        val rows = walkBack({ asked.log.at(x, y, z, closes + 1, Long.MAX_VALUE, it, reverse = true) }) { puts(it) && stands(it) }
+        return rows.orEmpty().filter(stands)
     }
 
     /**

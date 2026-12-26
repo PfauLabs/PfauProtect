@@ -28,6 +28,7 @@ import net.minecraft.core.UUIDUtil
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -309,8 +310,9 @@ class CommandUndoTest : PlannedRollbacks() {
         val filter = rollbackFilter(causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_PLACE, Cause.BLK_PLAYER_BREAK))
         val (window, runs) = T0 + 50..T0 + 200 to T0..Long.MAX_VALUE
         val upper = WorldBlock(world, 1, 80, 1)
-        fun undone() = positions(OtherHalves(shared, RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned)
-            .single().steps.size
+        fun read(filter: RowFilter) =
+            positions(OtherHalves(shared, RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned).single()
+        fun undone() = read(filter).steps.size
         for ((y, half) in listOf(79 to "lower", 80 to "upper")) {
             log.submit(listOf(BlockChange(1, y, 1, AIR, door(half), Cause.BLK_PLAYER_PLACE, T0 + 10, actor = alice)))
             log.submit(listOf(BlockChange(1, y, 1, door(half), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = alice)))
@@ -320,6 +322,13 @@ class CommandUndoTest : PlannedRollbacks() {
         log.submit(listOf(BlockChange(1, 80, 1, door("upper"), door("upper"), Cause.ROLLBACK, T0 + 20, actor = bob)))
         log.drain()
         assertEquals(2, undone(), "with what it did, and not with what a player did on the far side of the window")
+
+        // Bob put one there since, which is not alice's to lose.
+        val hers = rollbackFilter(alice, causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_BREAK))
+        assertFalse(read(hers).retaken)
+        log.submit(listOf(BlockChange(1, 80, 1, AIR, door("upper"), Cause.BLK_PLAYER_PLACE, T0 + 300, actor = bob)))
+        log.drain()
+        assertTrue(read(hers).retaken)
     }
 
     @Test

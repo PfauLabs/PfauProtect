@@ -49,7 +49,8 @@ class LecternCaptureListener(
     fun onOpen(event: InventoryOpenEvent) {
         // Its holder is a copy of the whole block, and every chest there is comes through here.
         val lectern = (event.inventory as? LecternInventory)?.holder ?: return
-        opened.computeIfAbsent(positionOf(lectern.block)) { Opened(lectern.page) }.readers += event.player.uniqueId
+        // In one step: with no reader yet, a book shut in another region meanwhile would take it off the list.
+        opened.compute(positionOf(lectern.block)) { _, book -> (book ?: Opened(lectern.page)).also { it.readers += event.player.uniqueId } }
     }
 
     // Raised before the page is set, with the page asked for: past the last one the lectern stays where it is.
