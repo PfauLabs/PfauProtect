@@ -74,7 +74,7 @@ private fun passable(row: BlockRow) = row.cause == Cause.ROLLBACK || (row.actor 
 
 // How far a position is read past the window's ends for what it held before the players a rollback names first touched
 // it, and who changed it last: a few rows tell nearly always, a farm's plot or a door somebody plays with take more.
-private val WALKS = listOf(64, 4096)
+internal val WALKS = listOf(64, 4096)
 
 private val PISTONS = setOf(Cause.BLK_PISTON_EXTEND, Cause.BLK_PISTON_RETRACT, Cause.BLK_CP_PISTON)
 
@@ -327,6 +327,9 @@ private class Collected(val asked: WorldRead) {
         entities.filterTo(created) { it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }
         entities.filterTo(setBack) { it.kind == EntityKind.CHANGED && it.cause == Cause.ROLLBACK }
     }
+
+    /** What a plan of so many [steps] of blocks and [postings] comes to. */
+    fun counted(steps: Int, postings: Int) = Counts(steps + entityRows.size, postings, rows.size, entityRows.size)
 
     // Of the postings of a position itself only what it gave up is wanted.
     fun addItems(entries: List<LedgerEntry>, unreadable: Int) {
@@ -703,7 +706,7 @@ private class Planner(
             "  planned: ${positions.size} positions in ${chunks.size} chunks, ${rows.size} block and ${read.entityRows.size} " +
                 "entity rows, ${entries.size} slot postings, ${losses.size} losses, ${births.size} births, ${deaths.size} deaths"
         }
-        return Planned(world, chunks, rows.size + read.entityRows.size, entries.size, Aside(deaths, births), halves)
+        return Planned(world, chunks, read.counted(rows.size, entries.size), Aside(deaths, births), halves)
     }
 
     private fun ofEvent(entry: LedgerEntry) =

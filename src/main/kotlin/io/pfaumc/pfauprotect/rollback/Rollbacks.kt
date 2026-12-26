@@ -26,6 +26,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.say
+import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RocksItemLog
@@ -167,6 +168,30 @@ internal fun RocksItemLog.wholeRuns(from: Long, to: Long): LongRange {
     val cut = runsAt(from) + runsAt(to)
     val ends = cut.map { if (it.end == 0L) Long.MAX_VALUE else it.last }
     return (cut.map { it.start } + from).min()..(ends + to).max()
+}
+
+/**
+ * Reads what was done within the [window] at the other halves of what stands across the edge of a rollback. Where an earlier
+ * rollback the window cuts through wrote there on the far side of the cut, it is read by that one's [runs]: whole.
+ */
+internal class OtherHalves(
+    private val reader: RollbackReader,
+    private val window: LongRange,
+    private val runs: LongRange,
+    private val keeps: RowFilter,
+) {
+    private val past = listOf(runs.first until window.first, window.last + 1..runs.last).filterNot { it.isEmpty() }
+
+    /** All of [spots] are of the world of [log]. */
+    fun at(log: BlockLog, spots: Set<WorldBlock>): Reading? {
+        val (cut, whole) = spots.partition { spot -> past.any { undoneThere(log, spot, it) } }
+        val read = listOf(whole to window, cut to runs).filter { it.first.isNotEmpty() }
+            .map { (there, span) -> reader.at(there.first().world, there.toSet(), span.first, span.last, keeps) }
+        return read.firstOrNull { it is Refused } ?: read.filterIsInstance<Planned>().reduceOrNull(Planned::with)
+    }
+
+    private fun undoneThere(log: BlockLog, spot: WorldBlock, span: LongRange) =
+        log.at(spot.x, spot.y, spot.z, span.first, span.last, WALKS.last(), reverse = true).any { it.cause == Cause.ROLLBACK }
 }
 
 private fun windowOf(target: LookupTarget, query: LookupQuery, now: Long): Span {
@@ -368,10 +393,10 @@ class Rollbacks(
         val read = journal.read {
             val (undone, partly) = undoneHands(query, span, keeps)
             val there = lookups.rowFilter(query.forHalves(), rollback = true)
-            val within = if (query.causes?.contains(Cause.ROLLBACK) == true) ledger.wholeRuns(span.from, span.to) else span.from..span.to
-            val halves = Halves { world, spots ->
-                if (world in journal.blocks.worlds) reader.at(world, spots, within.first, within.last, there) else null
-            }
+            val within = span.from..span.to
+            val runs = if (query.causes?.contains(Cause.ROLLBACK) == true) ledger.wholeRuns(span.from, span.to) else within
+            val others = OtherHalves(reader, within, runs, there)
+            val halves = Halves { world, spots -> journal.blocks.get(world)?.let { others.at(it, spots) } }
             Read(handsOf(query, span, users, keeps), undone, partly, halves.joined(readingsOf(query, span, users, keeps)))
         }
         val refusal = if (read == null) Refusal(unfiled()) else refusalIn(read, query, span.radius)

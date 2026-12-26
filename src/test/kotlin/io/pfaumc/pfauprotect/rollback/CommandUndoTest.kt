@@ -300,14 +300,38 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(listOf(T0 + 500, T0 + 6000, T0 + 6500), shared.runs().map { it.end })
     }
 
+    // The server stopped in the middle of an earlier rollback, so that one reaches from then till now. A door put down after
+    // that and broken within the window goes back whole; only what that rollback did itself is undone from before the window.
+    @Test
+    fun `a rollback cut by the window does not have the other half undone from further back`() {
+        fun door(half: String) = "minecraft:oak_door[facing=north,half=$half,hinge=left,open=false,powered=false]"
+        val filter = rollbackFilter(causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_PLACE, Cause.BLK_PLAYER_BREAK))
+        val (window, runs) = T0 + 50..T0 + 200 to T0..Long.MAX_VALUE
+        val upper = WorldBlock(world, 1, 80, 1)
+        fun undone() = positions(OtherHalves(RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned)
+            .single().steps.size
+        for ((y, half) in listOf(79 to "lower", 80 to "upper")) {
+            log.submit(listOf(BlockChange(1, y, 1, AIR, door(half), Cause.BLK_PLAYER_PLACE, T0 + 10, actor = alice)))
+            log.submit(listOf(BlockChange(1, y, 1, door(half), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100, actor = alice)))
+        }
+        log.drain()
+        assertEquals(1, undone())
+        log.submit(listOf(BlockChange(1, 80, 1, door("upper"), door("upper"), Cause.ROLLBACK, T0 + 20, actor = bob)))
+        log.drain()
+        assertTrue(undone() > 1)
+    }
+
     @Test
     fun `two halves are refused together where they are too much for one rollback`() {
         val there = setOf(WorldBlock(world, 101, 64, 1))
         val most = MAX_ROLLBACK_ROWS / 2 + 1
-        fun joined(rows: Int, postings: Int = 0) = Halves { _, _ -> Planned(world, emptyList(), rows, postings) }
-            .joined(listOf(Planned(world, emptyList(), most, 0, halves = there))).single()
+        var first = Counts(most, 0)
+        fun joined(rows: Int, postings: Int = 0) = Halves { _, _ -> Planned(world, emptyList(), Counts(rows, postings)) }
+            .joined(listOf(Planned(world, emptyList(), first, halves = there))).single()
         assertTrue(joined(most) is Refused)
         assertEquals(most + 1, (joined(1) as Planned).rows)
         assertTrue(joined(1, postings = most) is Planned, "as many of each are read of one place")
+        first = Counts(3 * most, 0, kept = most, entities = most)
+        assertTrue(joined(1) is Planned, "nor what is only walked past")
     }
 }

@@ -361,30 +361,40 @@ class Aside(
     val births: List<LedgerEntry> = emptyList(),
 )
 
+/** What was read for a plan: [rows] of blocks and entities with those only walked past, of which so many are [kept] of each. */
+class Counts(val rows: Int, val postings: Int, private val kept: Int = rows, private val entities: Int = 0) {
+    // Each on its own, as they are read.
+    internal val over: Boolean get() = maxOf(kept, entities, postings) > MAX_ROLLBACK_ROWS
+
+    internal operator fun plus(other: Counts) =
+        Counts(rows + other.rows, postings + other.postings, kept + other.kept, entities + other.entities)
+}
+
 class Planned(
     val world: UUID,
     val chunks: List<ChunkPlan>,
-    val rows: Int,
-    val postings: Int,
+    private val counts: Counts,
     private val aside: Aside = Aside(),
     // Where the other ends are of what a `/clone … move` carried to or from here, and the other halves of doors and beds here,
     // but for those planned already.
     val halves: Set<WorldBlock> = emptySet(),
 ) : Reading {
     val positions: Int get() = chunks.sumOf { it.positions.size }
+    val rows: Int get() = counts.rows
+    val postings: Int get() = counts.postings
+    internal val over: Boolean get() = counts.over
     val deaths get() = aside.deaths
     val births get() = aside.births
 
     /** The places alone, with nothing of what is undone past them. */
-    internal fun places() = Planned(world, chunks, rows, postings, halves = halves)
+    internal fun places() = Planned(world, chunks, counts, halves = halves)
 
     /** With what [other] undoes in the same world, chunk by chunk. */
     internal fun with(other: Planned) = Planned(
         world,
         (chunks + other.chunks).groupBy { it.chunkX to it.chunkZ }
             .map { (at, plans) -> ChunkPlan(at.first, at.second, plans.flatMap { it.positions }) },
-        rows + other.rows,
-        postings + other.postings,
+        counts + other.counts,
         aside,
         halves + other.halves,
     )
@@ -405,8 +415,7 @@ internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
             val more = found.filterIsInstance<Planned>().map(Planned::places)
             for (plan in more) plans.merge(plan.world, plan, Planned::with)
             // One refused refuses the whole: half of it would be done otherwise.
-            // Each on its own, as they are read.
-            val over = plans.values.any { maxOf(it.rows, it.postings) > MAX_ROLLBACK_ROWS }
+            val over = plans.values.any { it.over }
             val refused = found.firstOrNull { it is Refused }
                 ?: if (over) tooMuch(History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS with the other halves") else null
             if (refused != null) return listOf(refused)
