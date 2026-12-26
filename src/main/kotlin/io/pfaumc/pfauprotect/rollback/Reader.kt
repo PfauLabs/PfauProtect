@@ -942,17 +942,23 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
             id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
         }
         val (before, struck, left) = read
-        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left, commandedIn(story))
+        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left, commandedIn(story, before))
     }
 
     // What a command changed, and what a rollback put back of it, for undoing that rollback. What changes by itself has gone on
-    // since a rollback set it back, and is no reason to do that again.
-    private fun commandedIn(story: List<EntityRow>): Set<String> {
+    // since a rollback last set it to what it was [before], and is no reason to do that again.
+    private fun commandedIn(story: List<EntityRow>, before: ByteArray?): Set<String> {
         val rewritten = story.filter { it.cause == Cause.ENTITY_COMMAND || it.cause == Cause.ROLLBACK }
-        return rewritten.flatMapTo(HashSet()) { row ->
-            val later = setBack[row.uuid].orEmpty().filter { ENTITY_ROW_ORDER.compare(it, row) > 0 }
-            val again = later.flatMapTo(HashSet()) { rewrittenBy(it) {} }
-            rewrittenBy(row) { unnamed++ }.filterNot { it in VOLATILE && it in again }
+        val keys = rewritten.flatMapTo(HashSet()) { row -> rewrittenBy(row) { unnamed++ } }
+        if (before == null || keys.none { it in VOLATILE }) return keys
+        val wanted = nbtOf(before)
+        val last = HashMap<String, EntityRow>()
+        for (row in (rewritten + setBack[story.first().uuid].orEmpty()).distinct().sortedWith(ENTITY_ROW_ORDER)) {
+            for (key in rewrittenBy(row) {}) last[key] = row
+        }
+        return keys.filterNotTo(HashSet()) { key ->
+            val row = last[key]?.takeIf { key in VOLATILE && it.cause == Cause.ROLLBACK }
+            row?.payloadAfter?.let(ledger::payload)?.let { nbtOf(it).get(key) == wanted.get(key) } == true
         }
     }
 

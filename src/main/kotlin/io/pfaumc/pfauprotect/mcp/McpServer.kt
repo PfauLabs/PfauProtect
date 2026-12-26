@@ -21,8 +21,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -134,7 +132,7 @@ internal class McpServer(
                     open.release()
                 }
             } else {
-                record(who, exchange.requestId, "too_many")
+                tooMany.due(who.access.player)?.let { n -> record(who, exchange.requestId, "too_many") { addProperty("rejected", n) } }
                 send(exchange, TOO_MANY, null)
             }
         }
@@ -265,22 +263,17 @@ internal class McpServer(
         write(line)
     }
 
-    private val turnedAway = AtomicInteger()
-    private val turnedAwayAt = AtomicLong()
+    private val badCredentials = Refusals<Int>()
+    private val tooMany = Refusals<UUID>()
 
-    // Requests without a good credential, at most one line a second with how many came since the last: someone
-    // guessing tokens shows up without filling the disk.
-    // ponytail: the tail of a burst waits for the next rejection to be counted.
+    // Requests without a good credential: someone guessing tokens shows up without filling the disk.
     private fun rejected(status: Int) {
-        turnedAway.incrementAndGet()
-        val now = System.currentTimeMillis()
-        val last = turnedAwayAt.get()
-        if (now - last < REJECTED_EVERY_MILLIS || !turnedAwayAt.compareAndSet(last, now)) return
+        val n = badCredentials.due(status) ?: return
         write(
             JsonObject().apply {
                 addProperty("time", Instant.now().toString())
                 addProperty("outcome", if (status == 401) "unauthorized" else "bad_request")
-                addProperty("rejected", turnedAway.getAndSet(0))
+                addProperty("rejected", n)
             },
         )
     }
@@ -358,6 +351,25 @@ private const val INVALID_REQUEST = -32600
 private const val METHOD_NOT_FOUND = -32601
 private const val INVALID_PARAMS = -32602
 private const val INTERNAL_ERROR = -32603
+
+// Requests turned away unread, which cost whoever sends them next to nothing: at most one line a second for each [K].
+// ponytail: the tail of a burst waits for the next one to be counted.
+private class Refusals<K : Any> {
+    private class Count(var since: Int = 0, var at: Long = 0)
+
+    private val counts = HashMap<K, Count>()
+
+    /** How many there were since the last line, this one included; null when no line is due yet. */
+    @Synchronized
+    fun due(of: K): Int? {
+        val count = counts.getOrPut(of) { Count() }
+        count.since++
+        val now = System.currentTimeMillis()
+        if (now - count.at < REJECTED_EVERY_MILLIS) return null
+        count.at = now
+        return count.since.also { count.since = 0 }
+    }
+}
 
 private val HttpExchange.requestId: String? get() = requestHeaders.getFirst("X-Request-Id")
 

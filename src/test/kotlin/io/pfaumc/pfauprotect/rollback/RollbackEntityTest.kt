@@ -366,6 +366,13 @@ class RollbackEntityTest : PlannedRollbacks() {
         row(Cause.ROLLBACK, T0 + 1_000, was = -5_000, now = 0)
         assertFalse(again().differs(aged(100)))
         assertTrue(again(rollbackFilter(causes = Action.ROLLBACK.causes)).differs(aged(100)), "undone, it is as young as it was")
+        // That one undone, the command stands again, and so it does after another.
+        row(Cause.ROLLBACK, T0 + 2_000, was = 100, now = -5_000)
+        assertTrue(again().differs(aged(-4_900)))
+        row(Cause.ROLLBACK, T0 + 3_000, was = -4_900, now = 0)
+        assertFalse(again().differs(aged(100)))
+        row(Cause.ENTITY_COMMAND, T0 + 4_000, was = 200, now = -6_000)
+        assertTrue(again().differs(aged(-5_900)))
     }
 
     // Alice took a diamond out of the cart, Bob put three in and took one, and somebody's guess found one more. Alice's way

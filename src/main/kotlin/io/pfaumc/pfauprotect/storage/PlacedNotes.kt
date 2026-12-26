@@ -44,8 +44,8 @@ private sealed interface Queued
 // Compared by identity: the writer takes a note off the overlay only if it is still this very write.
 private class NoteWrite(val key: NoteKey, val value: ByteArray?) : Queued
 
-// Notes to be cleared, and the rows for what they turn out to hold.
-private class NoteWriteOff(val cleared: List<NoteWrite>, val row: (WorldBlock, ByteArray) -> Transfer?) : Queued
+// Notes to be cleared, and the rows for what they turn out to hold: with [some] not of all, which read as they are till then.
+private class NoteWriteOff(val cleared: List<NoteWrite>, val some: Boolean, val row: (WorldBlock, ByteArray) -> Transfer?) : Queued
 
 /** The notes against block positions, on their way to the base through the ledger's writer. */
 internal class NoteOverlay(
@@ -99,7 +99,7 @@ internal class NoteOverlay(
         if (gate.closed || positions.isEmpty()) return
         val cleared = positions.map { NoteWrite(NoteKey(family, it), null) }
         if (!some) for (note in cleared) pendingNotes[note.key] = note
-        progress.offer(noteQueue, NoteWriteOff(cleared, row), 1, bounded = false)
+        progress.offer(noteQueue, NoteWriteOff(cleared, some, row), 1, bounded = false)
     }
 
     /**
@@ -120,7 +120,9 @@ internal class NoteOverlay(
     private fun writeOff(off: NoteWriteOff) = gate.reading({}) {
         val keys = off.cleared.map { blockKey(it.key.at) }
         val stood = db.multiGetAsList(off.cleared.map { families[it.key.family] }, keys)
-        val rows = off.cleared.mapIndexed { i, note -> stood[i]?.let { off.row(note.key.at, it) } }
+        // Read as it was, one may have been taken since by who broke the block, and is accounted for by that.
+        val taken = { note: NoteWrite -> off.some && pendingNotes[note.key]?.let { it.value == null } == true }
+        val rows = off.cleared.mapIndexed { i, note -> stood[i]?.takeUnless { taken(note) }?.let { off.row(note.key.at, it) } }
         val gone = off.cleared.indices.filter { rows[it] != null }
         if (gone.isNotEmpty()) {
             file(rows.filterNotNull()) { batch -> for (i in gone) batch.delete(families[off.cleared[i].key.family], keys[i]) }

@@ -3,10 +3,12 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
@@ -30,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
+import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 /** What undoing a rollback gives back and asks for again: the rollbacks are filed as they would be, none of them run. */
 class UndoingTest : TracedLoot() {
@@ -743,6 +746,11 @@ class UndoingTest : TracedLoot() {
         val party = log.settled(first, chest).single().party
         assertEquals(listOf(300), party.worn)
         assertTrue(party.at > first)
+
+        // The diamond it was made of has no wear to come back with.
+        val slots = arrayOf<BukkitItemStack?>(null)
+        gems.giving.toPlayer(carrying(slots), Gift(gems.id, 1, Kept(worn = party.worn)), Made(ItemStack(Items.DIAMOND)), order)
+        assertEquals(stackOf(Items.DIAMOND, 1), slots.single())
     }
 
     // An undoing begun by then would not find it.

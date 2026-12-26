@@ -832,6 +832,14 @@ class StorageTest : OneLedger() {
         }
         log.drain()
         assertArrayEquals(pickaxe, log.formAt(at))
+
+        // Broken before the writer got to it, it went with the drop, and is not written off beside that.
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { where, form -> Transfer(Cause.BLK_PLUGIN, where, Void, form, null, 1, T0 + 50) }
+            assertEquals(1, log.takeFormsAt(listOf(at)).size)
+        }
+        log.drain()
+        assertEquals(null to emptyList<Any>(), formsOf(at))
     }
 
     // A command takes a block away, a player puts the very same one down, and only then the writer gets to either.

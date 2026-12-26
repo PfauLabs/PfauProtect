@@ -686,11 +686,11 @@ internal class Giving(private val tools: Tools) {
             // Another plugin would not have it there.
             if (!pile.isInWorld) return lost(left)
             val worn = gift.kept.worn.drop(gift.qty - left).take(n)
-            left -= n
             val party = Party(ItemEntityRef(pile.uniqueId), now, now, laid.at, laid.out, worn)
             val notes = shares.take(n).map { Settlement(order.run, gift.formId, it, party) }
-            val key = ItemKey(form, worn.firstOrNull()?.takeIf { it > 0 })
+            val key = ItemKey(form, made.wornAs(gift, gift.qty - left))
             tools.sink(listOf(laid.row(ItemEntityRef(pile.uniqueId), key, n, order, notes)))
+            left -= n
         }
         if (made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(now, order.actor) })
     }
@@ -784,10 +784,14 @@ internal class Giving(private val tools: Tools) {
     }
 }
 
+// How worn the one at [index] of the gift is. What is known may be the wear of a tool made of it, and a diamond has none.
+private fun Made.wornAs(gift: Gift, index: Int): Int? =
+    gift.kept.worn.getOrNull(index)?.takeIf { it > 0 && stack.has(DataComponents.MAX_DAMAGE) }?.coerceAtMost(stack.maxDamage - 1)
+
 // [n] of it from the [first] of the gift on, as worn as that one was.
 private fun Made.piece(gift: Gift, first: Int, n: Int): ItemStack {
     val piece = stack.copyWithCount(n)
-    gift.kept.worn.getOrNull(first)?.takeIf { it > 0 }?.let { piece.set(DataComponents.DAMAGE, it) }
+    wornAs(gift, first)?.let { piece.set(DataComponents.DAMAGE, it) }
     return CraftItemStack.asBukkitCopy(piece)
 }
 
