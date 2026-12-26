@@ -81,7 +81,7 @@ class CommandUndoTest : PlannedRollbacks() {
 
         val reader = RollbackReader(shared, logs)
         val spots = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!.getValue(world)
-        val everywhere = reader.at(world, spots, 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
+        val everywhere = reader.at(world, spots, Within(0..Long.MAX_VALUE), rollbackFilter(alice)) as Planned
         assertEquals(fallen, positions(everywhere).associate { it.at.x to it.gone.dropped })
         assertEquals(setOf<Holder>(loot, same), everywhere.births.mapTo(HashSet()) { it.holder })
 
@@ -92,7 +92,7 @@ class CommandUndoTest : PlannedRollbacks() {
         shared.submit(Transfer(Cause.CMD_DATA_MERGE, loot, Void, byteArrayOf(7), null, 1, T0 + 1, actor = alice, spot = at))
         shared.drain()
         assertEquals(listOf(-1, 1, 1), read().births.map { it.qty }.sorted())
-        assertEquals(3, (reader.at(world, spots, 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned).births.size)
+        assertEquals(3, (reader.at(world, spots, Within(0..Long.MAX_VALUE), rollbackFilter(alice)) as Planned).births.size)
 
         val given = read().births.map { it.ref }
         shared.submit(Transfer(Cause.ROLLBACK, Void, Void, byteArrayOf(7), null, 1, T0 + 2, reverts = given))
@@ -114,7 +114,8 @@ class CommandUndoTest : PlannedRollbacks() {
         val near = around(filter)
         val upper = WorldBlock(world, 1, 80, 1)
         assertEquals(setOf(upper), near.halves)
-        val whole = Halves { world, spots -> RollbackReader(shared, logs).at(world, spots, 0, Long.MAX_VALUE, filter) }.joined(listOf(near))
+        val whole = Halves { world, spots -> RollbackReader(shared, logs).at(world, spots, Within(0..Long.MAX_VALUE), filter) }
+            .joined(listOf(near))
         assertEquals(setOf(79, 80), positions(whole.single() as Planned).mapTo(HashSet()) { it.at.y })
 
         // Put back over the edge of a chunk each half has an event of its own.
@@ -153,7 +154,7 @@ class CommandUndoTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         val near = around(filter)
         assertEquals(setOf(spot(101), spot(102), spot(103)), near.halves)
-        val whole = Halves { world, spots -> reader.at(world, spots, 0, Long.MAX_VALUE, filter) }.joined(listOf(near))
+        val whole = Halves { world, spots -> reader.at(world, spots, Within(0..Long.MAX_VALUE), filter) }.joined(listOf(near))
         val plans = positions(whole.single() as Planned).associateBy { it.at.x }
         assertEquals(setOf(1, 2, 3, 4, 101, 102, 103), plans.keys)
         val refilled = plans.mapValues { (_, plan) -> plan.refills.sumOf { it.qty } }.filterValues { it != 0 }
@@ -165,7 +166,7 @@ class CommandUndoTest : PlannedRollbacks() {
         val event = log.at(1, 64, 1, 0, Long.MAX_VALUE, limit = 1, reverse = false).single().eventId
         val query = LookupQuery(event = EventRef(event, 1, 64, 1, T0))
         fun only(asked: LookupQuery) = RowFilter(shared, asked, listOf(setOf(alice)), rollback = true)
-        val one = Halves { world, spots -> reader.at(world, spots, 0, Long.MAX_VALUE, only(query.forHalves())) }
+        val one = Halves { world, spots -> reader.at(world, spots, Within(0..Long.MAX_VALUE), only(query.forHalves())) }
             .joined(listOf(around(only(query))))
         val ends = positions(one.single() as Planned).associate { plan -> plan.at.x to plan.refills.sumOf { it.qty } }
         assertEquals(mapOf(1 to 10, 101 to -10), ends)
@@ -308,7 +309,7 @@ class CommandUndoTest : PlannedRollbacks() {
         val filter = rollbackFilter(causes = setOf(Cause.ROLLBACK, Cause.BLK_PLAYER_PLACE, Cause.BLK_PLAYER_BREAK))
         val (window, runs) = T0 + 50..T0 + 200 to T0..Long.MAX_VALUE
         val upper = WorldBlock(world, 1, 80, 1)
-        fun undone() = positions(OtherHalves(RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned)
+        fun undone() = positions(OtherHalves(shared, RollbackReader(shared, logs), window, runs, filter).at(log, setOf(upper)) as Planned)
             .single().steps.size
         for ((y, half) in listOf(79 to "lower", 80 to "upper")) {
             log.submit(listOf(BlockChange(1, y, 1, AIR, door(half), Cause.BLK_PLAYER_PLACE, T0 + 10, actor = alice)))
@@ -318,7 +319,7 @@ class CommandUndoTest : PlannedRollbacks() {
         assertEquals(1, undone())
         log.submit(listOf(BlockChange(1, 80, 1, door("upper"), door("upper"), Cause.ROLLBACK, T0 + 20, actor = bob)))
         log.drain()
-        assertTrue(undone() > 1)
+        assertEquals(2, undone(), "with what it did, and not with what a player did on the far side of the window")
     }
 
     @Test

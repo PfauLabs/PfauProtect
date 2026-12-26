@@ -368,7 +368,7 @@ class RollbackTest : PlannedRollbacks() {
 
         val reader = RollbackReader(shared, logs)
         for (x in 1..2) {
-            val reading = reader.at(world, setOf(WorldBlock(world, x, 64, 1)), 0, Long.MAX_VALUE, rollbackFilter())
+            val reading = reader.at(world, setOf(WorldBlock(world, x, 64, 1)), Within(0..Long.MAX_VALUE), rollbackFilter())
             assertTrue(
                 (reading as? Refused)?.reason?.contains("could not be read") == true,
                 "at x=$x: ${(reading as? Refused)?.reason ?: "planned"}",
@@ -633,7 +633,8 @@ class RollbackTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         val touched = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!
         assertEquals(setOf(WorldBlock(world, 1, 64, 1), WorldBlock(world, 5000, 64, -5000)), touched.getValue(world))
-        val planned = reader.at(world, touched.getValue(world) + WorldBlock(world, 1, 64, 2), 0, Long.MAX_VALUE, rollbackFilter(alice))
+        val spots = touched.getValue(world) + WorldBlock(world, 1, 64, 2)
+        val planned = reader.at(world, spots, Within(0..Long.MAX_VALUE), rollbackFilter(alice))
             as Planned
         val positions = positions(planned).associateBy { it.at }
         assertEquals(setOf(WorldBlock(world, 1, 64, 1), WorldBlock(world, 5000, 64, -5000)), positions.keys)
@@ -657,7 +658,7 @@ class RollbackTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         val touched = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!
         assertEquals(setOf(WorldBlock(world, 5000, 64, -5000)), touched.getValue(world))
-        val planned = reader.at(world, touched.getValue(world), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
+        val planned = reader.at(world, touched.getValue(world), Within(0..Long.MAX_VALUE), rollbackFilter(alice)) as Planned
         assertEquals(3, positions(planned).single().refills.single().qty)
     }
 

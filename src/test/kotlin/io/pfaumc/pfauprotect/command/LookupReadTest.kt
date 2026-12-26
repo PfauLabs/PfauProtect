@@ -952,6 +952,30 @@ class LookupReadTest : BothPlanes() {
         assertTrue("- took out" in lines.single() && "10 64 -3" in lines.single(), "out of the other's frame, not her own: $lines")
     }
 
+    // Alice opened her donkey here, and Bob robbed it a thousand blocks off, where the rows of its slots cannot say.
+    @Test
+    fun `what was taken out of a donkey elsewhere is not told of here`() {
+        val donkey = UUID.randomUUID()
+        fun opened(x: Int, by: UUID, at: Long) = log.submit(
+            listOf(EntityChange(x, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:donkey", donkey, at, actor = by)),
+        )
+        fun took(by: UUID, at: Long) =
+            shared.submit(Transfer(Cause.CONTAINER_REMOVE, EntitySlot(donkey, 1), PlayerInv(by, 0), stone, null, 1, at))
+        fun lines(): Int {
+            drainBoth()
+            return said(parseLookupQuery("a:-container radius:3")).count { "\ncontainer_remove}" in it }
+        }
+        took(alice, T0)
+        opened(10, alice, T0 + 1000)
+        took(alice, T0 + 1500)
+        opened(1010, bob, T0 + 2000)
+        took(bob, T0 + 2500)
+        assertEquals(1, lines())
+        opened(10, bob, T0 + 200_000)
+        took(bob, T0 + 200_500)
+        assertEquals(2, lines())
+    }
+
     // Nobody hung it as far as the journal knows: whoever rolled its breaking back is not its owner.
     @Test
     fun `a frame a rollback put back is nobody's to steal from`() {

@@ -775,7 +775,13 @@ class Lookups(
         val opened = blocks.get(target.world)?.takeIf { named }
             ?.newestInBox(target.box(radius), fromTs, toTs, boxWanted(query), cartSteps, { false }, carts)
         val rows = opened?.entities.orEmpty().filter(carts)
-        val (inside, cut) = pagesOf(rows.map { it.uuid }.distinct().map { EntitySlot(it, 0) }, query)
+        // It goes about, and where it was opened since is not on the rows of its slots: they are of whoever opened it here.
+        val openings = rows.groupBy { it.uuid }
+        val (inside, cut) = pagesOf(openings.keys.map { EntitySlot(it, 0) }, query) { entry ->
+            val by = entry.actor ?: playerOf(entry.counterparty)
+            val here = openings[(entry.holder as? EntitySlot)?.uuid].orEmpty()
+            here.any { it.timestamp <= entry.timestamp && (by == null || by == it.actor) }
+        }
         val whole = page.complete && inside.complete && opened?.complete != false
         val openedCut = if (opened?.complete != false) Long.MIN_VALUE else rows.minOfOrNull { it.timestamp } ?: Long.MIN_VALUE
         val stopped = maxOf(stoppedAt(page), cut, openedCut)
@@ -784,8 +790,8 @@ class Lookups(
     }
 
     // Each holder apart: each stops at its own depth.
-    private fun pagesOf(holders: List<Holder>, query: LookupQuery): Pair<EntryPage, Long> {
-        val pages = holders.map { holderRows(listOf(it), query.fromTs()..query.toTs(), query) }
+    private fun pagesOf(holders: List<Holder>, query: LookupQuery, also: (LedgerEntry) -> Boolean = { true }): Pair<EntryPage, Long> {
+        val pages = holders.map { holderRows(listOf(it), query.fromTs()..query.toTs(), query, also = also) }
         val cut = pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE
         return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }, walkedOut = pages.any { ranOutAt(it, cut) }) to cut
     }

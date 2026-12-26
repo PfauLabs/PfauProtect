@@ -254,15 +254,22 @@ internal val LedgerEntry.standsAt get() = holder.block ?: spot
 // A break's own block row is written at once, what it moved out of the slots at the end of the tick.
 private const val CARRIED_LAG_MILLIS = 1_000L
 
+/** When what a rollback undoes was done: within [own], and what earlier rollbacks did within [all]. */
+internal class Within(val all: LongRange, val own: LongRange = all) {
+    fun takes(cause: Cause, at: Long) = cause == Cause.ROLLBACK || at in own
+}
+
 // What one rollback asks of one world.
 private class WorldRead(
     val world: UUID,
     val logs: BlockLogs,
     val log: BlockLog,
-    val fromTs: Long,
-    val toTs: Long,
+    val within: Within,
     val keeps: RowFilter,
-)
+) {
+    val fromTs: Long get() = within.all.first
+    val toTs: Long get() = within.all.last
+}
 
 // The rows of one rollback's read, gathered window by window against one walk budget: the rows it undoes (those
 // it keeps, except a liquid's flow), the nature it walks past, the changes somebody else made, and the postings.
@@ -306,8 +313,10 @@ private class Collected(val asked: WorldRead) {
         return History.ENTITY.takeIf { !entities.complete }
     }
 
-    fun add(blocks: List<BlockRow>, entities: List<EntityRow>, unreadable: Int) {
+    fun add(allBlocks: List<BlockRow>, allEntities: List<EntityRow>, unreadable: Int) {
         this.unreadable += unreadable
+        val blocks = allBlocks.filter { asked.within.takes(it.cause, it.timestamp) }
+        val entities = allEntities.filter { asked.within.takes(it.cause, it.timestamp) }
         spots?.addAll(blocks.filter { it.eventId == keeps.event }.map { it.spot })
         spots?.addAll(entities.filter { it.eventId == keeps.event }.map { Triple(it.x, it.y, it.z) })
         for (row in blocks) when {
@@ -334,7 +343,7 @@ private class Collected(val asked: WorldRead) {
     // Of the postings of a position itself only what it gave up is wanted.
     fun addItems(entries: List<LedgerEntry>, unreadable: Int) {
         this.unreadable += unreadable
-        for (entry in entries) when {
+        for (entry in entries.filter { asked.within.takes(it.cause, it.timestamp) }) when {
             entry.holder is Container -> slots += entry
             entry.commanded -> births += entry
             entry.qty < 0 -> losses += entry
@@ -393,7 +402,7 @@ class RollbackReader(
     internal fun around(world: UUID, box: Box, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
         val log = blocks.get(world) ?: return closed()
         Debug.log { "rollback read of $world in $box, window $fromTs..$toTs" }
-        val read = Collected(WorldRead(world, blocks, log, fromTs, toTs, keeps))
+        val read = Collected(WorldRead(world, blocks, log, Within(fromTs..toTs), keeps))
         return blocksIn(box, read) ?: itemsIn(box, read) ?: planOf(read)
     }
 
@@ -441,11 +450,11 @@ class RollbackReader(
      * What a rollback would undo at these positions of one world, read position by position, and what the players made on its
      * ground by commands.
      */
-    internal fun at(world: UUID, positions: Set<WorldBlock>, fromTs: Long, toTs: Long, keeps: RowFilter): Reading {
+    internal fun at(world: UUID, positions: Set<WorldBlock>, within: Within, keeps: RowFilter): Reading {
         val log = blocks.get(world) ?: return closed()
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
-        Debug.log { "rollback read at ${positions.size} positions of $world, window $fromTs..$toTs" }
-        val read = Collected(WorldRead(world, blocks, log, fromTs, toTs, keeps))
+        Debug.log { "rollback read at ${positions.size} positions of $world, window ${within.all}" }
+        val read = Collected(WorldRead(world, blocks, log, within, keeps))
         val refusal = positions.firstNotNullOfOrNull { at ->
             val ranOut = read.collect(at)?.let { tooMuch(it, "walk budget $WALK_BUDGET at ${at.x} ${at.y} ${at.z}") }
             ranOut ?: itemsAt(at, read) ?: read.overCap()
@@ -616,11 +625,12 @@ private class Neighbourhood(private val ledger: RocksItemLog, private val read: 
     // holds, so it gets no origin. Nor does any position of a rollback that names nobody: every older row is
     // then "theirs", and the walk would reach back to before the chest a blast just took was ever built.
     fun origins(): Map<WorldBlock, BlockRow> {
-        if (asked.fromTs <= 0 || !asked.keeps.namesUsers) return emptyMap()
+        val opens = asked.within.own.first
+        if (opens <= 0 || !asked.keeps.namesUsers) return emptyMap()
         val touched = read.foreign.mapTo(HashSet()) { it.spot }
         return read.rows.mapTo(HashSet()) { it.spot }.filter { it !in touched }.mapNotNull { (x, y, z) ->
             // Theirs all the way back, further than is read: no beginning is known.
-            val older = walkBack({ asked.log.rowsBefore(x, y, z, asked.fromTs, it) }) { endsOrigin(it) }
+            val older = walkBack({ asked.log.rowsBefore(x, y, z, opens, it) }) { endsOrigin(it) }
             older?.let { originOf(it, ::kept) }?.let { WorldBlock(asked.world, x, y, z) to it }
         }.toMap()
     }
