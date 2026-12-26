@@ -220,7 +220,7 @@ class Ghosts(private val plugin: Plugin) : Listener {
             mine.byChunk[chunkOf(at)]?.find { it.at == at }
         }
         if (ghosts.isEmpty()) return
-        event.player.scheduler.runDelayed(plugin, { send(event.player, ghosts) }, null, 1)
+        event.player.scheduler.runDelayed(plugin, { if (shown[event.player.uniqueId] === mine) send(event.player, ghosts) }, null, 1)
     }
 
     private fun send(player: Player, ghosts: List<Ghost>) {

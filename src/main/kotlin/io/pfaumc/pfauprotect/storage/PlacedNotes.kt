@@ -4,6 +4,7 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import io.pfaumc.pfauprotect.storage.rocks.forEachRow
+import io.pfaumc.pfauprotect.storage.rocks.isIoError
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.RocksDB
 import org.rocksdb.WriteBatch
@@ -11,6 +12,7 @@ import org.rocksdb.WriteOptions
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.logging.Level
 
 // A block can't say which item it was built from (a named box reads as a plain one), so the placed form
 // is kept here while it stands. The batch calls exist because an explosion reaches these from the region
@@ -119,15 +121,31 @@ internal class NoteOverlay(
 
     private fun writeOff(off: NoteWriteOff) = gate.reading({}) {
         val keys = off.cleared.map { blockKey(it.key.at) }
-        val stood = db.multiGetAsList(off.cleared.map { families[it.key.family] }, keys)
+        val cfs = off.cleared.map { families[it.key.family] }
+        val lost = HashSet<Int>()
+        fun <T> alone(i: Int, read: () -> T?): T? = orNull({ lost += i }) { read() }
+        val stood = orNull({}) { db.multiGetAsList(cfs, keys) } ?: keys.indices.map { alone(it) { db.get(cfs[it], keys[it]) } }
         // Read as it was, one may have been taken since by who broke the block, and is accounted for by that.
         val taken = { note: NoteWrite -> off.some && pendingNotes[note.key]?.let { it.value == null } == true }
-        val rows = off.cleared.mapIndexed { i, note -> stood[i]?.takeUnless { taken(note) }?.let { off.row(note.key.at, it) } }
-        val gone = off.cleared.indices.filter { rows[it] != null }
+        val rows = off.cleared.mapIndexed { i, note -> stood[i]?.takeUnless { taken(note) }?.let { alone(i) { off.row(note.key.at, it) } } }
+        // One that is lost goes too, but where what it is of may stand there still.
+        val gone = off.cleared.indices.filter { rows[it] != null || !off.some && it in lost }
         if (gone.isNotEmpty()) {
-            file(rows.filterNotNull()) { batch -> for (i in gone) batch.delete(families[off.cleared[i].key.family], keys[i]) }
+            file(rows.filterNotNull()) { batch -> for (i in gone) batch.delete(cfs[i], keys[i]) }
         }
         for (note in off.cleared) pendingNotes.remove(note.key, note)
+    }
+
+    // One that cannot be read, or no row be made of, is lost by itself: thrown on, it would stay ahead of every batch, and
+    // nothing would be written any more. A base that cannot write is another matter, and is tried again.
+    @Suppress("TooGenericExceptionCaught") // Whatever it is, it is that one's.
+    private fun <T> orNull(onLost: () -> Unit, read: () -> T?): T? = try {
+        read()
+    } catch (failure: Exception) {
+        if (failure.isIoError()) throw failure
+        LOGGER.log(Level.SEVERE, "the note of a block could not be read and was dropped", failure)
+        onLost()
+        null
     }
 
     // On the writer thread. A note set again while this one waited stays on the overlay: only the

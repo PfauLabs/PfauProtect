@@ -869,6 +869,24 @@ class StorageTest : OneLedger() {
         assertEquals(null to listOf(pickaxe, pickaxe, cobblestone).map { it.toList() to -1 }, formsOf(at))
     }
 
+    // Thrown on, it would be tried again ahead of every batch, and nothing would be written any more.
+    @Test
+    fun `a form no row can be made of is lost alone`() {
+        val (bad, good) = WorldBlock(world, 1, 2, 3) to WorldBlock(world, 1, 2, 4)
+        for (at in listOf(bad, good)) log.setFormAt(at, pickaxe)
+        log.writeOff(listOf(bad, good)) { where, form ->
+            check(where != bad) { "damaged" }
+            Transfer(Cause.BLK_COMMAND, where, Void, form, null, 1, T0 + 50)
+        }
+        log.drain()
+        assertEquals(null to emptyList<Any>(), formsOf(bad))
+        assertEquals(null to listOf(pickaxe.toList() to -1), formsOf(good))
+        log.writeOff(listOf(good)) { _, _ -> error("damaged") }
+        log.submit(dropTransfer(T0 + 60))
+        log.drain()
+        assertFalse(log.failing)
+    }
+
     // The row and the clearing go down together: once each on a disk that refused them at first, both when the server stops
     // with them still queued, neither when the disk never takes them.
     @Test

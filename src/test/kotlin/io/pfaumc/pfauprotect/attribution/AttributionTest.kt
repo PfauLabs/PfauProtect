@@ -349,6 +349,21 @@ class AttributionTest : BothPlanes() {
         assertEquals(alice, attribution.supportRemoverAt(at(5, 65, 5))?.actor)
     }
 
+    // Alice digs out what a cactus stood by, and a leaf on its other side decays before it gives way.
+    @Test
+    fun `what went by itself beside a block does not hide who took its support`() {
+        attribution.removed(at(5, 64, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 65, 5), null)
+        assertEquals(alice, attribution.supportRemoverAt(at(5, 65, 5))?.actor)
+
+        // What it stood on went by itself after she had dug beside it.
+        attribution.removed(at(7, 66, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 65, 5), null)
+        assertNull(attribution.supportRemoverAt(at(6, 66, 5)))
+    }
+
     // Bob digs beside. Sand put into the air falls because it was put there, by whatever means; standing sand, because of him.
     @Test
     fun `a block falls by who took its support or by who put it where it had none`() {

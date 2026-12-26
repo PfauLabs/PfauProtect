@@ -232,7 +232,11 @@ internal class Marks(private val ledger: RocksItemLog, private val blocks: Block
         fun last(limit: Int) = log.at(back.x, back.y, back.z, 0, back.timestamp, limit, reverse = true)
         fun undone(rows: List<BlockRow>) = rows.firstOrNull { back.isAfter(it) && fills(it) == fills(back) && putBack(back, it) }
         val near = last(PLACER_READ)
-        return undone(near) ?: if (near.size < PLACER_READ) null else undone(read.getOrPut(back.spot) { last(HOLDER_STEPS) })
+        if (near.size < PLACER_READ) return undone(near)
+        // What was read for a later one ends sooner than this one's own reading would, where that place has more rows yet.
+        return undone(near) ?: read.getOrPut(back.spot) { last(HOLDER_STEPS) }.let { all ->
+            undone(all) ?: if (all.size < HOLDER_STEPS || !all.first().isAfter(back)) null else undone(last(HOLDER_STEPS))
+        }
     }
 
     private fun writtenOf(payload: Long) = ledger.payload(payload)?.let(::writtenIn)

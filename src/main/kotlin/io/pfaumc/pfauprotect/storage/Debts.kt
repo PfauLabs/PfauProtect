@@ -96,9 +96,18 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
     }
 
     /** Writes what the disk refused before; throws while it still refuses. On the ledger's writer. */
+    // Any exception: what cannot be made a write of never will be, and would keep the ledger's rows waiting behind it.
+    @Suppress("TooGenericExceptionCaught")
     fun retry() {
         while (true) {
-            writeSynced(refused.peek() ?: return)
+            val fill = refused.peek() ?: return
+            try {
+                writeSynced(fill)
+            } catch (failure: RocksDBException) {
+                throw failure
+            } catch (failure: Exception) {
+                LOGGER.log(Level.SEVERE, "a debt or an undone rollback could not be written and was dropped", failure)
+            }
             refused.remove()
         }
     }

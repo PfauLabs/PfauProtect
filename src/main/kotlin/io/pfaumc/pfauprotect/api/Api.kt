@@ -228,6 +228,13 @@ internal class Api(
         // Before its turn comes: with every thread busy, the status would still tell of the one before.
         val mine = Asked(id, System.currentTimeMillis())
         val before = previews.put(access.player, mine)
+        // It took nothing from the one before.
+        val neverBegan = {
+            mine.result = NONE
+            // Past those refused by now: with requests one over another these would make a chain as long as they are many.
+            mine.instead = before?.standing()
+            previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
+        }
         off {
             require(access, ROLLBACK_PERMISSION, ask)
             // No `hide` here: the sender is the online player themselves, whom Rollbacks.preview asks for coordinates.
@@ -235,12 +242,8 @@ internal class Api(
             val player = playerOf(access.player)
                 ?: throw PfauProtectException(PfauProtectException.OFFLINE, "A preview is shown in the game, and the player is not online.")
 
-            // Its own entry alone, also while a newer one hides it: refused, that one leaves this to be told of again.
-            fun settle(to: PreviewResult?) {
-                mine.result = to ?: NONE
-            }
             val left = {
-                settle(null)
+                neverBegan()
                 result.completeExceptionally(PfauProtectException(PfauProtectException.OFFLINE, LEFT))
             }
             // Where the player stands is theirs to read, on their own thread; the preview reads off it from there.
@@ -251,18 +254,15 @@ internal class Api(
                     query.targetOr(LookupTarget(request.world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
                 }
                 startPreview(player, target, query) { done ->
-                    settle(done)
+                    // Its own entry alone, also while a newer one hides it: refused, that one leaves this to be told of again.
+                    mine.result = done
                     result.complete(done)
                 }
             }, { left() })
             if (scheduled == null) left()
         }.whenComplete { _, failure ->
             if (failure != null) {
-                // Never begun, it took nothing from the one before.
-                mine.result = NONE
-                // Past those refused by now: with requests one over another these would make a chain as long as they are many.
-                mine.instead = before?.standing()
-                previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
+                neverBegan()
                 result.completeExceptionally(failure.cause ?: failure)
             }
         }
