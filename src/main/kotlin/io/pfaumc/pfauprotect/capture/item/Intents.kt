@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.ItemKey
+import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -57,12 +58,13 @@ class Intent(
     val shift: Shift? = null,
     // Until which of the player's ticks an unspent reason waits for the next pass; see COMMAND_LINGER_TICKS.
     // Ticks and not time: right after a join the player's region can take hundreds of milliseconds over
-    // one tick, and the command keeps that region's pace, not the clock's.
+    // one tick, and the command keeps that region's pace, not the clock's. And the player's own, which go with them:
+    // every region counts from its own start, and one that counts lower would keep the reason for hours.
     val untilTick: Int? = null,
     // Where the player stood, for a drop: it lands on the movement the pass writes from this intent.
     val spot: WorldBlock? = null,
 ) {
-    internal fun lingers(tick: Int) = untilTick != null && untilTick >= tick
+    internal fun lingers(player: Player) = untilTick != null && untilTick >= player.ticksLived
 
     // An intent is about the slots of the player who left it, so the end that is not its counterparty
     // has to be one of theirs. Matching on form alone lets an open container's own unpaired loss take

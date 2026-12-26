@@ -508,7 +508,7 @@ class Runner(
             total.count(found.hands.moves)
             // What the chunks did is read below: which postings it gave back, and what it put where.
             if (apply) ledger.drain()
-            val spent = askedBefore(ledger, found.since, total.undid.isNotEmpty() || found.hands.undone.isNotEmpty())
+            val spent = Spent(ledger.asked())
             val ended = maxOf(System.currentTimeMillis(), total.stamp)
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))

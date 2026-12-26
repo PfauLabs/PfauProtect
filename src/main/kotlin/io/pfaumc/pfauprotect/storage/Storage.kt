@@ -918,12 +918,12 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         .mapNotNull { laid -> laid.party.ref?.let { it to laid } }.groupBy({ it.first }, { it.second })
 
     /**
-     * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to the
-     * rollbacks begun at [since] or later, or owed to any.
+     * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to any
+     * rollback, or owed to one.
      */
-    internal fun askedSince(since: Long): Map<PostingRef, Int> {
+    internal fun asked(): Map<PostingRef, Int> {
         val asked = HashMap<PostingRef, Int>()
-        val shares = settlements.since(since).map { it.share } + debts.all().flatMap { it.debt.answer?.shares.orEmpty() }
+        val shares = settlements.since(0).map { it.share } + debts.all().flatMap { it.debt.answer?.shares.orEmpty() }
         for (share in shares) if (share.got != null && share.qty > 0) asked.merge(share.got, share.qty, Int::plus)
         return asked
     }

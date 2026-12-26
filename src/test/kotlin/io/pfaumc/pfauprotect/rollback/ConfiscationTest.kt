@@ -771,7 +771,7 @@ class ConfiscationTest : TracedLoot() {
         log.owe(bob, Debt(id, 10, alice, T0, answer = Answer(run, id, listOf(Share(chest, 10)))))
         log.drain()
         fun atJoin() = trailsOf(log, bob, log.owedBy(bob)).values.single().trail.passed
-        fun byAnother() = owedFor(log, tally, Spent(log.askedSince(T0))).single().trail.passed
+        fun byAnother() = owedFor(log, tally, Spent(log.asked())).single().trail.passed
 
         assertEquals(emptyList<Owed>(), atJoin() + byAnother())
         log.exchange(Exchange(undone = log.settled(run, chest).associateWith { 10 }))
@@ -1068,6 +1068,37 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(Stash(his.copy(slot = 0), 10)), follow(10).stashes)
     }
 
+    // Three of the four in the chest were Bob's loot. A rollback took them out, and undone gave them into his hands.
+    @Test
+    fun `what an undoing gave into the thief's hands is not in the chest any more`() {
+        move(chest, inBob, 3, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 3, 1)
+        move(PlayerInv(charlie, 0), his, 1, 2)
+        assertEquals(3, follow(3).stashes.single().most)
+        val paid = Settlement(T0 + 10, id, Share(chest, 3), Party(PlayerInv(bob, 0), T0, T0 + 9, source = his.copy(slot = 0)))
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 3, T0 + 10, notes = listOf(paid)))
+        log.drain()
+        assertEquals(emptyList<Stash>(), follow(3).stashes)
+        val out = log.holderEntries(his, 0, Long.MAX_VALUE).single { it.qty < 0 }.ref
+        log.exchange(Exchange(undone = log.settled(T0 + 10, chest).associateWith { 3 }))
+        log.submit(Transfer(Cause.ROLLBACK, Void, inBob, diamond, null, 3, T0 + 20, reverts = listOf(out)))
+        assertEquals(emptyList<Stash>(), follow(3).stashes)
+    }
+
+    // One was taken out of the chest for Bob, laid back, and taken again as that was undone: whose it was, nothing says any more.
+    @Test
+    fun `what is taken again as an undoing is undone is not in the chest`() {
+        move(chest, inBob, 3, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 3, 1)
+        move(PlayerInv(charlie, 0), his, 2, 2)
+        fun last() = log.drain().let { log.holderEntries(his, 0, Long.MAX_VALUE).last().ref }
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 1, T0 + 10))
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 1, T0 + 20, reverts = listOf(last())))
+        assertEquals(3, follow(3).stashes.single().most)
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 1, T0 + 30, reverts = listOf(last())))
+        assertEquals(2, follow(3).stashes.single().most)
+    }
+
     // Bob's chest was broken with the loot in it, and somebody set another one there: what is in that is theirs.
     @Test
     fun `a chest set where the thief's was broken is not looked into`() {
@@ -1193,12 +1224,61 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(5, 2), asked.map { it.second })
         // On record with what was asked for, it is known to the rollback after this one.
         val ref = asked.map { it.first!! }.distinct().single()
-        fun next() = trails(mapOf(ref to 5)).map { it.passed.single() }.map { one -> one.claim(5).sumOf { it.second } }
-        assertEquals(listOf(2, 0, 0), next())
-        // Paid out of the bundle itself, it is off only once.
-        move(Nested(name, 0), Void, 5, 80, cause = Cause.ROLLBACK)
+        fun next(asked: Map<PostingRef, Int>) = trails(asked).flatMap { it.passed }.map { one -> one.claim(5).sumOf { it.second } }
+        assertEquals(listOf(2, 0, 0), next(mapOf(ref to 5)))
+        // What Bob puts in after that is more to look for, and leaves what was asked for asked.
+        move(inBob, Nested(name, 0), 3, 74, cause = Cause.BUNDLE_INSERT)
         log.drain()
-        assertEquals(listOf(2, 0, 0), next())
+        assertEquals(listOf(5, 0, 0), next(mapOf(ref to 5)))
+
+        fun paid(by: UUID, n: Int, at: Long, got: PostingRef? = null) {
+            val settled = Settlement(T0 + at, id, Share(chest, n, got), Party(PlayerInv(by, 0), T0, T0 + at - 1, source = his))
+            log.submit(Transfer(Cause.ROLLBACK, Nested(name, 0), Void, diamond, null, n, T0 + at, notes = listOf(settled)))
+            log.drain()
+        }
+        // Paid out of the bundle itself, it is off only once; what another paid out of it for a loss of their own is not Bob's.
+        paid(charlie, 5, 80, ref)
+        paid(alice, 4, 81)
+        assertEquals(listOf(5, 0, 0), next(log.asked()))
+        paid(bob, 3, 82)
+        assertEquals(listOf(2, 0, 0), next(log.asked()))
+        // Out of hands: Charlie had the bundle in his, and Alice, who paid that very moment, never did.
+        fun paidByHand(by: UUID, at: Long) {
+            val settled = Settlement(T0 + at, id, Share(chest, 1), Party(PlayerInv(by, 0), T0, T0 + at - 1))
+            log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, 1, T0 + at, notes = listOf(settled)))
+            move(Nested(name, 0), Void, 1, at, cause = Cause.ROLLBACK)
+            log.drain()
+        }
+        paidByHand(charlie, 83)
+        assertEquals(listOf(2, 0, 0), next(log.asked()))
+        paidByHand(alice, 9_000)
+        assertEquals(listOf(1, 0, 0), next(log.asked()))
+        // The three Bob paid out of it come back into his hands, and are not in it for that.
+        val out = log.holderEntries(Nested(name, 0), T0 + 82, T0 + 82).single().ref
+        log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(bob, 9), diamond, null, 3, T0 + 9_500, reverts = listOf(out)))
+        log.drain()
+        assertEquals(listOf(1, 0, 0), next(log.asked()))
+    }
+
+    // Bob put six into a shulker box with four of somebody else's, in a base where other things come and go without end.
+    @Test
+    fun `no more is asked for of a box than the thief put into it`() {
+        val (stood, box) = Container(world, 700, 64, 0, 0) to Nested(UUID.randomUUID(), 0)
+        repeat(4_200) {
+            move(stone, Void to stood.copy(slot = 5), 1, 0)
+            move(stone, stood.copy(slot = 5) to Void, 1, 1)
+        }
+        move(chest, inBob, 6, 0, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(charlie, 0), stood, 4, 5)
+        move(inBob, stood, 6, 10)
+        val (at, fell) = WorldBlock(world, 700, 64, 0) to pile()
+        val shell = byteArrayOf(9)
+        log.submit(listOf(at to Void, Void to fell).map { (from, to) -> Transfer(Cause.BLOCK_DROP, from, to, shell, null, 1, T0 + 20) })
+        move(stood, box, 10, 20, Cause.CONTAINER_BREAK_PACK)
+        assertEquals(6, follow(6).boxes.single().room.most)
+
+        move(box, Void, 2, 30, cause = Cause.ROLLBACK)
+        assertEquals(4, follow(6).boxes.single().room.most)
     }
 
     // A block taken apart is nine diamonds, here in two slots, and they stand for it wherever Bob put them.

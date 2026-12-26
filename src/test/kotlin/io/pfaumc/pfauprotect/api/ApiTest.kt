@@ -84,20 +84,21 @@ internal class ApiTest : ApiFixture() {
         assertTrue(page.complete)
     }
 
-    // Alice's stone, and another plugin that took it away or put dirt there instead.
+    // Alice's stone, and another plugin that took it away or put dirt there instead. A sign it hung on the wall is the same sign.
     @Test
     fun `a block a plugin replaced and logged holds no item any more`() {
-        val stone = Blocks.STONE.defaultBlockState().asBlockData()
-        for ((x, put) in listOf(10 to Blocks.AIR, 11 to Blocks.DIRT, 12 to Blocks.STONE)) {
+        val stays = mapOf(12 to (Blocks.STONE to Blocks.STONE), 13 to (Blocks.OAK_SIGN to Blocks.OAK_WALL_SIGN))
+        for ((x, change) in mapOf(10 to (Blocks.STONE to Blocks.AIR), 11 to (Blocks.STONE to Blocks.DIRT)) + stays) {
+            val (was, put) = change.toList().map { it.defaultBlockState().asBlockData() }
             val at = WorldBlock(world, x, 64, -3)
             log.submit(listOf(BlockChange(x, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice)))
             heldAt(x, 64, -3, form)
             shared.setFormAt(at, form)
-            api().logChange(bob, blockAt(world, x, 64, -3), stone, put.defaultBlockState().asBlockData())
+            api().logChange(bob, blockAt(world, x, 64, -3), was, put)
             drainBoth()
 
             val left = shared.holderEntries(at, now - 1, Long.MAX_VALUE).singleOrNull()
-            val gone = put != Blocks.STONE
+            val gone = x !in stays
             assertEquals(gone, shared.formAt(at) == null, "$put")
             assertEquals(if (gone) Triple(Cause.BLK_PLUGIN, -1, bob) else null, left?.let { Triple(it.cause, it.qty, it.actor) }, "$put")
         }

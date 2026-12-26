@@ -99,8 +99,7 @@ class CommandListener(
             // by the time the command runs.
             given?.let { origins.expectThrown(player.uniqueId, Void, Cause.CMD_GIVE, it.key, count, thrownUntil) }
             val leave: () -> Unit = {
-                // On the player's own thread, so the tick is the one the player's region counts.
-                val until = Bukkit.getCurrentTick() + COMMAND_LINGER_TICKS
+                val until = player.ticksLived + COMMAND_LINGER_TICKS
                 listOfNotNull(
                     use.gain?.let { Intent(it, from = Void, form = given?.form, untilTick = until) },
                     use.loss?.let { Intent(it, to = Void, untilTick = until) },

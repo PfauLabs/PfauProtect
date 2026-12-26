@@ -38,7 +38,6 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemStackTemplate
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.BundleContents
-import org.bukkit.Bukkit
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -101,7 +100,6 @@ internal fun captureListener(
     origins: SpawnOrigins,
     sink: (List<Transfer>) -> Unit = {},
     unspent: (Intent, Int) -> Unit = { _, _ -> },
-    currentTick: () -> Int = Bukkit::getCurrentTick,
 ) = ContainerCaptureListener(
     disabledPlugin(),
     sink,
@@ -109,7 +107,6 @@ internal fun captureListener(
     Registries(MemoryRegistryStore()),
     origins,
     NoPlacedForms,
-    currentTick = currentTick,
     unspent = unspent,
 )
 

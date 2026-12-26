@@ -8,6 +8,8 @@ import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.bookHeld
+import io.pfaumc.pfauprotect.capture.item.heldBy
+import io.pfaumc.pfauprotect.capture.item.horseSlot
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
@@ -22,24 +24,33 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.stub
+import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.core.component.DataComponents
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import org.bukkit.Location
+import org.bukkit.Server
 import org.bukkit.World
+import org.bukkit.craftbukkit.CraftServer
+import org.bukkit.craftbukkit.entity.CraftHorse
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry
 import org.bukkit.entity.Entity
 import org.bukkit.entity.ItemFrame
+import org.bukkit.inventory.EntityEquipment
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.HorseInventory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import sun.misc.Unsafe
 import java.util.UUID
 import java.util.function.Consumer
 import java.util.logging.Logger
 import kotlin.math.abs
+import net.minecraft.world.entity.animal.equine.Horse as NmsHorse
 import org.bukkit.entity.Item as BukkitItem
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
@@ -304,4 +315,87 @@ class GroundPilesTest : TracedLoot() {
         assertEquals(0, log.holderEntries(slot, 0, Long.MAX_VALUE).sumOf { it.qty })
         assertEquals(given.map { it.ref }.toSet(), log.compensated(given.map { it.ref }).keys, "the next rollback asks for them again")
     }
+
+    // Three of the eight in the bundle on the ground are Bob's loot, and he owes five for two losses.
+    @Test
+    fun `no more is taken out of a bundle that lies there than the thief has put into it`() {
+        val codec = ItemFormCodec(log.registries, ServerRegistries.access)
+        val gem = codec.encode(ItemStack(Items.DIAMOND)).form
+        val bundle = ItemStack(Items.BUNDLE)
+        NestedItems.own(bundle)
+        bundle.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(listOf(ItemStack(Items.DIAMOND, 8))))
+        log.submit(Transfer(Cause.PICKUP, Void, PlayerInv(bob, 0), gem, null, 5, T0))
+        log.drain()
+        var lies = CraftItemStack.asBukkitCopy(bundle)
+        val fell = pile()
+        val pile = lying(
+            fell.uuid,
+            "getItemStack" to { _: Array<out Any?> -> lies },
+            "setItemStack" to { a: Array<out Any?> -> null.also { lies = a[0] as BukkitItemStack } },
+        )
+        val away = stub(Server::class.java, mapOf("getPlayer" to null))
+        val tools = toolsOf(codec, "getLogger" to Logger.getAnonymousLogger(), "getServer" to away, entities = mapOf(fell.uuid to pile))
+        val spent = Spent()
+        val owed = listOf(4, 1).map { n ->
+            val trail = Trail(boxes = listOf(Boxed(Lying(fell.uuid), Room(3, "bundle", spent))))
+            Owed(Carrier(bob), log.forms.lookup(gem)!!, n, trail)
+        }
+        Pursuit(tools, Giving(tools), Order(alice, sender = null)).fromPlayer(carrying(arrayOf(null)), owed)
+        assertEquals(5, NestedItems.contents(CraftItemStack.asNMSCopy(lies)).sumOf { it.second.count })
+    }
+
+    // Alice's egg made the horse, and somebody saddled it with a click. Its saddle is in its window and among what it wears.
+    @Test
+    fun `the saddle of a horse that is taken away is laid down once`() {
+        val gems = Gems()
+        val steed = unsafe.allocateInstance(Steed::class.java) as Steed
+        val fell = ArrayList<Int>()
+        val drop = { a: Array<out Any?> ->
+            fell += (a[1] as BukkitItemStack).amount
+            stub(BukkitItem::class.java, mapOf("getUniqueId" to UUID.randomUUID(), "isInWorld" to true))
+        }
+        steed.ground = stub(World::class.java, mapOf("dropItem" to drop))
+        steed.data = CraftPersistentDataContainer(CraftPersistentDataTypeRegistry())
+        steed.saddle = stackOf(Items.SADDLE, 1)
+        val slot = EntitySlot(steed.uniqueId, horseSlot(0))
+        bookHeld(steed, slot.slot, testCodec().encode(ItemStack(Items.SADDLE)).key.form)
+
+        val rows = ArrayList<Transfer>()
+        val hold = EntityHold(gems.tools.codec, gems.tools.captures, log::form) { rows += it }
+        hold.layOut(steed, alice, T0, emptyMap())
+        assertEquals(listOf(1) to listOf<Holder>(slot), fell to rows.map { it.from })
+        assertEquals(emptyMap<Int, ByteArray>(), heldBy(steed), "brought back, it wears none")
+
+        steed.saddle = stackOf(Items.SADDLE, 1)
+        bookHeld(steed, slot.slot, testCodec().encode(ItemStack(Items.SADDLE)).key.form)
+        rows.clear()
+        hold.empty(steed, alice, T0 + 1, emptyList())
+        assertEquals(listOf(-1), rows.map { if (it.from == slot && it.to == Void) -it.qty else 0 })
+    }
+}
+
+private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as Unsafe
+
+private class Steed(server: CraftServer, handle: NmsHorse) : CraftHorse(server, handle) {
+    lateinit var ground: World
+    lateinit var data: CraftPersistentDataContainer
+    var saddle: BukkitItemStack? = null
+
+    override fun getHandle(): NmsHorse = unsafe.allocateInstance(NmsHorse::class.java) as NmsHorse
+    override fun getUniqueId(): UUID = UUID(5, 5)
+    override fun getWorld(): World = ground
+    override fun getLocation(): Location = Location(ground, 1.5, 64.0, 1.5)
+    override fun getPersistentDataContainer() = data
+    override fun canUseEquipmentSlot(slot: EquipmentSlot) = slot == EquipmentSlot.SADDLE
+
+    private fun <T : Any> wearing(type: Class<T>, more: Map<String, Any?>): T = stub(
+        type,
+        mapOf(
+            "getItem" to { a: Array<out Any?> -> saddle.takeIf { a[0] == 0 || a[0] == EquipmentSlot.SADDLE } },
+            "setItem" to { a: Array<out Any?> -> null.also { saddle = a[1] as BukkitItemStack? } },
+        ) + more,
+    )
+
+    override fun getInventory() = wearing(HorseInventory::class.java, mapOf("getSize" to 2, "getHolder" to this))
+    override fun getEquipment() = wearing(EntityEquipment::class.java, emptyMap())
 }

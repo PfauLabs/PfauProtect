@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.capture.item
+import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
@@ -38,6 +39,7 @@ import org.bukkit.craftbukkit.inventory.CraftInventory
 import org.bukkit.craftbukkit.inventory.CraftInventoryDoubleChest
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.damage.DamageSource
+import org.bukkit.entity.Horse
 import org.bukkit.entity.Item
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.PlayerDeathEvent
@@ -47,12 +49,15 @@ import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.inventory.BlockInventoryHolder
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryView
 import org.bukkit.inventory.PlayerInventory
 import org.bukkit.inventory.StonecutterInventory
+import org.bukkit.persistence.PersistentDataContainer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -87,7 +92,6 @@ class ForeignSlotTest {
             spawns.origins,
             written::add,
             unspent = { intent, qty -> unspent += intent to qty },
-            currentTick = { tick },
         )
     }
 
@@ -98,13 +102,14 @@ class ForeignSlotTest {
             player,
             mapOf(
                 "getName" to "clicker",
+                "getTicksLived" to { _: Array<out Any?> -> tick },
                 "getOpenInventory" to { _: Array<out Any?> -> view },
                 "getInventory" to stub(
                     PlayerInventory::class.java,
                     mapOf(
                         "getSize" to 41,
                         "getStorageContents" to arrayOfNulls<BukkitItemStack>(36),
-                        "getItem" to { args: Array<out Any?> -> own[args[0] as Int] },
+                        "getItem" to { args: Array<out Any?> -> (args[0] as? Int)?.let(own::get) },
                     ),
                 ),
                 "getItemOnCursor" to { _: Array<out Any?> -> cursor },
@@ -368,6 +373,33 @@ class ForeignSlotTest {
         listener.recompute(clicker)
         tick = lastPass
         listener.recompute(clicker)
+
+        assertEquals(explained, lastCause(clicker, 3))
+    }
+
+    // A click with an empty hand takes off what the mob has on: said on the mob's own tick, right after. What another takes off
+    // it later is not the clicker's, whatever the ticks of the region it stands in by then.
+    @ParameterizedTest
+    @CsvSource("13, CONTAINER_REMOVE", "14, DIRECT_NEW_ITEM")
+    fun `what comes off a mob is the clicker's while the mob itself is at that click`(then: Int, explained: Cause) {
+        var lived = 10
+        val mob = stub(
+            Horse::class.java,
+            mapOf(
+                "getUniqueId" to world,
+                "getTicksLived" to { _: Array<out Any?> -> lived },
+                "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, mapOf("isEmpty" to true)),
+            ),
+        )
+        val clicker = furnaceOpen()
+        val clicks = HolderListener(listener, codec, spawns.origins) { _, _ -> }
+        clicks.onInteractEntity(PlayerInteractEntityEvent(clicker, mob, EquipmentSlot.HAND))
+        lived = then
+        val off = stub(
+            EntityEquipmentChangedEvent.EquipmentChange::class.java,
+            mapOf("oldItem" to BukkitItemStack(Material.STONE, 3), "newItem" to BukkitItemStack(Material.AIR)),
+        )
+        clicks.onEquipment(EntityEquipmentChangedEvent(mob, mapOf(EquipmentSlot.SADDLE to off)))
 
         assertEquals(explained, lastCause(clicker, 3))
     }

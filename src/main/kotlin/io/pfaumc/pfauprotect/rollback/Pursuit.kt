@@ -3,12 +3,14 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.capture.block.lootWaits
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.capture.item.Intent
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.bookHeld
 import io.pfaumc.pfauprotect.capture.item.carriesInventory
 import io.pfaumc.pfauprotect.capture.item.containerHolders
+import io.pfaumc.pfauprotect.capture.item.hasMountWindow
 import io.pfaumc.pfauprotect.capture.item.heldBy
 import io.pfaumc.pfauprotect.capture.item.pocketSlot
 import io.pfaumc.pfauprotect.capture.item.returnsOnClose
@@ -516,7 +518,9 @@ private fun pocketsOf(entity: Entity, inPocket: (Int) -> Holder): List<Pocket> {
     val pack = when {
         inventory == null || lootWaits((entity as CraftEntity).handle) -> null
         carriesInventory(entity) -> pocketOf(inventory, inPocket)
-        else -> containerHolders(inventory)?.let { pocketOf(inventory, it) }
+        else -> containerHolders(inventory)?.let { names ->
+            if (hasMountWindow(entity)) mountPack(entity, inventory, names) else pocketOf(inventory, names)
+        }
     }
     val worn = (entity as? LivingEntity)?.let(::wornBy)
     val framed = (entity as? ItemFrame)?.let { frame ->
@@ -527,6 +531,16 @@ private fun pocketsOf(entity: Entity, inPocket: (Int) -> Holder): List<Pocket> {
         Pocket(1, { frame.item }, put, { EntitySlot(frame.uniqueId, it) }, worn = true)
     }
     return listOfNotNull(pack, worn, framed)
+}
+
+// The first of its slots are what it wears, and are noted on it where that was put on with a click.
+private fun mountPack(entity: Entity, inventory: Inventory, filedUnder: (Int) -> Holder): Pocket {
+    val put = { slot: Int, stack: ItemStack? ->
+        inventory.setItem(slot, stack)
+        val worn = (filedUnder(slot) as EntitySlot).slot
+        if (stack == null && worn < ENTITY_ITEM_SLOT) unbookHeld(entity, worn)
+    }
+    return Pocket(inventory.size, inventory::getItem, put, filedUnder)
 }
 
 private fun wornBy(entity: LivingEntity): Pocket? {
@@ -553,9 +567,10 @@ class EntityHold(
             set(value) = pocket.put(index, value)
     }
 
+    // A horse's saddle is in its window and on its back: one place, or it would be there twice.
     private fun placesIn(entity: Entity): List<Place> = pocketsOf(entity) { pocketSlot(entity, it) }.flatMap { pocket ->
         (0 until pocket.size).map { Place(checkNotNull(pocket.filedUnder)(it) as EntitySlot, pocket, it) }
-    }
+    }.distinctBy { it.under }
 
     /**
      * Lays what an entity holds on the ground before a rollback takes it out of the world, at [at]: others' things would be

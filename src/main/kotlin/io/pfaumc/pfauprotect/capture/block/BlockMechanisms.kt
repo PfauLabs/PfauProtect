@@ -495,7 +495,8 @@ class BlockMechanismListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSpawn(event: EntitySpawnEvent) {
         val source = dispensing.get() ?: return
-        if (Bukkit.getCurrentTick() - source.tick > DISPENSE_TICKS) return dispensing.remove()
+        // Below zero in a region that began to count later than the dispenser's.
+        if (Bukkit.getCurrentTick() - source.tick !in 0..DISPENSE_TICKS) return dispensing.remove()
         val at = source.at
         if (!near(Spot(at.world, at.x + 0.5, at.y + 0.5, at.z + 0.5), spotOf(event.location), DISPENSE_REACH)) return
         entities.appeared(event.entity.uniqueId, source.by.actor, source.by.confidence)

@@ -213,10 +213,12 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     fun goneFrom(site: Site, formId: Long): Int {
         val until = if (order.run == 0L) Long.MAX_VALUE else order.run - 1
         // All of them: a cart over a hopper has a row for each item, and one left out would be given or taken twice.
-        val rows = ledger.holderPage(site.place, site.runs.min(), until, limit = Int.MAX_VALUE - 1, keep = {
-            it.itemFormId == formId && it.cause != Cause.ROLLBACK
-        }).entries
-        return maxOf(0, -rows.sumOf { it.qty })
+        var left = 0
+        ledger.holderPage(site.place, site.runs.min(), until, keep = {
+            if (it.itemFormId == formId && it.cause != Cause.ROLLBACK) left += it.qty
+            false
+        })
+        return maxOf(0, -left)
     }
 
     /** How much of [want] of an earlier settlement this undoing itself puts into, or takes out of, a chest on its way. */
@@ -594,11 +596,5 @@ internal class Undoing(
         }
     }
 }
-
-/**
- * What earlier rollbacks have asked for already, for a rollback whose window opened at [since]. One that [undoes] another follows
- * what that one asked for from as far back as it did, so for it nothing is too old.
- */
-internal fun askedBefore(ledger: RocksItemLog, since: Long, undoes: Boolean) = Spent(ledger.askedSince(if (undoes) 0 else since))
 
 private fun storeOf(holder: Holder): Holder? = if (holder is Container || holder is EntitySlot) wholeOf(holder) else null

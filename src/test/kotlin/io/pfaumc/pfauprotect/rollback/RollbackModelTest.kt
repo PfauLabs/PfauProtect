@@ -700,6 +700,9 @@ class RollbackModelTest : TracedLoot() {
 
             private fun slotOf(who: Person) = who.slots.indexOfFirst { countOf(it, Items.BUNDLE) > 0 }
 
+            // In some of the games nearly all goes through the bundle, and Bob eats the rest.
+            private val bundled = seed % 2 == 0
+
             fun furnish() {
                 val bundle = ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }
                 thief.slots[0] = null
@@ -719,20 +722,29 @@ class RollbackModelTest : TracedLoot() {
 
             fun count(goods: Goods) = if (goods == Goods.PEARL) ground.slotsAt(shared).count(goods) + inside() else 0
 
-            // What was taken out of the bundle comes back into the hands of who had it, or of Bob where nobody did.
-            fun with(who: Person, goods: Goods) =
-                if (goods == Goods.PEARL && who == (people.firstOrNull { slotOf(it) >= 0 } ?: thief)) inside() else 0
+            // What was taken out of the bundle comes back into the hands of who had it last.
+            private var holder = thief
+
+            fun with(who: Person, goods: Goods) = if (goods == Goods.PEARL && who == holder) inside() else 0
 
             fun check() {
                 val (alice, carol) = listOf(people[0], people[2]).map { it.count(Goods.PEARL) - owed(it, Goods.PEARL) }
                 val theirs = carol + count(Goods.PEARL)
-                assertTrue(theirs >= CAROLS) { "Carol has had $CAROLS, and $theirs are left${story()}" }
+                assertTrue(theirs >= CAROLS) { "Carol has had $CAROLS, and $theirs are left${story()}\n${filed()}" }
                 val has = alice + ground.slotsAt(chest).count(Goods.PEARL)
                 assertTrue(has <= alices) { "Alice has had $alices, and has $has${story()}" }
                 val at = Nested(name, 0)
                 val filed = log.slotBalances(listOf(at), Long.MAX_VALUE)[at].orEmpty().values.sum()
                 assertEquals(inside(), filed) { "in the bundle${story()}" }
             }
+
+            // What went through the two places, and by what it was given back.
+            private fun filed(): String = listOf(shared, Nested(name, 0)).flatMap { at ->
+                val pearl = codec.encode(Goods.PEARL.item.defaultInstance).form
+                val rows = log.holderEntries(at, 0, Long.MAX_VALUE).filter { log.form(it.itemFormId).contentEquals(pearl) }
+                val back = log.compensated(rows.map { it.ref })
+                rows.map { "${it.txId} ${it.qty} ${it.cause} ${it.counterparty} back by ${back[it.ref]}" }
+            }.joinToString("\n")
 
             private fun put(who: Person) {
                 val slot = slotOf(who)
@@ -773,6 +785,7 @@ class RollbackModelTest : TracedLoot() {
             private fun letGo(who: Person) {
                 val from = slotOf(who)
                 if (from < 0) return
+                holder = who
                 val stack = checkNotNull(who.slots[from])
                 who.slots[from] = null
                 if (random.nextBoolean()) {
@@ -793,6 +806,7 @@ class RollbackModelTest : TracedLoot() {
                 val to = who.slots.indexOfFirst { it == null || it.isEmpty }
                 val held = people.any { slotOf(it) >= 0 }
                 if (to < 0 || held || !mayTake(who)) return
+                holder = who
                 val pile = ground.piles.values.firstOrNull { countOf(it.stack, Items.BUNDLE) > 0 }
                 if (pile != null) {
                     ground.piles.remove(pile.id)
@@ -813,7 +827,7 @@ class RollbackModelTest : TracedLoot() {
                 if (!who.online) return
                 when (who) {
                     people[0] -> drop(who, Goods.PEARL)
-                    thief -> when (random.nextInt(9)) {
+                    thief -> when (if (bundled) listOf(0, 0, 0, 4, 4, 6, 6, 6).random(random) else random.nextInt(9)) {
                         0, 1 -> steal(Goods.PEARL)
                         2, 3 -> pick(who)
                         4 -> eat()
@@ -824,24 +838,42 @@ class RollbackModelTest : TracedLoot() {
                 }
             }
 
-            private fun passOn(who: Person) = when (random.nextInt(5)) {
+            private fun passOn(who: Person) = when (if (bundled) listOf(0, 0, 0, 2, 3, 4).random(random) else random.nextInt(5)) {
                 0 -> put(who)
                 1 -> share(who)
                 2 -> letGo(who)
                 else -> take(who)
             }
 
-            fun play() {
-                fun acts(n: Int) = repeat(n) {
-                    if (random.nextInt(3) == 0) times += tick()
-                    act()
-                    this@Game.check()
+            // What it takes to look twice for the loot of one place: two thefts that went into the bundle, or into the chest, what
+            // else was stolen eaten, and Carol's own beside it.
+            private fun course() {
+                val put = if (seed % 4 == 0) ::share else ::put
+                repeat(2) {
+                    times += tick()
+                    steal(Goods.PEARL)
+                    put.invoke(thief)
+                    repeat(9) { eat() }
                 }
-                acts(random.nextInt(6, 16))
+                letGo(thief)
+                take(people[2])
+                repeat(2) { put.invoke(people[2]) }
+                if (random.nextBoolean()) letGo(people[2])
+                this@Game.check()
+            }
+
+            private fun acts(n: Int) = repeat(n) {
+                if (random.nextInt(3) == 0) times += tick()
+                act()
+                this@Game.check()
+            }
+
+            fun play() {
+                if (bundled) course() else acts(random.nextInt(6, 16))
                 var last = start
                 repeat(random.nextInt(2, 8)) {
                     val since = if (random.nextBoolean()) start else times.randomOrNull(random) ?: start
-                    when (random.nextInt(8)) {
+                    when (if (bundled) listOf(0, 3, 3, 3, 4, 5, 6, 7).random(random) else random.nextInt(8)) {
                         0, 1, 2 -> last = rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
                         3 -> last = rolledBack(CHEST_OF_BOB, since, last, Trouble.NONE)
                         4 -> if (last > start) last = rolledBack(UNDO, last, last, Trouble.NONE)

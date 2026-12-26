@@ -21,7 +21,8 @@ internal class PluginChanges(private val blocks: BlockLogs, private val ledger: 
         val now = System.currentTimeMillis()
         val row = BlockChange(block.x, block.y, block.z, before.asString, after.asString, Cause.BLK_PLUGIN, now, actor = actor)
         log.submit(listOf(row))
-        if (before.material == after.material) return
+        // A sign moved from a post to the wall is the same item still.
+        if (before.placementMaterial == after.placementMaterial) return
         // The item the replaced block was built from left with it. Where a block may be put without breaking what stood there,
         // the note may be that of a block the same event has just put there, and is of another item then.
         val putOver = (before as CraftBlockData).state.canBeReplaced()

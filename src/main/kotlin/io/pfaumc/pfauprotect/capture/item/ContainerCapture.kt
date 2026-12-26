@@ -558,7 +558,6 @@ class ContainerCaptureListener(
     private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>>? = { _, _ -> emptyMap() },
     // Whether any row was filed under a holder up to a moment.
     private val filed: (Holder, Long) -> Boolean = { _, _ -> true },
-    private val currentTick: () -> Int = Bukkit::getCurrentTick,
     // The creative stash a player holds, by index; wired from the root so capture does not depend on `creative`.
     private val stashOf: (Player) -> List<BukkitItemStack?> = { emptyList() },
     // Where the rows of a `rewrite` go: taken even past the writer's backlog limit, since the slots have already
@@ -1235,10 +1234,8 @@ class ContainerCaptureListener(
         keepLingering(player, taken, spent)
     }
 
-    // Only a command leaves a reason that can wait, so most passes have nothing to ask the tick for.
     private fun keepLingering(player: Player, taken: List<Intent>, spent: Set<Intent>) {
-        val waiting = taken.filter { it.untilTick != null && it !in spent }
-        val lingering = if (waiting.isEmpty()) waiting else currentTick().let { tick -> waiting.filter { it.lingers(tick) } }
+        val lingering = taken.filter { it.lingers(player) && it !in spent }
         if (lingering.isNotEmpty()) {
             for (intent in lingering) intents.add(player.uniqueId, intent)
             scheduleRecompute(player)
