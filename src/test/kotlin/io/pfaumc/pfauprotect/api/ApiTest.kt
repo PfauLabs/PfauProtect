@@ -36,8 +36,10 @@ import org.bukkit.Server
 import org.bukkit.World
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
@@ -95,6 +97,23 @@ internal class ApiTest : ApiFixture() {
             assertEquals(gone, shared.formAt(at) == null, "$put")
             assertEquals(if (gone) Triple(Cause.BLK_PLUGIN, -1, bob) else null, left?.let { Triple(it.cause, it.qty, it.actor) }, "$put")
         }
+    }
+
+    // Its own capture noted what the chest was put down as before another plugin told of it.
+    @Test
+    fun `a block put into water and told of by a plugin too keeps its item`() {
+        val chest = Blocks.CHEST.defaultBlockState().asBlockData()
+        for ((x, over) in listOf(20 to Blocks.WATER, 21 to Blocks.SHORT_GRASS)) {
+            shared.setFormAt(WorldBlock(world, x, 64, -3), form)
+            api().logChange(bob, blockAt(world, x, 64, -3), over.defaultBlockState().asBlockData(), chest)
+            drainBoth()
+            assertArrayEquals(form, shared.formAt(WorldBlock(world, x, 64, -3)), "$over")
+        }
+        // Mown, there is none.
+        val grass = Blocks.SHORT_GRASS.defaultBlockState().asBlockData()
+        api().logChange(bob, blockAt(world, 21, 64, -3), grass, Blocks.AIR.defaultBlockState().asBlockData())
+        drainBoth()
+        assertNull(shared.formAt(WorldBlock(world, 21, 64, -3)))
     }
 
     @Test

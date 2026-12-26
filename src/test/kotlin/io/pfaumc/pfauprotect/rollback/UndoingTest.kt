@@ -722,4 +722,22 @@ class UndoingTest : TracedLoot() {
         assertEquals(emptyList<Long>(), standing(listOf(undone, anew)))
         assertEquals(listOf(third), standing(listOf(anew)))
     }
+
+    // An undoing begun by then would not find it.
+    @Test
+    fun `what a rollback hands out is on its way until it is on record`() {
+        val gems = Gems()
+        val left = ArrayDeque<() -> Unit>().also { gems.held = it }
+        var over = false
+        val order = Order(alice, sender = null, run = 7, errands = Errands { over = true })
+        gems.giving.give(bob, Gift(gems.id, 3), order)
+        gems.giving.layDown(Laid(WorldBlock(world, 1, 64, 1), Gift(999, 2)), order)
+        order.errands.end()
+        while (left.isNotEmpty()) {
+            assertFalse(over)
+            left.removeFirst()()
+        }
+        assertTrue(over)
+        assertEquals(listOf(-3), log.owedBy(bob).map { it.qty })
+    }
 }

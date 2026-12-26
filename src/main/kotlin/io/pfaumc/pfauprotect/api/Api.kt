@@ -21,6 +21,7 @@ import io.pfaumc.pfauprotect.command.lookupTargetAt
 import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.command.readChat
 import io.pfaumc.pfauprotect.command.refuse
+import io.pfaumc.pfauprotect.command.saidIn
 import io.pfaumc.pfauprotect.command.targetOr
 import io.pfaumc.pfauprotect.rollback.PENDING_MILLIS
 import io.pfaumc.pfauprotect.storage.ChatKind
@@ -63,6 +64,8 @@ internal class Api(
         // The one before it, once this one is refused: whoever still falls back to it is told of that one as it stands.
         @Volatile
         var instead: Asked? = null
+
+        fun standing(): Asked = generateSequence(this) { it.instead }.last()
     }
     private val previews = ConcurrentHashMap<UUID, Asked>()
     private val asks = AtomicLong()
@@ -257,7 +260,8 @@ internal class Api(
             if (failure != null) {
                 // Never begun, it took nothing from the one before.
                 mine.result = NONE
-                mine.instead = before
+                // Past those refused by now: with requests one over another these would make a chain as long as they are many.
+                mine.instead = before?.standing()
                 previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
                 result.completeExceptionally(failure.cause ?: failure)
             }
@@ -273,7 +277,7 @@ internal class Api(
     // A ready preview stops being one once it is applied, dropped, replaced or lapses; one still running past what
     // a read takes has failed somewhere that could not say so. A long window reads for minutes.
     override fun previewStatus(player: UUID): PreviewResult {
-        val asked = generateSequence(previews[player]) { it.instead }.lastOrNull() ?: return NONE
+        val asked = previews[player]?.standing() ?: return NONE
         val last = asked.result
         val stands = when {
             last.status == "running" -> System.currentTimeMillis() - asked.at <= READ_MILLIS
@@ -289,11 +293,8 @@ internal class Api(
         val hit = line.hit?.let {
             HitInfo(player(line.player), player(it.victim), run.damage, line.text.ifEmpty { null }, it.confidence.name.lowercase())
         }
-        // A teleport typed in a command names a place like any other.
-        val typed = line.kind == ChatKind.COMMAND || line.kind == ChatKind.CP_COMMAND
-        val text = if (hide && typed) Places.redactTeleport(line.text) else line.text
         val entry = ChatEntry(
-            line.timestamp, line.kind.name.lowercase(), player(line.player), text,
+            line.timestamp, line.kind.name.lowercase(), player(line.player), saidIn(line, hide),
             line.world.takeIf { placed }, line.x.takeIf { placed }, line.y.takeIf { placed }, line.z.takeIf { placed }, hit, run.rows,
         )
         // A world that is no longer loaded has no token: its line then carries no place at all.

@@ -155,7 +155,9 @@ class Confiscations(
             if (hold == null) {
                 plugin.logger.warning("what ${player.name} owes a rollback stays owed: the chunks it lies in did not load")
             }
-            val errands = Errands { lettingGo(hold) }
+            // By who ran the rollback this pays or is paid by, and when: an undoing of it waits for all of this.
+            val orders = HashMap<Pair<UUID?, Long>, Order>()
+            val errands = Errands { lettingGo(hold, orders.values) }
             try {
                 // What they are to get lies in no chunk.
                 val owedItems = if (hold == null) all.filter { it.qty < 0 } else all
@@ -183,19 +185,17 @@ class Confiscations(
                         try {
                             // Rollback by rollback, what they owe one first: an undoing gives back what the rollback before it took.
                             val turns = claimed.sortedWith(compareBy<OwedItem> { it.debt.answer?.run ?: 0 }.thenBy { it.qty < 0 })
-                            val orders = HashMap<Pair<UUID?, Long>, Order>()
                             val missing = Missing()
                             settleEach(turns, forgive) { item ->
                                 val run = item.debt.answer?.run ?: 0
                                 val order = orders.getOrPut(item.actor to run) {
+                                    ledger.chases.begin(run)
                                     Order(item.actor, sender = null, run, under?.missing?.takeIf { under.run == run } ?: missing, errands)
                                 }
                                 val made = madeFor[item]
                                 if (made == null) {
-                                    // Forgiven at once, or a stop in between would have it taken twice; an undoing waits for the rest.
-                                    ledger.chases.begin(run)
-                                    Pursuit(tools, giving, order, ended = { ledger.chases.end(run) })
-                                        .fromPlayer(player, listOf(trails.getValue(item)))
+                                    // Forgiven at once, or a stop in between would have it taken twice.
+                                    Pursuit(tools, giving, order).fromPlayer(player, listOf(trails.getValue(item)))
                                 } else {
                                     val gift = Gift(item.formId, -item.qty, item.debt.kept, item.since, item.debt.answer)
                                     giving.toPlayer(player, gift, made, order)
@@ -215,7 +215,8 @@ class Confiscations(
     }
 
     // What is taken there is queued a last time after the pursuit is through.
-    private fun lettingGo(hold: ChunkHold?) {
+    private fun lettingGo(hold: ChunkHold?, orders: Collection<Order>) {
+        orders.forEach { ledger.chases.end(it.run) }
         if (hold != null) Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
     }
 }
@@ -413,6 +414,19 @@ internal class Errands(private val over: () -> Unit) {
     fun end() {
         if (open.decrementAndGet() == 0 && told.compareAndSet(false, true)) over()
     }
+
+    /** One begun, done now; whatever it begins itself is waited for too. */
+    fun end(work: () -> Unit) = try {
+        work()
+    } finally {
+        end()
+    }
+
+    /** One that is begun, for somebody to do once. */
+    fun one(work: () -> Unit): () -> Unit {
+        begin()
+        return { end(work) }
+    }
 }
 
 /**
@@ -565,24 +579,30 @@ internal class Giving(private val tools: Tools) {
      * What fits goes in now, through the pass as a reason for the gain; what does not, at their next join.
      */
     fun give(player: UUID, gift: Gift, order: Order) {
-        val oweLater = { tools.offThread { owe(player, gift, order) } }
+        val errands = order.errands
+        val oweLater = { tools.offThread(errands.one { owe(player, gift, order) }) }
         val online = tools.plugin.server.getPlayer(player)
         val form = ledger.form(gift.formId)
         if (online == null || form == null) {
             oweLater()
             return
         }
-        val toThem = { made: Made -> tools.onPlayer(online, oweLater) { toPlayer(online, gift, made, order) } }
+        val toThem = { made: Made ->
+            errands.begin()
+            tools.onPlayer(online, { errands.end(oweLater) }) { errands.end { toPlayer(online, gift, made, order) } }
+        }
         val plain = codec.decode(form, 1, null)
         if (gift.asOf <= 0 || NestedItems.ownerOf(plain) == null) {
             toThem(Made(plain))
             return
         }
         // Only a container item waits for the ledger read; a failed one leaves it owed rather than lost.
-        tools.offThread {
-            val made = readHeld(gift.formId, "owed instead") { withContents(ledger, codec, form, null, gift.asOf) }
-            if (made == null) owe(player, gift, order) else toThem(made)
-        }
+        tools.offThread(
+            errands.one {
+                val made = readHeld(gift.formId, "owed instead") { withContents(ledger, codec, form, null, gift.asOf) }
+                if (made == null) owe(player, gift, order) else toThem(made)
+            },
+        )
     }
 
     /** What a debt to a player is given as; null, and `failed` told, when its contents could not be read. Off the region threads. */
@@ -625,27 +645,33 @@ internal class Giving(private val tools: Tools) {
      * Puts items down where they lay when they were taken: nobody is there to hand them to. [failed] where none of it was to be;
      * whoever asked is told how many are theirs to hand out.
      */
-    fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) = tools.offThread {
-        val gift = laid.gift
-        val lost = { n: Int, why: Throwable? ->
-            val what = "$n ${tools.name(gift.formId)}"
-            val place = { hide: Boolean -> laid.at.let { placeText(it.world, it.x, it.y, it.z, hide) } }
-            tools.plugin.logger.log(Level.SEVERE, "$what could not be put down at ${place(false)}", why)
-            order.sender?.let { sender ->
-                val at = place(Places.hidden(sender))
-                sender.sayNamed(tr("  $what could not be put down at $at.", "  не удалось положить $what на $at."))
+    fun layDown(laid: Laid, order: Order, failed: () -> Unit = {}) = tools.offThread(
+        order.errands.one {
+            val gift = laid.gift
+            val lost = { n: Int, why: Throwable? ->
+                val what = "$n ${tools.name(gift.formId)}"
+                val place = { hide: Boolean -> laid.at.let { placeText(it.world, it.x, it.y, it.z, hide) } }
+                tools.plugin.logger.log(Level.SEVERE, "$what could not be put down at ${place(false)}", why)
+                order.sender?.let { sender ->
+                    val at = place(Places.hidden(sender))
+                    sender.sayNamed(tr("  $what could not be put down at $at.", "  не удалось положить $what на $at."))
+                }
+                if (n == gift.qty) failed()
             }
-            if (n == gift.qty) failed()
-        }
-        val owed = OwedItem(NOBODY, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
-        val made = madeOwed(owed) {} ?: return@offThread lost(gift.qty, null)
-        val world = Bukkit.getWorld(laid.at.world) ?: return@offThread lost(gift.qty, null)
-        val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
-        world.getChunkAtAsync(at).whenComplete { _, failure ->
-            if (failure != null) return@whenComplete lost(gift.qty, failure)
-            Bukkit.getRegionScheduler().execute(tools.plugin, at) { drop(at, laid, made, order) { n -> lost(n, null) } }
-        }
-    }
+            val owed = OwedItem(NOBODY, ByteArray(0), Debt(gift.formId, -gift.qty, order.actor, gift.asOf))
+            val made = madeOwed(owed) {} ?: return@one lost(gift.qty, null)
+            val world = Bukkit.getWorld(laid.at.world) ?: return@one lost(gift.qty, null)
+            val at = Location(world, laid.at.x + HALF, laid.at.y + HALF, laid.at.z + HALF)
+            order.errands.begin()
+            world.getChunkAtAsync(at).whenComplete { _, failure ->
+                order.errands.end {
+                    if (failure != null) return@end lost(gift.qty, failure)
+                    val dropping = order.errands.one { drop(at, laid, made, order) { n -> lost(n, null) } }
+                    Bukkit.getRegionScheduler().execute(tools.plugin, at, dropping)
+                }
+            }
+        },
+    )
 
     private fun drop(at: Location, laid: Laid, made: Made, order: Order, lost: (Int) -> Unit) {
         val gift = laid.gift
@@ -687,7 +713,10 @@ internal class Giving(private val tools: Tools) {
         }
         if (added > 0 && made.restock.isNotEmpty()) tools.sink(made.restock.map { it.row(System.currentTimeMillis(), order.actor) })
         val rest = got(player, gift, added, form)
-        if (left > 0) tools.offThread { owe(player.uniqueId, Gift(gift.formId, left, gift.kept.after(added), gift.asOf, rest), order) }
+        if (left > 0) {
+            val later = Gift(gift.formId, left, gift.kept.after(added), gift.asOf, rest)
+            tools.offThread(order.errands.one { owe(player.uniqueId, later, order) })
+        }
         val change = gift.answer?.swap?.takeIf { added > 0 && it.gaveQty > 0 }
         if (change != null) {
             Pursuit(tools, this, order).fromPlayer(player, listOf(Owed(Carrier(player.uniqueId), change.gaveForm, change.gaveQty)))

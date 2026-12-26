@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.storage.nmsView
 import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.entity.vehicle.boat.AbstractChestBoat
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer
+import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.craftbukkit.entity.CraftEntity
 import org.bukkit.entity.Entity
@@ -50,8 +51,8 @@ class SpillListener(
 
     private val spilling = ThreadLocal<Spill>()
 
-    // The carts that said so ahead, until they are gone.
-    private val told: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+    // The carts that said so ahead, and in what tick: they go within it, or somebody kept them.
+    private val told = ConcurrentHashMap<UUID, Int>()
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onVehicleDestroy(event: VehicleDestroyEvent) = spills(event.vehicle, (event.attacker as? Player)?.uniqueId)
@@ -59,7 +60,7 @@ class SpillListener(
     /** A cart or a boat goes, and its chest falls out of it the moment it does. */
     fun spills(vehicle: Entity, actor: UUID?) {
         val contents = (vehicle as? InventoryHolder)?.inventory?.contents ?: return
-        told += vehicle.uniqueId
+        told[vehicle.uniqueId] = Bukkit.getCurrentTick()
         loot.landed(vehicle)
         val spot = spotOf(vehicle.location)
         for ((slot, stack) in contents.withIndex()) {
@@ -101,7 +102,7 @@ class SpillListener(
         // By their kind: every item there is comes through here, and a list of all that lies around each would be long.
         val carts = CARTS.flatMap { pile.level().getEntitiesOfClass(it, pile.boundingBox.inflate(1.0)) }
             .map { it.bukkitEntity }.filter { fellFrom(item.location, it.location) }
-        if (carts.isEmpty() || carts.any { it.uniqueId in told } || !insideSpill()) return null
+        if (carts.isEmpty() || carts.any { told[it.uniqueId] == Bukkit.getCurrentTick() } || !insideSpill()) return null
         val first = nmsView(item.itemStack)
         return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks, first) })
     }
@@ -118,7 +119,7 @@ class SpillListener(
     fun onGone(event: EntityRemoveFromWorldEvent) {
         val gone = event.entity
         val cart = gone.containerEntity() ?: return
-        told -= gone.uniqueId
+        told.remove(gone.uniqueId)
         val spill = spilling.get() ?: return
         spilling.remove()
         // Not the one that spilled, or only its chunk unloads: what is in it is its own.

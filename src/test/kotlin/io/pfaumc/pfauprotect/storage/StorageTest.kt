@@ -410,6 +410,31 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
     }
 
+    // Read the moment it is owed, it is paid before its own write has its turn, and is not to come back by that.
+    @Test
+    fun `a debt settled before it was written stays settled`() {
+        log.beforeWrite = {
+            log.beforeWrite = {}
+            log.forgive(log.owedBy(alice))
+        }
+        log.owe(alice, Debt(7, 5, bob, T0))
+        assertTrue(log.owedBy(alice).isEmpty())
+        reopen()
+        assertTrue(log.owedBy(alice).isEmpty())
+    }
+
+    @Test
+    fun `an exchange that fails leaves every debt as it was`() {
+        log.owe(alice, Debt(7, 5, bob, T0))
+        val owed = log.owedBy(alice)
+        val unfiled = Settlement(T0, 7, Share(PlayerInv(bob, 0), 1), Party(PlayerInv(bob, 0), T0))
+        assertThrows(IllegalStateException::class.java) {
+            log.exchange(Exchange(forgiven = owed, owed = listOf(bob to Debt(8, 2, bob, T0)), undone = mapOf(unfiled to 1)))
+        }
+        assertTrue(log.stands(owed.single()))
+        assertEquals(listOf(7L), log.allOwed().map { it.formId })
+    }
+
     // What a debt answers for trails the slots, and one written before there was any reads as one without.
     @Test
     fun `a debt keeps what it answers for`() {

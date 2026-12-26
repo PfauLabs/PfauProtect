@@ -152,6 +152,16 @@ class LookupTest {
         assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("e:dirt,steal") }
     }
 
+    // Digit by digit, a search would tell the place the line leaves out.
+    @Test
+    fun `chat is not found by a place its reader may not see`() {
+        val typed = ChatLine(0, ChatKind.COMMAND, alice, "/pp tp -153 64 20 world")
+        val asked = parseLookupQuery("f:tp&-153", chat = true)
+        assertTrue(chatFilter(asked) { null }(typed))
+        assertFalse(chatFilter(asked.copy(hide = true)) { null }(typed))
+        assertTrue(chatFilter(parseLookupQuery("f:tp", chat = true).copy(hide = true)) { null }(typed))
+    }
+
     // `a:book` is the books alone, `a:pvp,book` either, and `f:` finds one book by its mark.
     @Test
     fun `chat with book is what was written in books`() {

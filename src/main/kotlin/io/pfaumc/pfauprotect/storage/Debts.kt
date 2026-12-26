@@ -182,7 +182,12 @@ internal class Debts(
      * only other record of the debt is in memory.
      */
     fun owe(player: UUID, debt: Debt) = putting(listOf(player to debt)) { (item) ->
-        kept.write("a debt of $player, ${debt.qty} of the form ${debt.formId}") { it.put(cf, item.key, codec.write(debt)) }
+        kept.write("a debt of $player, ${debt.qty} of the form ${debt.formId}") { put(it, item) }
+    }
+
+    // Read as soon as it is owed, it may have been settled by the time its turn comes to be written.
+    private fun put(batch: WriteBatch, item: OwedItem) {
+        if (item.number !in struck) batch.put(cf, item.key, codec.write(item.debt))
     }
 
     private fun putting(owed: List<Pair<UUID, Debt>>, write: (List<OwedItem>) -> Boolean) {
@@ -191,7 +196,12 @@ internal class Debts(
             OwedItem(player, key.toByteArray(), debt)
         }
         items.associateByTo(unwritten) { it.number }
-        if (write(items)) items.forEach { unwritten.remove(it.number) }
+        var refused = false
+        try {
+            refused = !write(items)
+        } finally {
+            if (!refused) items.forEach { unwritten.remove(it.number) }
+        }
     }
 
     /** [unclaimed]: without what is being settled right now. */
@@ -237,15 +247,16 @@ internal class Debts(
     }
 
     fun exchange(all: Exchange) {
-        all.forgiven.mapTo(struck) { it.number }
         putting(all.owed) { items ->
             kept.write("the undoing of a rollback") { batch ->
                 for (item in all.forgiven) batch.delete(cf, item.key)
-                for (item in items) batch.put(cf, item.key, codec.write(item.debt))
+                for (item in items) put(batch, item)
                 for ((settlement, qty) in all.undone) book.spend(batch, settlement, qty)
                 for (settlement in all.filed) book.file(batch, settlement, nextOwed.getAndIncrement())
             }
         }
+        // Not before: one that failed leaves them owed. Until then nobody else settles them, claimed as they are.
+        all.forgiven.mapTo(struck) { it.number }
     }
 }
 

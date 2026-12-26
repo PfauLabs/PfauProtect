@@ -28,6 +28,7 @@ import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import org.bukkit.inventory.InventoryView
 import org.bukkit.inventory.LecternInventory
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -39,7 +40,8 @@ import net.minecraft.world.item.ItemStack as NmsItemStack
 class LecternCaptureTest : BothPlanes() {
     override val world: UUID = UUID.fromString("00000000-0000-4000-8000-000000000002")
 
-    private val listener by lazy { LecternCaptureListener(logs) }
+    private var stopping = false
+    private val listener by lazy { LecternCaptureListener(logs) { !stopping } }
 
     // Where the book on the lectern stands open.
     private var page = 0
@@ -126,6 +128,19 @@ class LecternCaptureTest : BothPlanes() {
         listener.onOpen(InventoryOpenEvent(view(bob)))
         listener.onClose(InventoryCloseEvent(view(bob)))
         assertEquals(listOf(Triple(null, 0, 1), Triple(alice, 1, 2)), told())
+    }
+
+    // The server shuts every book as it stops, on a thread that may not read a block.
+    @Test
+    fun `a book shut where the lectern may not be read leaves nothing for the next one there`() {
+        listener.onOpen(InventoryOpenEvent(view(bob)))
+        page = 2
+        stopping = true
+        listener.onClose(InventoryCloseEvent(view(bob)))
+        stopping = false
+        listener.onOpen(InventoryOpenEvent(view(alice)))
+        listener.onClose(InventoryCloseEvent(view(alice)))
+        assertTrue(told().isEmpty())
     }
 
     // Another lectern put there since opens at a page of its own, and nobody turned it.

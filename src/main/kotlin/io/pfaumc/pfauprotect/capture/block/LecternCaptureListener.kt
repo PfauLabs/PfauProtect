@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import net.minecraft.core.component.DataComponents
+import org.bukkit.Bukkit
 import org.bukkit.block.Block
 import org.bukkit.block.Lectern
 import org.bukkit.craftbukkit.inventory.CraftItemStack
@@ -16,6 +17,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.LecternInventory
 import java.util.UUID
@@ -31,7 +33,11 @@ private fun pagesOf(book: ItemStack): Int {
  * The page a book on a lectern stands open at, by whoever turned it. A link inside a book jumps to its page with no event
  * of its own, so the page is looked at again with the next turn, the taking of the book and the shutting of it.
  */
-class LecternCaptureListener(private val logs: BlockLogs) : Listener {
+class LecternCaptureListener(
+    private val logs: BlockLogs,
+    // Whether this thread may read the lectern: none may while the server stops, and the books open then are shut all the same.
+    private val owned: (Inventory) -> Boolean = { it.location?.let(Bukkit::isOwnedByCurrentRegion) == true },
+) : Listener {
     // A book somebody looks into: where it was open when last seen, and who has it open.
     private class Opened(@Volatile var page: Int) {
         val readers: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
@@ -41,7 +47,8 @@ class LecternCaptureListener(private val logs: BlockLogs) : Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onOpen(event: InventoryOpenEvent) {
-        val lectern = event.inventory.holder as? Lectern ?: return
+        // Its holder is a copy of the whole block, and every chest there is comes through here.
+        val lectern = (event.inventory as? LecternInventory)?.holder ?: return
         opened.computeIfAbsent(positionOf(lectern.block)) { Opened(lectern.page) }.readers += event.player.uniqueId
     }
 
@@ -65,7 +72,7 @@ class LecternCaptureListener(private val logs: BlockLogs) : Listener {
     fun onClose(event: InventoryCloseEvent) {
         if (event.inventory !is LecternInventory) return
         // Broken under its reader, it is no lectern any more by the time their book is shut: they read none of them now.
-        (event.inventory.holder as? Lectern)?.let { jumped(it.block, it.page) }
+        if (owned(event.inventory)) (event.inventory.holder as? Lectern)?.let { jumped(it.block, it.page) }
         for (at in opened.keys) {
             opened.computeIfPresent(at) { _, book ->
                 book.readers -= event.player.uniqueId

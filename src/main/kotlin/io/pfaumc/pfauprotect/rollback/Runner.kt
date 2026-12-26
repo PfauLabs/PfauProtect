@@ -548,8 +548,9 @@ class Runner(
         }
 
         private fun carryOut(undoing: Undoing) {
-            order.holding.clear()
             if (apply) confiscations.carryOut(undoing, order)
+            // Settled by now: failing before that, it lets go of them.
+            order.holding.clear()
         }
 
         // What cannot be got to is not given back: it would be given out of nothing while it still lies there. Nor is it taken,
