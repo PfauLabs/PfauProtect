@@ -487,6 +487,20 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(alice, diesOf(DamageCause.FIRE_TICK, by = UUID.randomUUID()))
     }
 
+    @Test
+    fun `a kill command another plugin refused is not behind a later death`() {
+        val capture = capture()
+        val mob = dying(ground, 0f) { EntityDamageEvent(it, DamageCause.MAGIC, stub(DamageSource::class.java), 1.0) }
+        capture.touch(mob)
+        capture.ending(mob, alice)
+        die(capture, mob)
+        // A rollback brings it back.
+        capture.forget(mob.uniqueId, gone = false)
+        mob.damage = EntityDamageEvent(mob, DamageCause.KILL, stub(DamageSource::class.java), 1.0)
+        die(capture, mob)
+        assertEquals(listOf(null, null), rowsHere().filter { it.uuid == mob.uniqueId }.map { it.actor })
+    }
+
     // The game hands a mob's things to what it turns into before it says so: the one brought back has to wear them.
     @Test
     fun `a mob that turned is written with what it wore`() {

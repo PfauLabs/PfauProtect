@@ -1003,9 +1003,11 @@ class EntityCapture(
         val killer = (entity as? LivingEntity)?.killer
         val damage = entity.lastDamageCause
         val damager = (damage as? EntityDamageByEntityEvent)?.damager
+        // Off the table whatever it died of: a player, or a mob a rollback brings back, may die again.
+        val order = ordered.taken(entity)
         return when {
             // Ahead of the last to have hit it, whom the game still names.
-            damage?.cause == DamageCause.KILL -> Culprit(own, ordered.taken(entity))
+            damage?.cause == DamageCause.KILL -> Culprit(own, order)
             killer != null -> Culprit(own, killer.witnessed())
             damager != null -> byEntity(damager, own)
             else -> Culprit(own, attribution.burntBy(damage, entity, lit)?.inferred())
