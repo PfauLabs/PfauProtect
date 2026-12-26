@@ -348,10 +348,16 @@ internal class Settlements(
     private val known = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: -1 }
 
     /** What the rollback begun at [run] settled for what it put back at [place]. */
-    fun of(run: Long, place: Holder): List<Settlement> = read(runKey(SETTLED, run).holder(place, known).toByteArray(), from = null)
+    fun of(run: Long, place: Holder): List<Settlement> =
+        read(runKey(SETTLED, run).holder(place, known).toByteArray(), from = null).filter(::stands)
 
     /** What the rollbacks begun at [since] or later settled. */
-    fun since(since: Long): List<Settlement> = read(SETTLED, runKey(SETTLED, since).toByteArray())
+    fun since(since: Long): List<Settlement> = read(SETTLED, runKey(SETTLED, since).toByteArray()).filter(::stands)
+
+    /** Whatever was settled, also what is undone since where it says who had paid. */
+    fun ever(): List<Settlement> = read(SETTLED, runKey(SETTLED, 0).toByteArray())
+
+    private fun stands(one: Settlement) = one.share.qty != 0 || one.party.who is ItemEntityRef
 
     /** The postings by which what the rollbacks of [runs] settled left where it was; a late join's come long after the run. */
     fun carriedBy(runs: (Long) -> Boolean): Set<Long> = since(0).filter { runs(it.run) }.mapNotNullTo(HashSet()) { it.party.ref?.txId }
@@ -403,14 +409,16 @@ internal class UndoBook(
 
     /**
      * So many of a settlement undone: what is left of it stays on record. One of a pile put down again stays with nothing left
-     * too: that pile is on the way from the one before it to the one that an undoing of this puts down.
+     * too: that pile is on the way from the one before it to the one that an undoing of this puts down. So does what somebody
+     * paid, for [ever] alone: undone, it went into their hands, and is not where it was taken from.
      */
     fun spend(batch: WriteBatch, settlement: Settlement, qty: Int) {
         if (qty == 0) return
         val key = checkNotNull(settlement.key) { "a settlement that is not on record was undone" }
         val whole = settlement.share.qty
         val pile = whole < 0 && settlement.party.who is ItemEntityRef
-        if (qty >= abs(whole) && !pile) return batch.delete(cf, key)
+        val paid = whole > 0 && settlement.party.who !is ItemEntityRef
+        if (qty >= abs(whole) && !pile && !paid) return batch.delete(cf, key)
         // What was made of it went back in part, as the item itself: so does the rest.
         val party = settlement.party.wearing(settlement.party.worn.drop(qty))
         val rest = Settlement(settlement.run, settlement.formId, settlement.share, party)

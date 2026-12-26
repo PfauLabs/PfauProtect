@@ -45,6 +45,7 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -90,12 +91,13 @@ private const val GAMES_ON_A_FULL_DISK = 12
 private const val WORN_GAMES = 100
 private const val SPREAD_GAMES = 400
 
-// Found one that was given out of nothing for one that had not landed.
-private const val WORN_RARE = 358
+// Found one that was given out of nothing for one that had not landed, and one given anew for one its owner still owed.
+private val WORN_RARE = listOf(358, 1941)
 
 // Games past those that once came out wrong where none of the first did. What is changed in how a game is played makes others of them.
-private val RARE = listOf(630, 731, 1338, 1358)
+private val RARE = listOf(630, 731, 1338, 1358, 2613)
 private const val TOLD = 25
+private const val MOST_WRONG = 10
 
 // What goes wrong during one rollback.
 private enum class Trouble { NONE, NO_PILES, FEW_PILES, UNLOADED, BLOCK_STAYS, FULL_DISK }
@@ -120,8 +122,6 @@ private const val CAROLS = 5
 private data class Some(val item: Item, val n: Int, val damage: Int? = null) {
     fun stack() = ItemStack(item, n).also { if (damage != null) it.set(DataComponents.DAMAGE, damage) }
 }
-
-private val BUNDLE = Some(Items.BUNDLE, 1)
 
 private fun someOf(stack: ItemStack, n: Int = stack.count) = Some(stack.item, n, stack.get(DataComponents.DAMAGE)?.takeIf { it > 0 })
 
@@ -396,7 +396,7 @@ class RollbackModelTest : TracedLoot() {
         private fun placeOf(pos: BlockPos) = WorldBlock(world, pos.x, pos.y, pos.z)
 
         private fun file(cause: Cause, way: Pair<Holder, Holder>, some: Some, by: UUID? = null, spot: WorldBlock? = null) {
-            val form = if (some.item == Items.BUNDLE) checkNotNull(spread).form else codec.encode(some.item.defaultInstance).form
+            val form = if (some == spread?.shell) spread.form else codec.encode(some.item.defaultInstance).form
             unwritten = true
             val now = System.currentTimeMillis()
             log.submit(Transfer(cause, way.first, way.second, form, some.damage, some.n, now, actor = by, spot = spot))
@@ -508,17 +508,18 @@ class RollbackModelTest : TracedLoot() {
         }
 
         private fun pick(who: Person) {
-            val pile = ground.piles.values.filter { countOf(it.stack, Items.BUNDLE) == 0 }.randomOrNull(random) ?: return
+            val pile = ground.piles.values.filter { pile -> goods.any { countOf(pile.stack, it) > 0 } }.randomOrNull(random) ?: return
             val goods = this.goods.single { countOf(pile.stack, it) > 0 }
             val n = pile.stack.amount
             val some = someOf(pile.stack)
             val to = who.give(some) ?: return
             ground.piles.remove(pile.id)
             if (who == thief) got.merge(goods, n, Int::plus)
-            val spot = pile.item.location.let { WorldBlock(world, it.blockX, it.blockY, it.blockZ) }
-            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), some, who, spot)
+            moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), some, who, spotOf(pile))
             steps += "${who.name} picks up $n $goods"
         }
+
+        private fun spotOf(pile: Pile) = pile.item.location.let { WorldBlock(world, it.blockX, it.blockY, it.blockZ) }
 
         private fun place() {
             // Never twice in one place: one that a rollback took away is to be counted.
@@ -648,7 +649,15 @@ class RollbackModelTest : TracedLoot() {
             listOf("$goods: $stored, ground $lying") + hands + listOfNotNull(common)
         } + "blocks ${ground.states.filterValues { it.block == Blocks.COBBLESTONE }.keys.map { it.x - west }.sorted()}"
 
-        private fun story() = (listOf("") + steps + picture() + said.takeLast(TOLD) + logged.takeLast(TOLD)).joinToString("\n")
+        private fun story() =
+            (listOf("") + steps + picture() + said.takeLast(TOLD) + logged.takeLast(TOLD) + spread?.filed().orEmpty()).joinToString("\n")
+
+        // What was eaten is given out of nothing. Of loot that is still with somebody nothing is beyond reach: but for what an undoing
+        // gave into other hands, and what Bob put away before he got what he is asked for.
+        private fun outOfNothing(goods: Goods): Int {
+            val none = spread != null && steps.none { UNDO in it || HANDS_OF_ALICE in it }
+            return if (none) 0 else extra[goods] ?: 0
+        }
 
         private fun check() {
             pass(Cause.ROLLBACK)
@@ -658,12 +667,12 @@ class RollbackModelTest : TracedLoot() {
                 val blocks = if (goods == Goods.STONE) blocksGone() else 0
                 val taken = (if (emptied) hoarded[goods] ?: 0 else 0) + if (stripped) got[goods] ?: 0 else 0
                 val gone = blocks + (lost[goods] ?: 0) + taken
-                val bounds = total.getValue(goods) - gone..total.getValue(goods) + (extra[goods] ?: 0) + if (unrecorded) blocks else 0
+                val bounds = total.getValue(goods) - gone..total.getValue(goods) + outOfNothing(goods) + if (unrecorded) blocks else 0
                 assertTrue(halfway || sum(goods) in bounds) { "$goods: ${sum(goods)} and not $bounds${story()}" }
             }
             assertEquals(emptyList<Int>(), worn().filter { it !in made }) { "nobody made one as worn as that${story()}" }
             spread?.check()
-            val places = (listOf(chest, stash) + listOfNotNull(spread?.shared))
+            val places = (listOf(chest, stash) + spread?.places().orEmpty())
                 .flatMap { at -> ground.slotsAt(at).all().mapIndexed { i, stack -> at.copy(slot = i) to stack } }
             val lying = ground.piles.values.map { ItemEntityRef(it.id) to CraftItemStack.asNMSCopy(it.stack) }
             for ((at, stack) in places + lying) {
@@ -679,67 +688,88 @@ class RollbackModelTest : TracedLoot() {
         /**
          * Carol has pearls of her own, and keeps some where Bob puts what he took of Alice's: in a chest they share, and in a
          * bundle he gives her. Bob has none but Alice's. Whatever is rolled back, all that is Carol's is still there.
+         * In a third of the games it is a shulker box and no bundle: it is put into where it stands, and broken to be passed on.
          */
         private inner class Spread {
             val shared = Container(world, west + 9, 64, 9, 0)
             private val name = UUID(seed.toLong(), 8)
-            val form = codec.encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).form
-            private var booked = 0
+            private val boxed = seed % 3 == 0
+            val shell = Some(if (boxed) Items.SHULKER_BOX else Items.BUNDLE, 1)
+            val form = codec.encode(named()).form
+            private var booked = emptyMap<Int, Int>()
             private var alices = 0
 
-            // Of Carol's own, where she has put it; Bob leaves alone what has any of it.
+            // Of Carol's own; Bob takes nothing out from where there is any of it.
             private var inBundle = false
             private val times = ArrayList<Long>()
 
+            // Where the box is set down, one and the same place now and then, and where it stands now.
+            private val spots = List(2) { Container(world, west + 9, 64, 5 + 2 * it, 0) }
+            private var stands: Container? = null
+
+            private fun named() = ItemStack(shell.item).also { NestedItems.mark(it, name) }
+
+            fun places() = listOfNotNull(shared, stands)
+
             private fun bundle(): ItemStack = checkNotNull(
                 (people.flatMap { it.slots.toList() } + ground.piles.values.map { it.stack }).filterNotNull().map(CraftItemStack::asNMSCopy)
-                    .plus(ground.slotsAt(shared).all()).firstOrNull { it.item == Items.BUNDLE },
+                    .plus(ground.slotsAt(shared).all()).firstOrNull { it.item == shell.item },
             ) { "the bundle is gone${story()}" }
 
-            private fun inside(): Int = NestedItems.contents(bundle()).sumOf { it.second.count }
+            private fun contents(): List<Pair<Int, ItemStack>> = stands?.let { at ->
+                ground.slotsAt(at).all().withIndex().filter { !it.value.isEmpty }.map { it.index to it.value }
+            } ?: NestedItems.contents(bundle())
 
-            private fun slotOf(who: Person) = who.slots.indexOfFirst { countOf(it, Items.BUNDLE) > 0 }
+            private fun inside(): Int = contents().sumOf { it.second.count }
+
+            private fun slotOf(who: Person) = who.slots.indexOfFirst { countOf(it, shell.item) > 0 }
 
             // In some of the games nearly all goes through the bundle, and Bob eats the rest.
             private val bundled = seed % 2 == 0
 
             fun furnish() {
-                val bundle = ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }
+                holder = thief
                 thief.slots[0] = null
-                thief.slots[2] = CraftItemStack.asBukkitCopy(bundle)
+                thief.slots[2] = CraftItemStack.asBukkitCopy(named())
                 alices = ground.slotsAt(chest).count(Goods.PEARL) + people[0].count(Goods.PEARL)
             }
 
             // What came to be in the bundle in somebody's hands is filed by their pass, and elsewhere by whoever did it.
             fun pass(cause: Cause) {
-                val now = inside()
-                if (now != booked && people.any { slotOf(it) >= 0 }) {
-                    val way = if (now < booked) Nested(name, 0) to Void else Void to Nested(name, 0)
-                    file(cause, way, Some(Goods.PEARL.item, abs(now - booked)))
+                val now = contents().associate { (i, stack) -> i to stack.count }
+                if (people.any { slotOf(it) >= 0 }) {
+                    for (i in now.keys + booked.keys) {
+                        val more = (now[i] ?: 0) - (booked[i] ?: 0)
+                        val way = if (more < 0) Nested(name, i) to Void else Void to Nested(name, i)
+                        if (more != 0) file(cause, way, Some(Goods.PEARL.item, abs(more)))
+                    }
                 }
                 booked = now
             }
 
             fun count(goods: Goods) = if (goods == Goods.PEARL) ground.slotsAt(shared).count(goods) + inside() else 0
 
-            // What was taken out of the bundle comes back into the hands of who had it last.
-            private var holder = thief
+            // What was taken out of the bundle comes back into the hands of who had it last, or where it only lies, of who owed it.
+            private lateinit var holder: Person
 
-            fun with(who: Person, goods: Goods) = if (goods == Goods.PEARL && who == holder) inside() else 0
+            fun with(who: Person, goods: Goods): Int {
+                val lies = ground.piles.values.any { countOf(it.stack, shell.item) > 0 }
+                return if (goods == Goods.PEARL && who == (if (lies) thief else holder)) inside() else 0
+            }
 
             fun check() {
                 val (alice, carol) = listOf(people[0], people[2]).map { it.count(Goods.PEARL) - owed(it, Goods.PEARL) }
                 val theirs = carol + count(Goods.PEARL)
-                assertTrue(theirs >= CAROLS) { "Carol has had $CAROLS, and $theirs are left${story()}\n${filed()}" }
+                assertTrue(theirs >= CAROLS) { "Carol has had $CAROLS, and $theirs are left${story()}" }
                 val has = alice + ground.slotsAt(chest).count(Goods.PEARL)
                 assertTrue(has <= alices) { "Alice has had $alices, and has $has${story()}" }
-                val at = Nested(name, 0)
-                val filed = log.slotBalances(listOf(at), Long.MAX_VALUE)[at].orEmpty().values.sum()
-                assertEquals(inside(), filed) { "in the bundle${story()}" }
+                // All of its slots: they are read by its name.
+                val filed = log.slotBalances(listOf(Nested(name, 0)), Long.MAX_VALUE).values.sumOf { it.values.sum() }
+                assertEquals(if (stands == null) inside() else 0, filed) { "in the bundle${story()}" }
             }
 
             // What went through the two places, and by what it was given back.
-            private fun filed(): String = listOf(shared, Nested(name, 0)).flatMap { at ->
+            fun filed(): String = (spots + shared + Nested(name, 0)).flatMap { at ->
                 val pearl = codec.encode(Goods.PEARL.item.defaultInstance).form
                 val rows = log.holderEntries(at, 0, Long.MAX_VALUE).filter { log.form(it.itemFormId).contentEquals(pearl) }
                 val back = log.compensated(rows.map { it.ref })
@@ -747,6 +777,7 @@ class RollbackModelTest : TracedLoot() {
             }.joinToString("\n")
 
             private fun put(who: Person) {
+                if (boxed) return putIntoTheBox(who)
                 val slot = slotOf(who)
                 val n = random.nextInt(1, 6)
                 val had = inside()
@@ -755,20 +786,91 @@ class RollbackModelTest : TracedLoot() {
                 val from = who.take(Goods.PEARL, n)?.first ?: return
                 bundle.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(listOf(ItemStack(Goods.PEARL.item, had + n))))
                 who.slots[slot] = CraftItemStack.asBukkitCopy(bundle)
-                booked = had + n
+                booked = mapOf(0 to had + n)
                 inBundle = inBundle || who != thief
                 moved(Cause.BUNDLE_INSERT, PlayerInv(who.id, from) to Nested(name, 0), Some(Goods.PEARL.item, n), who)
                 steps += "${who.name} puts $n into the bundle"
             }
 
             private fun share(who: Person) {
-                val slots = ground.slotsAt(shared)
+                putAt(shared, who)
+            }
+
+            private fun putAt(at: Container, who: Person): Boolean {
+                val slots = ground.slotsAt(at)
                 val n = random.nextInt(1, 6)
                 val i = slots.all().indexOfFirst { it.isEmpty || it.item == Goods.PEARL.item && it.count + n <= it.maxStackSize }
-                val (from, some) = who.take(Goods.PEARL, n) ?: return
+                val (from, some) = who.take(Goods.PEARL, n) ?: return false
                 slots.set(i, some.copy(n = slots.get(i).count + n).stack())
-                moved(Cause.CONTAINER_ADD, PlayerInv(who.id, from) to shared.copy(slot = i), some, who)
-                steps += "${who.name} puts $n into the shared chest"
+                moved(Cause.CONTAINER_ADD, PlayerInv(who.id, from) to at.copy(slot = i), some, who)
+                steps += "${who.name} puts $n into the ${if (at == shared) "shared chest" else "box"}"
+                return true
+            }
+
+            private fun putIntoTheBox(who: Person) {
+                if (stands == null) setDown(who)
+                if (stands?.let { putAt(it, who) } == true) inBundle = inBundle || who != thief
+            }
+
+            private fun setDown(who: Person) {
+                val from = slotOf(who)
+                if (from < 0) return
+                holder = who
+                // Never in one and the same moment as it was broken.
+                tick()
+                val held = contents()
+                val at = spots.random(random)
+                val pos = BlockPos(at.x, at.y, at.z)
+                who.slots[from] = null
+                ground.put(pos, Blocks.SHULKER_BOX.defaultBlockState())
+                stands = at
+                log.setOwnerAt(world, at.x, at.y, at.z, name)
+                moved(Cause.BLOCK_PLACE, PlayerInv(who.id, from) to placeOf(pos), shell, who)
+                for ((i, stack) in held) {
+                    ground.slotsAt(at).set(i, stack)
+                    file(Cause.CONTAINER_PLACE_UNPACK, Nested(name, i) to at.copy(slot = i), someOf(stack), who.id)
+                }
+                booked = contents().associate { (i, stack) -> i to stack.count }
+                steps += "${who.name} sets the box down at ${at.z}"
+            }
+
+            // It falls with all there is in it, and lies there.
+            private fun breakUp(at: Container, who: Person) {
+                tick()
+                val (held, pos) = contents() to BlockPos(at.x, at.y, at.z)
+                val box = named().also { it.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(ground.slotsAt(at).all())) }
+                val pile = ground.lay(Location(ground.bukkit, at.x + 0.5, 64.5, at.z + 0.5), CraftItemStack.asBukkitCopy(box))
+                val now = System.currentTimeMillis()
+                val fall = listOf(placeOf(pos) to Void, Void to ItemEntityRef(pile.id))
+                log.submit(fall.map { (from, to) -> Transfer(Cause.BLOCK_DROP, from, to, form, null, 1, now, actor = who.id) })
+                for ((i, stack) in held) file(Cause.CONTAINER_BREAK_PACK, at.copy(slot = i) to Nested(name, i), someOf(stack), who.id)
+                stands = null
+                booked = held.associate { (i, stack) -> i to stack.count }
+                ground.put(pos, Blocks.AIR.defaultBlockState())
+                log.clearOwnerAt(world, at.x, at.y, at.z)
+                steps += "${who.name} breaks the box at ${at.z}"
+            }
+
+            private fun takeOut(who: Person) {
+                val at = stands
+                val slot = slotOf(who)
+                val within = (if (boxed) at != null else slot >= 0) && who.slots.any { it == null || it.isEmpty }
+                if (!within || who == thief && inBundle) return
+                val (i, stack) = contents().randomOrNull(random) ?: return
+                val some = Some(Goods.PEARL.item, random.nextInt(1, stack.count + 1))
+                val to = checkNotNull(who.give(some))
+                val left = stack.copyWithCount(stack.count - some.n)
+                if (at != null) {
+                    ground.slotsAt(at).set(i, left)
+                    moved(Cause.CONTAINER_REMOVE, at.copy(slot = i) to PlayerInv(who.id, to), some, who)
+                } else {
+                    val bundle = CraftItemStack.asNMSCopy(who.slots[slot])
+                    bundle.set(DataComponents.BUNDLE_CONTENTS, NestedItems.bundled(listOf(left).filterNot { it.isEmpty }))
+                    who.slots[slot] = CraftItemStack.asBukkitCopy(bundle)
+                    booked = contents().associate { (i, stack) -> i to stack.count }
+                    moved(Cause.BUNDLE_EXTRACT, Nested(name, i) to PlayerInv(who.id, to), some, who)
+                }
+                steps += "${who.name} takes ${some.n} out of the ${if (at == null) "bundle" else "box"}"
             }
 
             private fun eat() {
@@ -783,6 +885,7 @@ class RollbackModelTest : TracedLoot() {
 
             // On into the chest or onto the ground, by whoever has it.
             private fun letGo(who: Person) {
+                stands?.let { return breakUp(it, who) }
                 val from = slotOf(who)
                 if (from < 0) return
                 holder = who
@@ -791,33 +894,32 @@ class RollbackModelTest : TracedLoot() {
                 if (random.nextBoolean()) {
                     val spot = WorldBlock(world, west + 3, 64, 3)
                     val pile = ground.lay(Location(ground.bukkit, spot.x + 0.5, 64.5, 3.5), stack)
-                    moved(Cause.DROP_FROM_HAND, PlayerInv(who.id, from) to ItemEntityRef(pile.id), BUNDLE, who, spot)
+                    moved(Cause.DROP_FROM_HAND, PlayerInv(who.id, from) to ItemEntityRef(pile.id), shell, who, spot)
                 } else {
                     val i = ground.slotsAt(shared).all().indexOfFirst { it.isEmpty }
                     ground.slotsAt(shared).set(i, CraftItemStack.asNMSCopy(stack))
-                    moved(Cause.CONTAINER_ADD, PlayerInv(who.id, from) to shared.copy(slot = i), BUNDLE, who)
+                    moved(Cause.CONTAINER_ADD, PlayerInv(who.id, from) to shared.copy(slot = i), shell, who)
                 }
                 steps += "${who.name} lets go of the bundle"
             }
 
-            private fun mayTake(who: Person) = who != thief || !inBundle
-
             private fun take(who: Person) {
                 val to = who.slots.indexOfFirst { it == null || it.isEmpty }
                 val held = people.any { slotOf(it) >= 0 }
-                if (to < 0 || held || !mayTake(who)) return
+                if (to < 0 || held) return
+                stands?.let { breakUp(it, who) }
                 holder = who
-                val pile = ground.piles.values.firstOrNull { countOf(it.stack, Items.BUNDLE) > 0 }
+                val pile = ground.piles.values.firstOrNull { countOf(it.stack, shell.item) > 0 }
                 if (pile != null) {
                     ground.piles.remove(pile.id)
                     who.slots[to] = pile.stack
-                    moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), BUNDLE, who, WorldBlock(world, west + 3, 64, 3))
+                    moved(Cause.PICKUP, ItemEntityRef(pile.id) to PlayerInv(who.id, to), shell, who, spotOf(pile))
                 } else {
                     val slots = ground.slotsAt(shared)
-                    val i = slots.all().indexOfFirst { it.item == Items.BUNDLE }
+                    val i = slots.all().indexOfFirst { it.item == shell.item }
                     who.slots[to] = CraftItemStack.asBukkitCopy(slots.get(i))
                     slots.set(i, ItemStack.EMPTY)
-                    moved(Cause.CONTAINER_REMOVE, shared.copy(slot = i) to PlayerInv(who.id, to), BUNDLE, who)
+                    moved(Cause.CONTAINER_REMOVE, shared.copy(slot = i) to PlayerInv(who.id, to), shell, who)
                 }
                 steps += "${who.name} takes the bundle"
             }
@@ -838,10 +940,11 @@ class RollbackModelTest : TracedLoot() {
                 }
             }
 
-            private fun passOn(who: Person) = when (if (bundled) listOf(0, 0, 0, 2, 3, 4).random(random) else random.nextInt(5)) {
+            private fun passOn(who: Person) = when (if (bundled) listOf(0, 0, 0, 2, 3, 4, 5).random(random) else random.nextInt(6)) {
                 0 -> put(who)
                 1 -> share(who)
                 2 -> letGo(who)
+                5 -> takeOut(who)
                 else -> take(who)
             }
 
@@ -852,14 +955,24 @@ class RollbackModelTest : TracedLoot() {
                 repeat(2) {
                     times += tick()
                     steal(Goods.PEARL)
+                    if (boxed && random.nextBoolean()) again(thief)
                     put.invoke(thief)
                     repeat(9) { eat() }
                 }
                 letGo(thief)
                 take(people[2])
-                repeat(2) { put.invoke(people[2]) }
+                repeat(2) {
+                    if (boxed && random.nextBoolean()) again(people[2])
+                    put.invoke(people[2])
+                }
                 if (random.nextBoolean()) letGo(people[2])
                 this@Game.check()
+            }
+
+            // Broken and taken up, to be set down anew.
+            private fun again(who: Person) {
+                if (stands == null) setDown(who)
+                take(who)
             }
 
             private fun acts(n: Int) = repeat(n) {
@@ -868,18 +981,24 @@ class RollbackModelTest : TracedLoot() {
                 this@Game.check()
             }
 
+            private fun turn(last: Long): Long {
+                val since = if (random.nextBoolean()) start else times.randomOrNull(random) ?: start
+                return when (if (bundled) listOf(0, 3, 3, 3, 4, 5, 6, 7).random(random) else random.nextInt(8)) {
+                    0, 1, 2 -> rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
+                    3 -> rolledBack(CHEST_OF_BOB, since, last, Trouble.NONE)
+                    4 -> if (last > start) rolledBack(UNDO, last, last, Trouble.NONE) else last
+                    5, 6 -> last.also { connect(people[random.nextInt(3)]) }
+                    else -> last.also { acts(3) }
+                }
+            }
+
             fun play() {
                 if (bundled) course() else acts(random.nextInt(6, 16))
                 var last = start
                 repeat(random.nextInt(2, 8)) {
-                    val since = if (random.nextBoolean()) start else times.randomOrNull(random) ?: start
-                    when (if (bundled) listOf(0, 3, 3, 3, 4, 5, 6, 7).random(random) else random.nextInt(8)) {
-                        0, 1, 2 -> last = rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
-                        3 -> last = rolledBack(CHEST_OF_BOB, since, last, Trouble.NONE)
-                        4 -> if (last > start) last = rolledBack(UNDO, last, last, Trouble.NONE)
-                        5, 6 -> connect(people[random.nextInt(3)])
-                        else -> acts(3)
-                    }
+                    // All that he carries answers for what he took, whoever's it was before.
+                    if (inBundle && slotOf(thief) >= 0) letGo(thief)
+                    last = turn(last)
                     this@Game.check()
                 }
                 for (one in people) if (!one.online) connect(one)
@@ -1107,7 +1226,8 @@ class RollbackModelTest : TracedLoot() {
                 2, 3 -> {
                     if (owing(then) || people.any { !it.online }) return before
                     rollback(UNDO, before)
-                    if (!owing(picture())) assertEquals(was, picture()) { "undone it is not as it was${story()}" }
+                    // What waited for room before that may have come since.
+                    if (!owing(picture()) && !owing(was)) assertEquals(was, picture()) { "undone it is not as it was${story()}" }
                     now
                 }
                 else -> before
@@ -1156,13 +1276,12 @@ class RollbackModelTest : TracedLoot() {
         BlockLogs(dir.resolve("blocks"), log).use { logs ->
             logs.open(world)
             val one = System.getenv("MODEL_SEED")?.toInt()
-            for (seed in if (one == null) seeds else listOf(one)) {
-                try {
-                    Game(seed, logs, troubles, goods, spreads).play()
-                } catch (failure: Throwable) {
-                    throw AssertionError("MODEL_SEED=$seed: ${failure.message}", failure)
-                }
-            }
+            val wrong = (if (one == null) seeds else listOf(one)).asSequence().mapNotNull { seed ->
+                runCatching { Game(seed, logs, troubles, goods, spreads).play() }.exceptionOrNull()?.let { seed to it }
+            }.take(MOST_WRONG).toList()
+            // One is told in full, and the others by their numbers.
+            val (seed, failure) = wrong.firstOrNull() ?: return
+            throw AssertionError("MODEL_SEED=$seed of ${wrong.map { it.first }}: ${failure.message}", failure)
         }
     }
 

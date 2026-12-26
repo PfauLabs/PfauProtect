@@ -352,9 +352,10 @@ internal class HandWork(private val tools: Tools, private val giving: Giving) {
         // what its player no longer has, nobody gets, unless the undoing gives it to them yet.
         val gone = if (move.origin.undoes) null else fromNothing
         val (vanished, held) = move.owed.partition { it.taker is Vanished }
-        // One let off a debt they had not paid gets nothing: they have it.
+        // One let off a debt they had not paid gets nothing: they have it. Nor does one who had paid, and picked up what was put
+        // down for that: it is where it was, and is no payment to be asked for as this is undone.
         val (own, others) = held.partition { move.origin.undoes && it.taker == Carrier(move.player) }
-        for (item in own) paidBy(PlayerInv(move.player, 0), item, hands, order)
+        if (move.origin.at == 0L) for (item in own) paidBy(PlayerInv(move.player, 0), item, hands, order)
         Pursuit(tools, giving, order, gone = gone) { formId, n, worn -> giveBack(formId, n, worn) }.take(others.map { it.at(hands) })
         for (item in vanished) {
             val worn = giveBack(item.formId, item.qty, emptyList()).worn

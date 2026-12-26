@@ -47,6 +47,7 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.RunNote
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.DyeColor
@@ -55,6 +56,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.bukkit.Material
 import org.bukkit.Server
+import org.bukkit.command.CommandSender
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
@@ -71,6 +73,7 @@ import org.junit.jupiter.api.assertThrows
 import java.util.UUID
 import java.util.function.Consumer
 import java.util.logging.Logger
+import net.kyori.adventure.text.Component as ChatText
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 internal val charlie = UUID.fromString("00000000-0000-4000-8000-0000000000c3")
@@ -839,7 +842,8 @@ class ConfiscationTest : TracedLoot() {
     // Bob packed the loot into a shulker box, broke it and put the box into a chest: the box is looked into there.
     @Test
     fun `a box of loot put away as an item is looked for where it was put`() {
-        val box = byteArrayOf(41)
+        val name = UUID.randomUUID()
+        val box = testCodec().encode(ItemStack(Items.SHULKER_BOX).also { NestedItems.mark(it, name) }).key.form
         val stood = Container(world, 20, 64, 20, 0)
         val fell = pile()
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), stood, diamond, null, 16, T0 + 1))
@@ -849,7 +853,6 @@ class ConfiscationTest : TracedLoot() {
                 Transfer(Cause.BLOCK_DROP, Void, fell, box, null, 1, T0 + 100, actor = bob),
             ),
         )
-        val name = UUID.randomUUID()
         log.submit(Transfer(Cause.CONTAINER_BREAK_PACK, stood, Nested(name, 0), diamond, null, 16, T0 + 140))
         log.submit(Transfer(Cause.PICKUP, fell, PlayerInv(bob, 7), box, null, 1, T0 + 200))
         log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 7), his, box, null, 1, T0 + 300))
@@ -1147,10 +1150,7 @@ class PutAwayTest : TracedLoot() {
 
         move(bundle, fell to PlayerInv(charlie, 0), 1, 5, Cause.PICKUP)
         move(bundle, PlayerInv(charlie, 0) to older, 1, 6)
-        val passed = follow(7).passed.single()
-        assertEquals(listOf(Carrier(charlie), 7, name), listOf(passed.taker, passed.qty, passed.trail.inside))
-        assertEquals(listOf(Stash(older, 7, name)), passed.trail.stashes)
-        assertEquals(7, passed.claim(7).sumOf { it.second })
+        assertEquals(listOf(Stash(older, 7, name)), follow(7).stashes)
     }
 
     // Bob paid for five that were in a cart; it stands over a hopper line since, and three of them are gone with it.
@@ -1198,6 +1198,7 @@ class PutAwayTest : TracedLoot() {
             move(chest, inBob, qty, at, cause = Cause.CONTAINER_REMOVE)
             move(inBob, Nested(name, 0), qty, at + 1, cause = Cause.BUNDLE_INSERT)
         }
+        move(PlayerInv(alice, 1), Nested(name, 0), 10, 55, cause = Cause.BUNDLE_INSERT)
         val fell = pile()
         move(bundle, PlayerInv(bob, 5) to his, 1, 60)
         log.drain()
@@ -1258,6 +1259,31 @@ class PutAwayTest : TracedLoot() {
         log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(bob, 9), diamond, null, 3, T0 + 9_500, reverts = listOf(out)))
         log.drain()
         assertEquals(listOf(1, 0, 0), next(log.asked()))
+        // Nor did Alice pay out of it for having it now, by whatever way.
+        move(bundle, Void to PlayerInv(alice, 0), 1, 9_600)
+        log.drain()
+        assertEquals(listOf(1, 0, 0), next(log.asked()))
+    }
+
+    // Charlie had Bob's one out before the box was broken with Alice's in it. What he puts later where another box stands by then was
+    // not in this one.
+    @Test
+    fun `what is put back after a box was broken was not in it`() {
+        val (stood, box) = Container(world, 700, 64, 0, 0) to Nested(UUID.randomUUID(), 0)
+        move(chest, inBob, 1, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, stood, 1, 1)
+        move(stood, PlayerInv(charlie, 0), 1, 2, Cause.CONTAINER_REMOVE)
+        move(PlayerInv(alice, 0), stood, 1, 3)
+        broken(stood, box, 1, 10)
+        assertEquals(0, follow(1).boxes.size)
+        move(PlayerInv(charlie, 0), stood, 1, 20)
+        assertEquals(0, follow(1).boxes.size)
+    }
+
+    private fun broken(stood: Container, box: Nested, qty: Int, time: Long) {
+        val fall = listOf(WorldBlock(world, stood.x, stood.y, stood.z) to Void, Void to pile())
+        log.submit(fall.map { (from, to) -> Transfer(Cause.BLOCK_DROP, from, to, byteArrayOf(9), null, 1, T0 + time) })
+        move(stood, box, qty, time, Cause.CONTAINER_BREAK_PACK)
     }
 
     // Bob put six into a shulker box with four of somebody else's, in a base where other things come and go without end.
@@ -1271,14 +1297,107 @@ class PutAwayTest : TracedLoot() {
         move(chest, inBob, 6, 0, cause = Cause.CONTAINER_REMOVE)
         move(PlayerInv(charlie, 0), stood, 4, 5)
         move(inBob, stood, 6, 10)
-        val (at, fell) = WorldBlock(world, 700, 64, 0) to pile()
-        val shell = byteArrayOf(9)
-        log.submit(listOf(at to Void, Void to fell).map { (from, to) -> Transfer(Cause.BLOCK_DROP, from, to, shell, null, 1, T0 + 20) })
-        move(stood, box, 10, 20, Cause.CONTAINER_BREAK_PACK)
+        broken(stood, box, 10, 20)
         assertEquals(6, follow(6).boxes.single().room.most)
 
         move(box, Void, 2, 30, cause = Cause.ROLLBACK)
         assertEquals(4, follow(6).boxes.single().room.most)
+        // Set down where it was, and broken and set down there again, it has as many of his in it as before.
+        fun again(time: Long) {
+            move(box, stood, 8, time, Cause.CONTAINER_PLACE_UNPACK)
+            log.drain()
+            assertEquals(4, follow(6).stashes.single().most)
+            broken(stood, box, 8, time + 5)
+            assertEquals(4, follow(6).boxes.single().room.most)
+        }
+        again(40)
+        again(50)
+    }
+
+    // Bob broke the box he had put three into, and put it into his chest; Charlie took it from there, and threw it away.
+    @Test
+    fun `a box is looked for past everybody who had it`() {
+        val (stood, box) = Container(world, 720, 64, 0, 0) to Nested(UUID.randomUUID(), 0)
+        val shell = testCodec().encode(ItemStack(Items.SHULKER_BOX).also { NestedItems.mark(it, box.ownerId) }).key.form
+        val (fell, lies) = pile() to pile()
+        move(chest, inBob, 3, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, stood, 3, 1)
+        val fall = listOf(WorldBlock(world, 720, 64, 0) to Void, Void to fell)
+        log.submit(fall.map { (from, to) -> Transfer(Cause.BLOCK_DROP, from, to, shell, null, 1, T0 + 10) })
+        move(stood, box, 3, 10, Cause.CONTAINER_BREAK_PACK)
+        move(shell, fell to PlayerInv(bob, 5), 1, 11, Cause.PICKUP)
+        move(shell, PlayerInv(bob, 5) to his, 1, 12)
+        move(shell, his to PlayerInv(charlie, 0), 1, 13, Cause.CONTAINER_REMOVE)
+        val had = follow(3).passed.single()
+        assertEquals(Triple(Carrier(charlie), 3, box.ownerId), Triple(had.taker, had.qty, had.trail.inside))
+
+        move(shell, PlayerInv(charlie, 0) to lies, 1, 14, Cause.DROP_FROM_HAND)
+        assertEquals(lies.uuid, follow(3).boxes.single().pile.entity)
+    }
+
+    // Bob gave the bundle to Charlie, who had two of their own in it, and took five out: three of Bob's four, and one is left. Alice
+    // had something of hers out of it before that.
+    @Test
+    fun `what somebody took out of a bundle is asked of their hands`() {
+        val name = UUID.randomUUID()
+        val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).key.form
+        val fell = pile()
+        move(Nested(name, 0), PlayerInv(alice, 1), 3, 0, cause = Cause.BUNDLE_EXTRACT)
+        move(Void, Nested(name, 0), 3, 0, cause = Cause.BUNDLE_INSERT)
+        move(chest, inBob, 4, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, Nested(name, 0), 4, 1, cause = Cause.BUNDLE_INSERT)
+        move(bundle, PlayerInv(bob, 5) to fell, 1, 2, Cause.DROP_FROM_HAND)
+        move(bundle, fell to PlayerInv(charlie, 0), 1, 3, Cause.PICKUP)
+        move(PlayerInv(charlie, 1), Nested(name, 0), 2, 4, cause = Cause.BUNDLE_INSERT)
+        move(Nested(name, 0), PlayerInv(charlie, 1), 5, 5, cause = Cause.BUNDLE_EXTRACT)
+        assertEquals(listOf(name to 1, null to 3), follow(4).passed.map { it.trail.inside to it.qty })
+    }
+
+    // Bob has none in his hands, and the box he had put them into is gone from where it lay: they are given out of nothing.
+    @Test
+    fun `what was looked for on and not found is said to be beyond reach`() {
+        val gems = Gems()
+        val said = ArrayList<String>()
+        val hear = { a: Array<out Any?> -> said += PlainTextComponentSerializer.plainText().serialize(a[0] as ChatText) }
+        val sender = stub(CommandSender::class.java, mapOf("sendMessage" to hear))
+        val gone = ArrayList<Int>()
+        val lost = Trail(boxes = listOf(Boxed(Lying(UUID.randomUUID()), Room(4, "box", Spent(), 4))))
+        Pursuit(gems.tools, gems.giving, Order(alice, sender, T0 + 1_000), gone = { _, n -> gone += n })
+            .fromPlayer(carrying(arrayOfNulls(1)), listOf(Owed(Carrier(bob), gems.id, 4, lost)))
+        assertEquals(listOf(4), gone)
+        assertTrue("  4 Diamond are beyond reach." in said) { "$said" }
+    }
+
+    // More went through a bundle at a base before that than one read takes.
+    @Test
+    fun `loot is found in a bundle however much went through it before`() {
+        val name = UUID.randomUUID()
+        val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, name) }).key.form
+        repeat(2_100) {
+            move(PlayerInv(charlie, 0), Nested(name, 0), 1, 0, Cause.BUNDLE_INSERT)
+            move(Nested(name, 0), PlayerInv(charlie, 0), 1, 0, Cause.BUNDLE_INSERT)
+        }
+        move(chest, inBob, 5, 10, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, Nested(name, 0), 5, 11, cause = Cause.BUNDLE_INSERT)
+        move(bundle, PlayerInv(bob, 5) to pile(), 1, 12, Cause.DROP_FROM_HAND)
+        assertEquals(5, follow(5).boxes.single().room.most)
+    }
+
+    // Two of the five in the chest are Charlie's, and were taken for a loss of his. Undone, he has them; Bob's three are there.
+    @Test
+    fun `what was taken for somebody else and given back into their hands is not off the thief's`() {
+        move(chest, inBob, 3, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 3, 1)
+        move(PlayerInv(charlie, 0), his, 2, 2)
+        log.drain()
+        val paid = Settlement(T0 + 10, id, Share(chest, 2), Party(PlayerInv(charlie, 0), T0, T0 + 9, source = his.copy(slot = 0)))
+        log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 2, T0 + 10, notes = listOf(paid)))
+        assertEquals(3, follow(3).stashes.single().most)
+        val out = log.holderEntries(his, 0, Long.MAX_VALUE).single { it.qty < 0 }.ref
+        log.exchange(Exchange(undone = log.settled(T0 + 10, chest).associateWith { 2 }))
+        log.submit(Transfer(Cause.ROLLBACK, Void, PlayerInv(charlie, 0), diamond, null, 2, T0 + 20, reverts = listOf(out)))
+        assertEquals(3, follow(3).stashes.single().most)
+        assertEquals(emptyList<Settlement>(), log.settled(T0 + 10, chest), "there is nothing left of it to undo")
     }
 
     // A block taken apart is nine diamonds, here in two slots, and they stand for it wherever Bob put them.

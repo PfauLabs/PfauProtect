@@ -204,7 +204,9 @@ victim, so `p:` finds them, while `u:` still names only what the victim did.
 What a rollback takes is settled place by place (`Settlement`: which place got it back, who paid, when they had come by it,
 through which posting, how worn it was) and filed with its rows under `undo:s` in `meta`; `undo:r` holds the runs, `undo:h` what was
 put into players' hands. An offline payer's debt carries the same (`Answer`). Nobody is asked twice: what a posting out of a
-pile or a chest already paid for, in this rollback or an earlier one, counts against it (`Way`, `Spent`, `askedSince`).
+pile or a chest already paid for, in this rollback or an earlier one, counts against it (`Way`, `Spent`, `asked`).
+A bundle or a shulker box is looked for past everybody who had it, and in other hands it answers only for what the thief put into it
+(`Inside`). All that the thief carries answers for the loot, whoever's it was before.
 Undoing a rollback (`action:rollback`, `Undoing.kt`) goes by those records: what it takes out of a place again goes back to
 whoever paid for it, debts not paid yet are struck off, and undoing the undoing asks for it all again. Its limits:
 - blocks a thief had set out of the loot, which the rollback took away, do not come back when only part of it is undone;

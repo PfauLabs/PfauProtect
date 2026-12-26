@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerEnder
 import io.pfaumc.pfauprotect.model.PlayerEquip
@@ -25,6 +26,7 @@ import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
+import java.util.TreeMap
 import java.util.UUID
 import kotlin.math.abs
 
@@ -876,6 +878,13 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
         ?.let { name -> KINDS.firstOrNull { name == "minecraft:$it" || name.endsWith("_$it") } }
 }
 
+/** A shulker box broken at [at] with loot in it, by its [rows] there. */
+private class Pack(val at: Container, val box: UUID, val rows: List<LedgerEntry>) {
+    val txId = rows.minOf { it.txId }
+    val time = rows.first().timestamp
+    val qty = -rows.sumOf { it.qty }
+}
+
 /** [n] of a loss are in the bundle or the box of that name; all the losses share the [gate] and the [room]. */
 private class Packed(val name: UUID, val n: Int, val gate: Gate, val room: Room)
 
@@ -891,22 +900,52 @@ private class Inside(
 ) {
     /** By the bundle's own rows; [held] is what one loss knows of. */
     fun inBundle(name: UUID, held: Int): Packed? {
-        val page = ledger.holderPage(Nested(name, 0), 0, Long.MAX_VALUE, limit = STASH_ROWS, keep = { it.itemFormId == formId })
-        val (back, moved) = page.entries.partition { it.cause == Cause.ROLLBACK }
-        val theirs = moved.filter { it.counterparty.isOf(player) }
+        val page = rowsIn(name) { it.cause != Cause.ROLLBACK && it.counterparty.isOf(player) }
         // The first of them, which stays the first whatever is put in after a rollback asked for some.
-        val key = theirs.firstOrNull { it.qty > 0 }?.ref ?: return null
-        val put = if (page.complete) maxOf(held, theirs.sumOf { it.qty }) else held
-        return packed(name, held, put - takenOut(name, back), key)
+        val key = page.entries.firstOrNull { it.qty > 0 }?.ref ?: return null
+        val put = if (page.complete) maxOf(held, page.entries.sumOf { it.qty }) else held
+        return packed(name, held, put - takenOut(name), key)
     }
 
-    /** [theirs] of what a break packed into a box by [rows], where nobody puts anything in until it is set down again. */
-    fun inBox(name: UUID, theirs: Int, rows: List<LedgerEntry>): Packed? {
-        val key = ledger.transactionEntries(rows.first()).firstOrNull { it.holder is Nested && it.itemFormId == formId }?.ref
-        val back = ledger.holderPage(Nested(name, 0), rows.first().timestamp, Long.MAX_VALUE, limit = STASH_ROWS, keep = {
-            it.itemFormId == formId && it.cause == Cause.ROLLBACK
-        }).entries
-        return packed(name, theirs, theirs - takenOut(name, back), key ?: rows.first().ref)
+    /** Who else has taken more out of that bundle than they put into it, and how much of it since [from], when some of it was loot. */
+    fun takersOf(name: UUID, from: Long): Map<UUID, Int> =
+        rowsIn(name) { it.cause != Cause.ROLLBACK && it.counterparty is PlayerHolder && !it.counterparty.isOf(player) }.entries
+            .groupBy { (it.counterparty as PlayerHolder).uuid }
+            .mapValues { (_, rows) -> -maxOf(rows.sumOf { it.qty }, rows.filter { it.timestamp >= from }.sumOf { it.qty }) }
+            .filterValues { it > 0 }
+
+    /** [theirs] of what [pack] put into a box, where nobody puts anything in until it is set down again, not before [until]. */
+    fun inBox(pack: Pack, theirs: Int, until: Long): Packed? {
+        val first = pack.rows.first()
+        val key = ledger.transactionEntries(first).firstOrNull { it.holder is Nested && it.itemFormId == formId }?.ref ?: first.ref
+        return packed(pack.box, theirs, theirs - takenOut(pack.box, first.timestamp, until), key)
+    }
+
+    /** Each time a box was broken at [at] with some of it inside. */
+    fun packsAt(at: Container, since: Long): List<Pack> = ledger.holderPage(at, since, Long.MAX_VALUE, limit = STASH_ROWS, keep = {
+        it.cause == Cause.CONTAINER_BREAK_PACK && it.qty < 0 && it.itemFormId == formId && it.counterparty is Nested
+    }, steps = STORE_STEPS).entries.groupBy { (it.counterparty as Nested).ownerId to it.timestamp }
+        .map { (key, rows) -> Pack(at, key.first, rows) }
+
+    /** Each time a box was set down again with some of it inside, since it was first broken. */
+    fun setDownAgain(box: UUID, packed: Long): List<LedgerEntry> =
+        rowsIn(box, packed) { it.cause == Cause.CONTAINER_PLACE_UNPACK && it.qty < 0 && it.counterparty is Container }.entries
+
+    /** Past everybody who had the bundle or the box of that name and let go of it: each may have put it where another took it. */
+    fun nowOf(name: UUID, item: Owed, since: Long, past: Set<UUID> = emptySet()): List<Owed> {
+        val who = (item.taker as? Carrier)?.player?.takeIf { it !in past } ?: return listOf(item)
+        val last = tracer.histories.anyHandRows(who, since)
+            .filter { !it.counterparty.isOf(who) && ledger.form(it.itemFormId)?.let(NestedItems::ownerIn) == name }
+            .maxByOrNull { it.txId }
+        if (last == null || last.qty > 0) return listOf(item)
+        val left = Leaving(null, last.txId, last.timestamp)
+        return Tracer(tracer.histories).trace(last.counterparty, Load(last.itemFormId, 1), left)
+            .flatMap { nowOf(name, it, since, past + who) }
+    }
+
+    private fun rowsIn(name: UUID, from: Long = 0, to: Long = Long.MAX_VALUE, keep: (LedgerEntry) -> Boolean): EntryPage {
+        val ours = { row: LedgerEntry -> row.itemFormId == formId && keep(row) }
+        return ledger.holderPage(Nested(name, 0), from, to, limit = STASH_ROWS, keep = ours, steps = STORE_STEPS)
     }
 
     // What was asked for of whoever else had it is known by the posting.
@@ -917,7 +956,8 @@ private class Inside(
 
     // What was taken for somebody else's loss was theirs, or is asked for by the posting already; what was laid back in is there.
     // Out of what a player held, a rollback notes only whom it took from and when: that is of somebody who had it by then.
-    private fun takenOut(name: UUID, back: List<LedgerEntry>): Int {
+    private fun takenOut(name: UUID, from: Long = 0, to: Long = Long.MAX_VALUE): Int {
+        val back = rowsIn(name, from, to) { it.cause == Cause.ROLLBACK }.entries
         val rows = back.filter { it.qty < 0 }
         if (rows.isEmpty()) return 0
         // Undone, it is back in there, or in the hands of who had paid it.
@@ -927,13 +967,20 @@ private class Inside(
         val byHand = paid[null].orEmpty().filter { !it.party.who.isOf(player) }
         val ours = rows.filter { row ->
             paid[row.ref]?.any { it.party.who.isOf(player) }
-                ?: byHand.none { row.timestamp - it.party.at in 0..TAKE_LAG_MILLIS && had(it.party.who, name) }
+                ?: byHand.none { row.timestamp - it.party.at in 0..TAKE_LAG_MILLIS && had(it.party, name) }
         }
         return -ours.filter { it.ref !in undone }.sumOf { it.qty }
     }
 
-    private fun had(who: Holder, name: UUID) = who is PlayerHolder &&
-        tracer.histories.anyHandRows(who.uuid, 0).any { ledger.form(it.itemFormId)?.let(NestedItems::ownerIn) == name }
+    // Whether it was in their hands as they paid.
+    private fun had(party: Party, name: UUID): Boolean {
+        val who = (party.who as? PlayerHolder)?.uuid ?: return false
+        return listOf(PlayerInv(who, 0), PlayerEquip(who, 0), PlayerCursor(who)).sumOf { hand ->
+            ledger.holderPage(hand, 0, party.at, limit = STASH_ROWS, keep = {
+                ledger.form(it.itemFormId)?.let(NestedItems::ownerIn) == name
+            }, steps = STORE_STEPS).entries.sumOf { it.qty }
+        } > 0
+    }
 }
 
 /**
@@ -953,12 +1000,12 @@ private class PutAway(
     val piles = ArrayList<Boxed>()
     val others = ArrayList<Owed>()
 
-    // The boxes that were broken with some of it inside, and how many of it are theirs.
-    private val boxes = HashMap<UUID, Int>()
+    // How many of what each box was broken with were theirs, by the break.
+    private val boxes = HashMap<UUID, TreeMap<Long, Int>>()
     private val inside = Inside(ledger, tracer, player, formId)
 
     init {
-        val put = placesOf(player, formId)
+        val put = placesOf()
         val setDown = followBoxes(put.filterIsInstance<Container>())
         places = (put + setDown).distinct()
         stashes += standing()
@@ -968,10 +1015,10 @@ private class PutAway(
     // The containers and the entities a player put an item into since then, newest first, by their own slots' rows: what
     // left their hands, the cursor among them, into one. Their own chest, a barrel, a shulker box standing as a block, a
     // donkey's pack.
-    private fun placesOf(who: UUID, form: Long): List<Holder> {
+    private fun placesOf(): List<Holder> {
         if (since <= 0) return emptyList()
-        return tracer.histories.handRows(who, form, since).asReversed()
-            .filter { it.qty < 0 && keptIn(it.counterparty, who) }
+        return tracer.histories.handRows(player, formId, since).asReversed()
+            .filter { it.qty < 0 && keptIn(it.counterparty, player) }
             .map { wholeOf(it.counterparty) }
             .distinct()
     }
@@ -988,19 +1035,20 @@ private class PutAway(
     // the chest they stole it from just given back. What an earlier rollback gave back is as if it never moved, and what one took
     // out, [taken], as if they had, but for what is on record as another's: of an undoing undone nothing says whose it was.
     private fun leftIn(at: Holder, until: Long = Long.MAX_VALUE): Int {
-        val rows = tracer.histories.storeRows(at, formId)?.sortedBy { it.txId } ?: return -tracer.histories
+        val whole = tracer.histories.storeRows(at, formId)?.sortedBy { it.txId } ?: return -tracer.histories
             .handRows(player, formId, since).filter { wholeOf(it.counterparty) == at && it.txId < until }.sumOf { it.qty }
         val others = tracer.histories.settled[at].orEmpty().filterNot { it.party.who.isOf(player) }.mapNotNullTo(HashSet()) { it.party.ref }
-        val unpacked = HashMap(boxes)
+        val rows = whole.filter { it.txId < until }
+        val unpacked = HashMap<Pair<UUID, Long>, Int>()
         // Of what a rollback took out of here, what its undoing gave into somebody's hands has left all the same.
         val here = rows.mapTo(HashSet()) { it.txId }
         val given = ledger.compensated(rows.map { it.ref }).filterValues(here::contains)
         val givers = given.values.toHashSet()
         val taken = rows.filter { it.cause == Cause.ROLLBACK && it.qty < 0 && it.ref !in others && it.txId !in givers }
             .mapTo(HashSet()) { it.ref }
-        var all = tracer.histories.booked(listOf(at), formId) - rows.sumOf { it.qty }
+        var all = tracer.histories.booked(listOf(at), formId) - whole.sumOf { it.qty }
         var left = 0
-        for ((row, n) in lasting(rows).filter { (row, _) -> row.txId < until }) {
+        for ((row, n) in lasting(rows)) {
             // What was given back, and what gave it, are to the rest of what lay there as if they never were.
             if (row.ref !in given && row.txId !in givers) all += n
             if (row.timestamp >= since && row.ref !in given) left += theirsOf(row, left, taken, unpacked)
@@ -1010,13 +1058,16 @@ private class PutAway(
         return left
     }
 
-    // How many more of theirs there are with [row], where [left] were: of what came out of a box, as many as went into it.
-    private fun theirsOf(row: LedgerEntry, left: Int, taken: Set<PostingRef>, unpacked: MutableMap<UUID, Int>): Int {
+    // How many more of theirs there are with [row], where [left] were: of what came out of a box, as many as went into it as it was
+    // last broken.
+    private fun theirsOf(row: LedgerEntry, left: Int, taken: Set<PostingRef>, unpacked: MutableMap<Pair<UUID, Long>, Int>): Int {
         if (row.counterparty.isOf(player) || row.ref in taken) return row.qty
         // What was in a place that is broken goes out of it whole.
         if (row.cause in BREAKING) return if (row.qty < 0) minOf(0, -left) else row.qty
-        val box = (row.counterparty as? Nested)?.ownerId ?: return 0
-        return minOf(unpacked[box] ?: 0, row.qty).also { unpacked[box] = (unpacked[box] ?: 0) - it }
+        val box = (row.counterparty as? Nested)?.ownerId
+        val (pack, theirs) = boxes[box]?.lowerEntry(row.txId) ?: return 0
+        val rest = unpacked[checkNotNull(box) to pack] ?: theirs
+        return minOf(rest, row.qty).also { unpacked[box to pack] = rest - it }
     }
 
     // What somebody else had out and put back has never left: a stack taken up and laid into another slot.
@@ -1042,43 +1093,47 @@ private class PutAway(
     // left lying is a pile to take the loot out of. One back in the carrier's own hands is emptied there. Where they stand.
     private fun followBoxes(put: List<Container>): List<Container> {
         val setDown = ArrayList<Container>()
+        val packs = ArrayList<Pack>()
+        val unpacked = HashMap<UUID, Long>()
         // How many times over a box was set down is counted for each chest by itself: they may be many.
         val queue = ArrayDeque(put.map { it to 0 })
         val seen = HashSet(put)
         while (queue.isNotEmpty()) {
             val (stash, hops) = queue.removeFirst()
-            val packs = ledger.holderPage(stash, since, Long.MAX_VALUE, limit = STASH_ROWS, keep = {
-                it.cause == Cause.CONTAINER_BREAK_PACK && it.qty < 0 && it.itemFormId == formId && it.counterparty is Nested
-            }, steps = STORE_STEPS).entries
-            for ((box, all) in packs.groupBy { (it.counterparty as Nested).ownerId }) {
-                val last = all.maxOf { it.timestamp }
-                val packed = all.filter { it.timestamp == last }
-                // One set down where it was already may have brought some of it there: all it had, until it is known how much.
-                boxes.putIfAbsent(box, Int.MAX_VALUE)
-                val theirs = inside.inBox(box, minOf(-packed.sumOf { it.qty }, leftIn(stash, packed.minOf { it.txId })), packed)
-                boxes.merge(box, theirs?.n ?: 0) { was, n -> if (was == Int.MAX_VALUE) n else maxOf(was, n) }
-                val again = setDownAgain(box, all.minOf { it.timestamp })
-                if (theirs != null && again.none { it.timestamp >= last }) for (now in boxNow(stash, last)) nowAt(now, theirs)
+            val here = inside.packsAt(stash, since).also(packs::addAll)
+            for ((box, all) in here.groupBy { it.box }) {
+                val again = inside.setDownAgain(box, all.minOf { it.time })
+                if (again.isNotEmpty()) unpacked.merge(box, again.maxOf { it.txId }, ::maxOf)
                 val stands = again.map { (it.counterparty as Container).copy(slot = 0) }
                 setDown += stands
                 if (hops < MAX_HOPS) queue += stands.filter(seen::add).map { it to hops + 1 }
             }
         }
+        fillBoxes(packs.sortedBy { it.txId }, unpacked)
         return setDown
     }
 
-    private fun setDownAgain(box: UUID, packed: Long): List<LedgerEntry> =
-        ledger.holderPage(Nested(box, 0), packed, Long.MAX_VALUE, limit = STASH_ROWS, keep = {
-            it.cause == Cause.CONTAINER_PLACE_UNPACK && it.qty < 0 && it.itemFormId == formId && it.counterparty is Container
-        }, steps = STORE_STEPS).entries
+    // Break by break as they came: what was theirs in a box as it was set down is what was as it had been broken before. The
+    // last break of one that was not set down since says how much of it is in the box now.
+    private fun fillBoxes(packs: List<Pack>, unpacked: Map<UUID, Long>) {
+        val next = HashMap<UUID, Long>()
+        val until = packs.asReversed().associateWith { pack -> next.put(pack.box, pack.time) ?: Long.MAX_VALUE }
+        for (pack in packs) {
+            val theirs = inside.inBox(pack, minOf(pack.qty, leftIn(pack.at, pack.txId)), until.getValue(pack))
+            boxes.getOrPut(pack.box, ::TreeMap)[pack.txId] = theirs?.n ?: 0
+            val lies = theirs != null && (unpacked[pack.box] ?: 0) < pack.txId
+            if (lies) for (now in boxNow(pack.box, pack.at, pack.time)) nowAt(now, checkNotNull(theirs))
+        }
+    }
 
     // The box a break dropped is born in the transaction its position gave it up in, and followed from there
     // to where it is.
-    private fun boxNow(at: Container, packed: Long): List<Owed> {
+    private fun boxNow(box: UUID, at: Container, packed: Long): List<Owed> {
         val shell = ledger.holderEntries(WorldBlock(at.world, at.x, at.y, at.z), packed - PACK_LAG_MILLIS, packed, limit = 10)
             .lastOrNull { it.cause == Cause.BLOCK_DROP && it.qty < 0 } ?: return emptyList()
         return ledger.transactionEntries(shell).filter { it.holder is ItemEntityRef && it.qty > 0 }
             .flatMap { Tracer(tracer.histories).trace(it.holder, Load(it.itemFormId, it.qty)) }
+            .flatMap { inside.nowOf(box, it, since) }
     }
 
     // A bundle leaves their hands as an item of its own, whose form bears its name; what is in it moves nowhere by the rows.
@@ -1086,35 +1141,27 @@ private class PutAway(
         if (since <= 0) return
         val into = tracer.histories.handRows(player, formId, since).filter { it.counterparty is Nested }
         for ((bundle, all) in into.groupBy { (it.counterparty as Nested).ownerId }) {
-            val out = tracer.histories.anyHandRows(player, since)
-                .filter { it.qty < 0 && (it.counterparty is ItemEntityRef || keptIn(it.counterparty, player)) }
-                .filter { row -> ledger.form(row.itemFormId)?.let(NestedItems::ownerIn) == bundle }
-                .maxByOrNull { it.txId }
-            val held = -all.sumOf { it.qty }
-            val packed = inside.inBundle(bundle, held)
-            if (out == null || packed == null) continue
-            val left = Leaving(null, out.txId, out.timestamp)
-            for (now in Tracer(tracer.histories).trace(out.counterparty, Load(out.itemFormId, 1), left)) nowAt(now, packed)
+            val packed = inside.inBundle(bundle, -all.sumOf { it.qty }) ?: continue
+            // No more of it is there than there is of the item at all: the rest is in the hands it was taken out into.
+            val there = minOf(packed.n, tracer.histories.booked(listOf(Nested(bundle, 0)), formId))
+            for (now in inside.nowOf(bundle, Owed(Carrier(player), formId, 1), since)) nowAt(now, packed, there)
+            for ((who, n) in inside.takersOf(bundle, all.minOf { it.timestamp })) carriedBy(who, packed, minOf(n, packed.n - there))
         }
     }
 
     // It is there now as an item.
-    private fun nowAt(item: Owed, packed: Packed) {
-        val (name, n) = packed.name to packed.n
+    private fun nowAt(item: Owed, packed: Packed, there: Int = packed.n) {
+        val name = packed.name
         when (val now = item.taker) {
             is Lying -> piles += Boxed(now, packed.room)
             is Stored -> stashes += Stash(now.at, packed.room, name)
             is Vanished -> Unit
-            is Carrier -> {
-                val away = placesOf(now.player, item.formId)
-                if (now.player == player) {
-                    stashes += away.map { Stash(it, packed.room, name) }
-                } else {
-                    val way = Way(n, listOf(packed.gate), tracer.whole)
-                    val trail = Trail(away.map { Stash(it, n, name) }, ways = listOf(way), inside = name)
-                    others += Owed(Carrier(now.player), formId, n, trail)
-                }
-            }
+            // In their own hands it is emptied there.
+            is Carrier -> if (now.player != player) carriedBy(now.player, packed, there, name)
         }
+    }
+
+    private fun carriedBy(who: UUID, packed: Packed, n: Int, inside: UUID? = null) {
+        if (n > 0) others += Owed(Carrier(who), formId, n, Trail(ways = listOf(Way(n, listOf(packed.gate), tracer.whole)), inside = inside))
     }
 }

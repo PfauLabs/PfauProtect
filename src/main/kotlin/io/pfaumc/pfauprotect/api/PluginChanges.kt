@@ -22,11 +22,12 @@ internal class PluginChanges(private val blocks: BlockLogs, private val ledger: 
         val row = BlockChange(block.x, block.y, block.z, before.asString, after.asString, Cause.BLK_PLUGIN, now, actor = actor)
         log.submit(listOf(row))
         // A sign moved from a post to the wall is the same item still.
-        if (before.placementMaterial == after.placementMaterial) return
+        val placed = before.placementMaterial
+        if (before.material == after.material || !placed.isAir && placed == after.placementMaterial) return
         // The item the replaced block was built from left with it. Where a block may be put without breaking what stood there,
         // the note may be that of a block the same event has just put there, and is of another item then.
         val putOver = (before as CraftBlockData).state.canBeReplaced()
-        val was = before.placementMaterial.key.toString()
+        val was = placed.key.toString()
         ledger.writeOff(listOf(WorldBlock(block.world.uid, block.x, block.y, block.z)), some = putOver) { at, form ->
             val gone = !putOver || ledger.registries.keyOf(RegistryNamespace.ITEM_TYPE, itemTypeIdOf(form)) == was
             if (gone) Transfer(Cause.BLK_PLUGIN, at, Void, form, null, 1, now, actor = actor) else null

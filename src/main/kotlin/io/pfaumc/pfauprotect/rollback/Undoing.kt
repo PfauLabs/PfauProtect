@@ -584,8 +584,14 @@ internal class Undoing(
             val held = if (n > direct) whoHas(note.hands, formId, n - direct, since) else emptyList()
             val all = held + listOf(Owed(Vanished(player), formId, direct)).filter { it.qty > 0 }
             val payer = (party.who as? PlayerHolder)?.uuid?.takeIf { it != player }
-            move(payer ?: player, back = payer != null, all, party)
+            // What the player never got was never looked at: it is as worn as what the payer had of it last.
+            val seen = if (direct > 0 && payer != null && party.worn.isEmpty()) party.wearing(lastWorn(payer, formId, direct)) else party
+            move(payer ?: player, back = payer != null, all, seen)
         }
+
+        private fun lastWorn(who: UUID, formId: Long, n: Int): List<Int> = ledger
+            .holderPage(PlayerInv(who, 0), 0, Long.MAX_VALUE, reverse = true, limit = n, keep = { it.itemFormId == formId })
+            .entries.map { it.damage }.let(::wornOf)
 
         private fun move(to: UUID, back: Boolean, owed: List<Owed>, party: Party) {
             if (owed.isEmpty()) return

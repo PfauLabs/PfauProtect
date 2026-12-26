@@ -170,7 +170,11 @@ internal class Pursuit(
                         }
                     }
                 }
-                if (!waits && n < item.qty) gone(item.formId, item.qty - n)
+                if (!waits && n < item.qty) {
+                    gone(item.formId, item.qty - n)
+                    // Else it was said as they were found not to have it.
+                    if (item.trail.leads) tools.tell(order, beyond(tools.name(item.formId), item.qty - n))
+                }
             },
         )
     }
@@ -271,8 +275,7 @@ internal class Pursuit(
             // them then is said by that look.
             val player = carrier?.let(tools.plugin.server::getPlayer)
             val again = Owed(item.taker, item.formId, left, Trail(inside = item.trail.inside), item.since, item.shares)
-            val name = tools.name(item.formId)
-            val lost = { tools.tell(order, Phrase("  $left $name are beyond reach.", "  $left $name недосягаемы.")) }
+            val lost = { tools.tell(order, beyond(tools.name(item.formId), left)) }
             if (player == null) lost() else steps.onPlayer(tools, player, { lost() }) { fromPlayer(player, listOf(again)) }
         }
         take(next)
@@ -495,6 +498,8 @@ private fun tookBack(player: String, item: Owed, form: String, got: Int): Phrase
         "  у $player было только $got из ${item.qty} $form; остальное недосягаемо.",
     )
 }
+
+private fun beyond(form: String, n: Int) = Phrase("  $n $form are beyond reach.", "  $n $form недосягаемы.")
 
 // A run of a player's slots. `filedUnder` names each to the ledger when nothing else writes down what is taken
 // out of it; null when the player's own pass sees the change.

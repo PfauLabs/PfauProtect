@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
+import java.util.logging.Logger
 
 private const val WATERLOGGED = "minecraft:oak_slab[type=bottom,waterlogged=true]"
 
@@ -328,6 +329,23 @@ class PlaneSyncTest : BothPlanes() {
         assertTrue(rest.reachedEnd)
         assertFalse(rest.gaps.map { it.at }.contains(first.gaps.single().at))
         assertEquals(4, (first.gaps + rest.gaps).map { it.at }.toSet().size)
+    }
+
+    // It was passed by while it was settling, and the pass stopped on its limit further on.
+    @Test
+    fun `what was touched too recently is judged by the pass for that wherever the other stopped`() {
+        heldAt(0, 64, 0, stoneForm, now)
+        standAndFall(0, 64, 0)
+        repeat(4_100) { heldAt(1 + it, 64, 0, stoneForm) }
+        drainBoth()
+        val passes = Passes(shared, sync, Logger.getAnonymousLogger(), { "world" }) { at, _ -> "${at.x}" }
+        val said = ArrayList<String>()
+        passes.checkPlanes(rounds = 2, judgeRecent = false, { en, _ -> said += en })
+        assertTrue(said.any { "verify recent" in it }) { "$said" }
+
+        said.clear()
+        passes.checkPlanes(rounds = 50, judgeRecent = true, { en, _ -> said += en })
+        assertTrue(said.any { "gap in world at 0" in it }) { "$said" }
     }
 
     @Test

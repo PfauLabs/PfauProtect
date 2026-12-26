@@ -88,7 +88,9 @@ internal class ApiTest : ApiFixture() {
     @Test
     fun `a block a plugin replaced and logged holds no item any more`() {
         val stays = mapOf(12 to (Blocks.STONE to Blocks.STONE), 13 to (Blocks.OAK_SIGN to Blocks.OAK_WALL_SIGN))
-        for ((x, change) in mapOf(10 to (Blocks.STONE to Blocks.AIR), 11 to (Blocks.STONE to Blocks.DIRT)) + stays) {
+        // A pot with a plant in it is placed as no item, and is gone all the same.
+        val goes = mapOf(10 to (Blocks.STONE to Blocks.AIR), 11 to (Blocks.STONE to Blocks.DIRT), 14 to (Blocks.POTTED_FERN to Blocks.AIR))
+        for ((x, change) in goes + stays) {
             val (was, put) = change.toList().map { it.defaultBlockState().asBlockData() }
             val at = WorldBlock(world, x, 64, -3)
             log.submit(listOf(BlockChange(x, 64, -3, AIR, STONE, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice)))

@@ -72,6 +72,9 @@ internal class Passes(
     private val ledgerWalk = Walk()
     private val planeWalk = Walk()
 
+    // What was settling as the other went by is behind that one.
+    private val recentWalk = Walk()
+
     fun logLedgerPass() = logPass { checkLedger(1, it) }
 
     fun logPlanePass() = logPass { checkPlanes(1, false, it) }
@@ -115,7 +118,7 @@ internal class Passes(
         val ahead = if (judgeRecent) SETTLE_MILLIS else 0
         val whole = rounds > 1
         val totals = PlaneTotals(
-            inRounds(rounds, { it.reachedEnd }, planeWalk.takeIf { whole }) {
+            inRounds(rounds, { it.reachedEnd }, (if (judgeRecent) recentWalk else planeWalk).takeIf { whole }) {
                 planes.pass(PLANE_POSTINGS, System.currentTimeMillis() + ahead, it)
             },
         )
