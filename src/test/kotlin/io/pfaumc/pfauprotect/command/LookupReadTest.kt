@@ -457,6 +457,31 @@ class LookupReadTest : BothPlanes() {
         }
     }
 
+    // A stack smelted is 128 rows with nobody behind them: who filled the furnace is on the first page all the same, and a
+    // page the smelts of a whole row of furnaces fill counts each run to its end.
+    @Test
+    fun `a furnace's smelts leave room for who filled it, and a page of them counts them whole`() {
+        repeat(4) { x ->
+            val input = Container(world, x, 64, 0, 0)
+            shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), input, stone, null, 64, T0 + x))
+            repeat(64) { n ->
+                val ts = T0 + 10_000L * (n + 1) + x
+                shared.submit(Transfer(Cause.SMELT, input, Void, stone, null, 1, ts))
+                shared.submit(Transfer(Cause.SMELT, Void, Container(world, x, 64, 0, 2), stone, null, 1, ts))
+            }
+        }
+        shared.drain()
+        val lookups = lookupsOf(shared, logs, codec)
+        val target = LookupTarget(world, 0, 64, 0, "furnace at 0 64 0")
+        fun repeats(query: LookupQuery) = lookups.rows.pageOf(lookups.find(target, query), query).rows.map { it.cause to it.repeats }
+
+        val smelted = Cause.SMELT.name.lowercase() to 64
+        val filled = Cause.CONTAINER_ADD.name.lowercase() to 1
+        assertEquals(listOf(smelted, smelted, filled), repeats(LookupQuery()))
+        assertEquals(List(3) { smelted }, repeats(LookupQuery(radius = 3, rows = 3)))
+        assertEquals(List(2) { smelted } + filled, repeats(LookupQuery(radius = 3, rows = 3, page = 3)))
+    }
+
     // A hopper under a chest pulls one item a row, and each pull run folds into one line: a read of four rows a line
     // left the inspector's third page empty, older lines behind it never reached.
     @Test
