@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.RowFilter
+import io.pfaumc.pfauprotect.command.namesUser
 import io.pfaumc.pfauprotect.command.stateName
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -1012,7 +1013,14 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
         // been brought back and gone again.
         val went = story.filter { it.kind == EntityKind.REMOVED }.map { it.timestamp - GOING_MILLIS..it.timestamp + GOING_MILLIS }
         fun going(row: LedgerEntry) = went.any { row.timestamp in it }
-        val (others, undone) = since.partition { !going(it) && it.changesHands && !asked.keeps.keeps(it) }
+        // `action:` and `include:` may name the entity's row and not what its slot was written by: an item hung in a frame, or
+        // knocked out of it. Whoever the row is on did both.
+        val hands = story.filter { it.cause != Cause.ROLLBACK }.mapTo(HashSet()) { it.actor }
+        val along = { row: LedgerEntry ->
+            val theirs = row.actor in hands || namesUser(row, hands.filterNotNullTo(HashSet()))
+            theirs && row.cause != Cause.ROLLBACK && asked.keeps.keeps(row, withRow = true)
+        }
+        val (others, undone) = since.partition { !going(it) && it.changesHands && !asked.keeps.keeps(it) && !along(it) }
         // A box or a bundle cannot be made anew here with what it holds: one that fell out stays where it is by now.
         val boxes = if (went.isEmpty()) {
             emptySet()

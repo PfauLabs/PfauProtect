@@ -172,12 +172,14 @@ internal class RowFilter(
     // `names` gets the whole group too: an entity row names the entity only beside the one who did it.
     private class Seen(val items: Set<String?>, val acts: (Action) -> Boolean, val names: (UUID, Collection<UUID>) -> Boolean)
 
-    fun keeps(entry: LedgerEntry): Boolean {
-        if (!caused(entry.cause)) return false
+    /** [withRow]: it goes with the row of its entity, which is what `action:` and `include:` were asked of. */
+    fun keeps(entry: LedgerEntry, withRow: Boolean = false): Boolean {
+        if (!withRow && !caused(entry.cause)) return false
         if (amount != null && abs(entry.qty) !in amount) return false
         if (plain) return true
         val acts = { action: Action -> action.crossing?.let { crosses(entry, it, known.isPlayer) } ?: action.takes(entry) }
-        return about(Seen(setOf(itemKey(ledger, entry.itemFormId)), acts) { player, _ -> namesUser(entry, setOf(player)) })
+        val seen = Seen(setOf(itemKey(ledger, entry.itemFormId)), acts) { player, _ -> namesUser(entry, setOf(player)) }
+        return about(seen, withRow = withRow)
     }
 
     // `u:A&B` is what A did to B, a kill above all; `u:B` alone stays what B did.
@@ -222,10 +224,10 @@ internal class RowFilter(
     }
 
     // The shape rows a rollback takes along are not asked about `&` of actions: they ride with whatever went back beside them.
-    private fun about(seen: Seen, shape: Boolean = false): Boolean =
+    private fun about(seen: Seen, shape: Boolean = false, withRow: Boolean = false): Boolean =
         (users.isEmpty() || users.any { group -> group.all { seen.names(it, group) } }) &&
-            (actions == null || rollback && shape || actions.any { group -> group.all(seen.acts) }) &&
-            (included.isEmpty() || included.any { group -> group.all { it in seen.items } }) &&
+            (actions == null || withRow || rollback && shape || actions.any { group -> group.all(seen.acts) }) &&
+            (included.isEmpty() || withRow || included.any { group -> group.all { it in seen.items } }) &&
             excluded.none { group ->
                 val players = group.mapNotNull { it.player }
                 group.all { word ->

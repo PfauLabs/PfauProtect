@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.rollback
 
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask
+import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
@@ -12,6 +13,7 @@ import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
+import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
@@ -22,12 +24,15 @@ import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityChange
+import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.hex
 import io.pfaumc.pfauprotect.storage.rawEdit
 import io.pfaumc.pfauprotect.storage.rawRowsOf
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.world
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.bukkit.entity.Entity
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -38,6 +43,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import java.util.HexFormat
 import java.util.UUID
 import java.util.logging.Logger
+import kotlin.math.abs
 
 @ExtendWith(Vanilla::class)
 class RollbackEntityTest : PlannedRollbacks() {
@@ -103,7 +109,6 @@ class RollbackEntityTest : PlannedRollbacks() {
     // Alice fills a frame and changes the item; what she left is compared with what hangs there now.
     @Test
     fun `a frame somebody else filled since is left alone`() {
-        fun holding(item: String?) = bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
         val frame = UUID.randomUUID()
         fun change(before: String?, after: String?, at: Long) = EntityChange(
             6, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:item_frame", frame, at,
@@ -120,6 +125,66 @@ class RollbackEntityTest : PlannedRollbacks() {
         assertTrue(refilled(left, holding("minecraft:diamond")), "another's item")
         assertFalse(refilled(left, holding(null)), "hers taken out by another, and nothing of theirs there")
         assertFalse(refilled(null, holding("minecraft:diamond")), "no such payload, or no frame")
+    }
+
+    private fun holding(item: String?) =
+        bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
+
+    // A hand's turn at an entity: its row, with the item of a frame before and after, and so many diamonds into its slot or out of it.
+    private fun did(on: UUID, type: String, who: UUID, at: Long, vararg moved: Pair<Cause, Int>) {
+        val framed = "minecraft:diamond".takeIf { type == "item_frame" }
+        val came = moved.first().second > 0
+        val change = EntityChange(
+            6, 64, 3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:$type", on, at,
+            actor = who, before = holding(framed.takeUnless { came }), after = holding(framed.takeIf { came }),
+        )
+        log.submit(listOf(change))
+        log.drain()
+        val gem = ItemFormCodec(shared.registries, ServerRegistries.access).encode(ItemStack(Items.DIAMOND)).form
+        for ((cause, qty) in moved) {
+            val (from, to) = listOf(PlayerInv(who, 0), EntitySlot(on, 0)).let { if (qty > 0) it else it.reversed() }
+            shared.submit(Transfer(cause, from, to, gem, null, abs(qty), at + 50, actor = who))
+        }
+        shared.drain()
+    }
+
+    // The item's own posting goes by another cause than some of the actions that name the row of what holds it. Alice filled one
+    // frame and robbed another, saddled a horse and put two into a cart to take one back; Bob had his own turn at each since.
+    @Test
+    fun `whatever action an entity is asked for by all that its players did to its slots is undone with it and nothing of others`() {
+        val (filled, robbed) = UUID.randomUUID() to UUID.randomUUID()
+        val (horse, cart) = UUID.randomUUID() to UUID.randomUUID()
+        did(filled, "item_frame", alice, T0, Cause.PLACE_ENTITY_ITEM to 1)
+        did(filled, "item_frame", bob, T0 + 1_000, Cause.CONTAINER_REMOVE to -1)
+        did(robbed, "item_frame", alice, T0, Cause.CONTAINER_REMOVE to -1)
+        did(robbed, "item_frame", bob, T0 + 1_000, Cause.PLACE_ENTITY_ITEM to 1)
+        did(horse, "horse", alice, T0, Cause.EQUIP_MOB to 1)
+        did(horse, "horse", bob, T0 + 1_000, Cause.CONTAINER_REMOVE to -1)
+        did(cart, "chest_minecart", alice, T0, Cause.CONTAINER_ADD to 2, Cause.QUICK_MOVE to -1)
+        did(cart, "chest_minecart", bob, T0 + 1_000, Cause.CURSOR_PLACE to 3)
+
+        fun moves(words: String) = positions(around(RowFilter(shared, parseLookupQuery(words), listOf(setOf(alice)), rollback = true)))
+            .flatMap { it.entities }.associate { plan -> plan.uuid to with(plan.moves) { undone.map { it.qty } to others.map { it.qty } } }
+        val done = mapOf(
+            filled to (listOf(1) to listOf(-1)),
+            robbed to (listOf(-1) to listOf(1)),
+            horse to (listOf(1) to listOf(-1)),
+            cart to (listOf(2, -1) to listOf(3)),
+        )
+        val named = HashMap<UUID, MutableSet<Action>>()
+        for (action in Action.entries.filter { it.causes.isNotEmpty() || it.kinds.isNotEmpty() }) {
+            for ((entity, moved) in moves("a:${action.keys.first()}")) {
+                assertEquals(done[entity], moved, "$action")
+                named.getOrPut(entity) { HashSet() } += action
+            }
+        }
+        val whole = setOf(Action.ENTITY)
+        val frames = whole + Action.CONTAINER
+        assertEquals(mapOf(filled to frames + Action.ADD, robbed to frames + Action.REMOVE, horse to whole, cart to whole), named)
+        assertEquals(done, moves("a:entity,container"))
+        assertEquals(done.filterKeys { it == filled || it == robbed }, moves("i:item_frame"), "asked for by the frame")
+        assertEquals(done.filterKeys { it == cart }, moves("a:entity i:chest_minecart"))
+        assertEquals(emptyList<Int>() to listOf(2, -1, 3), moves("a:entity e:diamond")[cart], "what is not to be touched stays, also hers")
     }
 
     @Test
