@@ -126,7 +126,8 @@ open class TracedLoot : OneLedger() {
             WorldItemListener(codec, spawns.coalescer, spawns.origins, capture, attribution),
             MobInventories(codec, spawns.coalescer, NoPlacedForms, {}) { _, _ -> },
         )
-        return Tools(stub(Plugin::class.java, plugin.toMap()), log, codec, captures, { uuid, then -> then(entities[uuid]) }) {
+        val running = stub(Plugin::class.java, mapOf("isEnabled" to true) + plugin)
+        return Tools(running, log, codec, captures, { uuid, then -> then(entities[uuid]) }) {
             log.submit(it)
         }
     }
@@ -147,10 +148,13 @@ open class TracedLoot : OneLedger() {
             ),
         )
 
+        var stopping = false
+
         /** Where tasks wait to be run, rather than run at once. */
         var held: ArrayDeque<() -> Unit>? = null
         val tools = toolsOf(
             codec,
+            "isEnabled" to { _: Array<out Any?> -> !stopping },
             "getLogger" to Logger.getAnonymousLogger(),
             "getServer" to stub(
                 Server::class.java,

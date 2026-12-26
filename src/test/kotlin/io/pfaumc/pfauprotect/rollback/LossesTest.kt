@@ -1,5 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
@@ -14,6 +16,7 @@ import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
+import io.pfaumc.pfauprotect.stub
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -438,5 +441,25 @@ class LossesTest : TracedLoot() {
         // Its own turn come after all, it is not owed twice.
         late.forEach { it() }
         assertEquals(1, log.owedBy(bob).size)
+    }
+
+    // They are here, and the turn of neither has come: what they are to give up and to get is asked for as they join again.
+    @Test
+    fun `who the server stops before is asked on the next join`() {
+        val gems = Gems()
+        gems.held = ArrayDeque()
+        val waits = stub(EntityScheduler::class.java, mapOf("run" to stub(ScheduledTask::class.java)))
+        gems.online = carrying(arrayOf(null), answers = mapOf("getScheduler" to waits))
+        gems.giving.give(bob, Gift(gems.id, 3), Order(alice, sender = null))
+        Pursuit(gems.tools, gems.giving, Order(alice, sender = null)).take(listOf(Owed(Carrier(bob), gems.id, 5)))
+        assertTrue(log.owedBy(bob).isEmpty())
+        gems.stopping = true
+        gems.tools.filing.rest()
+        assertEquals(setOf(-3, 5), log.owedBy(bob).mapTo(HashSet()) { it.qty })
+
+        // Nor is what is only told of then given to somebody who is still here.
+        gems.giving.give(bob, Gift(gems.id, 7), Order(alice, sender = null))
+        gems.tools.filing.rest()
+        assertTrue(log.owedBy(bob).any { it.qty == -7 })
     }
 }

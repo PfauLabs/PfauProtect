@@ -417,6 +417,8 @@ class Runner(
      */
     private fun held(run: Long, holds: () -> List<ChunkHold>) = Errands {
         ledger.chases.end(run)
+        // The chunks of a stopping server are let go of without this.
+        if (!plugin.isEnabled) return@Errands
         Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { holds().forEach(ChunkHold::release) }, HOLD_LINGER_TICKS)
     }
 

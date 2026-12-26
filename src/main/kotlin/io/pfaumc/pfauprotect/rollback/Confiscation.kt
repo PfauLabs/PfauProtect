@@ -62,7 +62,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
-import java.util.logging.Logger
 
 // A joining player's slots are taken as the starting point of their first pass on the join itself, and
 // what is taken back has to come after that or the pass reads it as nothing having happened.
@@ -222,7 +221,7 @@ class Confiscations(
     // What is taken there is queued a last time after the pursuit is through.
     private fun lettingGo(hold: ChunkHold?, orders: Collection<Order>) {
         orders.forEach { ledger.chases.end(it.run) }
-        if (hold != null) Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
+        if (hold != null && plugin.isEnabled) Bukkit.getGlobalRegionScheduler().runDelayed(plugin, { hold.release() }, HOLD_LINGER_TICKS)
     }
 }
 
@@ -491,33 +490,46 @@ private fun Transfer.part(n: Int, notes: List<Settlement>) =
  * What only the ledger is to be told, off the region threads. Whose hands it was settled with is saved as the server stops,
  * and a debt still on record then would be settled again: [rest] has all of it on record before the ledger closes.
  */
-internal class Filings(private val logger: () -> Logger, private val offThread: (() -> Unit) -> Unit) {
+internal class Filings(private val plugin: Plugin, private val offThread: (() -> Unit) -> Unit) {
     private class Filing(private val action: () -> Unit) {
         private var done = false
 
         @Synchronized
         fun run() {
-            if (!done) action().also { done = true }
+            if (take()) action()
         }
+
+        /** Whether it is still to be done, and whoever asks is to do it. */
+        @Synchronized
+        fun take(): Boolean = !done.also { done = true }
     }
 
     private val waiting = ConcurrentLinkedQueue<Filing>()
 
     operator fun invoke(action: () -> Unit) {
         val one = Filing(action).also { waiting += it }
-        offThread {
-            try {
-                one.run()
-            } finally {
-                waiting -= one
+        // Of a stopping server nothing is asked any more: this is one of the rest.
+        if (plugin.isEnabled) {
+            offThread {
+                try {
+                    one.run()
+                } finally {
+                    waiting -= one
+                }
             }
         }
+    }
+
+    /** [action] once the server stops, unless what this returns was asked before and said that it is not needed. */
+    fun unless(action: () -> Unit): () -> Boolean {
+        val one = Filing(action).also { waiting += it }
+        return { one.take().also { waiting -= one } }
     }
 
     fun rest() {
         while (true) {
             val one = waiting.poll() ?: return
-            runCatching { one.run() }.onFailure { logger().log(Level.SEVERE, "what a rollback settled was not filed", it) }
+            runCatching { one.run() }.onFailure { plugin.logger.log(Level.SEVERE, "what a rollback settled was not filed", it) }
         }
     }
 }
@@ -536,7 +548,7 @@ internal class Tools(
 ) {
     val capture get() = captures.slots
     val items get() = captures.items
-    val filing = Filings({ plugin.logger }, ::offThread)
+    val filing = Filings(plugin, ::offThread)
 
     fun name(formId: Long): String = itemKey(ledger, formId) ?: "item form $formId"
 
@@ -570,10 +582,12 @@ internal class Tools(
 
     /**
      * Runs `action` on the player's own thread once their join is read. A player who leaves between the two gets
-     * `left` instead, whether they left before the task was queued (a null task) or after.
+     * `left` instead, whether they left before the task was queued (a null task) or after, or the server stopped first.
      */
     fun onPlayer(player: Player, left: () -> Unit, action: () -> Unit) {
-        player.scheduler.run(plugin, { capture.afterJoinRead(player, retired = left, action) }, left) ?: left()
+        val still = filing.unless(left)
+        val gone = { if (still()) left() }
+        player.scheduler.run(plugin, { capture.afterJoinRead(player, retired = gone) { if (still()) action() } }, gone) ?: gone()
     }
 
     /**
@@ -624,7 +638,7 @@ internal class Giving(private val tools: Tools) {
         val oweLater = { tools.filing(errands.one { owe(player, gift, order) }) }
         val online = tools.plugin.server.getPlayer(player)
         val form = ledger.form(gift.formId)
-        if (online == null || form == null) {
+        if (online == null || form == null || !tools.plugin.isEnabled) {
             oweLater()
             return
         }

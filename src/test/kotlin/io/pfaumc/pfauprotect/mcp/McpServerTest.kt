@@ -137,7 +137,7 @@ class McpServerTest : BothPlanes() {
         val half = "POST /mcp HTTP/1.1\r\nHost: x\r\n${key}Content-Length: 100\r\n\r\n"
         fun ping() = post("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", *gateway()).statusCode()
         fun until(status: Int) = (0..5_000).any { ping() == status }
-        val stuck = List(MAX_OPEN) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(half.toByteArray()) } }
+        val stuck = List(MAX_OPEN_EACH) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(half.toByteArray()) } }
         try {
             assertTrue(until(429))
             val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
