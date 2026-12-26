@@ -359,13 +359,16 @@ class Lookups(
         return byUsers(listOf(target.world), query, users, Reach(broken = broken))
     }
 
+    // For all the reads of one lookup, however many worlds and depths it takes.
+    private fun LookupQuery.sharingThefts() = if (steal && stolen == null) copy(stolen = thefts.among()) else this
+
     // The item and the block reads stop each at its own depth, so the lines end where the first of them stopped
     // (Found.horizon): below it one plane's lines stood without the other's, and a deeper page gained lines that pushed
     // its runs past the cut.
     // ponytail: each pass reads again from the newest row with steps of its own, so an area whose page stays short
     // walks up to five times BOX_STEPS; a cursor kept between passes if that costs too much.
     private fun deepened(query: LookupQuery, read: (LookupQuery) -> Found): Found {
-        var asked = if (query.steal) query.copy(stolen = thefts.among()) else query
+        var asked = query.sharingThefts()
         while (true) {
             val found = read(asked).copy(reach = asked.reach)
             // Strictly newer, and newer by the reach of withTwins too: an item line just above where a read stopped may
@@ -491,8 +494,9 @@ class Lookups(
     ): Found {
         val cap = reach.cap
         var depth = reach.firstDepth(query)
+        val asked = query.sharingThefts()
         while (true) {
-            val found = worlds.mapNotNull { world -> blocks.get(world)?.let { UserWalk(world, it, query, users, depth, reach).read() } }
+            val found = worlds.mapNotNull { world -> blocks.get(world)?.let { UserWalk(world, it, asked, users, depth, reach).read() } }
             val answer = settled(found, worlds.size, query, depth >= cap, heading)
             if (answer != null) return answer
             depth = minOf(depth * DEEPER, cap)
