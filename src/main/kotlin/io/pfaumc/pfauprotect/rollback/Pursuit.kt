@@ -173,7 +173,7 @@ internal class Pursuit(
                 if (!waits && n < item.qty) {
                     gone(item.formId, item.qty - n)
                     // Else it was said as they were found not to have it.
-                    if (item.trail.leads) tools.tell(order, beyond(tools.name(item.formId), item.qty - n))
+                    if (item.trail.leads && gone !== UNTOLD) tools.tell(order, beyond(tools.name(item.formId), item.qty - n))
                 }
             },
         )
@@ -233,7 +233,7 @@ internal class Pursuit(
             // Undone, a box comes back with what it held by now.
             val party = Party(PlayerInv(player.uniqueId, 0), item.since, System.currentTimeMillis() - 1)
             val covered = steps.one { covered(item, need, conversion, got.size, party.wearing(wornOf(got))) }
-            Pursuit(tools, giving, order, gone = { _, _ -> }, taken = taking, ended = covered).fromPlayer(player, listOf(made))
+            Pursuit(tools, giving, order, gone = UNTOLD, taken = taking, ended = covered).fromPlayer(player, listOf(made))
         }
     }
 
@@ -328,6 +328,9 @@ internal class Pursuit(
         order.sender?.sayNamed(tr("  took back $n $name lying in the world.", "  изъято $n $name, лежавших в мире."))
     }
 }
+
+// What was made of a loss and is nowhere is no news: the rest of that loss is looked for further.
+private val UNTOLD = { _: Long, _: Int -> }
 
 private fun goneSince(tools: Tools, order: Order, qty: Int, formId: Long) {
     val name = tools.name(formId)

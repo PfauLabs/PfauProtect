@@ -334,6 +334,38 @@ class RollbackEntityTest : PlannedRollbacks() {
         assertEquals(WorldBlock(world, 3, 64, 3), plan.at)
     }
 
+    // Alice sheared a sheep and Bob dyed it; only what Bob did was rolled back. What Alice has of it is still to be asked for.
+    @Test
+    fun `what was done to an entity before what a rollback took back is not settled with it`() {
+        fun sheep(cut: Boolean, color: Int) = bytesOf(
+            CompoundTag().apply {
+                putBoolean("Sheared", cut)
+                putInt("Color", color)
+            },
+        )
+        val (one, both, again) = List(3) { UUID.randomUUID() }
+        val wool = UUID.randomUUID()
+        fun changed(uuid: UUID, at: Long, tags: Pair<ByteArray, ByteArray>, by: Cause = Cause.ENTITY_CHANGED) = log.submit(
+            EntityChange(
+                5, 64, 3, EntityKind.CHANGED, by, "minecraft:sheep", uuid, T0 + at, actor = alice, before = tags.first, after = tags.second,
+                drops = if (at == 0L) listOf(wool) else emptyList(),
+            ),
+        )
+        for ((uuid, back) in listOf(one to sheep(true, 0), both to sheep(false, 0), again to sheep(true, 0))) {
+            changed(uuid, 0, sheep(false, 0) to sheep(true, 0))
+            changed(uuid, 1_000, sheep(true, 0) to sheep(true, 5))
+            changed(uuid, 2_000, sheep(true, 5) to back, by = Cause.ROLLBACK)
+        }
+        // That rollback was undone, and is no more: undoing the undoing is what is left to do.
+        changed(again, 3_000, sheep(true, 0) to sheep(true, 5), by = Cause.ROLLBACK)
+        log.drain()
+
+        val plans = positions(around(rollbackFilter(causes = setOf(Cause.ENTITY_CHANGED, Cause.ROLLBACK)))).flatMap { it.entities }
+            .associateBy { it.uuid }
+        assertEquals(listOf(listOf(wool), emptyList(), listOf(wool)), listOf(one, both, again).map { plans.getValue(it).drops })
+        assertEquals(listOf(null, null, T0 + 3_000), listOf(one, both, again).map { plans.getValue(it).undoes })
+    }
+
     // Alice set a crystal down and blew it up with the next one; Carol set one down that Alice's blast took;
     // Bob's frame went in the same blast. Rolled back by `action:explosion`, which leaves their placings out,
     // the frame comes back and their crystals do not. A stand Bob set down in the window and she blew up is

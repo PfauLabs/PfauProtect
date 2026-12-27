@@ -301,8 +301,9 @@ class GroundPilesTest : TracedLoot() {
         log.drain()
         val (given, others) = log.holderEntries(slot, 0, Long.MAX_VALUE).partition { it.cause == Cause.ROLLBACK }
         val back = EntityRow(1, 64, 1, T0, 1, 0, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:item_frame", frame.uniqueId)
+        val tags = EntityTags(null, null, null, emptySet()) { _, _ -> true }
         fun put(since: List<LedgerEntry>) =
-            EntityPlan(WorldBlock(world, 1, 64, 1), listOf(back), back, EntityTags(null, null, null), SlotMoves(given, since), null).put
+            EntityPlan(WorldBlock(world, 1, 64, 1), listOf(back), back, tags, SlotMoves(given, since), null).put
         assertEquals(mapOf(gems.id to 2), put(others.filter { it.qty < 0 }), "one of the three is somebody's by now")
 
         val hold = EntityHold(gems.tools.codec, gems.tools.captures, log::form) { log.submit(it) }

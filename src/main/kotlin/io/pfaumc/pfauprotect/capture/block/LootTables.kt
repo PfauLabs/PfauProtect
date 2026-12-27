@@ -8,6 +8,10 @@ import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.block.entity.BlockEntity
 
+// Where the server keeps when a chest was last filled, and what stands there before the first time.
+private const val REFILLS = "Paper.LootableData"
+private const val NEVER = -1L
+
 /** Whether a chest or a cart still holds a table its loot is rolled from: reading or writing one of its slots would roll it. */
 internal fun lootWaits(holder: Any?): Boolean = when (holder) {
     is RandomizableContainer -> holder.lootTable != null && unfilled(holder.lootableData())
@@ -18,14 +22,16 @@ internal fun lootWaits(holder: Any?): Boolean = when (holder) {
 /** Whether a block's tag names a table its loot was still to be rolled from. */
 internal fun lootWaitsIn(tag: ByteArray?): Boolean = tableIn(tag) != null
 
-internal fun tableIn(tag: ByteArray?): String? = tag?.let { nbtOf(it).getString(RandomizableContainer.LOOT_TABLE_TAG).orElse(null) }
+internal fun tableIn(tag: ByteArray?): String? = tag?.let { nbtOf(it) }
+    ?.takeIf { it.getCompoundOrEmpty(REFILLS).getLongOr("lastFill", NEVER) == NEVER }
+    ?.getString(RandomizableContainer.LOOT_TABLE_TAG)?.orElse(null)
 
 // Told by one row at a time: a table gone between two of them was rolled by whoever opened the chest.
 internal fun tookTable(before: ByteArray?, after: ByteArray?): Boolean =
     after != null && lootWaitsIn(before) && tableIn(after) != tableIn(before)
 
 // Where the server refills chests, the table stays on one that was rolled already.
-private fun unfilled(data: PaperLootableInventoryData?) = data == null || data.lastFill == -1L
+private fun unfilled(data: PaperLootableInventoryData?) = data == null || data.lastFill == NEVER
 
 private val rolling = ThreadLocal<Boolean>()
 

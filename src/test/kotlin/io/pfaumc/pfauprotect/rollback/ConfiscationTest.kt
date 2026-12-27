@@ -967,6 +967,11 @@ class ConfiscationTest : TracedLoot() {
 
 /** Where what a thief put away is looked for, and how much of it is theirs. */
 class PutAwayTest : TracedLoot() {
+    // What a bundle is named by is read off an item, and that needs the game's registries.
+    init {
+        testCodec()
+    }
+
     private val inBob = PlayerInv(bob, 4)
     private val id by lazy { log.forms.lookup(diamond)!! }
 
@@ -1202,7 +1207,7 @@ class PutAwayTest : TracedLoot() {
         val fell = pile()
         move(bundle, PlayerInv(bob, 5) to his, 1, 60)
         log.drain()
-        fun trails(asked: Map<PostingRef, Int> = emptyMap()): List<Trail> {
+        fun trails(asked: Map<out Any, Int> = emptyMap()): List<Trail> {
             val trails = Trails(log, Tracer(Histories(log, T0), Spent(asked)))
             return listOf(5 to T0, 6 to T0, 2 to T0 + 40).map { (qty, since) -> trails.pursue(bob, id, qty, since).trail }
         }
@@ -1225,7 +1230,7 @@ class PutAwayTest : TracedLoot() {
         assertEquals(listOf(5, 2), asked.map { it.second })
         // On record with what was asked for, it is known to the rollback after this one.
         val ref = asked.map { it.first!! }.distinct().single()
-        fun next(asked: Map<PostingRef, Int>) = trails(asked).flatMap { it.passed }.map { one -> one.claim(5).sumOf { it.second } }
+        fun next(asked: Map<out Any, Int>) = trails(asked).flatMap { it.passed }.map { one -> one.claim(5).sumOf { it.second } }
         assertEquals(listOf(2, 0, 0), next(mapOf(ref to 5)))
         // What Bob puts in after that is more to look for, and leaves what was asked for asked.
         move(inBob, Nested(name, 0), 3, 74, cause = Cause.BUNDLE_INSERT)
@@ -1351,6 +1356,72 @@ class PutAwayTest : TracedLoot() {
         move(PlayerInv(charlie, 1), Nested(name, 0), 2, 4, cause = Cause.BUNDLE_INSERT)
         move(Nested(name, 0), PlayerInv(charlie, 1), 5, 5, cause = Cause.BUNDLE_EXTRACT)
         assertEquals(listOf(name to 1, null to 3), follow(4).passed.map { it.trail.inside to it.qty })
+
+        // Dave took the last one out and put it into his chest. What Charlie paid is not asked of them again, and Dave's is.
+        val (dave, chestOfDave) = UUID(0, 77) to Container(world, 730, 64, 0, 0)
+        move(Nested(name, 0), PlayerInv(dave, 1), 1, 6, cause = Cause.BUNDLE_EXTRACT)
+        move(PlayerInv(dave, 1), chestOfDave, 1, 7)
+        val (charlies, daves) = follow(4).passed.partition { it.taker == Carrier(charlie) }.toList().map { it.single() }
+        assertEquals(listOf(chestOfDave), daves.trail.stashes.map { it.at })
+        paid(charlie, charlies.claim(3).single(), 8)
+        assertEquals(listOf(Carrier(dave) to 1), asked(bob, 1).map { it.taker to it.claim(1).sumOf { (_, n) -> n } })
+    }
+
+    private fun asked(who: UUID, n: Int): List<Owed> {
+        log.drain()
+        return Trails(log, Tracer(Histories(log, T0), Spent(log.asked()))).pursue(who, id, n, T0).trail.passed
+    }
+
+    private fun paid(by: UUID, way: Pair<PostingRef?, Int>, at: Long) {
+        val settled = Settlement(T0 + at, id, Share(chest, way.second, way.first), Party(PlayerInv(by, 0), T0, T0 + at - 1))
+        log.submit(Transfer(Cause.ROLLBACK, Void, Void, diamond, null, way.second, T0 + at, notes = listOf(settled)))
+        log.drain()
+    }
+
+    // Bob and Alice put three each into one bundle and Charlie took all six out. Out of another of Bob's they paid three while
+    // they had it, and took the last two out after that.
+    @Test
+    fun `who paid for one loss out of a bundle answers for the rest of what they took`() {
+        val (shared, other) = Nested(UUID.randomUUID(), 0) to Nested(UUID.randomUUID(), 0)
+        for ((at, thief) in listOf(bob, alice).withIndex()) {
+            move(chest, PlayerInv(thief, 1), 3, 0, cause = Cause.CONTAINER_REMOVE)
+            move(PlayerInv(thief, 1), shared, 3, at + 1L, cause = Cause.BUNDLE_INSERT)
+        }
+        move(shared, PlayerInv(charlie, 1), 6, 3, cause = Cause.BUNDLE_EXTRACT)
+        paid(charlie, asked(bob, 3).flatMap { it.claim(3) }.single(), 4)
+        assertEquals(listOf(0, 3), listOf(bob, alice).map { who -> asked(who, 3).flatMap { it.claim(3) }.sumOf { it.second } })
+
+        val dave = UUID(0, 77)
+        move(chest, PlayerInv(dave, 1), 5, 0, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(dave, 1), other, 5, 10, cause = Cause.BUNDLE_INSERT)
+        val bundle = testCodec().encode(ItemStack(Items.BUNDLE).also { NestedItems.mark(it, other.ownerId) }).key.form
+        move(bundle, Void to PlayerInv(charlie, 0), 1, 11, Cause.PICKUP)
+        log.drain()
+        val put = log.holderEntries(other, T0, T0 + 10).single().ref
+        move(other, Void, 3, 21, cause = Cause.ROLLBACK)
+        paid(charlie, put to 3, 21)
+        move(other, PlayerInv(charlie, 1), 2, 9_000, cause = Cause.BUNDLE_EXTRACT)
+        assertEquals(2, asked(dave, 2).flatMap { it.claim(2) }.sumOf { it.second })
+    }
+
+    // Charlie took both thieves' loot out, answered for it, one time in hand and one still owing, and put as many of their own in.
+    @Test
+    fun `what was asked for out of a bundle stays asked for whoever has it no more`() {
+        val paidFor = listOf(bob, alice).mapIndexed { at, thief ->
+            val bundle = Nested(UUID.randomUUID(), 0)
+            move(chest, PlayerInv(thief, 1), 4, 0, cause = Cause.CONTAINER_REMOVE)
+            move(PlayerInv(thief, 1), bundle, 4, at + 1L, cause = Cause.BUNDLE_INSERT)
+            move(bundle, PlayerInv(charlie, 1), 4, 3, cause = Cause.BUNDLE_EXTRACT)
+            val way = asked(thief, 4).flatMap { it.claim(4) }.single()
+            if (thief == bob) {
+                paid(charlie, way, 4)
+            } else {
+                log.owe(charlie, Debt(id, 4, null, T0, answer = Answer(T0 + 5, id, listOf(Share(chest, 4, way.first)))))
+            }
+            move(PlayerInv(charlie, 1), bundle, 4, 6, cause = Cause.BUNDLE_INSERT)
+            asked(thief, 4).flatMap { it.claim(4) }.sumOf { it.second }
+        }
+        assertEquals(listOf(0, 0), paidFor)
     }
 
     // Bob has none in his hands, and the box he had put them into is gone from where it lay: they are given out of nothing.

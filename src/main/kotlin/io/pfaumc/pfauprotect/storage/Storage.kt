@@ -919,12 +919,17 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     /**
      * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to any
-     * rollback, or owed to one.
+     * rollback, or owed to one. By the player and the posting as well, how much of that is theirs.
      */
-    internal fun asked(): Map<PostingRef, Int> {
-        val asked = HashMap<PostingRef, Int>()
-        val shares = settlements.since(0).map { it.share } + debts.all().flatMap { it.debt.answer?.shares.orEmpty() }
-        for (share in shares) if (share.got != null && share.qty > 0) asked.merge(share.got, share.qty, Int::plus)
+    internal fun asked(): Map<Any, Int> {
+        val asked = HashMap<Any, Int>()
+        val shares = settlements.since(0).map { (it.party.who as? PlayerHolder)?.uuid to it.share } +
+            debts.all().flatMap { owed -> owed.debt.answer?.shares.orEmpty().map { owed.player to it } }
+        for ((who, share) in shares) {
+            if (share.got == null || share.qty <= 0) continue
+            asked.merge(share.got, share.qty, Int::plus)
+            if (who != null) asked.merge(who to share.got, share.qty, Int::plus)
+        }
         return asked
     }
 

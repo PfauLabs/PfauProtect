@@ -89,10 +89,20 @@ class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, va
  * a frame as the newest change the filter keeps left it, null for any other entity; `commanded`, the keys a command
  * rewrote.
  */
-class EntityTags(val before: ByteArray?, val health: Float?, val left: ByteArray?, val commanded: Set<String> = emptySet())
+class EntityTags(
+    val before: ByteArray?,
+    val health: Float?,
+    val left: ByteArray?,
+    val commanded: Set<String>,
+    // Whether an earlier rollback left it as it was before that row.
+    val backTo: (rollback: EntityRow, row: EntityRow) -> Boolean,
+)
 
 // Where an entity keeps what it holds, and the notes of that.
-private val HOLDING = setOf("Items", "Inventory", "equipment", "Item", "BukkitValues")
+internal val HOLDING = setOf("Items", "Inventory", "equipment", "Item", "BukkitValues")
+
+// What is done to an entity that stays.
+private val LIVING = setOf(EntityKind.CHANGED, EntityKind.MOVED)
 
 /** What the slots of an entity did since the moment it goes back to: [undone] with it, and what [others] did, which stays. */
 class SlotMoves(val undone: List<LedgerEntry> = emptyList(), val others: List<LedgerEntry> = emptyList())
@@ -120,12 +130,19 @@ class EntityPlan(
     val commanded: Set<String> = tags.commanded
 
     private val told = story.sortedWith(ENTITY_ROW_ORDER)
+    private val reached = HashMap<EntityRow, Set<EntityRow>>()
     private val unmatched = Unmatched(told, EntityRow::timestamp, { it.cause == Cause.ROLLBACK }) { rollback, row ->
         when (rollback.kind) {
             EntityKind.CREATED -> row.kind == EntityKind.REMOVED
             EntityKind.REMOVED -> row.kind == EntityKind.CREATED
-            else -> row.kind == EntityKind.CHANGED || row.kind == EntityKind.MOVED
+            else -> row.kind in LIVING && reached.getOrPut(rollback) { backTo(rollback, tags) }.let { it.isEmpty() || row in it }
         }
+    }
+
+    // One narrowed to a player took back what that one did and nothing that was done before it, and one that undid a rollback
+    // only that; none told by what it says it was then, and it is the first there is.
+    private fun backTo(rollback: EntityRow, tags: EntityTags): Set<EntityRow> = told.filterTo(HashSet()) {
+        it.kind in LIVING && it !== rollback && it.timestamp <= rollback.timestamp && tags.backTo(rollback, it)
     }
 
     /** When the earlier rollback this one undoes worked on it; null for none. */

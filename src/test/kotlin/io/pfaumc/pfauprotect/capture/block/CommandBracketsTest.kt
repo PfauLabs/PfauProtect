@@ -31,6 +31,7 @@ import net.minecraft.commands.PlaceholderRegistries.PlaceholderBehavior
 import net.minecraft.commands.arguments.ValidationWrapper
 import net.minecraft.commands.arguments.selector.EntitySelector
 import net.minecraft.core.BlockPos
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.RegistryDataLoader
@@ -535,4 +536,17 @@ class CommandBracketsTest : BothPlanes() {
 
     private fun executorsUnder(node: CommandNode<*>): List<Command<*>> =
         listOfNotNull(node.command) + node.children.flatMap(::executorsUnder)
+
+    // Where the server refills chests, the table stays on one that is full.
+    @Test
+    fun `a chest filled already has no loot waiting in it`() {
+        fun chest(filled: Long?) = bytesOf(
+            CompoundTag().apply {
+                putString("LootTable", "minecraft:chests/simple_dungeon")
+                if (filled != null) put("Paper.LootableData", CompoundTag().apply { putLong("lastFill", filled) })
+            },
+        )
+        assertEquals(listOf(true, false), listOf(null, 1_700_000_000_000).map { lootWaitsIn(chest(it)) })
+        assertTrue(tookTable(chest(null), chest(1_700_000_000_000)))
+    }
 }

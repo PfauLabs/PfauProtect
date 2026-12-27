@@ -360,7 +360,7 @@ internal class Settlements(
     private fun stands(one: Settlement) = one.share.qty != 0 || one.party.who is ItemEntityRef
 
     /** The postings by which what the rollbacks of [runs] settled left where it was; a late join's come long after the run. */
-    fun carriedBy(runs: (Long) -> Boolean): Set<Long> = since(0).filter { runs(it.run) }.mapNotNullTo(HashSet()) { it.party.ref?.txId }
+    fun carriedBy(runs: (Long) -> Boolean): Set<Long> = ever().filter { runs(it.run) }.mapNotNullTo(HashSet()) { it.party.ref?.txId }
 
     private fun read(prefix: ByteArray, from: ByteArray?): List<Settlement> = gate.reading({ emptyList() }) {
         val found = ArrayList<Settlement>()

@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.capture.block.partnerFace
 import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.capture.entity.VOLATILE
+import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.commandedKeys
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
@@ -963,7 +964,15 @@ private class Stories(private val ledger: RocksItemLog, private val read: Collec
             id?.let { ledger.payload(it) ?: null.also { unnamed++ } }
         }
         val (before, struck, left) = read
-        return EntityTags(before, struck?.let { nbtOf(it).getFloatOr("Health", 0f) }, left, commandedIn(story, before))
+        val health = struck?.let { nbtOf(it).getFloatOr("Health", 0f) }
+        return EntityTags(before, health, left, commandedIn(story, before), ::wentBackTo)
+    }
+
+    // But for what it held: others may have put something in since, or taken it.
+    private fun wentBackTo(rollback: EntityRow, row: EntityRow): Boolean {
+        val (left, was) = listOf(rollback.payloadAfter, row.payloadBefore)
+            .map { id -> id?.let(ledger::payload)?.let(::nbtOf)?.also { tag -> HOLDING.forEach(tag::remove) } }
+        return left != null && was != null && !changedBetween(left, was)
     }
 
     // What a command changed, and what a rollback put back of it, for undoing that rollback. What changes by itself has gone on

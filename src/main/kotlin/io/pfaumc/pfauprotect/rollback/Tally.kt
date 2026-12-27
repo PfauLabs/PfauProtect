@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -383,5 +384,65 @@ internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID
         else -> listOf(
             Transfer(Cause.ROLLBACK, Void, Void, marker, null, 1, difference.timestamp, actor = actor, reverts = given.postings),
         )
+    }
+}
+
+/** Which places what is owed went back to. Whatever is taken answers for them in turn, a place at a time. */
+internal class Shares(all: List<Share> = emptyList()) {
+    private val left = ArrayDeque(all.groupBy { it.place }.values.flatMap(::net))
+
+    /** What was paid already with what the rollback took back out of places of the taker's own, and which place it was. */
+    val paid: List<Pair<Share, Holder>>
+
+    init {
+        val (own, back) = left.partition { it.qty < 0 }
+        if (back.isNotEmpty()) left.removeAll(own)
+        paid = if (back.isEmpty()) emptyList() else own.flatMap { from -> take(-from.qty).map { it to from.place } }
+    }
+
+    val rest: List<Share> get() = left.toList()
+
+    // One place's shares, those of one posting as one, with what was taken out again there gone from them.
+    private fun net(place: List<Share>): List<Share> {
+        val sum = place.sumOf { it.qty }
+        if (sum <= 0) return if (sum == 0) emptyList() else listOf(Share(place.first().place, sum))
+        var rest = sum
+        return place.filter { it.qty > 0 }.groupBy { it.got }.values.mapNotNull { some ->
+            val n = minOf(rest, some.sumOf { it.qty })
+            rest -= n
+            some.first().of(n).takeIf { n > 0 }
+        }
+    }
+
+    /** The same, each part with the posting it was come by: [pieces] are so many by each, in turn. */
+    fun along(pieces: List<Pair<PostingRef?, Int>>): Shares {
+        val queue = ArrayDeque(pieces)
+        return Shares(
+            rest.flatMap { share ->
+                val parts = ArrayList<Share>()
+                var need = share.qty
+                while (need > 0) {
+                    val (got, n) = queue.removeFirstOrNull() ?: (null to need)
+                    val part = minOf(n, need)
+                    if (n > part) queue.addFirst(got to n - part)
+                    need -= part
+                    parts += Share(share.place, part, got)
+                }
+                parts
+            },
+        )
+    }
+
+    /** The next [n] of them, or as many as there are; signed as they are. */
+    @Synchronized
+    fun take(n: Int): List<Share> = buildList {
+        var need = n
+        while (need > 0) {
+            val next = left.removeFirstOrNull() ?: break
+            val part = minOf(need, abs(next.qty))
+            need -= part
+            add(next.of(if (next.qty > 0) part else -part))
+            if (abs(next.qty) > part) left.addFirst(next.of(if (next.qty > 0) next.qty - part else next.qty + part))
+        }
     }
 }

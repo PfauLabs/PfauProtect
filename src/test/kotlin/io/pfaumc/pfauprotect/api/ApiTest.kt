@@ -87,7 +87,8 @@ internal class ApiTest : ApiFixture() {
     // Alice's stone, and another plugin that took it away or put dirt there instead. A sign it hung on the wall is the same sign.
     @Test
     fun `a block a plugin replaced and logged holds no item any more`() {
-        val stays = mapOf(12 to (Blocks.STONE to Blocks.STONE), 13 to (Blocks.OAK_SIGN to Blocks.OAK_WALL_SIGN))
+        val stays = mapOf(12 to (Blocks.STONE to Blocks.STONE), 13 to (Blocks.OAK_SIGN to Blocks.OAK_WALL_SIGN)) +
+            mapOf(15 to (Blocks.POTTED_FERN to Blocks.POTTED_CACTUS), 16 to (Blocks.CAKE to Blocks.CANDLE_CAKE))
         // A pot with a plant in it is placed as no item, and is gone all the same.
         val goes = mapOf(10 to (Blocks.STONE to Blocks.AIR), 11 to (Blocks.STONE to Blocks.DIRT), 14 to (Blocks.POTTED_FERN to Blocks.AIR))
         for ((x, change) in goes + stays) {
