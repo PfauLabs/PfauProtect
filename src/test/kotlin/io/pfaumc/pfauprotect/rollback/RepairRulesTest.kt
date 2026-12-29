@@ -316,7 +316,7 @@ class RepairRulesTest {
         val theirs = Chest().apply { setItem(4, NmsItemStack(Items.DIAMOND, 5)) }.let { chest -> List(27) { chest.getItem(it).copy() } }
         fun refitted(rolls: Boolean) = Chest().apply {
             setLootTable(BuiltInLootTables.SIMPLE_DUNGEON)
-            refit(this, theirs, rolls)
+            refit(this, theirs, rolls) { true }
         }
         assertEquals("5 minecraft:diamond", held(refitted(rolls = false)))
         assertEquals("5 minecraft:diamond, 1 minecraft:bone", held(refitted(rolls = true)))
@@ -328,10 +328,13 @@ class RepairRulesTest {
     fun `a chest the server refills keeps its table where it is put back beside somebody's things`() {
         val theirs = List(27) { if (it == 4) NmsItemStack(Items.DIAMOND, 5) else NmsItemStack.EMPTY }
         val filled = "{LootTable:\"minecraft:chests/simple_dungeon\",\"Paper.LootableData\":{lastFill:1700000000000L}}"
-        val chest = Chest()
         val tag = TagValueInput.create(ProblemReporter.DISCARDING, ServerRegistries.access, TagParser.parseCompoundFully(filled))
-        chest.loadWithComponents(tag)
-        refit(chest, theirs, rolls = false)
+        fun refitted(refills: Boolean) = Chest().apply {
+            loadWithComponents(tag)
+            refit(this, theirs, rolls = false) { refills }
+        }
+        assertNull(refitted(refills = false).lootTable, "it would roll at once where the server refills no more")
+        val chest = refitted(refills = true)
         assertEquals(BuiltInLootTables.SIMPLE_DUNGEON, chest.lootTable)
         assertEquals(emptyList<Boolean>(), chest.rolls)
         // Not the server's own chest, which looks at when it was filled: this one rolls at the first look.

@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.capture.item.bookHeld
 import io.pfaumc.pfauprotect.capture.item.heldBy
 import io.pfaumc.pfauprotect.capture.item.horseSlot
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
@@ -216,6 +217,27 @@ class GroundPilesTest : TracedLoot() {
         }
         owedFor(log, tally, spent)
         assertEquals(listOf(6), Commanded(tally.births).laid(spent, 7).map { it.gift.qty })
+    }
+
+    // The other four are in a chest, one put there by hand and three by his hopper: Bob answers for the two the command took.
+    @Test
+    fun `what a command took does not lie there again beside what is in a chest by hand and by hopper`() {
+        val some = pile()
+        val hopper = Container(world, 501, 64, 500, 0)
+        log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 4), diamond, null, 6, T0))
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), his, diamond, null, 1, T0 + 1))
+        log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 4), hopper, diamond, null, 3, T0 + 2))
+        log.submit(Transfer(Cause.HOPPER_PUSH, hopper, his, diamond, null, 3, T0 + 3))
+        log.submit(Transfer(Cause.DROP_FROM_HAND, PlayerInv(bob, 4), some, diamond, null, 2, T0 + 4))
+        log.submit(commanded(some, diamond, -2, T0 + 5))
+        log.drain()
+        val spent = Spent()
+        val tally = returned(PlayerInv(bob, 4), 6).apply {
+            since = T0
+            births += commandedOn(some)
+        }
+        owedFor(log, tally, spent)
+        assertEquals(emptyList<Int>(), Commanded(tally.births).laid(spent, 7).map { it.gift.qty })
     }
 
     // `/data` turned Bob's diamonds into dirt, or took some of them and put some back.

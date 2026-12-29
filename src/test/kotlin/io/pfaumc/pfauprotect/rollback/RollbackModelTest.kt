@@ -804,14 +804,27 @@ class RollbackModelTest : TracedLoot() {
                 if (who == thief && random.nextInt(3) == 0) feed() else putAt(shared, who)
             }
 
+            private fun unshare(who: Person) {
+                val slots = ground.slotsAt(shared)
+                val i = slots.all().indexOfFirst { it.item == Goods.PEARL.item }
+                if (i < 0) return
+                val some = Some(Goods.PEARL.item, random.nextInt(1, slots.get(i).count + 1))
+                val to = who.give(some) ?: return
+                slots.set(i, slots.get(i).copyWithCount(slots.get(i).count - some.n))
+                moved(Cause.CONTAINER_REMOVE, shared.copy(slot = i) to PlayerInv(who.id, to), some, who)
+                steps += "${who.name} takes ${some.n} out of the shared chest"
+            }
+
             // Not all that he puts into the hopper need have gone on by now.
             private fun feed() {
                 if (!putAt(hopper, thief)) return
                 val from = ground.slotsAt(hopper)
                 val to = ground.slotsAt(shared)
                 repeat(random.nextInt(1, 6)) {
-                    val i = from.all().indexOfFirst { it.item == Goods.PEARL.item }
-                    val k = to.all().indexOfFirst { it.isEmpty || it.item == Goods.PEARL.item && it.count < it.maxStackSize }
+                    val i = from.all().indexOfFirst { stack -> stack.item == Goods.PEARL.item }
+                    val k = to.all().indexOfFirst { stack ->
+                        stack.isEmpty || stack.item == Goods.PEARL.item && stack.count < stack.maxStackSize
+                    }
                     if (i < 0) return
                     val one = Some(Goods.PEARL.item, 1)
                     from.set(i, from.get(i).copyWithCount(from.get(i).count - 1))
@@ -961,7 +974,11 @@ class RollbackModelTest : TracedLoot() {
                         5 -> drop(who, Goods.PEARL)
                         else -> passOn(who)
                     }
-                    else -> if (random.nextInt(6) == 0) pick(who) else passOn(who)
+                    else -> when (random.nextInt(6)) {
+                        0 -> pick(who)
+                        1 -> unshare(who)
+                        else -> passOn(who)
+                    }
                 }
             }
 
@@ -1009,9 +1026,9 @@ class RollbackModelTest : TracedLoot() {
             private fun turn(last: Long): Long {
                 val since = if (random.nextBoolean()) start else times.randomOrNull(random) ?: start
                 return when (if (bundled) listOf(0, 3, 3, 3, 4, 5, 6, 7).random(random) else random.nextInt(8)) {
+                    0, 1 -> rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
                     // The box is not among what it asks for, and where it stood it would be undone without it.
-                    2 if !boxed -> rolledBack(PEARLS_OF_BOB, since, last, Trouble.NONE)
-                    0, 1, 2 -> rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
+                    2 -> rolledBack(if (boxed) HANDS_OF_ALICE else PEARLS_OF_BOB, since, last, Trouble.NONE)
                     3 -> rolledBack(CHEST_OF_BOB, since, last, Trouble.NONE)
                     4 -> if (last > start) rolledBack(UNDO, last, last, Trouble.NONE) else last
                     5, 6 -> last.also { connect(people[random.nextInt(3)]) }

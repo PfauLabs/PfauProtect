@@ -415,7 +415,9 @@ class ChunkRollback(
                 // that back; loading it as well would hand everything out twice. With its loot not rolled yet it held nothing,
                 // and clearing a pot would roll it and throw it away.
                 if (!lootWaits(entity)) (entity as? Clearable)?.clearContent()
-                if (held != null) refit(entity, held, rolls = plan.wiped && !plan.stayed)
+                if (held != null) {
+                    refit(entity, held, rolls = plan.wiped && !plan.stayed) { level.paperConfig().lootables.autoReplenish }
+                }
                 entity.setChanged()
                 level.chunkSource.blockChanged(pos)
             }

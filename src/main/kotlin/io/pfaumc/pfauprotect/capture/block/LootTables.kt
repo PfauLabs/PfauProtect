@@ -58,14 +58,15 @@ internal fun rollLoot(holder: Any?): Boolean {
  * Gives a block whose tag was just loaded what it held. The first of it put in would roll its loot anew beside: that was had
  * already, or its postings give it back; where neither, it [rolls] here, into the slots left free.
  */
-internal fun refit(entity: BlockEntity, held: List<ItemStack>, rolls: Boolean) {
+internal fun refit(entity: BlockEntity, held: List<ItemStack>, rolls: Boolean, refills: () -> Boolean) {
     val slots = slotsOf(entity) ?: return
     val chest = entity as? RandomizableContainer
     val table = chest?.lootTable
     chest?.lootTable = null
     held.forEachIndexed { i, stack -> if (!stack.isEmpty) slots.set(i, stack) }
-    if (table == null || !rolls && unfilled(chest.lootableData())) return
-    // One the server refills keeps its table, and rolls it only when its time comes.
+    // One the server [refills] keeps its table, and rolls it only when its time comes.
+    val stays = rolls || !unfilled(chest?.lootableData()) && refills()
+    if (table == null || !stays) return
     chest.lootTable = table
     if (rolls) rollLoot(chest)
 }

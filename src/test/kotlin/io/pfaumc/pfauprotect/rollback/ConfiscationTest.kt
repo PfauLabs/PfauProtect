@@ -1133,6 +1133,34 @@ class PutAwayTest : TracedLoot() {
         assertEquals(mapOf(Stored(his.copy(slot = 0)) to 3), summed(trail.passed))
     }
 
+    // Five of the ten that Bob put into his hopper came back out of it, and five had gone on.
+    @Test
+    fun `what went on past a hopper is looked for where the rest came back`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 10, 1)
+        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
+        move(hopper, Void, 5, 3, cause = Cause.ROLLBACK)
+        log.drain()
+        val tally = returned(inBob, 10).apply {
+            since = T0
+            traces += Trace(inBob, id, -5, Leaving(hopper))
+        }
+        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 5), summed(owedFor(log, tally).single().trail.passed))
+    }
+
+    // Charlie had the loot out of the chest that Bob's hopper feeds, and what Alice put in after that is hers.
+    @Test
+    fun `what is put in after the loot was taken out is not the loot`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 5, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 5, 1)
+        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
+        move(his, PlayerInv(charlie, 0), 5, 3, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(alice, 0), his, 5, 4)
+        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 5), summed(follow(5).passed))
+    }
+
     // Five of Bob's went into Alice's chest, and a hopper line had them out and three of them in again: past his five all is hers.
     @Test
     fun `what a hopper had out and in again is asked for once`() {
