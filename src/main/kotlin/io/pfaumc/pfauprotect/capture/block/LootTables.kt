@@ -64,8 +64,8 @@ internal fun refit(entity: BlockEntity, held: List<ItemStack>, rolls: Boolean) {
     val table = chest?.lootTable
     chest?.lootTable = null
     held.forEachIndexed { i, stack -> if (!stack.isEmpty) slots.set(i, stack) }
-    if (rolls && table != null) {
-        chest.lootTable = table
-        rollLoot(chest)
-    }
+    if (table == null || !rolls && unfilled(chest.lootableData())) return
+    // One the server refills keeps its table, and rolls it only when its time comes.
+    chest.lootTable = table
+    if (rolls) rollLoot(chest)
 }

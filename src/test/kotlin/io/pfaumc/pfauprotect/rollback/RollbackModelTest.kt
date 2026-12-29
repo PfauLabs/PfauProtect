@@ -78,6 +78,7 @@ import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 private const val CHEST_OF_BOB = "u:Bob r:3"
 private const val ALL_OF_BOB = "u:Bob r:20"
+private const val PEARLS_OF_BOB = "$ALL_OF_BOB include:ender_pearl"
 private const val HANDS_OF_ALICE = "u:Alice a:item"
 private const val HANDS_OF_BOB = "u:Bob a:item"
 private val BEYOND = Regex("held only (\\d+) of (\\d+) (.+); the rest is beyond reach")
@@ -572,7 +573,7 @@ class RollbackModelTest : TracedLoot() {
         // Whether there was anything to do.
         private fun rollback(words: String, since: Long): Boolean {
             steps += "/pp rollback $words"
-            emptied = emptied || words == ALL_OF_BOB
+            emptied = emptied || words == ALL_OF_BOB || words == PEARLS_OF_BOB
             stripped = stripped || words == HANDS_OF_BOB
             val query = parseLookupQuery("$words t:1h").copy(secondsBack = null, fromMillis = since)
             val runs = log.runs().size
@@ -692,6 +693,9 @@ class RollbackModelTest : TracedLoot() {
          */
         private inner class Spread {
             val shared = Container(world, west + 9, 64, 9, 0)
+
+            // Bob's, and it feeds the shared chest.
+            private val hopper = Container(world, west + 9, 64, 10, 0)
             private val name = UUID(seed.toLong(), 8)
             private val boxed = seed % 3 == 0
             val shell = Some(if (boxed) Items.SHULKER_BOX else Items.BUNDLE, 1)
@@ -709,7 +713,7 @@ class RollbackModelTest : TracedLoot() {
 
             private fun named() = ItemStack(shell.item).also { NestedItems.mark(it, name) }
 
-            fun places() = listOfNotNull(shared, stands)
+            fun places() = listOfNotNull(shared, hopper, stands)
 
             private fun bundle(): ItemStack = checkNotNull(
                 (people.flatMap { it.slots.toList() } + ground.piles.values.map { it.stack }).filterNotNull().map(CraftItemStack::asNMSCopy)
@@ -728,6 +732,7 @@ class RollbackModelTest : TracedLoot() {
             private val bundled = seed % 2 == 0
 
             fun furnish() {
+                ground.put(BlockPos(hopper.x, hopper.y, hopper.z), Blocks.HOPPER.defaultBlockState())
                 holder = thief
                 thief.slots[0] = null
                 thief.slots[2] = CraftItemStack.asBukkitCopy(named())
@@ -747,7 +752,10 @@ class RollbackModelTest : TracedLoot() {
                 booked = now
             }
 
-            fun count(goods: Goods) = if (goods == Goods.PEARL) ground.slotsAt(shared).count(goods) + inside() else 0
+            fun count(goods: Goods): Int {
+                if (goods != Goods.PEARL) return 0
+                return listOf(shared, hopper).sumOf { ground.slotsAt(it).count(goods) } + inside()
+            }
 
             // What was taken out of the bundle comes back into the hands of who had it last, or where it only lies, of who owed it.
             private lateinit var holder: Person
@@ -759,7 +767,7 @@ class RollbackModelTest : TracedLoot() {
 
             fun check() {
                 val (alice, carol) = listOf(people[0], people[2]).map { it.count(Goods.PEARL) - owed(it, Goods.PEARL) }
-                val theirs = carol + count(Goods.PEARL)
+                val theirs = carol + count(Goods.PEARL) - ground.slotsAt(hopper).count(Goods.PEARL)
                 assertTrue(theirs >= CAROLS) { "Carol has had $CAROLS, and $theirs are left${story()}" }
                 val has = alice + ground.slotsAt(chest).count(Goods.PEARL)
                 assertTrue(has <= alices) { "Alice has had $alices, and has $has${story()}" }
@@ -769,7 +777,7 @@ class RollbackModelTest : TracedLoot() {
             }
 
             // What went through the two places, and by what it was given back.
-            fun filed(): String = (spots + shared + Nested(name, 0)).flatMap { at ->
+            fun filed(): String = (spots + shared + hopper + Nested(name, 0)).flatMap { at ->
                 val pearl = codec.encode(Goods.PEARL.item.defaultInstance).form
                 val rows = log.holderEntries(at, 0, Long.MAX_VALUE).filter { log.form(it.itemFormId).contentEquals(pearl) }
                 val back = log.compensated(rows.map { it.ref })
@@ -793,7 +801,23 @@ class RollbackModelTest : TracedLoot() {
             }
 
             private fun share(who: Person) {
-                putAt(shared, who)
+                if (who == thief && random.nextInt(3) == 0) feed() else putAt(shared, who)
+            }
+
+            // Not all that he puts into the hopper need have gone on by now.
+            private fun feed() {
+                if (!putAt(hopper, thief)) return
+                val from = ground.slotsAt(hopper)
+                val to = ground.slotsAt(shared)
+                repeat(random.nextInt(1, 6)) {
+                    val i = from.all().indexOfFirst { it.item == Goods.PEARL.item }
+                    val k = to.all().indexOfFirst { it.isEmpty || it.item == Goods.PEARL.item && it.count < it.maxStackSize }
+                    if (i < 0) return
+                    val one = Some(Goods.PEARL.item, 1)
+                    from.set(i, from.get(i).copyWithCount(from.get(i).count - 1))
+                    to.set(k, one.copy(n = to.get(k).count + 1).stack())
+                    file(Cause.HOPPER_PUSH, hopper.copy(slot = i) to shared.copy(slot = k), one, thief.id)
+                }
             }
 
             private fun putAt(at: Container, who: Person): Boolean {
@@ -802,8 +826,9 @@ class RollbackModelTest : TracedLoot() {
                 val i = slots.all().indexOfFirst { it.isEmpty || it.item == Goods.PEARL.item && it.count + n <= it.maxStackSize }
                 val (from, some) = who.take(Goods.PEARL, n) ?: return false
                 slots.set(i, some.copy(n = slots.get(i).count + n).stack())
+                if (who == thief) hoarded.merge(Goods.PEARL, n, Int::plus)
                 moved(Cause.CONTAINER_ADD, PlayerInv(who.id, from) to at.copy(slot = i), some, who)
-                steps += "${who.name} puts $n into the ${if (at == shared) "shared chest" else "box"}"
+                steps += "${who.name} puts $n into the ${if (at == shared) "shared chest" else if (at == hopper) "hopper" else "box"}"
                 return true
             }
 
@@ -984,6 +1009,8 @@ class RollbackModelTest : TracedLoot() {
             private fun turn(last: Long): Long {
                 val since = if (random.nextBoolean()) start else times.randomOrNull(random) ?: start
                 return when (if (bundled) listOf(0, 3, 3, 3, 4, 5, 6, 7).random(random) else random.nextInt(8)) {
+                    // The box is not among what it asks for, and where it stood it would be undone without it.
+                    2 if !boxed -> rolledBack(PEARLS_OF_BOB, since, last, Trouble.NONE)
                     0, 1, 2 -> rolledBack(HANDS_OF_ALICE, since, last, Trouble.NONE)
                     3 -> rolledBack(CHEST_OF_BOB, since, last, Trouble.NONE)
                     4 -> if (last > start) rolledBack(UNDO, last, last, Trouble.NONE) else last

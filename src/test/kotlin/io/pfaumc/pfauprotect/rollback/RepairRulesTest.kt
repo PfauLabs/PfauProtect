@@ -26,6 +26,7 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.server.network.Filterable
+import net.minecraft.util.ProblemReporter
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.Item
@@ -37,6 +38,7 @@ import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -320,6 +322,21 @@ class RepairRulesTest {
         assertEquals("5 minecraft:diamond, 1 minecraft:bone", held(refitted(rolls = true)))
         assertEquals(listOf(true), refitted(rolls = true).rolls, "and filed by the rollback")
         assertFalse(lootIsFiled())
+    }
+
+    @Test
+    fun `a chest the server refills keeps its table where it is put back beside somebody's things`() {
+        val theirs = List(27) { if (it == 4) NmsItemStack(Items.DIAMOND, 5) else NmsItemStack.EMPTY }
+        val filled = "{LootTable:\"minecraft:chests/simple_dungeon\",\"Paper.LootableData\":{lastFill:1700000000000L}}"
+        val chest = Chest()
+        val tag = TagValueInput.create(ProblemReporter.DISCARDING, ServerRegistries.access, TagParser.parseCompoundFully(filled))
+        chest.loadWithComponents(tag)
+        refit(chest, theirs, rolls = false)
+        assertEquals(BuiltInLootTables.SIMPLE_DUNGEON, chest.lootTable)
+        assertEquals(emptyList<Boolean>(), chest.rolls)
+        // Not the server's own chest, which looks at when it was filled: this one rolls at the first look.
+        chest.lootTable = null
+        assertEquals("5 minecraft:diamond", held(chest))
     }
 
     @Test
