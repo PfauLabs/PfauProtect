@@ -965,26 +965,29 @@ class ConfiscationTest : TracedLoot() {
     }
 }
 
-/** Where what a thief put away is looked for, and how much of it is theirs. */
-class PutAwayTest : TracedLoot() {
-    // What a bundle is named by is read off an item, and that needs the game's registries.
-    init {
-        testCodec()
-    }
+/** What Bob took out of the chest and where it went from him. */
+open class LootMoves : TracedLoot() {
+    internal val inBob = PlayerInv(bob, 4)
+    internal val id by lazy { log.forms.lookup(diamond)!! }
 
-    private val inBob = PlayerInv(bob, 4)
-    private val id by lazy { log.forms.lookup(diamond)!! }
-
-    private fun follow(qty: Int): Trail {
+    internal fun follow(qty: Int): Trail {
         log.drain()
         return owedFor(log, returned(inBob, qty).apply { since = T0 }).single().trail
     }
 
-    private fun move(from: Holder, to: Holder, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
+    internal fun move(from: Holder, to: Holder, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
         move(diamond, from to to, qty, at, cause)
 
-    private fun move(form: ByteArray, ends: Pair<Holder, Holder>, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
+    internal fun move(form: ByteArray, ends: Pair<Holder, Holder>, qty: Int, at: Long, cause: Cause = Cause.CONTAINER_ADD) =
         log.submit(Transfer(cause, ends.first, ends.second, form, null, qty, T0 + at))
+}
+
+/** Where what a thief put away is looked for, and how much of it is theirs. */
+class PutAwayTest : LootMoves() {
+    // What a bundle is named by is read off an item, and that needs the game's registries.
+    init {
+        testCodec()
+    }
 
     private fun craft(at: Long, from: Pair<ByteArray, Int>, to: ByteArray, vararg made: Int) = log.submit(
         listOf(Transfer(Cause.CRAFT_CONSUME, EntitySlot(bob, 1), Void, from.first, null, from.second, T0 + at)) +
@@ -1115,97 +1118,6 @@ class PutAwayTest : TracedLoot() {
         move(his, pile(), 7, 2, cause = Cause.CONTAINER_BREAK_DROP)
         move(PlayerInv(alice, 0), his, 20, 3)
         assertEquals(emptyList<Stash>(), follow(7).stashes)
-    }
-
-    // Bob put one in by hand and four into his hopper, in two goes: three of them came to the same chest, and one is in the hopper.
-    @Test
-    fun `what came to a chest through a hopper is looked for there beside what was put in by hand`() {
-        val hopper = Container(world, 501, 64, 500, 0)
-        move(chest, inBob, 6, 0, cause = Cause.CONTAINER_REMOVE)
-        move(inBob, his, 1, 1)
-        move(inBob, hopper, 1, 2)
-        move(hopper, his, 1, 3, cause = Cause.HOPPER_PUSH)
-        move(inBob, hopper, 3, 4)
-        move(hopper, his, 2, 5, cause = Cause.HOPPER_PUSH)
-        move(PlayerInv(alice, 0), his, 5, 6)
-        val trail = follow(6)
-        assertEquals(mapOf(hopper to 1, his.copy(slot = 0) to 1), trail.stashes.associate { it.at to it.most })
-        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 3), summed(trail.passed))
-    }
-
-    // Five of the ten that Bob put into his hopper came back out of it, and five had gone on.
-    @Test
-    fun `what went on past a hopper is looked for where the rest came back`() {
-        val hopper = Container(world, 501, 64, 500, 0)
-        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
-        move(inBob, hopper, 10, 1)
-        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
-        move(hopper, Void, 5, 3, cause = Cause.ROLLBACK)
-        log.drain()
-        val tally = returned(inBob, 10).apply {
-            since = T0
-            traces += Trace(inBob, id, -5, Leaving(hopper))
-        }
-        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 5), summed(owedFor(log, tally).single().trail.passed))
-    }
-
-    // Charlie had the loot out of the chest that Bob's hopper feeds, and what Alice put in after that is hers.
-    @Test
-    fun `what is put in after the loot was taken out is not the loot`() {
-        val hopper = Container(world, 501, 64, 500, 0)
-        move(chest, inBob, 5, 0, cause = Cause.CONTAINER_REMOVE)
-        move(inBob, hopper, 5, 1)
-        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
-        move(his, PlayerInv(charlie, 0), 5, 3, cause = Cause.CONTAINER_REMOVE)
-        move(PlayerInv(alice, 0), his, 5, 4)
-        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 5), summed(follow(5).passed))
-    }
-
-    // Five of Bob's went into Alice's chest, and a hopper line had them out and three of them in again: past his five all is hers.
-    @Test
-    fun `what a hopper had out and in again is asked for once`() {
-        val hopper = Container(world, 501, 64, 500, 0)
-        move(PlayerInv(alice, 0), his, 5, 0)
-        move(chest, inBob, 10, 1, cause = Cause.CONTAINER_REMOVE)
-        move(inBob, his, 5, 2)
-        move(his, hopper, 5, 3, cause = Cause.HOPPER_PULL_CONTAINER)
-        move(hopper, his, 3, 4, cause = Cause.HOPPER_PUSH)
-        val trail = follow(10)
-        assertEquals(listOf(Stash(his.copy(slot = 0), 5)), trail.stashes)
-        assertEquals(emptyMap<Taker, Int>(), summed(trail.passed).filterKeys { it == Stored(his.copy(slot = 0)) })
-    }
-
-    // Bob's hopper carried half of the loot on into a chest others use, and the other half is burnt. The rollback has that half
-    // back out of the chest already: what Alice put in since is hers, however the loot came to the hopper.
-    @Test
-    fun `what a rollback has back past a hopper is not taken of others`() {
-        val hopper = Container(world, 501, 64, 500, 0)
-        val thrown = pile()
-        val slot = PlayerInv(bob, 4)
-        for (way in listOf(slot, thrown)) {
-            val at = T0 + if (way == slot) 0 else 100
-            log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, slot, diamond, null, 10, at))
-            if (way == thrown) log.submit(Transfer(Cause.DROP_FROM_HAND, slot, thrown, diamond, null, 5, at + 1))
-            log.submit(Transfer(Cause.HOPPER_PULL_GROUND, way, hopper, diamond, null, 5, at + 2))
-            log.submit(Transfer(Cause.ITEM_DESTROY_FIRE, slot, Void, diamond, null, 5, at + 3))
-            log.submit(Transfer(Cause.HOPPER_PUSH, hopper, his, diamond, null, 5, at + 4))
-            log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), his, diamond, null, 5, at + 5))
-            log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, at + 6))
-            log.drain()
-            val id = log.forms.lookup(diamond)!!
-            val pushed = log.holderEntries(hopper, at, at + 50).last().txId
-
-            val tally = returned(slot, 10).apply {
-                since = at
-                traces += Trace(way, id, -5, Leaving(hopper))
-                traces += Trace(his, id, 5, Leaving(hopper, pushed))
-                traces += Trace(hopper, id, -5, Leaving(his, pushed))
-            }
-            val owed = owedFor(log, tally)
-            val asked = owed.map { it.taker } + owed.flatMap { it.trail.all }
-                .flatMap { one -> one.passed.map { it.taker } + one.stashes.map { Stored(it.at) } }
-            assertTrue(asked.none { it == Stored(his.copy(slot = 0)) }, "$way: $asked")
-        }
     }
 
     // An earlier rollback has had the seven out of Bob's chest already, and with a second theft he owes seven more.
@@ -1650,6 +1562,151 @@ class PutAwayTest : TracedLoot() {
             )
             log.drain()
             assertEquals(listOf(log.forms.lookup(now)!!), madeOf(was), "$from")
+        }
+    }
+}
+
+/** Loot that went on from where the thief had put it: through a hopper of theirs into a chest that others use. */
+class HopperLootTest : LootMoves() {
+    // Bob put one in by hand and four into his hopper, in two goes: three of them came to the same chest, and one is in the hopper.
+    @Test
+    fun `what came to a chest through a hopper is looked for there beside what was put in by hand`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 6, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 1, 1)
+        move(inBob, hopper, 1, 2)
+        move(hopper, his, 1, 3, cause = Cause.HOPPER_PUSH)
+        move(inBob, hopper, 3, 4)
+        move(hopper, his, 2, 5, cause = Cause.HOPPER_PUSH)
+        move(PlayerInv(alice, 0), his, 5, 6)
+        val trail = follow(6)
+        assertEquals(mapOf(hopper to 1, his.copy(slot = 0) to 1), trail.stashes.associate { it.at to it.most })
+        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 3), summed(trail.passed))
+    }
+
+    // Five of the ten that Bob put into his hopper came back out of it, and five had gone on.
+    @Test
+    fun `what went on past a hopper is looked for where the rest came back`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 10, 1)
+        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
+        move(hopper, Void, 5, 3, cause = Cause.ROLLBACK)
+        log.drain()
+        val tally = returned(inBob, 10).apply {
+            since = T0
+            traces += Trace(inBob, id, -5, Leaving(hopper))
+        }
+        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 5), summed(owedFor(log, tally).single().trail.passed))
+    }
+
+    // Charlie had the loot out of the chest that Bob's hopper feeds, and what Alice put in after that is hers.
+    @Test
+    fun `what is put in after the loot was taken out is not the loot`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 5, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 5, 1)
+        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
+        move(his, PlayerInv(charlie, 0), 5, 3, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(alice, 0), his, 5, 4)
+        assertEquals(mapOf<Taker, Int>(Carrier(charlie) to 5), summed(follow(5).passed))
+    }
+
+    // Of the ten Charlie had five out, and then Alice put in five, which Dave took: the other five are in there still.
+    @Test
+    fun `whoever took what was put in after the loot answers for none of it`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 10, 1)
+        move(hopper, his, 10, 2, cause = Cause.HOPPER_PUSH)
+        move(his, PlayerInv(charlie, 0), 5, 3, cause = Cause.CONTAINER_REMOVE)
+        move(PlayerInv(alice, 0), his, 5, 4)
+        move(his, PlayerInv(UUID(0, 0xd), 0), 5, 5, cause = Cause.CONTAINER_REMOVE)
+        assertEquals(mapOf(Stored(his.copy(slot = 0)) to 5, Carrier(charlie) to 5), summed(follow(10).passed))
+    }
+
+    // What a rollback took out and its undoing laid back is there again, and so is what somebody only moved to another slot.
+    @Test
+    fun `what came back to a chest behind a hopper is in it`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 10, 1)
+        move(hopper, his, 10, 2, cause = Cause.HOPPER_PUSH)
+        move(his, Void, 5, 3, cause = Cause.ROLLBACK)
+        log.drain()
+        val out = log.holderEntries(his, T0 + 3, T0 + 3).single { it.qty < 0 }.ref
+        log.submit(Transfer(Cause.ROLLBACK, Void, his, diamond, null, 5, T0 + 4, reverts = listOf(out)))
+        move(his, PlayerCursor(charlie), 5, 5, cause = Cause.CURSOR_TAKE)
+        move(PlayerCursor(charlie), his.copy(slot = 9), 5, 6, cause = Cause.CURSOR_PLACE)
+        move(PlayerInv(alice, 0), his, 5, 7)
+        move(his, PlayerInv(alice, 0), 5, 8, cause = Cause.CONTAINER_REMOVE)
+        val there = Stored(his.copy(slot = 0))
+        assertEquals(mapOf<Taker, Int>(there to 10), summed(follow(10).passed))
+        move(his, PlayerInv(charlie, 0), 4, 9, cause = Cause.CONTAINER_REMOVE)
+        assertEquals(mapOf(there to 6, Carrier(charlie) to 4), summed(follow(10).passed), "whoever had it out and not who had their own")
+    }
+
+    // Bob fed the hopper twice, and what the rollback had back out of it is what came last.
+    @Test
+    fun `what came back out of a hopper is the last that was put in`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(chest, inBob, 10, 0, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, hopper, 5, 1)
+        move(hopper, his, 5, 2, cause = Cause.HOPPER_PUSH)
+        move(inBob, hopper, 5, 3)
+        move(hopper, Void, 5, 4, cause = Cause.ROLLBACK)
+        log.drain()
+        val tally = returned(inBob, 10).apply {
+            since = T0
+            traces += Trace(inBob, id, -5, Leaving(hopper))
+        }
+        assertEquals(mapOf<Taker, Int>(Stored(his.copy(slot = 0)) to 5), summed(owedFor(log, tally).single().trail.passed))
+    }
+
+    // Five of Bob's went into Alice's chest, and a hopper line had them out and three of them in again: past his five all is hers.
+    @Test
+    fun `what a hopper had out and in again is asked for once`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        move(PlayerInv(alice, 0), his, 5, 0)
+        move(chest, inBob, 10, 1, cause = Cause.CONTAINER_REMOVE)
+        move(inBob, his, 5, 2)
+        move(his, hopper, 5, 3, cause = Cause.HOPPER_PULL_CONTAINER)
+        move(hopper, his, 3, 4, cause = Cause.HOPPER_PUSH)
+        val trail = follow(10)
+        assertEquals(listOf(Stash(his.copy(slot = 0), 5)), trail.stashes)
+        assertEquals(emptyMap<Taker, Int>(), summed(trail.passed).filterKeys { it == Stored(his.copy(slot = 0)) })
+    }
+
+    // Bob's hopper carried half of the loot on into a chest others use, and the other half is burnt. The rollback has that half
+    // back out of the chest already: what Alice put in since is hers, however the loot came to the hopper.
+    @Test
+    fun `what a rollback has back past a hopper is not taken of others`() {
+        val hopper = Container(world, 501, 64, 500, 0)
+        val thrown = pile()
+        val slot = PlayerInv(bob, 4)
+        for (way in listOf(slot, thrown)) {
+            val at = T0 + if (way == slot) 0 else 100
+            log.submit(Transfer(Cause.CONTAINER_REMOVE, chest, slot, diamond, null, 10, at))
+            if (way == thrown) log.submit(Transfer(Cause.DROP_FROM_HAND, slot, thrown, diamond, null, 5, at + 1))
+            log.submit(Transfer(Cause.HOPPER_PULL_GROUND, way, hopper, diamond, null, 5, at + 2))
+            log.submit(Transfer(Cause.ITEM_DESTROY_FIRE, slot, Void, diamond, null, 5, at + 3))
+            log.submit(Transfer(Cause.HOPPER_PUSH, hopper, his, diamond, null, 5, at + 4))
+            log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), his, diamond, null, 5, at + 5))
+            log.submit(Transfer(Cause.ROLLBACK, his, Void, diamond, null, 5, at + 6))
+            log.drain()
+            val id = log.forms.lookup(diamond)!!
+            val pushed = log.holderEntries(hopper, at, at + 50).last().txId
+
+            val tally = returned(slot, 10).apply {
+                since = at
+                traces += Trace(way, id, -5, Leaving(hopper))
+                traces += Trace(his, id, 5, Leaving(hopper, pushed))
+                traces += Trace(hopper, id, -5, Leaving(his, pushed))
+            }
+            val owed = owedFor(log, tally)
+            val asked = owed.map { it.taker } + owed.flatMap { it.trail.all }
+                .flatMap { one -> one.passed.map { it.taker } + one.stashes.map { Stored(it.at) } }
+            assertTrue(asked.none { it == Stored(his.copy(slot = 0)) }, "$way: $asked")
         }
     }
 }

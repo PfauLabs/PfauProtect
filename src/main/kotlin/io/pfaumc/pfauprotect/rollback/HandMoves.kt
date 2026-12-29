@@ -262,24 +262,26 @@ private class Losses(
 
     // What the player has again is not lost, nor what was taken in place of what they were to give up and did not have.
     // A pile whose rows name no place fell where the loss was.
-    private fun onward(owed: List<Owed>, since: Long, spot: WorldBlock?): List<Owed> =
-        owed.filter { it.taker != Carrier(player) && (it.taker as? Vanished)?.paidFor != player }.flatMap { item ->
+    private fun onward(owed: List<Owed>, since: Long, spot: WorldBlock?): List<Owed> {
+        val lost = { item: Owed -> item.taker != Carrier(player) && (item.taker as? Vanished)?.paidFor != player }
+        return owed.filter(lost).flatMap { item ->
             val lying = item.taker as? Lying
             when {
                 item.taker is Carrier -> passedOn(item.taker, item, maxOf(since, item.since))
                 lying != null && lying.spot == null -> listOf(Owed(Lying(lying.entity, spot), item.formId, item.qty))
                 else -> listOf(item)
             }
-        }
+        }.filter(lost)
+    }
 
     // A carrier is followed into what they put it in since, offline too, as a thief is, and first into
     // the piles they dropped of it: who picked those up has it, not nobody.
     private fun passedOn(carrier: Carrier, item: Owed, since: Long): List<Owed> {
-        // What they picked up again they still owe; what the player picked up they have.
+        // What they picked up again they still owe.
         val passed = droppedBy(carrier.player, item, since).filter { it.taker != carrier }
         val rest = item.qty - passed.sumOf { it.qty }
         val still = if (rest > 0) trails.pursue(carrier.player, item.formId, rest, since) else null
-        return passed.filter { it.taker != Carrier(player) } + listOfNotNull(still)
+        return passed + listOfNotNull(still)
     }
 
     // Up to as much of a form as the carrier owes that they dropped since, traced from each pile; each drop is spent once.
