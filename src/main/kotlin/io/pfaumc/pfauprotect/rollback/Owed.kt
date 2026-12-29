@@ -28,7 +28,6 @@ import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import java.util.TreeMap
 import java.util.UUID
-import kotlin.math.abs
 
 // How many hops of an item are followed: a pile merged into another, a hopper, the chest under it. Past this it has
 // gone further than a rollback should reach for it.
@@ -159,6 +158,8 @@ class Way internal constructor(internal val qty: Int, private val gates: List<Ga
     /** Whether it went on from where the player had put it. */
     internal val onward: Boolean get() = gates.size > 1
 
+    internal fun of(n: Int) = Way(n, gates, spent)
+
     /** As much of [need] as nobody has asked for along this way. */
     internal fun claim(need: Int): Int = synchronized(spent) {
         val n = gates.fold(minOf(need, qty)) { most, gate -> minOf(most, gate.whole - spent.of(gate.key)) }
@@ -217,60 +218,6 @@ internal fun merged(owed: List<Owed>): List<Owed> = owed.groupBy { Triple(it.tak
     Owed(key.first, key.second, all.sumOf { it.qty }, trail, since, Shares(all.flatMap { it.shares.rest }))
 }
 
-/**
- * What the traces of one plan already put on a pile or on a posting out of it, by uuid or ref: two losses
- * that merged into one pile share what lies there and what left it, not each get all of it. `asked` is what earlier
- * rollbacks have had already. A take claims on one thread what a trace may still be read by on another.
- */
-internal class Spent(asked: Map<out Any, Int> = emptyMap()) {
-    private val amounts = HashMap<Any, Int>(asked)
-    private val wholes = HashMap<Any, Int>()
-
-    @Synchronized
-    fun of(key: Any): Int = amounts.getOrDefault(key, 0)
-
-    @Synchronized
-    fun add(key: Any, qty: Int) {
-        amounts.merge(key, qty, Int::plus)
-    }
-
-    /** As it stands, to try something out on. */
-    @Synchronized
-    fun copy() = Spent(amounts)
-
-    /** Whether `key` was never heard of; it is from now on. */
-    @Synchronized
-    fun first(key: Any): Boolean = amounts.putIfAbsent(key, 0) == null
-
-    /** As much of `need` as is left of `whole`, spent from now on. */
-    @Synchronized
-    fun take(key: Any, whole: Int, need: Int): Int {
-        val n = minOf(need, whole - of(key))
-        if (n <= 0) return 0
-        add(key, n)
-        return n
-    }
-
-    /**
-     * The same where [whole] is only what one of those who ask knows of: a loss of later on knows nothing of what was put
-     * there before it. It is the most any of them knew of.
-     */
-    @Synchronized
-    fun within(key: Any, whole: Int, need: Int): Int = take(key, wholes.merge(key, whole, ::maxOf) ?: whole, need)
-
-    /** `need` covered out of `rows` in their order, `each` told what came out of which. How much was covered. */
-    inline fun share(rows: List<LedgerEntry>, need: Int, each: (LedgerEntry, Int) -> Unit): Int {
-        var left = need
-        for (row in rows) {
-            if (left <= 0) break
-            val n = take(row.ref, abs(row.qty), left)
-            left -= n
-            if (n > 0) each(row, n)
-        }
-        return need - left
-    }
-}
-
 /** The holder as one place, whichever of its slots was used. */
 internal fun wholeOf(holder: Holder): Holder = when (holder) {
     is Container -> holder.copy(slot = 0)
@@ -280,25 +227,6 @@ internal fun wholeOf(holder: Holder): Holder = when (holder) {
 
 // The crafting grid is booked to the player as an entity's slot, and is no place to put things away.
 internal fun Holder.isOf(player: UUID) = this is PlayerHolder && uuid == player || this is EntitySlot && uuid == player
-
-// What somebody had out and put back has never left: a stack taken up and laid into another slot.
-private fun lasting(rows: List<LedgerEntry>, except: UUID? = null): List<Pair<LedgerEntry, Int>> {
-    val left = rows.mapTo(ArrayList()) { it.qty }
-    val outs = HashMap<UUID, ArrayDeque<Int>>()
-    for ((i, row) in rows.withIndex()) {
-        val who = (row.counterparty as? PlayerHolder)?.uuid?.takeIf { it != except } ?: continue
-        val earlier = outs.getOrPut(who, ::ArrayDeque)
-        if (row.qty < 0) earlier += i
-        while (left[i] > 0 && earlier.isNotEmpty()) {
-            val out = earlier.last()
-            val n = minOf(left[i], -left[out])
-            left[i] -= n
-            left[out] += n
-            if (left[out] == 0) earlier.removeLast()
-        }
-    }
-    return rows.zip(left)
-}
 
 private fun keptIn(holder: Holder, player: UUID) = holder is Container || holder is EntitySlot && holder.uuid != player
 
@@ -313,7 +241,8 @@ internal class Histories(
 ) {
     private val piles = HashMap<Holder, EntryPage>()
     private val stores = HashMap<Pair<Holder, Long>, EntryPage>()
-    private val lasting = HashMap<Pair<Holder, Long>, List<Pair<LedgerEntry, Int>>>()
+
+    val netting = StoreNetting(ledger, this)
 
     /**
      * The forms a giving back is refused for, a history it rests on being cut short: a plan over part of it gives back
@@ -416,18 +345,6 @@ internal class Histories(
         return ledger.slotBalances(places, Long.MAX_VALUE).values.sumOf { maxOf(0, it[form] ?: 0) }
     }
 
-    /**
-     * What each of the [rows] of a place moved for good, oldest first. What an undoing laid back there, or a rollback, has never
-     * left it either.
-     */
-    fun lastingAt(at: Holder, formId: Long, rows: List<LedgerEntry>): List<Pair<LedgerEntry, Int>> = lasting.getOrPut(at to formId) {
-        val all = rows.sortedBy { it.txId }
-        val here = all.mapTo(HashSet()) { it.txId }
-        val given = ledger.compensated(all.filter { it.qty < 0 }.map { it.ref }).filterValues(here::contains)
-        val givers = given.values.toHashSet()
-        lasting(all.filterNot { it.ref in given || it.qty > 0 && it.txId in givers })
-    }
-
     /** The same, of a place somebody's loss is counted from. */
     fun wholeStore(at: Holder, formId: Long): List<LedgerEntry> = storeRows(at, formId) ?: emptyList<LedgerEntry>().also { cut += formId }
 }
@@ -439,8 +356,8 @@ internal class Load(val formId: Long, val qty: Int, val via: List<Gate> = emptyL
     fun through(key: Any, whole: Int) = Load(formId, qty, via + Gate(key, whole))
 }
 
-/** How they left the last place: which one, where that is known, in what transaction and when. */
-class Leaving(val from: Holder? = null, val txId: Long = 0, val at: Long = 0)
+/** How they left the last place: which one, where that is known, in what transaction and when; [all] of those, where there were several. */
+class Leaving(val from: Holder? = null, val txId: Long = 0, val at: Long = 0, internal val all: Set<Long> = setOf(txId))
 
 /** One form gone from one place to another. */
 internal data class Hop(val from: Holder, val to: Holder, val formId: Long)
@@ -494,9 +411,13 @@ internal class Tracer(
             val back = undoneThere(hands, wholeOf(out.counterparty), load.of(maxOf(0, -out.qty - spent.of(out.ref))))
             spent.take(out.ref, -out.qty, back)
         }
+        var left = load.qty
         for (out in outs) {
-            val n = spent.take(out.ref, -out.qty, load.qty - found.sumOf { it.qty })
-            if (n > 0) found += trace(out.counterparty, load.of(n).through(out.ref, -out.qty), Leaving(null, out.txId, out.timestamp))
+            val n = spent.take(out.ref, -out.qty, left)
+            if (n <= 0) continue
+            val there = trace(out.counterparty, load.of(n).through(out.ref, -out.qty), Leaving(null, out.txId, out.timestamp))
+            found += there
+            left -= there.filter { it.taker != Carrier(player) }.sumOf { it.qty }
         }
         return found
     }
@@ -536,30 +457,44 @@ internal class Tracer(
     }
 
     private fun intoStore(at: Holder, load: Load, leaving: Leaving, hops: Int): List<Owed> {
-        val rows = histories.storeRows(at, load.formId).takeIf { hops < MAX_HOPS } ?: return listOf(found(Stored(at), load))
+        if (hops >= MAX_HOPS || histories.storeRows(at, load.formId) == null) return listOf(found(Stored(at), load))
+        // What the place before had back from here never left that one.
+        val comesBack = hops > 0 && leaving.from != null && histories.netting.onlyBack(leaving.from, at, load.formId)
         // What came the same way after it is part of the same load, not somebody else's.
-        return outOfStore(at, load, rows, hops) {
-            val sameLoad = if (leaving.from == Void) it.cause == Cause.ROLLBACK else it.qty > 0
-            it.txId > leaving.txId && !(sameLoad && wholeOf(it.counterparty) == leaving.from)
+        return outOfStore(at, load, leaving, hops) {
+            val sameLoad = if (leaving.from == Void) it.cause == Cause.ROLLBACK else it.qty > 0 || comesBack
+            sameLoad && wholeOf(it.counterparty) == leaving.from
         }
     }
 
     /**
-     * What a container or an entity gave up of a load since is followed to whoever took it, newest deposits first out
-     * (what others put in after counts against it), and the rest is still in there. [counts] says which rows are after it.
+     * What a container or an entity gave up of a load since that came, [leaving] another place, is followed to whoever took it, newest
+     * deposits first out (what others put in after counts against it), and the rest is still in there. What is [apart] is not
+     * others'.
      */
-    fun outOfStore(at: Holder, load: Load, rows: List<LedgerEntry>, hops: Int = 0, counts: (LedgerEntry) -> Boolean): List<Owed> {
-        settleReturns(at, load.formId, rows)
+    fun outOfStore(at: Holder, load: Load, leaving: Leaving, hops: Int = 0, apart: (LedgerEntry) -> Boolean): List<Owed> {
+        settleReturns(at, load.formId)
         return buildList {
             // What another deposit's share of the losses already took is still in there for this one.
             var left = load.qty
+            val undone = ArrayDeque(histories.netting.undone(at, load.formId, leaving.all, load.qty).sortedBy { it.txId })
+            val takenBack = { by: Undone ->
+                val nobody = Vanished((at as? EntitySlot)?.uuid ?: NOBODY, by.rows.firstNotNullOfOrNull(histories::paidFor))
+                val gone = spent.take(Triple(at, load.formId, by.txId), by.most, minOf(left, by.n))
+                left -= gone
+                if (gone > 0) add(Owed(nobody, load.formId, gone))
+            }
             // What was put in after something was taken out was not there to be taken.
             var others = 0
-            for ((row, n) in histories.lastingAt(at, load.formId, rows)) if (counts(row)) {
+            for ((row, n) in histories.netting.since(at, load.formId, leaving.txId)) {
+                // Who had it out before a rollback came is who has it.
+                while (undone.isNotEmpty() && undone.first().txId <= row.txId) takenBack(undone.removeFirst())
+                if (apart(row)) continue
                 others += n
                 if (others < 0) addAll(outsOf(at, load.of(minOf(left, -others)), listOf(row), hops) { left -= it })
                 others = maxOf(0, others)
             }
+            undone.forEach(takenBack)
             if (left > 0) add(found(Stored(at), load.of(left)))
         }
     }
@@ -586,21 +521,13 @@ internal class Tracer(
         }
     }
 
-    // A player who took some out and put it back later took nothing: their withdrawal is settled by the
-    // return, once per container, so a later taker is the one followed.
-    private fun settleReturns(at: Holder, formId: Long, rows: List<LedgerEntry>) {
+    // What was taken out and came back, all or part of it, was not taken: that much of the withdrawal is settled, once per
+    // place, so a later taker is the one followed.
+    private fun settleReturns(at: Holder, formId: Long) {
         if (!spent.first(at to formId)) return
-        val outs = HashMap<UUID, ArrayDeque<LedgerEntry>>()
-        for (row in rows.sortedBy { it.txId }) {
-            val who = (row.counterparty as? PlayerHolder)?.uuid ?: continue
-            val earlier = outs.getOrPut(who) { ArrayDeque() }
-            if (row.qty < 0) earlier.addLast(row)
-            var back = row.qty
-            while (back > 0 && earlier.isNotEmpty()) {
-                val out = earlier.last()
-                back -= spent.take(out.ref, -out.qty, back)
-                if (spent.of(out.ref) >= -out.qty) earlier.removeLast()
-            }
+        for ((out, n) in histories.netting.since(at, formId, since = -1) { spent.of(it.ref) }) {
+            // What a rollback took is gone, whether or not what it undid is what is looked for.
+            if (out.qty < 0 && out.cause != Cause.ROLLBACK) spent.take(out.ref, -out.qty, n - out.qty - spent.of(out.ref))
         }
     }
 }
@@ -690,7 +617,7 @@ private class Claims(private val ledger: RocksItemLog, private val tally: Tally,
     private fun slots(): List<Owed> =
         given.groupBy { Triple(it.left.from?.let(::wholeOf), wholeOf(it.lead), it.formId) }.flatMap { (hop, all) ->
             val (from, to, formId) = hop
-            val left = Leaving(from, all.minOf { it.left.txId }, all.minOf { it.left.at })
+            val left = Leaving(from, all.minOf { it.left.txId }, all.minOf { it.left.at }, all.mapTo(HashSet()) { it.left.txId })
             val found = tracer.trace(to, Load(formId, all.sumOf { it.qty }), left)
             if (from == null) found else found.map { it.at(from) }
         }
@@ -771,8 +698,12 @@ internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>):
     return debts.associateWith { item ->
         val shares = item.debt.answer?.shares.orEmpty()
         val returned = item.debt.answer?.run in undoings || shares.any { (it.place as? PlayerHolder)?.uuid != player }
-        val followed = if (returned) trails::pursue else trails::follow
-        followed(player, item.formId, item.qty, item.since).answering(Shares(shares))
+        val followed = if (returned) {
+            trails.pursue(player, item.formId, item.qty, item.since)
+        } else {
+            trails.follow(player, item.formId, item.qty, item.since)
+        }
+        followed.answering(Shares(shares))
     }
 }
 
@@ -782,7 +713,8 @@ internal class Trails(private val ledger: RocksItemLog, private val tracer: Trac
     fun follow(player: UUID, formId: Long, qty: Int, since: Long): Owed = followed(player, Load(formId, qty), Search(since, onward = false))
 
     /** [follow], and past what they let go of since to whoever has it: a pile picked up, a chest somebody else emptied. */
-    fun pursue(player: UUID, formId: Long, qty: Int, since: Long): Owed = followed(player, Load(formId, qty), Search(since, onward = true))
+    fun pursue(player: UUID, formId: Long, qty: Int, since: Long, ways: List<Way> = emptyList()): Owed =
+        followed(player, Load(formId, qty), Search(since, onward = true), ways)
 
     // From when on, whether also past what they let go of, and the forms looked for on the way here already: nine nuggets made
     // of an ingot may become an ingot again.
@@ -1081,34 +1013,32 @@ private class PutAway(
         val others = tracer.histories.settled[at].orEmpty().filterNot { it.party.who.isOf(player) }.mapNotNullTo(HashSet()) { it.party.ref }
         val rows = whole.filter { it.txId < until }
         val unpacked = HashMap<Pair<UUID, Long>, Int>()
-        // Of what a rollback took out of here, what its undoing gave into somebody's hands has left all the same.
-        val here = rows.mapTo(HashSet()) { it.txId }
-        val given = ledger.compensated(rows.map { it.ref }).filterValues(here::contains)
+        val given = ledger.compensated(rows.map { it.ref }).filterValues { it < until }
         val givers = given.values.toHashSet()
         val taken = rows.filter { it.cause == Cause.ROLLBACK && it.qty < 0 && it.ref !in others && it.txId !in givers }
             .mapTo(HashSet()) { it.ref }
         var all = tracer.histories.booked(listOf(at), formId) - whole.sumOf { it.qty }
         var left = 0
-        for ((row, n) in lasting(rows, except = player)) {
-            // What was given back, and what gave it, are to the rest of what lay there as if they never were.
-            if (row.ref !in given && row.txId !in givers) all += n
-            if (row.timestamp >= since && row.ref !in given) left += theirsOf(row, left, taken, unpacked)
+        for ((row, n) in tracer.histories.netting.of(rows, given, all, player)) {
+            // What was given back, and what gave it, are as if they never were.
+            all = maxOf(0, all + n)
+            if (row.timestamp >= since && n != 0) left += theirsOf(row, n, left, taken, unpacked)
             // Others had theirs out as well: what lies there since then is not it.
-            left = minOf(left, maxOf(all, 0))
+            left = minOf(left, all)
         }
         return left
     }
 
-    // How many more of theirs there are with [row], where [left] were: of what came out of a box, as many as went into it as it was
-    // last broken.
-    private fun theirsOf(row: LedgerEntry, left: Int, taken: Set<PostingRef>, unpacked: MutableMap<Pair<UUID, Long>, Int>): Int {
-        if (row.counterparty.isOf(player) || row.ref in taken) return row.qty
+    // How many more of theirs there are with the [n] that [row] moved, where [left] were: of what came out of a box, as many as
+    // went into it as it was last broken.
+    private fun theirsOf(row: LedgerEntry, n: Int, left: Int, taken: Set<PostingRef>, unpacked: MutableMap<Pair<UUID, Long>, Int>): Int {
+        if (row.counterparty.isOf(player) || row.ref in taken) return n
         // What was in a place that is broken goes out of it whole.
-        if (row.cause in BREAKING) return if (row.qty < 0) minOf(0, -left) else row.qty
+        if (row.cause in BREAKING) return if (row.qty < 0) minOf(0, -left) else n
         val box = (row.counterparty as? Nested)?.ownerId
         val (pack, theirs) = boxes[box]?.lowerEntry(row.txId) ?: return 0
         val rest = unpacked[checkNotNull(box) to pack] ?: theirs
-        return minOf(rest, row.qty).also { unpacked[box to pack] = rest - it }
+        return minOf(rest, n).also { unpacked[box to pack] = rest - it }
     }
 
     // A box set down again is a container like any other, one put away as an item is looked into where it was put, and a box

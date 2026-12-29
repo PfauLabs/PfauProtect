@@ -493,7 +493,10 @@ class UndoingTest : TracedLoot() {
         log.submit(Transfer(Cause.CONTAINER_REMOVE, his, inBob, diamond, null, 5, second + 500))
         log.drain()
 
-        assertEquals(mapOf(Carrier(bob) to 5), summed(undo(third, undid(second, 5)).owed))
+        val owed = undo(third, undid(second, 5)).owed
+        assertEquals(mapOf(Carrier(bob) to 5), summed(owed))
+        val had = log.holderEntries(his, second + 500, second + 500).single().ref
+        assertEquals(listOf(had), owed.flatMap { it.trail.ways }.map { it.got }, "by which he is asked for it once")
     }
 
     // The owner has emptied the chest already: it gives nothing up, and Bob's own is not to be filled for that.

@@ -255,9 +255,7 @@ private class Losses(
     // themselves the pairing already settled.
     private fun outOf(to: Holder, load: Load, entry: LedgerEntry): List<Owed> {
         val at = wholeOf(to)
-        return tracer.outOfStore(at, load, histories.wholeStore(at, load.formId)) {
-            it.txId > entry.txId && !it.counterparty.isOf(player)
-        }
+        return tracer.outOfStore(at, load, Leaving(txId = entry.txId)) { it.counterparty.isOf(player) }
     }
 
     // What the player has again is not lost, nor what was taken in place of what they were to give up and did not have.
@@ -280,8 +278,16 @@ private class Losses(
         // What they picked up again they still owe.
         val passed = droppedBy(carrier.player, item, since).filter { it.taker != carrier }
         val rest = item.qty - passed.sumOf { it.qty }
-        val still = if (rest > 0) trails.pursue(carrier.player, item.formId, rest, since) else null
-        return passed + listOfNotNull(still)
+        var left = rest
+        val ways = item.trail.ways.map { way -> way.of(minOf(way.qty, left)).also { left -= it.qty } }.filter { it.qty > 0 }
+        val still = if (rest > 0) trails.pursue(carrier.player, item.formId, rest, since, ways) else null
+        return passed.map(::kept) + listOfNotNull(still)
+    }
+
+    // Whoever picked it up may have put it away, like whoever dropped it.
+    private fun kept(item: Owed): Owed {
+        val next = (item.taker as? Carrier)?.takeIf { it.player != player && item.trail.inside == null } ?: return item
+        return trails.pursue(next.player, item.formId, item.qty, item.since, item.trail.ways)
     }
 
     // Up to as much of a form as the carrier owes that they dropped since, traced from each pile; each drop is spent once.

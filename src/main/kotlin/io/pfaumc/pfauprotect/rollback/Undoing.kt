@@ -455,7 +455,7 @@ internal class Undoing(
         // Out of nothing, as a rollback gives: its own rows at a chest are nobody's later deposit there, nor a loss.
         return tracer.trace(who, Load(formId, n), Leaving(Void, at = since)).filter { it.taker !is Vanished }.map { found ->
             val carrier = found.taker as? Carrier ?: return@map found
-            Trails(ledger, tracer).pursue(carrier.player, formId, found.qty, found.since)
+            Trails(ledger, tracer).pursue(carrier.player, formId, found.qty, found.since, found.trail.ways)
         }
     }
 
