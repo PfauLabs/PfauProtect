@@ -1,4 +1,5 @@
 package io.pfaumc.pfauprotect.capture.item
+import com.google.common.cache.CacheBuilder
 import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
 import io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent
 import io.papermc.paper.event.player.PlayerInsertLecternBookEvent
@@ -12,7 +13,6 @@ import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import net.minecraft.world.level.block.ShelfBlock
-import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.Block
@@ -31,21 +31,16 @@ import org.bukkit.event.player.PlayerArmorStandManipulateEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
-import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.EquipmentSlot
-import org.bukkit.inventory.InventoryHolder
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 // How long after a click a mob's equipment change is still taken for the result of that click. The
-// change is noticed on the mob's own tick, which can come after the click's.
-private const val EQUIP_TICKS = 2
-
-// Beyond this many unanswered clicks the stale ones are thrown out; a click on a cow with nothing
-// in hand never gets an equipment change to answer it.
-private const val EQUIP_PENDING_CAP = 256
+// change is noticed on the mob's own tick, which can come after the click's. Counted by the mob, the tick of
+// the click among them: a region it is led into counts its own, and may be far behind.
+private const val EQUIP_TICKS = 3
 
 // Blocks that keep items in slots of their own and are filled and emptied by a click, with no event
 // that says which item or which slot.
@@ -85,7 +80,8 @@ class HolderListener(
 
     private class Handed(val player: Player, val hand: EquipmentSlot, val form: ByteArray?, val tick: Int)
 
-    private val handed = ConcurrentHashMap<UUID, Handed>()
+    // A click on a cow with nothing in hand never gets an equipment change to answer it.
+    private val handed = CacheBuilder.newBuilder().expireAfterWrite(1, TimeUnit.MINUTES).build<UUID, Handed>().asMap()
 
     // A jukebox, a bookshelf, a shelf, a pot or a campfire is changed by the click itself. What it held
     // before is only readable now, and what it holds after only once the click has been applied.
@@ -232,9 +228,7 @@ class HolderListener(
     fun onInteractEntity(event: PlayerInteractEntityEvent) {
         val player = event.player
         val form = codec.encodeOrNull(player.inventory.getItem(event.hand))?.form
-        val now = Bukkit.getCurrentTick()
-        if (handed.size > EQUIP_PENDING_CAP) handed.values.removeIf { now - it.tick > EQUIP_TICKS }
-        handed[event.rightClicked.uniqueId] = Handed(player, event.hand, form, now)
+        handed[event.rightClicked.uniqueId] = Handed(player, event.hand, form, event.rightClicked.ticksLived)
     }
 
     // A saddle, a harness, horse or wolf armour put on with a click, an item handed to an allay, a
@@ -244,7 +238,7 @@ class HolderListener(
     fun onEquipment(event: EntityEquipmentChangedEvent) {
         val mob = event.entity
         if (mob is Player) return
-        val click = handed.remove(mob.uniqueId)?.takeIf { Bukkit.getCurrentTick() - it.tick <= EQUIP_TICKS }
+        val click = handed.remove(mob.uniqueId)?.takeIf { mob.ticksLived - it.tick <= EQUIP_TICKS }
             ?: return forgetEmptied(mob, event)
         for ((slot, change) in event.equipmentChanges) {
             val index = slotIndex(slot)
@@ -262,28 +256,6 @@ class HolderListener(
                 val from = takeFrom(mob, index, removed.form)
                 capture.intend(click.player, Intent(Cause.CONTAINER_REMOVE, from = from, form = removed.form, qty = removed.count))
             }
-        }
-    }
-
-    // What falls out of a chest boat or a chest minecart falls straight out of its slots, with no drop
-    // event of its own, right after this one.
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onVehicleDestroy(event: VehicleDestroyEvent) {
-        val vehicle = event.vehicle
-        val contents = (vehicle as? InventoryHolder)?.inventory?.contents ?: return
-        val spot = spotOf(vehicle.location)
-        val actor = (event.attacker as? Player)?.uniqueId
-        for ((slot, stack) in contents.withIndex()) {
-            val encoded = codec.encodeOrNull(stack) ?: continue
-            origins.expect(
-                EntitySlot(vehicle.uniqueId, slot),
-                Cause.CONTAINER_BREAK_DROP,
-                encoded.key,
-                spot,
-                encoded.count,
-                actor,
-                tag = vehicle.uniqueId,
-            )
         }
     }
 

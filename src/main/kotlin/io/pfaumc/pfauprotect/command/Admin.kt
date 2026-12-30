@@ -1,18 +1,21 @@
 package io.pfaumc.pfauprotect.command
 
 import com.mojang.brigadier.Command
+import io.pfaumc.pfauprotect.Debug
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Running
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.bytesUnder
 import io.pfaumc.pfauprotect.say
 import io.pfaumc.pfauprotect.tr
+import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.plugin.Plugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.Locale
+import java.util.logging.Level
 
 // The youngest history a purge may delete: a day, so a rollback of today always has its rows.
 private const val PURGE_MIN_SECONDS = 86_400L
@@ -20,7 +23,7 @@ private const val BYTES_PER_MEGABYTE = 1_048_576.0
 
 internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: String, confirm: Boolean): Int {
     val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
-    if (seconds == null || running.rollbacks.runningSince() != null) {
+    if (seconds == null || confirm && running.rollbacks.runningSince() != null) {
         sender.say(purgeRefusal(seconds))
         return 0
     }
@@ -30,20 +33,40 @@ internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: S
         "the purge failed",
         tr("The purge failed; the server log has the details.", "Очистка не удалась; подробности в логе сервера."),
     ) {
-        val cutoff = System.currentTimeMillis() - seconds * MILLIS_PER_SECOND
-        running.drainAll()
-        val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
-        var rows = 0
-        var entities = 0
-        for (world in running.blocks.worlds) {
-            val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
-            rows += r
-            entities += e
-        }
-        val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
-        sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
+        val work = { purge(running, sender, age, seconds, confirm) }
+        // Counting deletes nothing, and a rollback may run beside it.
+        if (!confirm) work() else if (!running.rollbacks.alone(work)) sender.say(purgeRefusal(seconds))
     }
     return Command.SINGLE_SUCCESS
+}
+
+private fun purge(running: Running, sender: CommandSender, age: String, seconds: Long, confirm: Boolean) {
+    val cutoff = System.currentTimeMillis() - seconds * MILLIS_PER_SECOND
+    running.drainAll()
+    val (entries, openings) = running.ledger.purgeBefore(cutoff, dryRun = !confirm)
+    var rows = 0
+    var entities = 0
+    for (world in running.blocks.worlds) {
+        val (r, e) = running.blocks.get(world)?.purgeBefore(cutoff, dryRun = !confirm) ?: continue
+        rows += r
+        entities += e
+    }
+    val lines = running.chat.purgeBefore(cutoff, dryRun = !confirm)
+    sender.say(purged(confirm, age, PurgeCounts(entries, rows, entities, lines, openings)))
+}
+
+// A task that dies off the region threads would leave the sender staring at a command that answered nothing, so any
+// failure is logged and told to them.
+@Suppress("TooGenericExceptionCaught")
+fun Plugin.offThread(sender: CommandSender, logged: String, told: String, task: () -> Unit) {
+    Bukkit.getAsyncScheduler().runNow(this) {
+        try {
+            Debug.request(task)
+        } catch (failure: Throwable) {
+            logger.log(Level.SEVERE, logged, failure)
+            sender.say(told)
+        }
+    }
 }
 
 // What stops a purge before it starts: an age that is no age, or else a rollback that is running.
@@ -53,7 +76,7 @@ private fun purgeRefusal(seconds: Long?) = if (seconds == null) {
         "Очистка отклонена: укажи возраст не меньше дня, например 90d.",
     )
 } else {
-    tr("Purge refused: a rollback is running.", "Очистка отклонена: идёт откат.")
+    tr("Purge refused: a rollback or another purge is running.", "Очистка отклонена: идёт откат или другая очистка.")
 }
 
 private fun purgeStarting(age: String, confirm: Boolean) = if (confirm) {

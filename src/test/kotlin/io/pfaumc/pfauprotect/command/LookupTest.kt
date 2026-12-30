@@ -4,8 +4,6 @@ import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.context.StringRange
 import com.mojang.brigadier.exceptions.CommandSyntaxException
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
-import io.pfaumc.pfauprotect.Place
-import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
@@ -38,12 +36,13 @@ class LookupTest {
             CommandContext<Any>(Any(), "", emptyMap(), null, null, emptyList(), StringRange.at(0), null, null, false),
             SuggestionsBuilder("", 0),
         ).get().list.map { it.text }
-        val answerOnly = listOf("player:", "limit:", "page:", "filter:")
+        val answerOnly = listOf("player:", "limit:", "page:")
 
         assertTrue(offered(LookupArgument()).containsAll(answerOnly + "#count"))
+        assertFalse("filter:" in offered(LookupArgument()), "only the chat reads it")
         val rollback = offered(LookupArgument(rollback = true))
         assertTrue(rollback.containsAll(listOf("user:", "time:", "radius:", "action:", "include:", "exclude:")), "$rollback")
-        assertTrue(rollback.none { it in answerOnly || it.startsWith("#") }, "$rollback")
+        assertTrue(rollback.none { it in answerOnly + "filter:" || it.startsWith("#") }, "$rollback")
         // The chat log has no place, no items and no rows of the planes to count.
         assertEquals(
             setOf("user:", "time:", "filter:", "action:", "exclude:", "page:", "#all"),
@@ -113,10 +112,11 @@ class LookupTest {
         val bad = assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("a:pvp&bogus") }
         assertEquals("a:pvp&".length, bad.cursor)
         // Separators alone are no value, or a rollback would read `u:&` as nobody named.
-        for (words in listOf("u:&", "a:,&", "e:&,", "f:&", "t:1h &")) {
+        for (words in listOf("u:&", "a:,&", "e:&,", "t:1h &")) {
             assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(words) }, words)
         }
-        assertEquals(",", parseLookupQuery("f:,").filter)
+        assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("f:&", chat = true) }
+        assertEquals(",", parseLookupQuery("f:,", chat = true).filter)
     }
 
     @Test
@@ -127,7 +127,7 @@ class LookupTest {
 
         assertTrue(keeps(hit(alice, bob)) && keeps(hit(bob, alice)))
         assertFalse(keeps(hit(alice, carol)) || keeps(hit(carol, bob)) || keeps(ChatLine(0, ChatKind.CHAT, alice, "hi Bob")))
-        val text = chatFilter(parseLookupQuery("f:sell&diamond"), names::get)
+        val text = chatFilter(parseLookupQuery("f:sell&diamond", chat = true), names::get)
         assertTrue(text(ChatLine(0, ChatKind.CHAT, alice, "Sell you a diamond")))
         assertFalse(text(ChatLine(0, ChatKind.CHAT, alice, "sell")))
     }
@@ -150,6 +150,16 @@ class LookupTest {
         assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("e:dirt,steal") }
     }
 
+    // Digit by digit, a search would tell the place the line leaves out.
+    @Test
+    fun `chat is not found by a place its reader may not see`() {
+        val typed = ChatLine(0, ChatKind.COMMAND, alice, "/pp tp -153 64 20 world")
+        val asked = parseLookupQuery("f:tp&-153", chat = true)
+        assertTrue(chatFilter(asked) { null }(typed))
+        assertFalse(chatFilter(asked.copy(hide = true)) { null }(typed))
+        assertTrue(chatFilter(parseLookupQuery("f:tp", chat = true).copy(hide = true)) { null }(typed))
+    }
+
     // `a:book` is the books alone, `a:pvp,book` either, and `f:` finds one book by its mark.
     @Test
     fun `chat with book is what was written in books`() {
@@ -163,7 +173,7 @@ class LookupTest {
         val either = chatFilter(parseLookupQuery("a:pvp,book"), names::get)
         assertTrue(either(edit) && either(hit))
         assertFalse(either(said))
-        assertTrue(chatFilter(parseLookupQuery("f:#3f2a1c0d"), names::get)(edit))
+        assertTrue(chatFilter(parseLookupQuery("f:#3f2a1c0d", chat = true), names::get)(edit))
         assertFalse(chatFilter(parseLookupQuery("e:book"), names::get)(edit))
         // `&` is all of them in one line, and no line is a hit and a book at once.
         assertFalse(chatFilter(parseLookupQuery("a:pvp&book"), names::get).let { it(edit) || it(hit) })
@@ -333,9 +343,11 @@ class LookupTest {
         for (action in Action.entries) {
             // Both name a whole plane or more on purpose: every block row, every row CoreProtect left.
             if (action == Action.BLOCK || action == Action.COREPROTECT) continue
-            val block = action.causes.count { it in Action.BLOCK.causes }
+            // What a command did to an entity reads as a command too, and `action:command` is asked for all of those.
+            val causes = if (action == Action.COMMAND) action.causes - Cause.ENTITY_COMMAND else action.causes
+            val block = causes.count { it in Action.BLOCK.causes }
             assertTrue(
-                block == 0 || block == action.causes.size,
+                block == 0 || block == causes.size,
                 "${action.keys.first()} names causes from both planes",
             )
         }
@@ -507,21 +519,21 @@ class LookupTest {
         assertEquals(null, EventRef.parse("4711@10,x,-60,-42@1700000000123"))
     }
 
+    // Taken and passed over, they would leave an answer wider than what was asked.
     @Test
-    fun `a page button asks the same question about the same place`() {
-        // Asked at a moment, which the next page keeps: rows written since would shift every page.
-        val query = parseLookupQuery("u:Bob t:1h page:2 at:1,2,3").copy(asOf = 1_700_000_000_000L)
-        assertEquals(Triple(1, 2, 3), query.at)
-        val command = query.pageCommand(LookupTarget(UUID(0, 0), 7, 64, -3, ""), 3)!!
-        val asked = parseLookupQuery(command.removePrefix("/pp l "))
-        assertEquals(query.copy(page = 3, at = Triple(7, 64, -3), words = asked.words), asked)
+    fun `a word that says nothing of chat is refused there`() {
+        for (word in listOf("r:5", "i:tnt", "amount:3", "rolledback:yes", "at:1,2,3", "p:Bob", "part:block", "#count")) {
+            assertThrows(CommandSyntaxException::class.java, { parseLookupQuery(word, chat = true) }, word)
+            parseLookupQuery(word)
+        }
+        assertEquals(7, parseLookupQuery("u:Bob limit:7 asof:9 #all", chat = true).limit)
     }
 
     @Test
     fun `a chat page button asks the same question with no place`() {
-        val query = parseLookupQuery("u:Bob f:tnt t:1h page:2")
+        val query = parseLookupQuery("u:Bob f:tnt t:1h page:2", chat = true)
         val command = query.pageCommand("chat", 3)
-        val asked = parseLookupQuery(command.removePrefix("/pp chat "))
+        val asked = parseLookupQuery(command.removePrefix("/pp chat "), chat = true)
         assertEquals(query.copy(page = 3, words = asked.words), asked)
     }
 
@@ -541,95 +553,6 @@ class LookupTest {
         assertEquals("/pp i page 2 42", LookupQuery(click = 42, asOf = 7).pageCommand(LookupTarget(UUID(0, 0), 7, 64, -3, ""), 2))
     }
 
-    // A place token names its own world, which replaces the one the command runs in.
-    private fun withTokens(block: (UUID) -> Unit) {
-        val world = UUID(0, 5)
-        val before = Places.loaded
-        Places.useKey(ByteArray(32) { it.toByte() })
-        Places.loaded = { listOf(world) }
-        try {
-            block(world)
-        } finally {
-            Places.loaded = before
-        }
-    }
-
-    @Test
-    fun `at and event take a place token and read it in the world it names`() = withTokens { world ->
-        val token = Places.encode(world, 10, -60, -42)
-        val query = parseLookupQuery("at:$token")
-        assertEquals(Triple(10, -60, -42), query.at)
-        val elsewhere = LookupTarget(UUID(0, 9), 0, 0, 0, "")
-        assertEquals(LookupTarget(world, 10, -60, -42, "10 -60 -42"), query.targetOr(elsewhere))
-        assertEquals(EventRef(7, 10, -60, -42, 123, world), EventRef.parse("7@$token@123"))
-        assertEquals(LookupTarget(world, 10, -60, -42, "10 -60 -42"), parseLookupQuery("event:7@$token@123").targetOr(elsewhere))
-        assertNull(parseLookupQuery("at:1,2,3").atWorld)
-        assertThrows(CommandSyntaxException::class.java) { parseLookupQuery("at:ZZZZ-ZZZZ-ZZZZ-ZZZZ") }
-    }
-
-    @Test
-    fun `a page button keeps the world a token pinned even for a reader of coordinates`() = withTokens { world ->
-        val token = Places.encode(world, 100, 64, -200)
-        val query = parseLookupQuery("at:$token")
-        assertFalse(query.hide)
-        val command = query.pageCommand(query.targetOr(LookupTarget(UUID(0, 9), 0, 0, 0, "")), 2)!!
-        val pinned = command.substringAfter("at:").substringBefore(' ')
-        assertEquals(Place(world, 100, 64, -200), Places.decode(pinned))
-    }
-
-    @Test
-    fun `a page button keeps the world an event token named`() = withTokens { world ->
-        val query = parseLookupQuery("event:7@${Places.encode(world, 100, 64, -200)}@123")
-        val command = query.pageCommand(query.targetOr(LookupTarget(UUID(0, 9), 0, 0, 0, "")), 2)!!
-        val pinned = command.substringAfter(" at:").substringBefore(' ')
-        assertEquals(Place(world, 100, 64, -200), Places.decode(pinned))
-    }
-
-    @Test
-    fun `a hidden asker is given tokens in the commands and labels, never the numbers`() = withTokens { world ->
-        val query = parseLookupQuery("at:100,64,-200").copy(hide = true)
-        val target = query.targetOr(LookupTarget(world, 0, 0, 0, ""))
-        val token = Places.encode(world, 100, 64, -200)
-        assertEquals(token, target.label)
-        assertEquals(query.pageCommand(target, 2)!!.substringAfter("at:").substringBefore(' '), token)
-        val label = query.copy(at = null).targetOr(LookupTarget(world, 1, 2, 3, "stone at 1 2 3", "minecraft:stone")).label
-        assertEquals("stone at ${Places.encode(world, 1, 2, 3)}", label)
-        val event = EventRef(7, 1, 2, 3, 123, world)
-        assertEquals("event:7@${Places.encode(world, 1, 2, 3)}@123", event.text(true))
-        assertEquals(event.toString(), event.text(false))
-        assertEquals(event, EventRef.parse(event.text(true)!!.removePrefix("event:")))
-        // A typed position names no world, so no token can be made for it.
-        assertNull(EventRef(7, 1, 2, 3, 123).text(true))
-    }
-
-    @Test
-    fun `with the setting on a page button carries a token even for a reader of coordinates, and none where it cannot be made`() =
-        withTokens { world ->
-            val before = Settings.hideCoordinates
-            Settings.hideCoordinates = true
-            try {
-                val query = parseLookupQuery("at:100,64,-200")
-                assertFalse(query.hide)
-                val command = query.pageCommand(LookupTarget(world, 100, 64, -200, ""), 2)!!
-                assertEquals(Place(world, 100, 64, -200), Places.decode(command.substringAfter("at:").substringBefore(' ')))
-                assertFalse(command.contains("100"))
-                // y out of the packed range: no token, so no button rather than one that reads where the reader stands.
-                val unknown = query.pageCommand(LookupTarget(world, 100, 100_000, -200, ""), 2)
-                assertNull(unknown)
-            } finally {
-                Settings.hideCoordinates = before
-            }
-        }
-
-    @Test
-    fun `an event in another world than the command's is pinned by a token, one in the same world is not`() = withTokens { world ->
-        val event = EventRef(7, 1, 2, 3, 123, world)
-        assertTrue(event.elsewhere(UUID(0, 9)))
-        assertFalse(event.elsewhere(world))
-        assertFalse(EventRef(7, 1, 2, 3, 123).elsewhere(UUID(0, 9)))
-        assertEquals("event:7@${Places.encode(world, 1, 2, 3)}@123", event.text(true))
-    }
-
     // Where the game underlines a bad word: the word itself for a flag or a bare word, the value after `key:` for the rest,
     // and for an action the one of the list that failed, blank elements and all.
     @Test
@@ -640,7 +563,7 @@ class LookupTest {
             "u:Steve  bogus:1" to ("unknown parameter" to 9),
             "u:Steve &" to ("has no value" to 8),
             "u:&" to ("has no value" to 2),
-            "f:&" to ("has no value" to 2),
+            "u:Steve f:foo" to ("only /pp chat reads" to 8),
             "t:1d r:x" to ("is not a radius" to 7),
             "t:x" to ("is not a time" to 2),
             "l:x" to ("is not a row count" to 2),
@@ -665,7 +588,7 @@ class LookupTest {
         }
         // Chat reads its own halves, a comma in `filter:` is text, and yes and no go by several spellings.
         assertEquals(emptySet<Cause>(), parseLookupQuery(StringReader("a:global"), chat = true).causes)
-        assertEquals("a,b", parseLookupQuery("f:a,b").filter)
+        assertEquals("a,b", parseLookupQuery("f:a,b", chat = true).filter)
         for (yes in listOf("yes", "TRUE", "y", "1")) assertEquals(true, parseLookupQuery("undone:$yes").rolledBack, yes)
         for (no in listOf("no", "False", "n", "0")) assertEquals(false, parseLookupQuery("undone:$no").rolledBack, no)
     }

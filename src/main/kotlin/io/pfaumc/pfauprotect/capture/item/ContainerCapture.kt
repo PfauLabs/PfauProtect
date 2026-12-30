@@ -2,9 +2,12 @@ package io.pfaumc.pfauprotect.capture.item
 import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
+import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
+import io.pfaumc.pfauprotect.capture.block.shellOf
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
+import io.pfaumc.pfauprotect.capture.block.tookOver
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -37,12 +40,13 @@ import net.minecraft.world.item.enchantment.EnchantmentEffectComponents
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.block.entity.BlockEntity
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Keyed
 import org.bukkit.Material
+import org.bukkit.Tag
 import org.bukkit.block.Block
 import org.bukkit.craftbukkit.entity.CraftLivingEntity
 import org.bukkit.craftbukkit.inventory.CraftInventory
-import org.bukkit.entity.AbstractHorse
 import org.bukkit.entity.Entity
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
@@ -68,7 +72,6 @@ import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
-import org.bukkit.event.world.LootGenerateEvent
 import org.bukkit.inventory.AnvilInventory
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.CartographyInventory
@@ -90,8 +93,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
+import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.entity.player.Inventory as NmsInventory
-import org.bukkit.block.Container as ContainerBlock
 import org.bukkit.inventory.ItemStack as BukkitItemStack
 
 data class Stack(val key: ItemKey, val count: Int)
@@ -106,6 +109,8 @@ class Snapshot(
     // Container items this very snapshot gave a name to. The name is part of the form, so on its own
     // it would read as one item going and another arriving in the same slot.
     val named: Map<Holder, Naming> = emptyMap(),
+    // Those of the container items that lie in a slot of a block or an entity, where others get to them as well.
+    val aside: Set<UUID> = emptySet(),
 ) {
     fun sees(nested: Nested) = nested.ownerId in containers
 }
@@ -282,19 +287,29 @@ object Netting {
     private fun key(delta: Delta) = ItemKey(delta.form.form, delta.damage)
 }
 
+// Whether the block or the cart behind an open window is out of the world.
+internal fun isGone(inventory: Inventory): Boolean {
+    if (inventory is DoubleChestInventory) return isGone(inventory.leftSide) || isGone(inventory.rightSide)
+    val store = (inventory as? CraftInventory)?.inventory
+    return (store as? BlockEntity)?.isRemoved == true || (store as? NmsEntity)?.isRemoved == true
+}
+
 // Both halves of a double chest keep their own position and their own slot numbering, because a row
 // has to name the block its items can be put back into.
-internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? {
-    if (inventory is DoubleChestInventory) {
-        val left = containerAt(inventory.leftSide)
-        val right = containerAt(inventory.rightSide)
-        val leftSize = inventory.leftSide.size
-        if (left != null && right != null) {
-            return { slot ->
-                if (slot < leftSize) left.copy(slot = slot) else right.copy(slot = slot - leftSize)
-            }
-        }
+internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? =
+    (inventory as? DoubleChestInventory)?.let(::halvesHolders) ?: singleHolders(inventory)
+
+private fun halvesHolders(inventory: DoubleChestInventory): ((Int) -> Holder)? {
+    val left = containerAt(inventory.leftSide)
+    val right = containerAt(inventory.rightSide)
+    val leftSize = inventory.leftSide.size
+    if (left == null || right == null) return null
+    return { slot ->
+        if (slot < leftSize) left.copy(slot = slot) else right.copy(slot = slot - leftSize)
     }
+}
+
+private fun singleHolders(inventory: Inventory): ((Int) -> Holder)? {
     // Asking the inventory for its holder reads block state, which only the owning region thread may
     // do, and no thread does during shutdown.
     val entity = (inventory as? CraftInventory)?.inventory as? BlockEntity
@@ -311,16 +326,13 @@ internal fun containerHolders(inventory: Inventory): ((Int) -> Holder)? {
     if (container != null) return { slot -> container.copy(slot = slot) }
     // A minecart rides the rails, so only its uuid addresses it; its position is where something
     // happened, not what it is.
-    val cart = holder as? Entity
-    if (cart is AbstractHorse) {
-        val uuid = cart.uniqueId
-        return { slot -> EntitySlot(uuid, horseSlot(slot)) }
-    }
-    if (cart != null) {
-        val uuid = cart.uniqueId
-        return { slot -> EntitySlot(uuid, slot) }
-    }
-    return null
+    return (holder as? Entity)?.let(::entityHolders)
+}
+
+private fun entityHolders(entity: Entity): (Int) -> Holder {
+    val uuid = entity.uniqueId
+    val mounted = hasMountWindow(entity)
+    return { slot -> EntitySlot(uuid, if (mounted) horseSlot(slot) else slot) }
 }
 
 private fun containerAt(inventory: Inventory): Container? {
@@ -392,11 +404,20 @@ internal fun shiftOf(top: Inventory): Shift? = when (top) {
 // crafting grid with no click. Only a transformation is the player's own business on such a slot, and it names a shift.
 // ponytail: a server plugin that cancels a click and sorts the chest itself loses its rows here (the
 // close-time check then books the drift); none runs on vanilla. Tell viewers apart if one ever does.
-internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?): List<Move> {
+// What is in a box or a bundle lying on such a slot, one of [aside], is no more this player's than the slot.
+internal fun withoutForeignEnds(moves: List<Move>, shift: Shift?, aside: Set<UUID> = emptySet()): List<Move> {
     if (shift != null) return moves
+    // A bundle closes up behind what is taken out of it: the player's own doing where they reached into it.
+    val others = aside.filterNot { owner -> moves.any { it.reachesInto(owner) } }
     return moves.filterNot { move ->
-        (move.from == Void && isForeign(move.to)) || (move.to == Void && isForeign(move.from)) ||
-            (move.from is Container && move.to is Container)
+        val ends = setOf(move.from, move.to)
+        val far = (ends - Void).singleOrNull()
+        val inside = ends.mapNotNull { (it as? Nested)?.ownerId }
+        when {
+            Void in ends -> far != null && (isForeign(far) || inside.any { it in aside })
+            inside.size == ends.size -> inside.all { it in others }
+            else -> ends.all { it is Container }
+        }
     }
 }
 
@@ -537,12 +558,13 @@ class ContainerCaptureListener(
     private val booked: (List<Holder>, Long) -> Map<Holder, Map<FormKey, Int>>? = { _, _ -> emptyMap() },
     // Whether any row was filed under a holder up to a moment.
     private val filed: (Holder, Long) -> Boolean = { _, _ -> true },
-    private val currentTick: () -> Int = Bukkit::getCurrentTick,
     // The creative stash a player holds, by index; wired from the root so capture does not depend on `creative`.
     private val stashOf: (Player) -> List<BukkitItemStack?> = { emptyList() },
     // Where the rows of a `rewrite` go: taken even past the writer's backlog limit, since the slots have already
     // changed and the baseline moves past them, so no pass would ever write them again.
     private val swapSink: (List<Transfer>) -> Unit = sink,
+    // Files what the mechanisms moved and still hold back.
+    private val settle: () -> Unit = {},
     // What an intent asked for and the pass never found.
     private val unspent: (Intent, Int) -> Unit = { _, _ -> },
 ) : Listener {
@@ -618,7 +640,12 @@ class ContainerCaptureListener(
      * as a guess, the way a player's own slots are at the join.
      */
     private fun reconcileContainer(top: Inventory) {
+        // What is left in a chest no longer there was moved, or thrown away, with it.
+        if (isGone(top)) return
         val holders = containerHolders(top) ?: return
+        // What moved up to now is on record before the slots are read, or it would be found here a second time.
+        settle()
+        top.viewers.toList().forEach { if (it is Player && Bukkit.isOwnedByCurrentRegion(it)) recompute(it) }
         val live = HashMap<Holder, HashMap<FormKey, Int>>()
         val positions = LinkedHashSet<Holder>()
         for (slot in 0 until top.size) {
@@ -701,50 +728,6 @@ class ContainerCaptureListener(
         rebaseline(player, event.view)
     }
 
-    // Structure loot has no earlier existence to move from, so without this every naturally generated
-    // chest hands out items that were never received and can never balance.
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onLootGenerate(event: LootGenerateEvent) {
-        if (!plugin.isEnabled) return
-        val block = (event.inventoryHolder as? BlockInventoryHolder)?.block ?: return
-        val generated = event.loot.mapNotNull { codec.stackOf(it) }
-        if (generated.isEmpty()) return
-        // Vault and trial rewards roll per player on purpose, so who triggered the table is what tells
-        // a legitimate second helping apart from an item appearing twice.
-        val actor = (event.entity as? Player)?.uniqueId
-        // The table shuffles its result into slots only after this event returns, so which slot each
-        // stack landed in is knowable a tick later and from the container itself, not from the list.
-        Bukkit.getRegionScheduler().run(plugin, block.location) { recordLoot(block, generated, actor) }
-    }
-
-    private fun recordLoot(block: Block, generated: List<Stack>, actor: UUID?) {
-        val inventory = (block.state as? ContainerBlock)?.inventory ?: return
-        val pending = HashMap<ItemKey, Int>()
-        for (stack in generated) pending.merge(stack.key, stack.count, Int::plus)
-        val timestamp = System.currentTimeMillis()
-        for (slot in 0 until inventory.size) {
-            val found = codec.stackOf(inventory.getItem(slot)) ?: continue
-            val left = pending[found.key] ?: 0
-            val qty = minOf(left, found.count)
-            if (qty > 0) {
-                pending[found.key] = left - qty
-                sink(
-                    listOf(
-                        Transfer(
-                            cause = Cause.LOOT_GENERATE,
-                            from = Void,
-                            to = containerAt(block, slot),
-                            key = found.key,
-                            qty = qty,
-                            timestamp = timestamp,
-                            actor = actor,
-                        ),
-                    ),
-                )
-            }
-        }
-    }
-
     // A placed block still holds what it was made of, so the position takes the item over rather than
     // the item ending up written off. A door, a bed or a double plant occupies two positions but
     // arrives here as one BlockMultiPlaceEvent and costs the player one item, so the quantity is one
@@ -752,24 +735,34 @@ class ContainerCaptureListener(
     // is already rolled back to its pre-consumption count, so it has to be read here and now.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockPlace(event: BlockPlaceEvent) {
+        // Refused without being cancelled, as by the spawn's protection: the old block comes back, and the item to the hand.
+        if (!event.canBuild()) return
         val inHand = event.itemInHand
         // A tool wears instead of being used up and stays in the hand afterwards, so a block put down
         // with one — fire struck from a flint and steel — was paid for with nothing. Booked as what
         // the position took over, the tool would be handed back whole when the fire goes out, writing
         // off an item that is still in somebody's inventory.
         if (inHand.type.maxDurability > 0) return
-        // Powder snow out of its bucket is placed like a block and leaves the empty bucket, and the
-        // snow holds no item of its own.
-        if (inHand.type == Material.POWDER_SNOW_BUCKET) {
-            intend(event.player, mutation(Cause.BUCKET_EMPTY))
-            return
+        when {
+            // Powder snow out of its bucket is placed like a block and leaves the empty bucket, and the
+            // snow holds no item of its own.
+            inHand.type == Material.POWDER_SNOW_BUCKET -> intend(event.player, mutation(Cause.BUCKET_EMPTY))
+            // Wax, an eye of ender, a fire charge: the server raises a placement for what they do to a
+            // block, but they are not what the block is made of.
+            placesBlock(inHand.type) -> tookFromHand(event, inHand)
         }
-        // Wax, an eye of ender, a fire charge: the server raises a placement for what they do to a
-        // block, but they are not what the block is made of.
-        if (!placesBlock(inHand.type)) return
+    }
+
+    private fun tookFromHand(event: BlockPlaceEvent, inHand: BukkitItemStack) {
         val form = codec.encodeOrNull(inHand)?.form ?: return
         val block = event.block
-        placed.setFormAt(positionOf(block), form)
+        val hardened = hardened(event)
+        placed.setFormAt(positionOf(block), hardened ?: form)
+        // Nothing is spent in creative, so the position took over no powder either.
+        if (hardened != null && event.player.gameMode != GameMode.CREATIVE) {
+            val by = Attributed(event.player.uniqueId, Confidence.FACT)
+            sink(tookOver(positionOf(block), form, hardened, Cause.BLK_FORM, by, System.currentTimeMillis()))
+        }
         intend(
             event.player,
             Intent(
@@ -780,6 +773,14 @@ class ContainerCaptureListener(
                 holder = handSlot(event.player, event.hand),
             ),
         )
+    }
+
+    // Powder put into water or beside it stands there as concrete at once, with no event for the turn: the position takes
+    // over the powder and holds concrete, as where water reaches it later.
+    private fun hardened(event: BlockPlaceEvent): ByteArray? {
+        val powder = event.itemInHand.type
+        if (!Tag.CONCRETE_POWDERS.isTagged(powder) || event.block.type == powder) return null
+        return codec.shellOf(event.block.blockData)
     }
 
     // The snapshot walks the player's own slot numbering, so the hand is a holder as soon as the event names it.
@@ -1218,7 +1219,9 @@ class ContainerCaptureListener(
                 holder.heldBy(player.uniqueId) && stack.key.form.contentEquals(form)
             }?.key
         }
-        for (group in transactions(withoutForeignEnds(moves, shift), shift)) {
+        // A command changes the player's own slots alone.
+        val atWork = taken.firstOrNull { it.shift != null && it.untilTick == null }?.shift
+        for (group in transactions(withoutForeignEnds(moves, atWork, after.aside), shift)) {
             val kind = if (shift != null && group.size > 1) shift.kind else Kind.TRANSFER
             sink(group.map { transferOf(it, timestamp, kind) })
         }
@@ -1228,9 +1231,11 @@ class ContainerCaptureListener(
         // What was in view before the pass is asked as it stood just before its rows; what came into view with it, as it is.
         backfill(baseline.seen, timestamp - 1)
         backfill(after, timestamp)
-        // Only a command leaves a reason that can wait, so most passes have nothing to ask the tick for.
-        val waiting = taken.filter { it.untilTick != null && it !in spent }
-        val lingering = if (waiting.isEmpty()) waiting else currentTick().let { tick -> waiting.filter { it.lingers(tick) } }
+        keepLingering(player, taken, spent)
+    }
+
+    private fun keepLingering(player: Player, taken: List<Intent>, spent: Set<Intent>) {
+        val lingering = taken.filter { it.lingers(player) && it !in spent }
         if (lingering.isNotEmpty()) {
             for (intent in lingering) intents.add(player.uniqueId, intent)
             scheduleRecompute(player)
@@ -1255,9 +1260,7 @@ class ContainerCaptureListener(
      * whether anything was ever filed under it; one with nothing gets what it holds now as its first sight.
      */
     // The ledger is asked as of `at`, the moment `seen` stood, so what moved in or out of the box since does not
-    // hide that nothing was filed before it.
-    // ponytail: rows of a pass just before `at` may still sit in the writer's queue when the ledger is asked, and a
-    // box changed in that pass and seen for the first time this run is then filed twice.
+    // hide that nothing was filed before it. It answers after its writer caught up with the passes before this one.
     private fun backfill(seen: Snapshot, at: Long) {
         // Named in this very snapshot: its first sight is written already.
         val named = seen.named.values.mapTo(HashSet()) { it.owner }
@@ -1270,8 +1273,8 @@ class ContainerCaptureListener(
             try {
                 written(contentsRows(seen, owners.filterTo(HashSet()) { owner -> !filed(Nested(owner, 0), at) }, at))
             } catch (failure: Exception) {
-                // Asked again at the next sight rather than never.
-                asked.removeAll(owners)
+                // Asked again in a while: a full disk fails every pass over every open container.
+                if (plugin.isEnabled) plugin.server.asyncScheduler.runDelayed(plugin, { asked.removeAll(owners) }, 1, TimeUnit.MINUTES)
                 plugin.logger.log(Level.WARNING, "asking the ledger what containers it holds failed", failure)
             }
         }
@@ -1291,7 +1294,7 @@ class ContainerCaptureListener(
 
     private fun snapshot(player: Player, view: InventoryView, cursor: BukkitItemStack? = null): Snapshot {
         val stacks = LinkedHashMap<Holder, Stack>()
-        val containers = HashSet<UUID>()
+        val containers = HashMap<UUID, Holder>()
         val named = HashMap<Holder, Naming>()
         val top = view.topInventory
         val topHolder = topHolders(player, top)
@@ -1306,7 +1309,7 @@ class ContainerCaptureListener(
         val holders = playerHolders(player.uniqueId, inventory)
         for (slot in 0 until inventory.size) record(stacks, containers, named, holders(slot), inventory.getItem(slot))
         record(stacks, containers, named, PlayerCursor(player.uniqueId), cursor ?: (player.itemOnCursor as BukkitItemStack?))
-        return Snapshot(stacks, containers, named)
+        return Snapshot(stacks, containers.keys, named, containers.filterValues(::isForeign).keys)
     }
 
     // Bukkit hands out live mirrors of the server's stacks, so a snapshot has to turn every slot into
@@ -1318,7 +1321,7 @@ class ContainerCaptureListener(
     // cannot be reached to change without being taken out first.
     private fun record(
         into: MutableMap<Holder, Stack>,
-        containers: MutableSet<UUID>,
+        containers: MutableMap<UUID, Holder>,
         named: MutableMap<Holder, Naming>,
         holder: Holder,
         stack: BukkitItemStack?,
@@ -1336,7 +1339,7 @@ class ContainerCaptureListener(
         into[holder] = Stack(encoded.key, encoded.count)
         if (owner == null) return
         if (unnamed != null) named[holder] = Naming(unnamed, owner)
-        containers += owner
+        containers[owner] = holder
         for ((index, child) in contents) {
             val inside = codec.encode(child)
             into[Nested(owner, index)] = Stack(inside.key, inside.count)

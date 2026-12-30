@@ -3,12 +3,15 @@ package io.pfaumc.pfauprotect.check
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockPostings
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.Walk
 
 // The states that can stand in a position without an item ever having been made into one. A block row
 // stores a number standing for the whole state string, and the check has to be answerable against a
@@ -26,6 +29,14 @@ private val BACKS_NO_ITEM = AIRS + LIQUIDS + setOf(
     // stands in holds nothing, exactly as one it moved through does.
     "minecraft:piston_head",
 )
+
+// The ways for a block to come to stand that always book the item it came from. Behind any other (a command, creative
+// mode, growth, a rollback) there may be none, and taking such a block writes off what was never given.
+private val BOOKS_ITEM = setOf(Cause.BLK_PLAYER_PLACE, Cause.BLK_PISTON_EXTEND, Cause.BLK_PISTON_RETRACT)
+
+// The ways that put a block in place of the one standing, whose item is written off if it had one. Any other change of a
+// standing block (bark stripped, copper gone green) leaves its item where it was.
+private val REPLACES = setOf(Cause.BLK_COMMAND, Cause.BLK_CREATIVE_PLACE, Cause.BLK_PLUGIN, Cause.ROLLBACK)
 
 /**
  * Whether a position holding this state emptied: what stands there is something no item was ever made
@@ -73,8 +84,8 @@ private enum class Outcome { CHECKED, SETTLING, UNREADABLE, UNRECORDED, OVERDRAW
  */
 class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs) {
 
-    fun pass(limit: Int, now: Long): PlaneReport {
-        val page = ledger.blockPostings(limit)
+    fun pass(limit: Int, now: Long, own: Walk? = null): PlaneReport {
+        val page = ledger.blockPostings(limit, own)
         val gaps = ArrayList<PlaneGap>()
         val overdrawn = ArrayList<Overdraft>()
         val counts = page.positions.groupingBy { settle(it, now, gaps, overdrawn) }.eachCount()
@@ -97,27 +108,61 @@ class PlaneSync(private val ledger: RocksItemLog, private val blocks: BlockLogs)
         val fact = facts.sumOf { it.qty }
         val inferred = inferences.sumOf { it.qty }
         val newest = position.entries.maxOfOrNull { it.timestamp } ?: 0L
-        if (fact == 0 && inferred == 0) return Outcome.CHECKED
-        if (newest > now - SETTLE_MILLIS) return Outcome.SETTLING
-        val log = blocks.get(at.world) ?: return Outcome.UNREADABLE
-        // Below zero is the opposite fault, unless a block stood there before the block plane first saw the position.
-        if (fact <= 0 && inferred <= 0) {
-            val first = log.oldestAt(at.x, at.y, at.z)
-            if (first != null) {
-                val before = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, first.stateBefore) ?: return Outcome.UNREADABLE
-                if (!emptied(before)) return Outcome.UNRECORDED
-            }
-            overdrawn += Overdraft(at, fact, inferred)
-            return Outcome.OVERDRAWN
+        return when {
+            fact == 0 && inferred == 0 -> Outcome.CHECKED
+            newest > now - SETTLE_MILLIS -> Outcome.SETTLING
+            fact <= 0 && inferred <= 0 -> writtenOff(Overdraft(at, fact, inferred), overdrawn)
+            else -> compare(at, fact, inferred, now, gaps)
         }
-        val standing = log.standingAt(at.x, at.y, at.z)
-        if (standing.torn) return Outcome.UNREADABLE
-        // A block placed before this plane existed, or by a path the block capture does not cover, is
-        // not this check's business, and reporting it would drown the finding that is.
-        val row = standing.row ?: return Outcome.UNRECORDED
-        if (row.timestamp > now - SETTLE_MILLIS) return Outcome.SETTLING
-        val state = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) ?: return Outcome.UNREADABLE
-        if (emptied(state)) gaps += PlaneGap(at, state, fact, inferred)
-        return Outcome.CHECKED
     }
+
+    // Nothing is held: the item plane only wrote off, so there is no holding to compare with what stands.
+    private fun writtenOff(owed: Overdraft, overdrawn: MutableList<Overdraft>): Outcome {
+        val log = blocks.get(owed.at.world) ?: return Outcome.UNREADABLE
+        val outcome = overspent(log, owed.at, -(owed.fact + owed.inferred))
+        if (outcome == Outcome.OVERDRAWN) overdrawn += owed
+        return outcome
+    }
+
+    private fun compare(at: WorldBlock, fact: Int, inferred: Int, now: Long, gaps: MutableList<PlaneGap>): Outcome {
+        val standing = blocks.get(at.world)?.standingAt(at.x, at.y, at.z)
+        if (standing == null || standing.torn) return Outcome.UNREADABLE
+        val row = standing.row
+        return when {
+            // A block placed before this plane existed, or by a path the block capture does not cover, is
+            // not this check's business, and reporting it would drown the finding that is.
+            row == null -> Outcome.UNRECORDED
+            row.timestamp > now - SETTLE_MILLIS -> Outcome.SETTLING
+            else -> stateOf(row.stateAfter)?.let { state ->
+                if (emptied(state)) gaps += PlaneGap(at, state, fact, inferred)
+                Outcome.CHECKED
+            } ?: Outcome.UNREADABLE
+        }
+    }
+
+    // Below zero is the opposite fault, unless as many blocks came to stand there with no item booked for them, or
+    // one stood there before the block plane first saw the position.
+    private fun overspent(log: BlockLog, at: WorldBlock, owed: Int): Outcome {
+        var outcome = Outcome.OVERDRAWN
+        var unbooked = 0
+        var first = true
+        log.walkAt(at.x, at.y, at.z) { row ->
+            val before = row?.let { stateOf(it.stateBefore) }
+            val after = row?.let { stateOf(it.stateAfter) }
+            when {
+                before == null || after == null -> outcome = Outcome.UNREADABLE
+                first && !emptied(before) -> outcome = Outcome.UNRECORDED
+                unbooked(row.cause, before, after) -> unbooked++
+            }
+            first = false
+            if (unbooked >= owed) outcome = Outcome.CHECKED
+            outcome == Outcome.OVERDRAWN
+        }
+        return outcome
+    }
+
+    private fun unbooked(cause: Cause, before: String, after: String) = cause !in BOOKS_ITEM && !emptied(after) &&
+        (emptied(before) || cause in REPLACES && blockNameOf(after) != blockNameOf(before))
+
+    private fun stateOf(id: Int): String? = ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id)
 }

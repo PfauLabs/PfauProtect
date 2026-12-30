@@ -31,18 +31,14 @@ class CommandsTest {
     }
 
     @Test
-    fun `item and loot name a player only when they reach into one`() {
-        val replace = commandUse(commandWords("item replace entity Steve weapon.mainhand with stone"))!!
-        assertEquals("Steve", replace.targets)
-        assertEquals(Cause.CMD_ITEM_REPLACE, replace.gain)
-        assertEquals(Cause.CMD_ITEM_REPLACE, replace.loss)
-        val modify = commandUse(commandWords("item modify entity Steve weapon.mainhand minecraft:enchant"))!!
-        assertEquals("Steve", modify.targets)
-        assertEquals(Cause.CMD_ITEM_MODIFY, modify.change)
-        assertNull(commandUse(commandWords("item replace block 0 64 0 container.0 with stone")))
+    fun `loot names a player only when it reaches into one`() {
         val loot = commandUse(commandWords("loot give Steve loot minecraft:chests/simple_dungeon"))!!
         assertEquals("Steve", loot.targets)
         assertEquals(Cause.CMD_LOOT, loot.gain)
+        val replaced = commandUse(commandWords("loot replace entity Steve weapon.mainhand loot minecraft:chests/simple_dungeon"))!!
+        assertEquals("Steve", replaced.targets)
+        assertEquals(Cause.CMD_LOOT to Cause.CMD_LOOT, replaced.gain to replaced.loss)
+        assertNull(commandUse(commandWords("loot replace block 0 64 0 container.0 loot minecraft:chests/simple_dungeon")))
         assertNull(commandUse(commandWords("loot spawn 0 64 0 loot minecraft:chests/simple_dungeon")))
         assertNull(commandUse(commandWords("tp Steve 0 64 0")))
     }

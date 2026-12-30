@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.check
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.SweepReport
+import io.pfaumc.pfauprotect.storage.Walk
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Level
@@ -66,6 +67,14 @@ internal class Passes(
     // names each overdraft once a start: what it names after the first cycle is news.
     private val overdraftsNamed: MutableSet<Overdraft> = ConcurrentHashMap.newKeySet()
 
+    // Of a pass run by hand: from the first row on, and after the round limit from where the last one stopped. One at a time,
+    // or each of two would skip what the other read and call it checked.
+    private val ledgerWalk = Walk()
+    private val planeWalk = Walk()
+
+    // What was settling as the other went by is behind that one.
+    private val recentWalk = Walk()
+
     fun logLedgerPass() = logPass { checkLedger(1, it) }
 
     fun logPlanePass() = logPass { checkPlanes(1, false, it) }
@@ -82,8 +91,10 @@ internal class Passes(
     // rather than once the ledger is already being read in anger; /pp verify runs rounds to the end.
     // [hide]: the one reading may not see coordinates, and a ledger gap names its holders by them.
     fun checkLedger(rounds: Int, report: (String, String) -> Unit, hide: Boolean = false): Boolean {
-        val totals = LedgerTotals(inRounds(rounds, { it.reachedEnd }) { ledger.sweep(SWEEP_ENTRIES) })
         val whole = rounds > 1
+        val totals = LedgerTotals(
+            inRounds(rounds, { it.reachedEnd }, ledgerWalk.takeIf { whole }) { ledger.sweep(SWEEP_ENTRIES, it) },
+        )
         if (!whole && !totals.found && !totals.cameRound) return false
         report(
             "Transaction invariant: ${totals.checked} entries, ${totals.gaps.size} gaps, ${totals.unreadable} unreadable.",
@@ -104,9 +115,13 @@ internal class Passes(
     fun checkPlanes(rounds: Int, judgeRecent: Boolean, report: (String, String) -> Unit, hide: Boolean = false): Boolean {
         // Reading as though a settle window's worth of time had already passed is what lets a position
         // touched a moment ago be judged at all.
-        val now = System.currentTimeMillis() + if (judgeRecent) SETTLE_MILLIS else 0
-        val totals = PlaneTotals(inRounds(rounds, { it.reachedEnd }) { planes.pass(PLANE_POSTINGS, now) })
+        val ahead = if (judgeRecent) SETTLE_MILLIS else 0
         val whole = rounds > 1
+        val totals = PlaneTotals(
+            inRounds(rounds, { it.reachedEnd }, (if (judgeRecent) recentWalk else planeWalk).takeIf { whole }) {
+                planes.pass(PLANE_POSTINGS, System.currentTimeMillis() + ahead, it)
+            },
+        )
         if (!whole && !totals.found && !totals.cameRound) return false
         reportPlaneTotals(totals, report)
         reportAll(totals.gaps, report) { gapLine(it, hide) }
@@ -161,8 +176,8 @@ internal class Passes(
             "  перерасход в $world на $spot: в плоскости предметов подтверждённых ${overdraft.fact} и выведенных ${overdraft.inferred}"
     }
 
-    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, round: () -> R): List<R> =
-        buildList { do add(round()) while (size < rounds && !reachedEnd(last())) }
+    private inline fun <R> inRounds(rounds: Int, reachedEnd: (R) -> Boolean, walk: Walk?, round: (Walk?) -> R): List<R> =
+        synchronized(walk ?: Any()) { buildList { do add(round(walk)) while (size < rounds && !reachedEnd(last())) } }
 
     private inline fun <T> reportAll(items: List<T>, report: Report, line: (T) -> Line) {
         for (item in items.take(SWEEP_GAPS_LOGGED)) {

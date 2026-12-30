@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.allayFollowing
+import io.pfaumc.pfauprotect.attribution.passing
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
@@ -30,13 +31,10 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
-import net.minecraft.server.network.Filterable
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.Items
-import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
@@ -44,6 +42,7 @@ import net.minecraft.world.level.block.entity.CampfireBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.entity.SignBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.ChestType
 import org.bukkit.util.Vector
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -71,12 +70,13 @@ class RollbackRulesTest {
     private fun step(before: String, after: String) = Step(before, after, null)
 
     private fun planOf(vararg steps: Step, origin: String? = null) =
-        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), first = origin?.let(::Beginning))
+        PositionPlan(WorldBlock(world, 1, 64, 1), steps.toList(), around = Around(origin?.let(::Beginning)))
 
     private fun counted(standing: String, payload: ByteArray? = null, vararg steps: Step): Pair<Tally, Boolean> {
         val plan = planOf(*steps)
         val tally = Tally()
-        val changes = tally.count(plan, decide(standing, payload, { false }, plan))
+        val decision = decide(standing, payload, { false }, plan)
+        val changes = tally.count(plan, decision).also { if (it) tally.countChanged(plan, decision) }
         return tally to changes
     }
 
@@ -104,6 +104,12 @@ class RollbackRulesTest {
         val settled = settle(LAVA, listOf(lava, step(STONE, AIR)))
         assertSame(lava, settled.back)
         assertTrue(settled.conflict)
+
+        // He put dynamite there and she set it off. It is his work she would be taken back over, and no dynamite goes back.
+        val fuse = Step("minecraft:tnt[unstable=false]", AIR, null, by = By.FUSE)
+        val blown = settle(AIR, listOf(fuse, step(STONE, AIR)))
+        assertNull(blown.back)
+        assertTrue(blown.conflict)
     }
 
     // A fence joins its new neighbours without a row of its own, and it is still the fence the row put
@@ -188,6 +194,14 @@ class RollbackRulesTest {
         val rebuilt = listOf(step(AIR, loose), step(joined, AIR))
         assertEquals(joined, settle(loose, rebuilt, joined).back?.before)
         assertNull(settle(joined, rebuilt, joined).back)
+    }
+
+    @Test
+    fun `a vine back with fewer sides than at the origin is not as it was`() {
+        val (both, one) = listOf(true, false).map { "minecraft:vine[east=$it,north=true,south=false,up=false,west=false]" }
+        val regrown = listOf(step(AIR, one), step(both, AIR))
+        assertEquals(both, settle(one, regrown, both).back?.before)
+        assertNull(settle(both, regrown, both).back)
     }
 
     @Test
@@ -287,7 +301,7 @@ class RollbackRulesTest {
         assertEquals(board, rewrittenBack.target, "the text is back already, the water is not")
         assertSame(old, rewrittenBack.settled.back?.payloadBefore)
         val (water, text) = Step(board, wet, sign("'new'")) to Step(board, board, old, payloadAfter = sign("'new'"))
-        val earlier = Step(board, board, sign("'bob'"), rollback = true, payloadAfter = old)
+        val earlier = Step(board, board, sign("'bob'"), by = By.ROLLBACK, payloadAfter = old)
         val past = decide(wet, old, { false }, planOf(water, text, earlier))
         assertSame(old, past.settled.back?.payloadBefore, "not past the earlier rollback, to what it undid")
         assertFalse(past.settled.conflict)
@@ -342,6 +356,7 @@ class RollbackRulesTest {
             "t:1h r:global" to "give user:",
             "t:1h r:5 amount:>=8" to "amount:",
             "t:1h r:5 rolledback:no" to "rolledback:",
+            "t:1h r:5 part:contents" to "part:",
             "t:1h r:5 a:steal" to "action:steal",
             EventRef(1, 0, 64, 0, T0).toString() to null,
             "t:1h r:5" to null,
@@ -370,14 +385,15 @@ class RollbackRulesTest {
         val chest = Blocks.CHEST.defaultBlockState()
         fun difference() = rollbackDifference(world, alice, T0)
 
-        val nothing = difference().apply { add(1, 64, 1, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(null))) }
+        val at = BlockPos(1, 64, 1)
+        val nothing = difference().apply { add(at, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(null))) }
         val mark = givenBackRows(nothing, back, alice).single()
         assertTrue(mark.from == Void && mark.to == Void && mark.cause == Cause.ROLLBACK, "${mark.from} -> ${mark.to}")
         assertEquals(given, mark.reverts)
         assertTrue(givenBackRows(nothing, GivenBack(), alice).isEmpty())
 
         val stack = ItemKey(diamond, null) to 7
-        val filled = difference().apply { add(1, 64, 1, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(stack))) }
+        val filled = difference().apply { add(at, Standing(chest, null, listOf(null)), Standing(chest, null, listOf(stack))) }
         val rows = givenBackRows(filled, back, alice)
         assertEquals(listOf(Container(world, 1, 64, 1, 0)), rows.map { it.to })
         assertTrue(rows.all { it.cause == Cause.ROLLBACK && it.from == Void && it.qty == 7 }, "$rows")
@@ -385,17 +401,13 @@ class RollbackRulesTest {
 
         val stone = Standing(Blocks.STONE.defaultBlockState(), null, null)
         val air = Standing(Blocks.AIR.defaultBlockState(), null, null)
-        val dug = difference().apply { add(1, 64, 2, stone, air) }
+        val dug = difference().apply { add(BlockPos(1, 64, 2), stone, air) }
         assertEquals(listOf(Cause.ROLLBACK), dug.rows.map { it.cause })
         assertEquals(listOf(WorldBlock(world, 1, 64, 2)), dug.replaced)
-        val over = difference().apply { add(1, 64, 2, air, stone) }
-        assertEquals(emptyList<WorldBlock>() to listOf(WorldBlock(world, 1, 64, 2)), over.replaced to over.overAir)
-        val wet = difference().apply { add(1, 64, 2, air, Standing(Blocks.WATER.defaultBlockState(), null, null)) }
-        assertEquals(1, wet.replaced.size, "another block may be put down into it at once")
+        val over = difference().apply { add(BlockPos(1, 64, 2), air, stone) }
+        assertEquals(listOf(WorldBlock(world, 1, 64, 2)), over.replaced, "the note of a block another plugin took may be there")
     }
 
-    // A stolen stack goes back into the slot it left; when somebody has filled that slot since, it goes
-    // wherever else in the same chest it fits, and what fits nowhere is said rather than lost quietly.
     @Test
     fun `a slot posting goes back into its own slot first and then wherever it fits`() {
         val chest = ContainerSlots(SimpleContainer(3))
@@ -407,7 +419,9 @@ class RollbackRulesTest {
         assertEquals(64, putBack(chest, 1, diamonds, 64) { false })
         assertEquals(64, chest.get(0).count, "topped up where the same item already lay")
         assertEquals(10, chest.get(2).count, "and the rest into the free slot")
-        assertEquals(54, putBack(chest, 1, diamonds, 200) { false }, "54 more fit, the rest has no room")
+        assertEquals(0, putBack(chest, 1, diamonds, 55) { false }, "54 more fit, and a posting goes back whole or not at all")
+        assertEquals(10, chest.get(2).count)
+        assertEquals(54, putBack(chest, 1, diamonds, 54) { false })
     }
 
     @Test
@@ -423,61 +437,6 @@ class RollbackRulesTest {
         assertNull(slotsOf(SignBlockEntity(BlockPos(3, 64, 1), Blocks.OAK_SIGN.defaultBlockState())))
     }
 
-    private fun lectern(book: Boolean) = "minecraft:lectern[facing=south,has_book=$book,powered=false]"
-
-    private fun page(number: Int) = bytesOf(TagParser.parseCompoundFully("{Page:$number}"))
-
-    @Test
-    fun `a page turned goes back, unless somebody turned it since`() {
-        val state = lectern(book = true)
-        val plan = planOf(Step(state, state, page(0), payloadAfter = page(2)), origin = state)
-        fun decided(live: Int) = decide(state, page(live), { true }, plan)
-
-        val turned = decided(live = 2)
-        assertEquals(listOf(0, true, false), listOf(turned.page, turned.retagged, turned.reshaped))
-        assertFalse(decided(live = 0).let { it.retagged || it.settled.conflict }, "back already")
-        assertTrue(decided(live = 1).let { it.settled.conflict && !it.retagged })
-    }
-
-    // Taken off the lectern the book leaves no page behind, and put back it opens at the first one.
-    @Test
-    fun `a page turned before the book was taken goes back with the book`() {
-        val state = lectern(book = true)
-        val book = Refill(ledgerEntry(Container(world, 1, 64, 1, 0), PlayerInv(alice, 0)).copy(qty = -1), diamond)
-        val steps = listOf(Step(state, state, page(1), payloadAfter = page(2)))
-        fun decided(vararg refills: Refill): Decision {
-            val at = WorldBlock(world, 1, 64, 1)
-            val plan = PositionPlan(at, steps, refills.toList(), first = Beginning(state))
-            return decide(lectern(book = false), bytesOf(CompoundTag()), { true }, plan)
-        }
-
-        val returned = decided(book)
-        assertEquals(1, returned.page)
-        assertTrue(returned.retagged && !returned.reshaped, "the book put back marks the lectern itself")
-        assertTrue(decided().let { it.settled.conflict && it.page == null }, "taken by somebody else, it stays taken")
-        val broken = decide(AIR, null, { false }, planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2))))
-        assertEquals(1 to state, broken.page to broken.target)
-        // Bob put a lectern and a book of his own where hers was broken.
-        val hers = planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2)))
-        val another = decide(state, page(3), { true }, hers)
-        assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
-    }
-
-    @Test
-    fun `a lectern opened at a page keeps its book`() {
-        val lectern = LecternBlockEntity(BlockPos(1, 64, 1), Blocks.LECTERN.defaultBlockState())
-        openAt(lectern, 2, ServerRegistries.access)
-        assertTrue(lectern.book.isEmpty)
-        val book = NmsItemStack(Items.WRITABLE_BOOK)
-        book.set(DataComponents.WRITABLE_BOOK_CONTENT, WritableBookContent(List(3) { Filterable.passThrough("page $it") }))
-        lectern.setBook(book)
-
-        openAt(lectern, 2, ServerRegistries.access)
-
-        assertEquals(2, lectern.page)
-        assertTrue(NmsItemStack.matches(book, lectern.book))
-    }
-
     @Test
     fun `a slot posting taken out is looked for in the whole chest`() {
         val chest = ContainerSlots(SimpleContainer(3))
@@ -488,30 +447,33 @@ class RollbackRulesTest {
         assertTrue(chest.get(2).isEmpty)
     }
 
+    // Lit or not is its neighbours' doing, and no change of the griefer's.
     @Test
-    fun `a rollback puts redstone back with no signal in it`() {
-        assertEquals(
-            "minecraft:comparator[facing=west,mode=subtract,powered=false]",
-            quiet("minecraft:comparator[facing=west,mode=subtract,powered=true]"),
+    fun `a torch goes back as it was and is no change for being lit`() {
+        val out = "minecraft:redstone_torch[lit=false]"
+        val plan = PositionPlan(WorldBlock(world, 1, 64, 1), listOf(Step(out, AIR, null)))
+        assertEquals(out, decide(AIR, null, { false }, plan).state)
+        assertNull(decide("minecraft:redstone_torch[lit=true]", null, { false }, plan).state)
+    }
+
+    // The griefer broke the wire by the lever: the signal comes back over the wires that stayed, to the lamp four blocks on, to
+    // the dispenser held through a block, and to the repeater it had locked.
+    @Test
+    fun `what a late signal would turn over is found along the wire`() {
+        fun at(x: Int, z: Int = 0) = BlockPos(x, 64, z)
+        val wire = Blocks.REDSTONE_WIRE.defaultBlockState()
+        val bulb = Blocks.COPPER_BULB.weathering().unaffected().defaultBlockState()
+        val held = Blocks.DISPENSER.defaultBlockState().setValue(BlockStateProperties.TRIGGERED, true)
+        val locked = Blocks.REPEATER.defaultBlockState().setValue(BlockStateProperties.LOCKED, true)
+        val around = mapOf(
+            at(0) to wire, at(1) to wire, at(2) to wire, at(3) to wire, at(4) to bulb,
+            at(3, 1) to Blocks.STONE.defaultBlockState(), at(3, 2) to held, at(2, -1) to locked,
+            at(1, 1) to Blocks.DISPENSER.defaultBlockState(), at(9) to bulb,
         )
-        assertEquals(
-            "minecraft:redstone_wire[east=side,north=none,power=0,south=side,west=none]",
-            quiet("minecraft:redstone_wire[east=side,north=none,power=15,south=side,west=none]"),
-        )
-        assertEquals("minecraft:observer[facing=north,powered=false]", quiet("minecraft:observer[facing=north,powered=true]"))
-        assertEquals("minecraft:redstone_torch[lit=true]", quiet("minecraft:redstone_torch[lit=false]"))
-        // A leaf's distance is its neighbours'; one a player placed keeps it, never decaying anyway.
-        assertEquals(
-            "minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]",
-            quiet("minecraft:oak_leaves[distance=7,persistent=false,waterlogged=false]"),
-        )
-        for (kept in listOf(
-            "minecraft:lever[face=floor,facing=east,powered=true]",
-            "minecraft:light_weighted_pressure_plate[power=4]",
-            "minecraft:dispenser[facing=east,triggered=true]",
-            "minecraft:oak_leaves[distance=7,persistent=true,waterlogged=false]",
-            "minecraft:stone",
-        )) assertEquals(kept, quiet(kept))
+        val chunk = ChunkPlan(0, 0, emptyList())
+        chunk.changed[at(0)] = Blocks.AIR.defaultBlockState()
+        chunk.noteHeld { around[it] ?: Blocks.AIR.defaultBlockState() }
+        assertEquals(mapOf(at(4) to bulb, at(3, 2) to held, at(2, -1) to locked), chunk.held)
     }
 
     @Test
@@ -552,15 +514,16 @@ class RollbackRulesTest {
     @Test
     fun `a block standing as it stood gets its tag back unless its slots carry what it held`() {
         val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
-        val written = Step(sign, sign, byteArrayOf(1))
+        val (old, new) = listOf("old", "new").map { said -> bytesOf(CompoundTag().apply { putString("said", said) }) }
+        val written = Step(sign, sign, old)
         val plan = planOf(written)
 
-        val retagged = decide(sign, byteArrayOf(2), { false }, plan)
+        val retagged = decide(sign, new, { false }, plan)
         assertFalse(retagged.reshaped)
         assertTrue(retagged.retagged)
-        assertFalse(decide(sign, byteArrayOf(2), { true }, plan).retagged, "a container's contents are its postings' to give back")
-        assertFalse(decide(sign, byteArrayOf(1), { false }, plan).retagged)
-        assertEquals(listOf(1, 0), counted(sign, byteArrayOf(2), written).first.let { listOf(it.changed, it.undone.size) })
+        assertFalse(decide(sign, new, { true }, plan).retagged, "a container's contents are its postings' to give back")
+        assertFalse(decide(sign, old, { false }, plan).retagged)
+        assertEquals(listOf(1, 0), counted(sign, new, written).first.let { listOf(it.changed, it.undone.size) })
     }
 
     @Test
@@ -578,28 +541,28 @@ class RollbackRulesTest {
             hopper,
             carried,
             arrived,
-        )) tally.giveBack(r, null, removedHere = true, given) { error("no container to move into") }
+        )) tally.giveBack(r, null, removedHere = Held(null), given) { error("no container to move into") }
 
         assertEquals(listOf(PostingRef(9, 0), PostingRef(9, 1), PostingRef(9, 2)), given.postings)
         assertTrue(given.marker.contentEquals(diamond))
         assertEquals(0, tally.missed)
         assertEquals(
-            listOf(player to 2, arrived.lead to -4),
+            listOf(hopper.lead to 3, player to 2, arrived.lead to -4),
             tally.traces.map {
                 it.lead to it.qty
             },
-            "a stop on the way is undone there, not followed",
+            "where the far end of a hop is undone too, the two cancel out when the debts are read",
         )
 
         val left = Tally()
         val none = GivenBack()
-        left.giveBack(hopper, null, removedHere = false, none) { error("no container to move into") }
+        left.giveBack(hopper, null, removedHere = null, none) { error("no container to move into") }
         assertEquals(1, left.missed, "a container that went some other way leaves the posting unmet")
         assertTrue(none.postings.isEmpty())
 
         val short = Tally()
         val some = GivenBack()
-        short.giveBack(hopper, ContainerSlots(SimpleContainer(1)), removedHere = false, some) { 1 }
+        short.giveBack(hopper, ContainerSlots(SimpleContainer(1)), removedHere = null, some) { 1 }
         assertEquals(1, short.missed)
         assertEquals(listOf(PostingRef(9, 0)), some.postings)
         assertEquals(listOf(1), short.traces.map { it.qty }, "what moved is followed, not what was asked")
@@ -618,6 +581,16 @@ class RollbackRulesTest {
             pairChests(put, { world[it] ?: Blocks.AIR.defaultBlockState() }) { true }
 
         assertEquals(mapOf(right to chest(ChestType.RIGHT)), pair(mapOf(left to chest(ChestType.LEFT), right to chest(ChestType.SINGLE))))
+        assertEquals(
+            mapOf(right to chest(ChestType.RIGHT)),
+            pair(mapOf(left to chest(ChestType.LEFT), right to chest(ChestType.SINGLE)), put = listOf(right)),
+            "the other half is back already, from another chunk",
+        )
+        assertEquals(
+            mapOf(left to chest(ChestType.SINGLE)),
+            pair(mapOf(left to chest(ChestType.LEFT)), put = listOf(right)),
+            "and that one never came",
+        )
         assertEquals(mapOf(left to chest(ChestType.SINGLE)), pair(mapOf(left to chest(ChestType.LEFT))))
         assertEquals(
             mapOf(left to chest(ChestType.SINGLE)),
@@ -676,7 +649,7 @@ class RollbackRulesTest {
         val stamp = 10_000L
         val marks = Marks(intArrayOf(7), longArrayOf(stamp + 1), LongArray(0))
         val clamped = markSpan(Step(STONE, AIR, null, stamp))
-        val own = markSpan(Step(AIR, STONE, null, stamp, rollback = true))
+        val own = markSpan(Step(AIR, STONE, null, stamp, by = By.ROLLBACK))
         assertTrue(marks.markedDuring(7, clamped.first, clamped.last))
         assertFalse(marks.markedDuring(7, own.first, own.last))
     }

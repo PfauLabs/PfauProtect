@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
+import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
@@ -15,10 +16,17 @@ import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
+import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
@@ -100,6 +108,39 @@ class RollbackWindowTest : PlannedRollbacks() {
         assertEquals(leaf, settle(AIR, position.steps, position.origin).back?.before)
     }
 
+    // An unopened chest a command put another over lost its loot to nobody. A hand's break drops it, and a rollback since has
+    // given the table back: somebody may have had the loot of it.
+    @Test
+    fun `a chest is taken for wiped only by a command and only once`() {
+        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+        val table = bytesOf(TagParser.parseCompoundFully("{LootTable:\"minecraft:chests/simple_dungeon\"}"))
+        val none = bytesOf(TagParser.parseCompoundFully("{}"))
+        fun over(x: Int, cause: Cause, at: Long) =
+            log.submit(listOf(BlockChange(x, 64, 1, chest, chest, cause, at, actor = alice, payloadBefore = table, payloadAfter = none)))
+        over(1, Cause.BLK_COMMAND, T0)
+        over(2, Cause.BLK_PLAYER_BREAK, T0)
+        over(3, Cause.BLK_COMMAND, T0)
+        over(4, Cause.BLK_COMMAND, T0)
+        for (x in 3..4) {
+            log.submit(listOf(BlockChange(x, 64, 1, chest, chest, Cause.ROLLBACK, T0 + 500, payloadBefore = none, payloadAfter = table)))
+        }
+        // That one was undone.
+        over(4, Cause.ROLLBACK, T0 + 600)
+        // The empty one broken since and put back: that rollback had nothing to do with the table.
+        over(6, Cause.BLK_COMMAND, T0)
+        log.submit(listOf(BlockChange(6, 64, 1, AIR, chest, Cause.ROLLBACK, T0 + 600, payloadAfter = none)))
+        // An unopened chest where Alice had broken one.
+        val gone = BlockChange(5, 64, 1, chest, AIR, Cause.BLK_PLAYER_BREAK, T0, actor = alice, payloadBefore = none)
+        log.submit(listOf(gone))
+        log.submit(listOf(BlockChange(5, 64, 1, AIR, chest, Cause.BLK_COMMAND, T0 + 1, actor = alice, payloadAfter = table)))
+        log.drain()
+
+        val wiped = positions(around(rollbackFilter(alice), to = T0 + 100)).associate { it.at.x to it.wiped }
+        assertEquals(mapOf(1 to true, 2 to false, 3 to false, 4 to true, 5 to false, 6 to true), wiped)
+        val over = positions(around(rollbackFilter(alice))).single { it.at.x == 5 }
+        assertTrue(decide(chest, table, { true }, over).retagged, "the table goes with the command that brought it")
+    }
+
     // A rewritten text leaves the state as it was, so the walk goes by the text. The window takes in what comes from
     // 50 to 150.
     @Test
@@ -120,6 +161,151 @@ class RollbackWindowTest : PlannedRollbacks() {
     @Test
     fun `a sign goes back to the window's start with the rollback of a place`() {
         assertEquals("a", rewritten("x>a alice 0", "a>b alice 100", "b>x ROLLBACK 120", of = rollbackFilter()))
+    }
+
+    // Bob hung the door inside the window and she opened it: what she did to it since is hers to undo.
+    @Test
+    fun `a block somebody put before the players changed it is not taken for a later one`() {
+        fun door(open: Boolean) = "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]"
+        log.submit(BlockChange(1, 64, 1, AIR, door(false), Cause.BLK_PLAYER_PLACE, T0, actor = bob))
+        log.submit(BlockChange(1, 64, 1, door(false), door(true), Cause.BLK_PLAYER_USE, T0 + 100, actor = alice))
+        log.drain()
+
+        val decision = decide(door(true), null, { false }, positions(around(rollbackFilter(alice))).single())
+        assertFalse(decision.settled.conflict)
+        assertEquals(door(false), decision.target)
+    }
+
+    // A door she opened and shut all evening, then broke in the window: it goes back as she first found it.
+    @Test
+    fun `a place touched many times before the window goes back to how it was first found`() {
+        fun door(open: Boolean) = "minecraft:oak_door[facing=south,half=lower,hinge=left,open=$open,powered=false]"
+        fun played(x: Int, times: Int) {
+            for (n in 0 until times) {
+                log.submit(BlockChange(x, 64, 1, door(n % 2 == 1), door(n % 2 == 0), Cause.BLK_PLAYER_USE, T0 + n, actor = alice))
+            }
+            log.submit(BlockChange(x, 64, 1, door(times % 2 == 1), AIR, Cause.BLK_PLAYER_BREAK, T0 + 100_000, actor = alice))
+        }
+        played(1, 71)
+        played(3, 5_001)
+        log.drain()
+
+        val origins = positions(around(rollbackFilter(alice), from = T0 + 50_000)).associate { it.at.x to it.origin }
+        assertEquals(mapOf(1 to door(false), 3 to null), origins)
+    }
+
+    // Bob broke Alice's stone and put his own there: it stands just as hers did, and is his. So it is where he did it
+    // after the window closed, and where grass took his dirt since. Her own later block, one nature or an earlier
+    // rollback left, and air he left behind are no such thing.
+    @Test
+    fun `the same block somebody else put there since is theirs`() {
+        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) = changes.forEachIndexed { n, (before, after, by) ->
+            log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
+        }
+        val hers = Cause.BLK_PLAYER_PLACE to alice
+        val his = Cause.BLK_PLAYER_PLACE to bob
+        val broke = Cause.BLK_PLAYER_BREAK to bob
+        val sheBroke = Cause.BLK_PLAYER_BREAK to alice
+        rows(1, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, his))
+        rows(3, Triple(AIR, DIRT, hers), Triple(DIRT, AIR, broke), Triple(AIR, DIRT, his), Triple(DIRT, GRASS, Cause.BLK_GROW to null))
+        rows(5, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, hers))
+        rows(7, Triple(AIR, STONE, his), Triple(STONE, AIR, sheBroke), Triple(AIR, DIRT, his), Triple(DIRT, AIR, broke))
+        rows(9, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, Cause.ROLLBACK to bob))
+        rows(11, Triple(AIR, STONE, hers), Triple(STONE, AIR, broke), Triple(AIR, STONE, his), Triple(STONE, AIR, sheBroke))
+        val (pushed, pulled) = (Cause.BLK_PISTON_EXTEND to bob) to (Cause.BLK_PISTON_RETRACT to bob)
+        rows(13, Triple(AIR, STONE, hers), Triple(STONE, AIR, pushed), Triple(AIR, STONE, pulled))
+        log.drain()
+
+        fun undone(x: Int, standing: String, to: Long) =
+            decide(standing, null, { false }, positions(around(rollbackFilter(alice), to = to)).single { it.at.x == x })
+        for (to in listOf(T0 + 50, Long.MAX_VALUE)) {
+            assertTrue(undone(1, STONE, to).settled.conflict, "to $to")
+            assertNull(undone(1, STONE, to).target)
+            assertTrue(undone(3, GRASS, to).settled.conflict, "to $to")
+            assertEquals(AIR, undone(5, STONE, to).target, "to $to")
+            assertEquals(AIR, undone(9, STONE, to).target, "to $to")
+        }
+        assertEquals(STONE, undone(7, AIR, Long.MAX_VALUE).target)
+        assertEquals(STONE, undone(11, AIR, Long.MAX_VALUE).target, "his block, not the air under hers")
+        assertEquals(AIR, undone(13, STONE, Long.MAX_VALUE).target, "moved out and back by a piston")
+    }
+
+    // Alice's fire took planks a command had set, her lava ran in, and a rollback put the planks back. Asked again it finds
+    // them as they were, and nobody who took the place since.
+    @Test
+    fun `what an earlier rollback put back is not somebody else's later change`() {
+        val planks = "minecraft:oak_planks"
+        val lava = "minecraft:lava[level=8]"
+        val changes = listOf(
+            Triple(AIR, planks, Cause.BLK_COMMAND to null),
+            Triple(planks, AIR, Cause.BLK_FIRE_BURN to alice),
+            Triple(AIR, lava, Cause.BLK_LIQUID_FLOW to alice),
+            Triple(lava, planks, Cause.ROLLBACK to bob),
+        )
+        for ((n, change) in changes.withIndex()) {
+            val (before, after, by) = change
+            log.submit(BlockChange(1, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second))
+        }
+        log.drain()
+
+        for (from in listOf(0, T0 + 50)) {
+            val again = decide(planks, null, { false }, positions(around(rollbackFilter(alice), from = from)).single())
+            assertEquals(false to null, again.settled.conflict to again.state, "from $from")
+        }
+    }
+
+    // Alice broke Bob's chest and made off with what was in it. He built stone over it, and she broke that too: the stone
+    // goes back, and the chest it stands in place of cannot take its diamonds, nor is what it was made of hers to give.
+    @Test
+    fun `what a block built over since gave up is left with whoever has it`() {
+        val chest = "minecraft:chest[facing=south,type=single,waterlogged=false]"
+        val at = WorldBlock(world, 1, 64, 1)
+        val changes = listOf(chest to AIR, AIR to STONE, STONE to AIR).withIndex()
+        for ((n, change) in changes) {
+            val by = if (n == 1) Cause.BLK_PLAYER_PLACE to bob else Cause.BLK_PLAYER_BREAK to alice
+            log.submit(BlockChange(1, 64, 1, change.first, change.second, by.first, T0 + 100L * n, actor = by.second))
+        }
+        log.drain()
+        val (box, diamond, stone) = Triple(byteArrayOf(1), byteArrayOf(2), byteArrayOf(3))
+        shared.submit(Transfer(Cause.BLOCK_DROP, at, Void, box, null, 1, T0, actor = alice))
+        val fell = ItemEntityRef(UUID.randomUUID())
+        shared.submit(Transfer(Cause.CONTAINER_BREAK_DROP, Container(world, 1, 64, 1, 0), fell, diamond, null, 10, T0 + 40))
+        shared.submit(Transfer(Cause.BLOCK_DROP, at, Void, stone, null, 1, T0 + 200, actor = alice))
+        shared.drain()
+
+        val plan = positions(around(rollbackFilter(alice))).single()
+        assertEquals(STONE, decide(AIR, null, { false }, plan).target)
+        assertEquals(emptyList<Int>(), plan.refills.map { it.qty })
+        assertEquals(listOf(shared.forms.lookup(stone)), plan.gone.breaks.map { it.itemFormId })
+    }
+
+    // Alice broke stone, Bob put dirt there, she broke that, and a rollback put it back: it is Bob's again, whether she broke
+    // it once more or not. What the stone gave up stays with her, as the stone is not coming back.
+    @Test
+    fun `a block an earlier rollback put back is whose it was`() {
+        fun rows(x: Int, vararg changes: Triple<String, String, Pair<Cause, UUID?>>) = changes.forEachIndexed { n, (before, after, by) ->
+            log.submit(listOf(BlockChange(x, 64, 1, before, after, by.first, T0 + 100L * n, actor = by.second)))
+            if (after == AIR) {
+                val form = byteArrayOf(if (before == STONE) 1 else 2)
+                shared.submit(Transfer(Cause.BLOCK_DROP, WorldBlock(world, x, 64, 1), Void, form, null, 1, T0 + 100L * n, actor = alice))
+            }
+        }
+        val broke = Cause.BLK_PLAYER_BREAK to alice
+        val story = arrayOf(
+            Triple(STONE, AIR, broke),
+            Triple(AIR, DIRT, Cause.BLK_PLAYER_PLACE to bob),
+            Triple(DIRT, AIR, broke),
+            Triple(AIR, DIRT, Cause.ROLLBACK to bob),
+        )
+        rows(1, *story)
+        rows(3, *story, Triple(DIRT, AIR, broke))
+        log.drain()
+        shared.drain()
+
+        val plans = positions(around(rollbackFilter(alice))).associateBy { it.at.x }
+        assertNull(decide(DIRT, null, { false }, plans.getValue(1)).target)
+        assertEquals(DIRT, decide(AIR, null, { false }, plans.getValue(3)).target)
+        assertEquals(listOf(T0 + 400), plans.getValue(3).gone.breaks.map { it.timestamp })
     }
 
     // What a rollback of Alice leaves on a sign with these edits, `from>to who when`; nothing for a side is air.

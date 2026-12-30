@@ -21,6 +21,7 @@ moderator in the game applies it.
 
 ## Limits
 
+- Reading on with `page`, give `as_of` of the first page: rows keep coming, and without it the pages shift.
 - The radius is at most `max_radius` blocks (see `server_info`), and a page holds at most 200 rows.
 - A preview waits `preview_minutes` (5) for the moderator's `[apply]`. Each moderator has one preview; a new
   one replaces it.
@@ -30,7 +31,8 @@ moderator in the game applies it.
 
 1. `container_history` at the chest, with a time that covers it. Read who put what in and who took it out.
 2. Run it again with `steal: true`. That keeps only the withdrawals by players other than whoever placed the
-   chest. A chest whose placement is older than the read says nothing either way.
+   chest. A chest whose placement is older than the read says nothing either way; nor does a donkey, or a cart nobody is on
+   record as putting down, where the taker has more than 50,000 rows in a world.
 3. For each taker, `actor_actions` with `actions: ["+container", "drop"]` shows where the loot went.
 
 ## A griefing chain
@@ -58,7 +60,8 @@ moderator in the game applies it.
 1. Tell the moderator the place: `/pp tp <x> <y> <z> <world>`, or `/pp tp <token>` if you only hold a
    `place` token. Wait until they say they are there.
 2. `start_preview` with the filters you settled on. Read the counts back to them: blocks to change,
-   conflicts (blocks somebody else changed later, which stay as they are), slots, entities.
+   conflicts (blocks somebody else changed later, which stay as they are), slots, entities. What would be handed
+   to players or taken from them is not among the counts: have the moderator read it in their chat.
 3. If it says `running`, ask `preview_status` until it is ready.
 4. The moderator checks the drawn blocks and clicks `[apply]` or `[cancel]` themselves. You cannot apply
    a rollback.

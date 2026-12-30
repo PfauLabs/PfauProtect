@@ -2,6 +2,7 @@ package io.pfaumc.pfauprotect.attribution
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.Registries
@@ -11,6 +12,7 @@ import org.bukkit.block.Block
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Projectile
 import org.bukkit.persistence.PersistentDataType
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -35,8 +37,9 @@ internal const val FELLED_MILLIS = 10 * 60 * 1000L
 // wall went; the rest is slack for a server running behind.
 internal const val HANGING_MILLIS = 10_000L
 
-// Long enough for a block to fall from the build limit. An entity that never lands — one that fell
-// out of the world, or that a plugin took away — leaves its note behind, and nothing else drops it.
+// Long enough for a block to fall from the build limit. An entity that never lands – one that fell
+// out of the world, or that a plugin took away – leaves its note behind, and nothing else drops it. One stuck in the air
+// for longer, or over a restart, is told by what it carries itself ([carryFall]).
 internal const val FLIGHT_MILLIS = 60_000L
 
 // How long a catalyst's bloom off one death goes on spreading sculk.
@@ -70,7 +73,11 @@ internal val FLOWING_CAUSES = POURING_CAUSES + Cause.BLK_LIQUID_FLOW
 // And for a fire: lit by hand, by lava or by a fireball, leapt from another fire, or left by a block that burnt.
 internal val FIRING_CAUSES = setOf(Cause.BLK_PLAYER_USE, Cause.BLK_FIRE_SPREAD, Cause.BLK_FIREBALL, Cause.BLK_FIRE_BURN)
 
-internal val LIQUIDS = setOf("minecraft:water", "minecraft:lava")
+private const val WATER = "minecraft:water"
+
+internal val LIQUIDS = setOf(WATER, "minecraft:lava")
+
+private fun waterlogged(state: String) = "waterlogged=true" in state
 
 internal val AIRS = setOf("minecraft:air", "minecraft:cave_air", "minecraft:void_air")
 
@@ -140,10 +147,14 @@ class Attribution(
 ) {
     private class Note(val actor: UUID, override val at: Long, val state: String? = null) : Stamped
 
+    // `actor` is null where nobody answers for it: a console's command, say. `state` is what a command left there.
+    // Put into the [empty], it took nothing away that something could have stood on.
+    private class Removal(val actor: UUID?, override val at: Long, val state: String? = null, val empty: Boolean = false) : Stamped
+
     private class Flight(val falling: Falling, override val at: Long) : Stamped
 
     private val placements = Notes<WorldBlock, Note>(NOTE_MILLIS, now)
-    private val removals = Notes<WorldBlock, Note>(SUPPORT_MILLIS, now)
+    private val removals = Notes<WorldBlock, Removal>(SUPPORT_MILLIS, now)
 
     // An entity id handed out again before the sweep would otherwise collect a stranger's flight.
     private val flights = Notes<UUID, Flight>(FLIGHT_MILLIS, now)
@@ -166,8 +177,20 @@ class Attribution(
      * Every removal, whoever made it: a support taken away by an explosion, a piston or water
      * attributes what follows exactly as much as one taken away by hand.
      */
-    fun removed(at: WorldBlock, actor: UUID) {
-        removals[at] = Note(actor, now())
+    fun removed(at: WorldBlock, actor: UUID?) {
+        removals[at] = Removal(actor, now())
+    }
+
+    /**
+     * The same of what a command changed. A cactus gives way a tick after its sand is gone, when the command is through; and
+     * where a console took the sand, whoever dug beside it before is not behind the fall.
+     */
+    fun commanded(world: UUID, rows: List<BlockChange>) {
+        for (row in rows) {
+            if (row.before == row.after) continue
+            val empty = row.before?.let(::blockNameOf) in AIRS
+            removals[WorldBlock(world, row.x, row.y, row.z)] = Removal(row.actor, now(), row.after, empty)
+        }
     }
 
     /**
@@ -178,6 +201,10 @@ class Attribution(
      * state, so a re-oriented or waterlogged variant still matches itself.
      */
     fun placerAt(at: WorldBlock, standing: String): Attributed? = noted(placements, at, blockNameOf(standing))?.let { Attributed(it.actor) }
+
+    /** The last to put down one of [spots], each a place and the block standing there. */
+    fun latestPlacer(spots: List<Pair<WorldBlock, String>>): Attributed? =
+        spots.mapNotNull { (at, state) -> noted(placements, at, blockNameOf(state)) }.maxByOrNull { it.at }?.let { Attributed(it.actor) }
 
     // Most positions carry no note, and serialising the block's state for nothing is the expensive part.
     fun placerAt(at: WorldBlock, block: Block): Attributed? {
@@ -195,8 +222,13 @@ class Attribution(
         val after = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) ?: return null
         val before = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateBefore) ?: return null
         val block = blockNameOf(standing)
-        if (blockNameOf(after) != block || blockNameOf(before) == block && !flowing(before)) return null
-        return journalActorOf(row)
+        // Water stands in a block as well as by itself: let into one that was dry till then, it is asked of by its own name.
+        val arrived = if (block == WATER && waterlogged(after)) {
+            !waterlogged(before) && blockNameOf(before) != WATER
+        } else {
+            blockNameOf(after) == block && (blockNameOf(before) != block || flowing(before))
+        }
+        return if (arrived) journalActorOf(row) else null
     }
 
     /**
@@ -242,11 +274,35 @@ class Attribution(
     /**
      * Who took away the support under a block that has just given way. The six faces are what carries
      * support and are searched first; a corner neighbour counts as a hit, which is a guess and reads as one.
-     * Within either ring the most recent removal is the answer.
+     * Within either ring the most recent removal is the answer, but one that went by itself beside the block, as a leaf
+     * decays, comes after any somebody stands behind, at a corner too. A command nobody answers for did take the support, and so did what
+     * became of the block right under it.
      */
-    fun supportRemoverAt(at: WorldBlock): Attributed? {
-        val found = around(removals, at, FACES) ?: around(removals, at, DIAGONALS)
-        return found?.let { Attributed(it.actor) }
+    fun supportRemoverAt(at: WorldBlock): Attributed? = dugBeside(at)?.actor?.let(::Attributed)
+
+    /**
+     * Who let the block fall that stands here as [standing]: whoever took its support away, or put it where it had none,
+     * by hand or by a command. The later of the two did: before that it had nothing to fall from. Its support is the block
+     * under it, and what became of one beside it since is asked only where nothing is known of that.
+     */
+    fun droppedBy(at: WorldBlock, standing: String): Attributed? {
+        val block = blockNameOf(standing)
+        val put = noted(placements, at, block)?.let { Removal(it.actor, it.at) }
+        val ran = removals[at]?.takeIf { it.state?.let(::blockNameOf) == block }
+        return listOfNotNull(tookAt(at.copy(y = at.y - 1)) ?: dugBeside(at), put, ran).maxByOrNull { it.at }?.actor?.let(::Attributed)
+    }
+
+    private fun tookAt(at: WorldBlock): Removal? = removals[at]?.takeUnless { it.empty }
+
+    private fun dugBeside(at: WorldBlock): Removal? {
+        val newest = listOf(FACES, DIAGONALS).mapNotNull { ring ->
+            ring.mapNotNull { (dx, dy, dz) ->
+                val took = tookAt(at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz))
+                val under = dx == 0 && dz == 0 && dy < 0
+                took?.let { it to (under || it.actor != null || it.state != null) }
+            }.maxWithOrNull(compareBy({ (_, counts) -> counts }, { (took, _) -> took.at }))
+        }
+        return (newest.firstOrNull { (_, counts) -> counts } ?: newest.firstOrNull())?.first
     }
 
     /**
@@ -292,7 +348,7 @@ class Attribution(
      * Who emptied this very position a moment ago. A silverfish comes out of the block that was broken,
      * where the support search never looks: it asks about the cells around a block, not the block.
      */
-    fun removerAt(at: WorldBlock): Attributed? = removals[at]?.let { Attributed(it.actor) }
+    fun removerAt(at: WorldBlock): Attributed? = removals[at]?.actor?.let(::Attributed)
 
     /**
      * Who last changed this position, by the journal: the newest row there, if it is no older than
@@ -353,19 +409,12 @@ class Attribution(
         cracks.sweep()
     }
 
-    private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String? = null): Note? {
-        val note = notes[at] ?: return null
-        if (block != null && blockNameOf(note.state ?: return null) != block) return null
-        return note
-    }
+    private fun noted(notes: Notes<WorldBlock, Note>, at: WorldBlock, block: String): Note? =
+        notes[at]?.takeIf { it.state != null && blockNameOf(it.state) == block }
 
-    private fun around(
-        notes: Notes<WorldBlock, Note>,
-        at: WorldBlock,
-        offsets: List<Triple<Int, Int, Int>>,
-        block: String? = null,
-    ): Note? = offsets.mapNotNull { (dx, dy, dz) -> noted(notes, at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz), block) }
-        .maxByOrNull { it.at }
+    private fun around(notes: Notes<WorldBlock, Note>, at: WorldBlock, offsets: List<Triple<Int, Int, Int>>, block: String): Note? =
+        offsets.mapNotNull { (dx, dy, dz) -> noted(notes, at.copy(x = at.x + dx, y = at.y + dy, z = at.z + dz), block) }
+            .maxByOrNull { it.at }
 }
 
 internal interface Stamped {
@@ -434,6 +483,26 @@ class EntityOrigins(private val now: () -> Long = System::currentTimeMillis) {
 
     fun sweep() = origins.sweep()
 }
+
+private val FALL = NamespacedKey("pfauprotect", "fall")
+
+internal fun carryFall(entity: Entity, falling: Falling) {
+    val from = falling.from
+    val place = "${from.world} ${from.x} ${from.y} ${from.z}"
+    val by = falling.by?.let { "${it.actor} ${it.confidence.id}" } ?: "- -"
+    val words = listOf(place, by, falling.form?.let(Base64.getEncoder()::encodeToString) ?: "-", falling.state)
+    entity.persistentDataContainer.set(FALL, PersistentDataType.STRING, words.joinToString(" "))
+}
+
+// Taken off the entity as it is read. Anyone may edit an entity's data, so a bad value reads as no flight.
+internal fun takeCarriedFall(entity: Entity): Falling? = runCatching {
+    val words = entity.persistentDataContainer.get(FALL, PersistentDataType.STRING)?.split(' ')?.iterator() ?: return null
+    entity.persistentDataContainer.remove(FALL)
+    val from = WorldBlock(UUID.fromString(words.next()), words.next().toInt(), words.next().toInt(), words.next().toInt())
+    val (actor, confidence) = words.next() to words.next().toIntOrNull()?.let(Confidence.byId)
+    val form = words.next().takeIf { it != "-" }?.let(Base64.getDecoder()::decode)
+    Falling(from, words.next(), confidence?.let { Attributed(UUID.fromString(actor), it) }, form)
+}.getOrNull()
 
 private val ORIGIN = NamespacedKey("pfauprotect", "origin")
 

@@ -89,7 +89,7 @@ enum class Cause(val id: Int) {
     // A container item given the name its contents are filed under.
     CONTAINER_NAMED(0xA8),
 
-    // A player died with no player behind it: a fall, lava, a mob, `/kill`.
+    // A player died with no player behind it: a fall, lava, a mob, their own `/kill`.
     PLAYER_DIED(0xA9),
 
     // Rows brought over from a CoreProtect database (`importer/`), all older than this plugin's own: the
@@ -260,6 +260,10 @@ enum class Cause(val id: Int) {
     // tied, so a rollback leads it back and ties it up again.
     ENTITY_UNTIED(0x87),
 
+    // An entity a command rewrote, as `BLK_COMMAND` is a block; what its slots gave up or took is under the command's cause.
+    @Suppress("MagicNumber") // the literal is the on-disk id
+    ENTITY_COMMAND(0x88),
+
     // The block plane shares this dictionary but names something else: not the interaction that moved
     // an item, but the agent that changed a block. What changed is already in the row's two state
     // fields, so nothing here is a verb.
@@ -369,6 +373,7 @@ val COREPROTECT_CAUSES: Set<Cause> = Cause.entries.filter { it.name.startsWith("
 // What the entity plane writes, some of it shared with an item row of the same event.
 val ENTITY_PLANE_CAUSES: Set<Cause> = setOf(
     Cause.ENTITY_KILLED, Cause.ENTITY_BROKEN, Cause.ENTITY_CHANGED, Cause.ENTITY_LED, Cause.ENTITY_HURT, Cause.ENTITY_UNTIED,
+    Cause.ENTITY_COMMAND,
     Cause.MOB_BRED,
     Cause.PLAYER_KILLED, Cause.MOB_TRANSFORM, Cause.SPAWN_EGG_USE, Cause.BUCKET_CAPTURE_MOB,
     Cause.BUCKET_RELEASE_MOB, Cause.PLACE_ENTITY_ITEM, Cause.TOTEM_CONSUME,

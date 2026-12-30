@@ -23,6 +23,7 @@ import io.pfaumc.pfauprotect.storage.BlockLog
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.Box
+import io.pfaumc.pfauprotect.storage.Debt
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.MemoryRegistryStore
@@ -37,7 +38,6 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.ItemStackTemplate
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.BundleContents
-import org.bukkit.Bukkit
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -100,7 +100,6 @@ internal fun captureListener(
     origins: SpawnOrigins,
     sink: (List<Transfer>) -> Unit = {},
     unspent: (Intent, Int) -> Unit = { _, _ -> },
-    currentTick: () -> Int = Bukkit::getCurrentTick,
 ) = ContainerCaptureListener(
     disabledPlugin(),
     sink,
@@ -108,7 +107,6 @@ internal fun captureListener(
     Registries(MemoryRegistryStore()),
     origins,
     NoPlacedForms,
-    currentTick = currentTick,
     unspent = unspent,
 )
 
@@ -124,6 +122,9 @@ internal class Spawns {
         return written
     }
 }
+
+internal fun RocksItemLog.owe(player: UUID, formId: Long, qty: Int, actor: UUID?, since: Long = 0) =
+    owe(player, Debt(formId, qty, actor, since))
 
 abstract class OneLedger {
     protected lateinit var dir: Path

@@ -41,6 +41,8 @@ import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import io.pfaumc.pfauprotect.storage.MAX_REGION_RADIUS
 import io.pfaumc.pfauprotect.storage.rawPut
 import io.pfaumc.pfauprotect.stub
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -93,6 +95,35 @@ class RollbackTest : PlannedRollbacks() {
         val steps = positions(planned).associate { it.at.x to it.steps.map { s -> s.before to s.after } }
         assertEquals(listOf(planks to fire, AIR to planks), steps.getValue(7))
         assertEquals(listOf(AIR to planks), steps.getValue(9))
+    }
+
+    // Alice took the poppy out of a pot and planted a cactus of her own in it: the poppy goes back into the pot, so she
+    // owes one, and the cactus that goes with the undoing is that much less of what she owes of them.
+    @Test
+    fun `a plant taken out of a flower pot is owed by whoever took it`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        val pot = "minecraft:flower_pot"
+        for ((n, change) in listOf("minecraft:potted_poppy" to pot, pot to "minecraft:potted_cactus").withIndex()) {
+            log.submit(listOf(BlockChange(1, 64, 1, change.first, change.second, Cause.BLK_PLAYER_USE, T0 + n, actor = alice)))
+        }
+        log.drain()
+        val forms = listOf(Items.POPPY, Items.CACTUS).map { codec.encode(ItemStack(it)).form }
+        forms.forEach { shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, PlayerInv(alice, 0), it, null, 1, T0)) }
+        shared.drain()
+        val ids = forms.map { shared.forms.lookup(it) }
+
+        val reader = RollbackReader(shared, logs, formOf = { item -> shared.forms.lookup(codec.encode(ItemStack(item)).form) })
+        val planned = reader.around(world, boxAround(0, 64, 0, 15), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
+        val plan = positions(planned).single()
+        val tally = Tally()
+        val decision = decide("minecraft:potted_cactus", null, { false }, plan)
+        assertTrue(tally.count(plan, decision))
+        tally.countChanged(plan, decision)
+        assertEquals(mapOf(ids[0] to 1, ids[1] to -1), tally.traces.associate { it.formId to it.qty })
+        // Standing as before her already, nothing is given back and nothing is owed.
+        val again = Tally()
+        assertFalse(again.count(plan, decide("minecraft:potted_poppy", null, { false }, plan)))
+        assertTrue(again.traces.isEmpty())
     }
 
     // The grass under the griefer's block went to dirt a while after he put it down: taking his block away
@@ -230,11 +261,35 @@ class RollbackTest : PlannedRollbacks() {
         log.submit(listOf(BlockChange(5, 64, 1, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 60, actor = alice)))
         log.submit(listOf(BlockChange(5, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 70, actor = alice)))
         log.submit(listOf(BlockChange(5, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
+        // Straight into the place of what stood there, with no air between: a command, or a click into water or grass.
+        val water = "minecraft:water[level=0]"
+        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        for ((x, was) in listOf(6 to STONE, 7 to water, 8 to chest)) {
+            log.submit(listOf(BlockChange(x, 64, 1, was, tnt, Cause.BLK_COMMAND, T0 + 60, actor = alice)))
+            log.submit(listOf(BlockChange(x, 64, 1, tnt, AIR, if (x == 6) Cause.BLK_FIRE_BURN else Cause.BLK_TNT, T0 + 100, actor = alice)))
+        }
+        // Set off, and somebody put another there and built over it since: Bob's change stops it, and leaves no dynamite.
+        log.submit(listOf(BlockChange(9, 64, 1, STONE, AIR, Cause.BLK_PLAYER_BREAK, T0 + 60, actor = alice)))
+        log.submit(listOf(BlockChange(9, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 70, actor = bob)))
+        log.submit(listOf(BlockChange(9, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
+        // Lit twice over.
+        log.submit(listOf(BlockChange(10, 64, 1, STONE, tnt, Cause.BLK_COMMAND, T0 + 60, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 70, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, AIR, tnt, Cause.BLK_PLAYER_PLACE, T0 + 80, actor = alice)))
+        log.submit(listOf(BlockChange(10, 64, 1, tnt, AIR, Cause.BLK_TNT, T0 + 100, actor = alice)))
         log.drain()
 
         val planned = positions(around(RowFilter(shared, LookupQuery(), emptyList(), emptyMap(), rollback = true), from = T0 + 50))
+        assertTrue(planned.none { it.at.x in setOf(1, 3) }, "there is nothing to do for the dynamite")
         val back = planned.mapNotNull { p -> settle(AIR, p.steps, p.origin).back?.let { p.at.x to it.before } }.toMap()
-        assertEquals(mapOf(2 to STONE, 4 to tnt, 5 to STONE), back)
+        assertEquals(mapOf(2 to STONE, 4 to tnt, 5 to STONE, 6 to STONE, 7 to water, 8 to chest, 9 to STONE, 10 to STONE), back)
+
+        val hers = positions(around(rollbackFilter(alice), from = T0 + 50)).filter { it.at.x == 9 }
+        assertTrue(hers.all { settle(AIR, it.steps, it.origin).back == null }, "Bob's dynamite is not hers to give back")
+        // The words leave out her own setting of it, and the stone she broke for it is still to come back.
+        val words = Action.EXPLOSION.causes + Cause.BLK_PLAYER_BREAK
+        val left = positions(around(rollbackFilter(alice, causes = words), from = T0 + 50)).single { it.at.x == 5 }
+        assertEquals(STONE, settle(AIR, left.steps, left.origin).back?.before)
     }
 
     // Standing near a lever someone else pulled is a fact about where a player stood, not about what
@@ -313,7 +368,7 @@ class RollbackTest : PlannedRollbacks() {
 
         val reader = RollbackReader(shared, logs)
         for (x in 1..2) {
-            val reading = reader.at(world, setOf(WorldBlock(world, x, 64, 1)), 0, Long.MAX_VALUE, rollbackFilter())
+            val reading = reader.at(world, setOf(WorldBlock(world, x, 64, 1)), Within(0..Long.MAX_VALUE), rollbackFilter())
             assertTrue(
                 (reading as? Refused)?.reason?.contains("could not be read") == true,
                 "at x=$x: ${(reading as? Refused)?.reason ?: "planned"}",
@@ -415,6 +470,11 @@ class RollbackTest : PlannedRollbacks() {
         val planned = positions(around(filter))
         assertEquals(listOf(WorldBlock(world, 5, 64, 5)), planned.map { it.at })
         assertEquals(listOf(WorldBlock(world, 5, 64, 5)), planned.filter { it.refills.isNotEmpty() }.map { it.at })
+
+        // Narrowed to the container's own rows it leaves the block out, and is the same place all the same.
+        val words = LookupQuery(event = EventRef(event, 5, 64, 5, T0), causes = Action.CONTAINER.causes)
+        val slots = positions(around(RowFilter(shared, words, emptyList(), emptyMap(), rollback = true)))
+        assertEquals(listOf(WorldBlock(world, 5, 64, 5)), slots.filter { it.refills.isNotEmpty() }.map { it.at })
     }
 
     // Bob broke Alice's shulker box and emptied her chest. `action:block` puts the box back with what its break
@@ -507,9 +567,10 @@ class RollbackTest : PlannedRollbacks() {
     // An opening stands for what the chest held before a purge, not for anything done in the window: undone,
     // it would empty a chest nobody touched.
     @Test
-    fun `a purge's opening balance is not rolled back`() {
+    fun `a purge's opening balance and what was found in a slot are not rolled back`() {
         val chest = Container(world, 6, 64, 5, 0)
         shared.submit(Transfer(Cause.PURGE_OPENING, Void, chest, diamond, null, 5, T0))
+        shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, chest.copy(slot = 1), diamond, null, 5, T0))
         shared.drain()
 
         assertTrue(around(rollbackFilter()).chunks.isEmpty())
@@ -519,7 +580,7 @@ class RollbackTest : PlannedRollbacks() {
     // cancel out, so the slots have to as well. Skipping the first rollback's posting because the undo
     // gave it back would empty the chest the blocks leave standing.
     @Test
-    fun `a rollback rolled back together with its undo leaves both slot postings in`() {
+    fun `a rollback rolled back together with its undo moves nothing and marks both`() {
         val chest = Container(world, 6, 64, 5, 0)
         shared.submit(Transfer(Cause.ROLLBACK, chest, Void, diamond, null, 5, T0))
         shared.drain()
@@ -528,9 +589,33 @@ class RollbackTest : PlannedRollbacks() {
         shared.drain()
 
         val planned = around(rollbackFilter(causes = Action.ROLLBACK.causes))
-        assertEquals(listOf(-5, 5), planned.chunks.single().positions.single().refills.map { it.qty }.sorted())
+        val refills = planned.chunks.single().positions.single().refills
+        // Moved out and in again, what somebody has taken since would be made anew.
+        assertEquals(listOf(0 to 0, 0 to 0), refills.map { it.qty to it.undoes })
+        val given = GivenBack()
+        val tally = Tally()
+        for (refill in refills) tally.giveBack(refill, null, null, given) { error("nothing moves") }
+        assertEquals(refills.map { it.posting }, given.postings)
+        assertTrue(tally.undid.isEmpty(), "nobody gets or pays anything for the two")
         val plain = around(rollbackFilter())
         assertTrue(plain.chunks.isEmpty(), "a rollback's rows are not touched unless named")
+    }
+
+    // Five were stolen and put back. The rollback of that rollback answers for the five; one that takes the theft along
+    // answers for none, and one of the theft alone finds it given back.
+    @Test
+    fun `a posting put back by a rollback says how much of that rollback it undoes`() {
+        val chest = Container(world, 6, 64, 5, 0)
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, chest, PlayerInv(bob, 0), diamond, null, 5, T0))
+        shared.drain()
+        val theft = shared.holderEntries(chest, 0, Long.MAX_VALUE).single()
+        shared.submit(Transfer(Cause.ROLLBACK, Void, chest, diamond, null, 5, T0 + 100, reverts = listOf(theft.ref)))
+        shared.drain()
+        fun undone(from: Long) = positions(around(rollbackFilter(causes = Action.ROLLBACK.causes + Cause.CONTAINER_REMOVE), from = from))
+            .flatMap { p -> p.refills.map { it.qty to it.undoes } }.toSet()
+
+        assertEquals(setOf(-5 to 5), undone(T0 + 50))
+        assertEquals(setOf(0 to 0), undone(T0))
     }
 
     // Without a radius a player's history is found where it stands: the blocks they changed through the
@@ -548,7 +633,8 @@ class RollbackTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         val touched = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!
         assertEquals(setOf(WorldBlock(world, 1, 64, 1), WorldBlock(world, 5000, 64, -5000)), touched.getValue(world))
-        val planned = reader.at(world, touched.getValue(world) + WorldBlock(world, 1, 64, 2), 0, Long.MAX_VALUE, rollbackFilter(alice))
+        val spots = touched.getValue(world) + WorldBlock(world, 1, 64, 2)
+        val planned = reader.at(world, spots, Within(0..Long.MAX_VALUE), rollbackFilter(alice))
             as Planned
         val positions = positions(planned).associateBy { it.at }
         assertEquals(setOf(WorldBlock(world, 1, 64, 1), WorldBlock(world, 5000, 64, -5000)), positions.keys)
@@ -572,7 +658,7 @@ class RollbackTest : PlannedRollbacks() {
         val reader = RollbackReader(shared, logs)
         val touched = reader.touchedBy(setOf(alice), 0, Long.MAX_VALUE)!!
         assertEquals(setOf(WorldBlock(world, 5000, 64, -5000)), touched.getValue(world))
-        val planned = reader.at(world, touched.getValue(world), 0, Long.MAX_VALUE, rollbackFilter(alice)) as Planned
+        val planned = reader.at(world, touched.getValue(world), Within(0..Long.MAX_VALUE), rollbackFilter(alice)) as Planned
         assertEquals(3, positions(planned).single().refills.single().qty)
     }
 

@@ -30,7 +30,7 @@ internal fun Plugin.chatLookup(lookups: Lookups, log: ChatLog, sender: CommandSe
         val read = readChat(log, asked, lookups.chatFilter(asked))
         val runs = read.runs
         val lines = runs.drop(asked.limit * (asked.page - 1)).take(asked.limit)
-        if (lines.isEmpty()) return@offThread sender.say(Texts.nothingSaid)
+        if (lines.isEmpty()) return@offThread sender.say(if (read.cut) Texts.chatReadCut else Texts.nothingSaid)
         val page = ShownPage(
             Ui.text(tr("chat and commands", "чат и команды")),
             lines.map { ChatLines.draw(it, asked) },
@@ -92,9 +92,16 @@ internal fun chatFilter(query: LookupQuery, idOf: (String) -> UUID?): (ChatLine)
     return { line ->
         (users.isEmpty() || users.any { group -> group.all { it(line) } }) &&
             (kinds.isEmpty() || kinds.any { group -> group.all { it(line) } }) &&
-            (texts == null || line.text.lowercase().let { text -> texts.all { it in text } }) &&
+            // As it is shown: found by the numbers left out of it, the place would be told digit by digit.
+            (texts == null || saidIn(line, query.hide).lowercase().let { text -> texts.all { it in text } }) &&
             excluded.none { group -> group.all { it(line) } }
     }
+}
+
+/** What a line says to who asks; with [hide] a teleport typed in a command names no place, like the line's own. */
+internal fun saidIn(line: ChatLine, hide: Boolean): String {
+    val typed = line.kind == ChatKind.COMMAND || line.kind == ChatKind.CP_COMMAND
+    return if (hide && typed) Places.redactTeleport(line.text) else line.text
 }
 
 /** The words of a `/pp chat` asking that have to be players: an action among `exclude:`'s may be one or not. */
@@ -158,22 +165,21 @@ private object ChatLines {
             ChatKind.CHAT -> Ui.text(": " + line.text)
             ChatKind.CHAT_GLOBAL -> half(" G", Ui.CHANGED, tr("global chat", "глобальный чат"), line.text)
             ChatKind.CHAT_LOCAL -> half(" L", Ui.MUTED, tr("local chat", "локальный чат"), line.text)
-            ChatKind.COMMAND -> commandPart(line.text, hide)
+            ChatKind.COMMAND -> commandPart(saidIn(line, hide))
             ChatKind.JOIN -> presence(joined = true)
             ChatKind.QUIT -> presence(joined = false)
             ChatKind.HIT, ChatKind.TOTEM -> hit(run)
             ChatKind.BOOK -> book(line.text)
             // Brought over from CoreProtect, which knew no halves of chat: marked, so nobody takes them for ours.
             ChatKind.CP_CHAT -> half(" CP", Ui.MUTED, tr("chat, from CoreProtect", "чат, из CoreProtect"), line.text)
-            ChatKind.CP_COMMAND -> fromCoreProtect(commandPart(line.text, hide))
+            ChatKind.CP_COMMAND -> fromCoreProtect(commandPart(saidIn(line, hide)))
             ChatKind.CP_JOIN -> fromCoreProtect(presence(joined = true))
             ChatKind.CP_QUIT -> fromCoreProtect(presence(joined = false))
         }
     }
 
     // A teleport link clicked before the setting was turned on left numbers in the journal.
-    private fun commandPart(text: String, hide: Boolean): Component =
-        Ui.text(" " + if (hide) Places.redactTeleport(text) else text, Ui.CHANGED)
+    private fun commandPart(text: String): Component = Ui.text(" $text", Ui.CHANGED)
 
     private fun presence(joined: Boolean): Component =
         if (joined) Ui.text(tr(" joined", " · вход"), Ui.GAINED) else Ui.text(tr(" left", " · выход"), Ui.MUTED)

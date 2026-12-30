@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.key
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 import org.bukkit.inventory.ItemStack as BukkitItemStack
@@ -198,6 +200,16 @@ class MechanismTest : OneLedger() {
         assertEquals(7, written.size)
     }
 
+    // A pile that takes one in and goes into another within the tick: written the other way round, that one would be on record
+    // in a pile that is gone, and a rollback would leave it lying.
+    @Test
+    fun `movements of one tick are written in the order they began`() {
+        val spawns = Spawns()
+        val piles = List(40) { ItemEntityRef(UUID.randomUUID()) }
+        for ((from, to) in piles.zipWithNext()) spawns.coalescer.add(from, to, Cause.ITEM_MERGE, key("stone"), 1)
+        assertEquals(piles.dropLast(1), spawns.rows().map { it.from })
+    }
+
     private fun form(item: net.minecraft.world.item.Item, name: String? = null) = codec.encode(
         ItemStack(item).apply {
             if (name != null) set(DataComponents.CUSTOM_NAME, Component.literal(name))
@@ -271,6 +283,15 @@ class MechanismTest : OneLedger() {
         assertEquals(1, produced.qty)
         assertArrayEquals(form(Items.IRON_INGOT), produced.form)
         assertEquals(Container(world, 7, 65, -12, 2), produced.to)
+    }
+
+    @Test
+    fun `a movement that is refused does not take the others of its tick with it`() {
+        val written = ArrayList<Int>()
+        val moves = TickCoalescer { if (it.qty == 2) error("refused") else written += it.qty }
+        for (n in 1..3) moves.add(Void, Container(world, n, 65, 0, 0), Cause.HOPPER_PUSH, key("stone"), n)
+        assertThrows<IllegalStateException> { moves.flush() }
+        assertEquals(listOf(1, 3), written)
     }
 
     private fun furnaceBlock(): Block {

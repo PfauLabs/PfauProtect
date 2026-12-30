@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityRow
@@ -53,6 +54,7 @@ import org.bukkit.entity.Llama
 import org.bukkit.entity.LlamaSpit
 import org.bukkit.entity.Player
 import org.bukkit.entity.Wither
+import org.bukkit.event.entity.EntityCombustByBlockEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause
@@ -89,8 +91,10 @@ class EntityCaptureTest : BothPlanes() {
     // Entities a test puts on another region, where Folia forbids reading them.
     private val elsewhere = HashSet<UUID>()
 
+    private val attribution by lazy { Attribution(shared.registries, logs) }
+
     private fun capture(spawns: Spawns = Spawns()) = EntityCapture(
-        logs, spawns.origins, Attribution(shared.registries, logs), summoned,
+        logs, spawns.origins, attribution, summoned,
         later = { _, task -> tasks += task }, laterOn = { _, task, _ -> tasks += task }, offThread = { tasks += it },
         clock = { clock },
         owned = { it.uniqueId !in elsewhere },
@@ -177,9 +181,19 @@ class EntityCaptureTest : BothPlanes() {
 
         val takenAway = dying(ground, 0f, ::starve)
         summoned.appeared(takenAway.uniqueId, alice)
-        capture.forget(takenAway.uniqueId)
+        capture.forget(takenAway.uniqueId, gone = true)
         die(capture, takenAway)
         assertEquals(0, rowsHere().count { it.uuid == takenAway.uniqueId })
+
+        // Brought back by a rollback, it dies again under the same id, and that is another death.
+        capture.forget(mob.uniqueId, gone = false)
+        die(capture, mob)
+        assertEquals(2, rowsHere().count { it.uuid == mob.uniqueId })
+        // So is one long after, with no rollback of this server's run between.
+        val old = UUID.randomUUID()
+        assertTrue(capture.firstSighting(old, now))
+        assertFalse(capture.firstSighting(old, now + 1))
+        assertTrue(capture.firstSighting(old, now + 60_000))
     }
 
     // A player who dies of their own arrow or their own dynamite is no grief between players. What fell
@@ -376,6 +390,23 @@ class EntityCaptureTest : BothPlanes() {
         assertTrue(tasks.isEmpty())
     }
 
+    // Alice hit it a while ago, and the frame still names her.
+    @Test
+    fun `a frame a console kills is on nobody and one that vanishes on whoever hit it`() {
+        val capture = capture()
+        fun gone(by: (Entity) -> Unit): EntityRow {
+            val frame = framed(ground, "minecraft:filled_map")
+            val hit = EntityDamageByEntityEvent(playerStub(alice), frame, DamageCause.ENTITY_ATTACK, stub(DamageSource::class.java), 1.0)
+            frame.lastDamageCause = hit
+            by(frame)
+            runTasks()
+            log.drain()
+            return rowsHere().single { it.uuid == frame.uniqueId }
+        }
+        assertNull(gone { capture.ending(it, null) }.actor)
+        assertEquals(alice, gone(capture::vanishing).actor)
+    }
+
     // What a rollback brings the mob back from; its riders are entities of their own, named by UUID
     // alone, and so is what it sat in, for the rollback to seat them again.
     @Test
@@ -416,6 +447,73 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(alice, summoner.actor)
         assertEquals(Confidence.INFERRED, summoner.confidence)
         assertNull(diesOf(Confidence.NEARBY).actor)
+    }
+
+    // A command kills with no blow and no killer: whoever typed it is told ahead, and only for a death by it.
+    @Test
+    fun `a mob a kill command takes is written on whoever typed it`() {
+        fun diesOf(cause: DamageCause, by: UUID? = alice, hitter: Player? = null) = capture().let { capture ->
+            val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
+            mob.hitter = hitter
+            capture.touch(mob)
+            // Named in one it lived through before that, which a console's has nothing to do with.
+            capture.ending(mob, alice)
+            capture.ending(mob, by)
+            die(capture, mob)
+            rowsHere().single { it.uuid == mob.uniqueId }
+        }
+        assertEquals(alice, diesOf(DamageCause.KILL).actor)
+        assertNull(diesOf(DamageCause.FALL).actor)
+        // The game still names whoever hit it last, who did not kill it.
+        val hitter = playerStub(UUID.randomUUID())
+        assertEquals(alice, diesOf(DamageCause.KILL, hitter = hitter).actor)
+        assertNull(diesOf(DamageCause.KILL, by = null, hitter = hitter).actor)
+    }
+
+    // Another plugin may kill by itself what burns, and may refuse a command's kill.
+    @Test
+    fun `whoever set a mob alight is behind its burning and not behind a kill`() {
+        val lava = Blocks.LAVA.defaultBlockState().asBlockData()
+        attribution.placed(WorldBlock(world, 3, 64, 3), lava.asString, alice)
+        fun diesOf(cause: DamageCause, by: UUID? = null) = capture().let { capture ->
+            val mob = dying(ground, 0f) { EntityDamageEvent(it, cause, stub(DamageSource::class.java), 1.0) }
+            capture.touch(mob)
+            capture.onCombust(EntityCombustByBlockEvent(blockStub(world, 3, 64, 3, lava), mob, 15f))
+            by?.let { capture.ending(mob, it) }
+            die(capture, mob)
+            rowsHere().single { it.uuid == mob.uniqueId }.actor
+        }
+        assertNull(diesOf(DamageCause.KILL))
+        assertEquals(alice, diesOf(DamageCause.FIRE_TICK, by = UUID.randomUUID()))
+    }
+
+    @Test
+    fun `a kill command another plugin refused is not behind a later death`() {
+        val capture = capture()
+        val mob = dying(ground, 0f) { EntityDamageEvent(it, DamageCause.MAGIC, stub(DamageSource::class.java), 1.0) }
+        capture.touch(mob)
+        capture.ending(mob, alice)
+        die(capture, mob)
+        // A rollback brings it back.
+        capture.forget(mob.uniqueId, gone = false)
+        mob.damage = EntityDamageEvent(mob, DamageCause.KILL, stub(DamageSource::class.java), 1.0)
+        die(capture, mob)
+        assertEquals(listOf(null, null), rowsHere().filter { it.uuid == mob.uniqueId }.map { it.actor })
+    }
+
+    // The game hands a mob's things to what it turns into before it says so: the one brought back has to wear them.
+    @Test
+    fun `a mob that turned is written with what it wore`() {
+        fun wears(item: String?) = CompoundTag().apply {
+            putString("id", "minecraft:zombie")
+            if (item != null) put("equipment", CompoundTag().apply { putString("mainhand", item) })
+        }
+        val sword = wears("minecraft:diamond_sword")
+        assertEquals(sword, nbtOf(wearing(bytesOf(wears(null)), bytesOf(sword))))
+        // One that kept its own, and one whose heir has nothing.
+        val shovel = wears("minecraft:iron_shovel")
+        assertEquals(shovel, nbtOf(wearing(bytesOf(shovel), bytesOf(sword))))
+        assertEquals(wears(null), nbtOf(wearing(bytesOf(wears(null)), bytesOf(wears(null)))))
     }
 
     // Prod: a mob's last damage named an arrow already gone, Folia threw on reading its shooter and the
@@ -499,6 +597,7 @@ private class Dying(server: CraftServer, handle: NmsLivingEntity) : CraftLivingE
     lateinit var saved: NmsLivingEntity
     lateinit var damage: EntityDamageEvent
     var fell = 0f
+    var hitter: Player? = null
 
     override fun getHandle(): NmsLivingEntity = saved
     override fun getUniqueId(): UUID = id
@@ -506,7 +605,7 @@ private class Dying(server: CraftServer, handle: NmsLivingEntity) : CraftLivingE
     override fun getLocation(): Location = Location(ground, 3.5, 64.0, 3.5)
     override fun getFallDistance(): Float = fell
     override fun getLastDamageCause(): EntityDamageEvent = damage
-    override fun getKiller(): Player? = null
+    override fun getKiller(): Player? = hitter
     override fun getPersistentDataContainer() = CraftPersistentDataContainer(CraftPersistentDataTypeRegistry())
 }
 

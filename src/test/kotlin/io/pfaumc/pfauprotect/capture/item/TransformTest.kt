@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.Kind
+import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerCursor
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
@@ -14,6 +15,7 @@ import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.UUID
 
 class TransformTest {
 
@@ -122,6 +124,20 @@ class TransformTest {
         )
 
         assertEquals(listOf(moves[1], moves[2]), withoutForeignEnds(moves, null))
+    }
+
+    // A bundle in the shared chest: what a rollback or another player takes out of it is theirs to write, the bundle closing
+    // up behind it as well.
+    @Test
+    fun `what others change in a box lying in a shared chest is not written again`() {
+        val (there, mine) = UUID.randomUUID() to UUID.randomUUID()
+        val gone = move(Nested(there, 0), Void, "diamond", 5, Cause.ITEM_VANISHED)
+        val shifted = move(Nested(there, 1), Nested(there, 0), "dirt", 2, Cause.BUNDLE_INSERT)
+        val own = move(Nested(mine, 0), Void, "diamond", 5, Cause.ITEM_VANISHED)
+        assertEquals(listOf(own), withoutForeignEnds(listOf(gone, shifted, own), null, aside = setOf(there)))
+
+        val took = move(Nested(there, 0), cursor, "diamond", 5, Cause.BUNDLE_EXTRACT)
+        assertEquals(listOf(took, shifted), withoutForeignEnds(listOf(took, shifted), null, aside = setOf(there)))
     }
 
     // A movement that happened for its own reasons in the same tick keeps that reason and its own row.

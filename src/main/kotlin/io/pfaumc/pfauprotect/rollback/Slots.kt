@@ -1,8 +1,11 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.pfaumc.pfauprotect.capture.block.Standing
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.pagePayload
+import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.util.ProblemReporter
@@ -35,6 +38,13 @@ internal interface Slots {
     fun canPlace(slot: Int, stack: NmsItemStack): Boolean
     fun room(stack: NmsItemStack): Int
     fun changed()
+
+    /** How many more of the [stack] a slot takes. The [own] one held it once; any other has to take it. */
+    fun roomIn(slot: Int, stack: NmsItemStack, own: Boolean): Int {
+        val here = get(slot)
+        val fits = if (here.isEmpty) own || canPlace(slot, stack) else NmsItemStack.isSameItemSameComponents(here, stack)
+        return if (fits) maxOf(room(stack) - here.count, 0) else 0
+    }
 }
 
 internal class ContainerSlots(private val container: NmsContainer) : Slots {
@@ -72,11 +82,10 @@ internal fun slotsOf(entity: BlockEntity?): Slots? = when (entity) {
 /**
  * What the chest halves among [put] need to stand as a pair again. Each half is put back from its own rows, and
  * the plan may hold only one of them: a radius that takes in one half, a filter or a later change that keeps the
- * other where it stands, left single by the break. Applied, the world reshapes a neighbour outside the plan; a
- * preview's ghost has nothing to reshape it, and the client drew half a chest beside a single one. A half that
- * names a partner which is no half of it is drawn so and taken apart at the next update. So a single chest it can
- * join becomes its other half, and with none it is single itself. Two chests put side by side as singles name no
- * partner and stay as they are.
+ * other where it stands, left single by the break. Nothing else reshapes them, in the world or in a preview. A half
+ * that names a partner which is no half of it is drawn so and taken apart at the next update. So a single chest it can
+ * join becomes its other half, whichever of the two is among [put], and with none it is single itself. Two chests put
+ * side by side as singles name no partner and stay as they are.
  */
 internal fun pairChests(
     put: Collection<BlockPos>,
@@ -84,10 +93,17 @@ internal fun pairChests(
     reachable: (BlockPos) -> Boolean,
 ): Map<BlockPos, BlockState> {
     val fixes = LinkedHashMap<BlockPos, BlockState>()
-    for (pos in put) {
+    fun partnerOf(pos: BlockPos, state: BlockState): BlockPos? {
+        val half = state.block is ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+        return if (half) ChestBlock.getConnectedBlockPos(pos, state) else null
+    }
+    // And the halves beside that name one of them.
+    val halves = put + put.flatMap { pos ->
+        Direction.Plane.HORIZONTAL.map(pos::relative).filter { reachable(it) && partnerOf(it, stateAt(it)) == pos }
+    }
+    for (pos in halves) {
         val state = fixes[pos] ?: stateAt(pos)
-        if (state.block !is ChestBlock || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE) continue
-        val at = ChestBlock.getConnectedBlockPos(pos, state)
+        val at = partnerOf(pos, state) ?: continue
         if (reachable(at)) {
             val partner = fixes[at] ?: stateAt(at)
             val other = state.getValue(ChestBlock.TYPE).opposite
@@ -110,11 +126,13 @@ private fun joiningTypeOf(state: BlockState, partner: BlockState): ChestType? {
 
 /**
  * Puts back (`qty` above zero) or takes out (below zero) one slot posting: in its own slot first, then
- * wherever else in the same block the item fits or is found. Returns how much of it moved; the rest had
- * no room or was not there.
+ * wherever else in the same block the item fits or is found. Returns how much of it moved; the rest was not there.
+ * A posting is given back or not as a whole: one there is no room for is left for the next rollback, or what did not fit
+ * would never be.
  */
 internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, same: (NmsItemStack) -> Boolean): Int {
     val order = listOf(slot).filter { it < slots.size } + (0 until slots.size).filter { it != slot }
+    if (qty > 0 && order.sumOf { slots.roomIn(it, template, own = it == slot) } < qty) return 0
     var left = abs(qty)
     for (i in order) {
         if (left == 0) break
@@ -126,10 +144,8 @@ internal fun putBack(slots: Slots, slot: Int, template: NmsItemStack, qty: Int, 
 
 private fun putIn(slots: Slots, i: Int, template: NmsItemStack, want: Int, own: Boolean): Int {
     val here = slots.get(i)
-    // The slot the row names held this item once; any other has to take it.
-    val fits = if (here.isEmpty) own || slots.canPlace(i, template) else NmsItemStack.isSameItemSameComponents(here, template)
-    val n = if (fits) minOf(want, slots.room(template) - here.count) else 0
-    if (n <= 0) return 0
+    val n = minOf(want, slots.roomIn(i, template, own))
+    if (n == 0) return 0
     slots.set(i, (if (here.isEmpty) template else here).copyWithCount(here.count + n))
     return n
 }
@@ -145,6 +161,16 @@ private fun takeOut(slots: Slots, i: Int, want: Int, same: (NmsItemStack) -> Boo
 /** The shelf's state with each slot marked occupied exactly when its block entity holds a book there. */
 internal fun shelfState(state: BlockState, shelf: NmsContainer): BlockState = ChiseledBookShelfBlock.SLOT_OCCUPIED_PROPERTIES.withIndex()
     .fold(state) { acc, (slot, property) -> acc.setValue(property, !shelf.getItem(slot).isEmpty) }
+
+/**
+ * What a block with slots keeps through its tag being loaded, before its postings are given back: all it holds, as what is
+ * nobody's the postings speak of is somebody else's. Null where it has a table to roll its loot from, or is to have it back:
+ * one that [PositionPlan.stayed] had its loot already, and in another put in its place somebody else may keep things.
+ */
+internal fun leftIn(entity: BlockEntity, tag: ByteArray?, plan: PositionPlan, contents: List<Pair<ItemKey, Int>?>?): List<NmsItemStack>? {
+    val slots = slotsOf(entity)?.takeUnless { lootWaits(entity) } ?: return null
+    return if (plan.unrolls(tag, contents)) null else List(slots.size) { slots.get(it).copy() }
+}
 
 // A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
 internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this

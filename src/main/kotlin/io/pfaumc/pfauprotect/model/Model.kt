@@ -87,7 +87,7 @@ object HolderType {
     // scan that names one of them answers with half the rows and looks complete doing it.
     val POSITIONAL = listOf(CONTAINER, WORLD_BLOCK)
 
-    // Not a holder: the tag of a by_chunk entry that points at a player's posting through the spot in
+    // Not a holder: the tag of a by_chunk entry that points at a posting through the spot in
     // its value. On disk like the ids above, and out of their range so the two never meet.
     const val SPOT_TAG = 0xF0
 }
@@ -173,6 +173,8 @@ data class Nested(val ownerId: UUID, val index: Int) : Holder(HolderType.NESTED)
 
 data object Void : Holder(HolderType.VOID, addressable = false, carriesSlot = false)
 
+private val PILE_WRITES = setOf(Cause.CMD_DATA_MERGE, Cause.CMD_LOOT)
+
 data class LedgerEntry(
     val holder: Holder,
     val timestamp: Long,
@@ -188,11 +190,20 @@ data class LedgerEntry(
     val qty: Int,
     val damage: Int?,
     val actor: UUID?,
-    // Where a movement happened that no holder says: a player's drop, pickup or throw. Null for every
+    // Where a movement happened that no holder says: a player's drop, pickup or throw, or what a command made
+    // or took on the ground or on an entity. Null for every
     // row written before it existed and for every holder that has a position of its own.
     val spot: WorldBlock? = null,
 ) {
     val ref: PostingRef get() = PostingRef(txId, ordinal)
+
+    /** Made by a command on the ground, out of nothing or out of a block it broke. */
+    val commandBorn: Boolean get() = spot != null && qty > 0 && holder is ItemEntityRef && counterparty == Void && cause != Cause.ROLLBACK
+
+    /** Written off a pile by a command that rewrote it. */
+    val commandTaken: Boolean get() = spot != null && qty < 0 && holder is ItemEntityRef && counterparty == Void && cause in PILE_WRITES
+
+    val commanded: Boolean get() = commandBorn || commandTaken
 }
 
 data class PostingRef(val txId: Long, val ordinal: Int)
@@ -213,8 +224,11 @@ class Transfer(
     // The postings a rollback gives back by this movement. They are filed against the transaction this
     // lands in, in the same batch, so a second rollback can tell they were already given back.
     val reverts: List<PostingRef> = emptyList(),
-    // Both postings carry it; the player's own is also found by a radius, see [LedgerEntry.spot].
+    // Both postings carry it; the player's own, or the one that faces the void, is also found by a radius, see
+    // [LedgerEntry.spot].
     val spot: WorldBlock? = null,
+    // What undoing a rollback goes by, filed with the movement; see [UndoNote].
+    val notes: List<UndoNote> = emptyList(),
 ) {
     constructor(
         cause: Cause,

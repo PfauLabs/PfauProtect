@@ -30,7 +30,6 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.persistence.PersistentDataHolder
 import org.bukkit.persistence.PersistentDataType
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
@@ -111,7 +110,9 @@ class TickCoalescer(private val sink: (Transfer) -> Unit) {
         val spot: WorldBlock?,
     )
 
-    private val pending = ConcurrentHashMap<Pending, Int>()
+    // In the order they began: a pile that takes one in and is itself taken in by another the same tick has to be written so,
+    // or what it took in would lie on record in a pile that is gone.
+    private val pending = LinkedHashMap<Pending, Int>()
 
     fun add(
         from: Holder,
@@ -124,30 +125,32 @@ class TickCoalescer(private val sink: (Transfer) -> Unit) {
         spot: WorldBlock? = null,
     ) {
         if (qty <= 0) return
-        pending.merge(Pending(from, to, cause, item, actor, confidence, spot), qty, Int::plus)
+        synchronized(pending) { pending.merge(Pending(from, to, cause, item, actor, confidence, spot), qty, Int::plus) }
     }
 
-    // Removal hands back everything the region threads had merged under the key, so a movement added
-    // while this runs either leaves with the rest or waits for the next tick, and is never halved.
+    // All of it at once: a movement added while this runs waits for the next tick, and with it whatever follows from it. One
+    // flush at a time: whoever has the ledger caught up on another thread is to find it written.
+    @Synchronized
     fun flush() {
-        if (pending.isEmpty()) return
+        val moved = synchronized(pending) { pending.entries.map { it.key to it.value }.also { pending.clear() } }
+        if (moved.isEmpty()) return
         val timestamp = System.currentTimeMillis()
-        for (key in pending.keys) {
-            val qty = pending.remove(key) ?: continue
-            sink(
-                Transfer(
-                    cause = key.cause,
-                    from = key.from,
-                    to = key.to,
-                    key = key.item,
-                    qty = qty,
-                    timestamp = timestamp,
-                    confidence = key.confidence,
-                    actor = key.actor,
-                    spot = key.spot,
-                ),
+        // One that is refused does not take the others with it.
+        val refused = moved.mapNotNull { (key, qty) ->
+            val row = Transfer(
+                cause = key.cause,
+                from = key.from,
+                to = key.to,
+                key = key.item,
+                qty = qty,
+                timestamp = timestamp,
+                confidence = key.confidence,
+                actor = key.actor,
+                spot = key.spot,
             )
+            runCatching { sink(row) }.exceptionOrNull()
         }
+        refused.firstOrNull()?.let { throw it }
     }
 }
 

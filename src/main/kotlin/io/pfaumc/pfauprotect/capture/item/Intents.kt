@@ -8,6 +8,7 @@ import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.ItemKey
+import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -57,12 +58,13 @@ class Intent(
     val shift: Shift? = null,
     // Until which of the player's ticks an unspent reason waits for the next pass; see COMMAND_LINGER_TICKS.
     // Ticks and not time: right after a join the player's region can take hundreds of milliseconds over
-    // one tick, and the command keeps that region's pace, not the clock's.
+    // one tick, and the command keeps that region's pace, not the clock's. And the player's own, which go with them:
+    // every region counts from its own start, and one that counts lower would keep the reason for hours.
     val untilTick: Int? = null,
     // Where the player stood, for a drop: it lands on the movement the pass writes from this intent.
     val spot: WorldBlock? = null,
 ) {
-    internal fun lingers(tick: Int) = untilTick != null && untilTick >= tick
+    internal fun lingers(player: Player) = untilTick != null && untilTick >= player.ticksLived
 
     // An intent is about the slots of the player who left it, so the end that is not its counterparty
     // has to be one of theirs. Matching on form alone lets an open container's own unpaired loss take
@@ -90,7 +92,13 @@ data class Move(
     val confidence: Confidence,
     val actor: UUID? = null,
     val spot: WorldBlock? = null,
-)
+) {
+    /** Whether a player put something into the box or the bundle of this name, or took it out. */
+    fun reachesInto(owner: UUID): Boolean {
+        val inside = listOf(from, to).any { it is Nested && it.ownerId == owner }
+        return inside && (from is PlayerHolder || to is PlayerHolder)
+    }
+}
 
 // Intents belong to one player and are read on that player's own region thread a tick after they are
 // written, so nothing here contends beyond the handover between the two.
@@ -220,11 +228,12 @@ object Intents {
         }
 
         // Swapped into the hand and used before this pass looked, an item is gone from the slot it was swapped out of,
-        // and the hand it was used from shows no loss at all: the use then explains the loss of the other slot.
+        // and the hand it was used from shows no loss at all: the use then explains the loss of the other slot. One that
+        // names no item, a creative click, would explain any loss there is.
         private fun swappedIn(index: Int, form: ByteArray): Boolean {
             val intent = intents[index]
             val hand = intent.holder?.takeIf { it.heldBy(player) } ?: return false
-            return left[index] > 0 && !intent.recorded && intent.aims(loss = true) && intent.matches(form) &&
+            return left[index] > 0 && intent.form != null && !intent.recorded && intent.aims(loss = true) && intent.matches(form) &&
                 edges.none { it.from == hand && it.to == Void && intent.matches(it.key.form) }
         }
 

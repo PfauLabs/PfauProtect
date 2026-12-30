@@ -33,7 +33,7 @@ interface PfauProtectApi {
 
     /**
      * Everything the players `user:` names did in every world, as `user: radius:global` reads one world.
-     * The request's place is not read. Needs `pfauprotect.lookup`.
+     * The request's place is not read, and words of one place or player's hands are refused. Needs `pfauprotect.lookup`.
      */
     fun actorActions(request: LookupRequest, asPlayer: UUID?): CompletableFuture<LookupPage>
 
@@ -52,7 +52,8 @@ interface PfauProtectApi {
 
     /**
      * A block another plugin changed, on whoever it names: a row of the block plane, so a lookup shows it
-     * and a rollback of that player puts it back. Called on the block's own region thread.
+     * and a rollback of that player puts it back. The item the block was put down as is written off with it.
+     * Called on the block's own region thread.
      */
     fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData)
 }
@@ -67,8 +68,8 @@ fun interface PfauProtectPermissions {
 }
 
 /**
- * A refusal said in words for whoever asked; [code] is one of the constants below. The [message] is English, which the
- * API and MCP hand out; [ru] is what chat says when config.yml asks for Russian.
+ * A refusal said in words for whoever asked; [code] is one of the constants below. The [message] is English, except where
+ * the words of a query could not be read: that one is in the language of config.yml. [ru] is what chat says in Russian.
  */
 class PfauProtectException @JvmOverloads constructor(
     val code: String,
@@ -152,13 +153,17 @@ data class LookupRow(
     val place: String? = null,
 )
 
-/** A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. */
+/**
+ * A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. [asOf] is the
+ * moment it was read at: given back as the word `asof:` with the next page, it keeps the pages from shifting under new rows.
+ */
 data class LookupPage(
     val rows: List<LookupRow>,
     val page: Int,
     val more: Boolean,
     val complete: Boolean,
     val notes: List<String> = emptyList(),
+    val asOf: Long? = null,
 )
 
 /**
@@ -196,11 +201,11 @@ data class ChatEntry(
     val place: String? = null,
 )
 
-data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean)
+data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean, val asOf: Long? = null)
 
-data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int)
+data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
 
-data class PreviewEntities(val back: Int, val taken: Int, val reverted: Int, val already: Int)
+data class PreviewEntities(val back: Int, val taken: Int, val reverted: Int, val already: Int, val stopped: Int = 0)
 
 /**
  * A preview's state: none, running, ready or refused. Ready carries what applying it would do and when the

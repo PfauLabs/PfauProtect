@@ -380,4 +380,10 @@ class IntentTest {
         val chest = Container(world, 1, 64, 1, 0)
         assertEquals(Cause.ITEM_VANISHED, Intents.explain(listOf(lost("emerald", 1, chest)), listOf(put), alice).single().cause)
     }
+
+    @Test
+    fun `a creative click names no item and explains no other slot's loss`() {
+        val click = Intent(Cause.CREATIVE_SET, to = Void, holder = bag(8))
+        assertEquals(Cause.ITEM_VANISHED, Intents.explain(listOf(lost("emerald", 1, bag(9))), listOf(click), alice).single().cause)
+    }
 }

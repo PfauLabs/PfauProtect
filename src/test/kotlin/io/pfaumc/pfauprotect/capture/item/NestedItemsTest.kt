@@ -172,7 +172,7 @@ class NestedItemsTest : OneLedger() {
         log.submit(Transfer(Cause.BUNDLE_EXTRACT, Nested(boxOwner, 3), Void, form(ItemStack(Items.DIAMOND)), null, 2, T0 + 1000))
         log.drain()
 
-        val made = withContents(log, codec, form(box), 1, null, T0)
+        val made = withContents(log, codec, form(box), null, T0)
         val then = NestedItems.contents(made.stack).toMap()
         assertEquals(setOf(0, 3, 7), then.keys)
         assertEquals(5, then.getValue(3).count)
@@ -180,9 +180,23 @@ class NestedItemsTest : OneLedger() {
         assertEquals(7, NestedItems.contents(then.getValue(0)).single().second.count)
         // The two taken out since are booked back under the name, so the rows hold what the box holds.
         assertEquals(listOf(Nested(boxOwner, 3) to 2), made.restock.map { it.at to it.qty })
-        val now = withContents(log, codec, form(box), 1, null, Long.MAX_VALUE)
+        val now = withContents(log, codec, form(box), null, Long.MAX_VALUE)
         assertEquals(3, NestedItems.contents(now.stack).toMap().getValue(3).count)
         assertTrue(now.restock.isEmpty())
+    }
+
+    // A debt was made of the box long before the purge that folded its rows into openings.
+    @Test
+    fun `a box owed since before a purge comes with what it held`() {
+        val box = shulker()
+        val owner = NestedItems.own(box)
+        log.submit(Transfer(Cause.BUNDLE_INSERT, Void, Nested(owner, 3), form(ItemStack(Items.DIAMOND)), null, 5, T0))
+        log.drain()
+        log.purgeBefore(T0 + 5_000, dryRun = false)
+
+        val made = withContents(log, codec, form(box), null, T0 + 10)
+        assertEquals(5, NestedItems.contents(made.stack).single().second.count)
+        assertTrue(made.restock.isEmpty())
     }
 
     // Two forms left standing in one slot is a gap in the rows: the box holds what arrived there last, and the
@@ -199,7 +213,7 @@ class NestedItemsTest : OneLedger() {
         put(ItemStack(Items.EMERALD, 2), T0 + 10)
         log.drain()
 
-        val made = withContents(log, codec, form(box), 1, null, T0 + 10)
+        val made = withContents(log, codec, form(box), null, T0 + 10)
         val held = NestedItems.contents(made.stack).single()
         assertEquals(3, held.first)
         assertTrue(held.second.`is`(Items.EMERALD) && held.second.count == 2)

@@ -259,6 +259,13 @@ class SpawnOrigins(private val pending: TickCoalescer, private val clock: () -> 
         notes += Thrown(thrower, Booking(from, cause, null, null), key, qty, until)
     }
 
+    /** Writes a birth that was [accounted] for at first: out of [from], or for null as one nothing explains. */
+    fun born(entity: UUID, from: Holder?, key: ItemKey, qty: Int, tag: Any) {
+        val sure = if (from == null) Confidence.INFERRED else Confidence.FACT
+        expect(entity, from ?: Void, if (from == null) Cause.ITEM_SPAWN else Cause.CONTAINER_BREAK_DROP, key, qty, null, sure, tag)
+        take(ItemEntityRef(entity), key, qty) { it is OfEntity && it.entity == entity }
+    }
+
     /** The birth of this entity is written by its own transaction, so the spawn must stay silent. */
     fun accounted(entity: UUID, qty: Int) {
         if (qty <= 0) return
@@ -393,6 +400,7 @@ internal fun slotRow(
     kind: Kind = Kind.TRANSFER,
     confidence: Confidence = Confidence.FACT,
     actor: UUID? = null,
+    spot: WorldBlock? = null,
 ) = Transfer(
     cause = cause,
     from = if (gain) other else slot,
@@ -403,6 +411,7 @@ internal fun slotRow(
     kind = kind,
     confidence = confidence,
     actor = actor,
+    spot = spot,
 )
 
 /**
@@ -486,7 +495,8 @@ class BlockMechanismListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSpawn(event: EntitySpawnEvent) {
         val source = dispensing.get() ?: return
-        if (Bukkit.getCurrentTick() - source.tick > DISPENSE_TICKS) return dispensing.remove()
+        // Below zero in a region that began to count later than the dispenser's.
+        if (Bukkit.getCurrentTick() - source.tick !in 0..DISPENSE_TICKS) return dispensing.remove()
         val at = source.at
         if (!near(Spot(at.world, at.x + 0.5, at.y + 0.5, at.z + 0.5), spotOf(event.location), DISPENSE_REACH)) return
         entities.appeared(event.entity.uniqueId, source.by.actor, source.by.confidence)

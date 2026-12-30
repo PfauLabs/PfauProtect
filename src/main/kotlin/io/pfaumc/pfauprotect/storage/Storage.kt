@@ -1,11 +1,14 @@
 package io.pfaumc.pfauprotect.storage
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.model.Cause
+import io.pfaumc.pfauprotect.model.HandNote
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.HolderType
+import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -34,6 +37,7 @@ import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
 import org.rocksdb.LRUCache
 import org.rocksdb.RocksDB
+import org.rocksdb.RocksIterator
 import org.rocksdb.WriteBatch
 import org.rocksdb.WriteBufferManager
 import org.rocksdb.WriteOptions
@@ -43,6 +47,7 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -52,18 +57,38 @@ import kotlin.concurrent.withLock
 
 // `complete` tells a walk that reached the end from one cut off by its budget, which the list size can't;
 // `unreadable` lets a rollback refuse to act over rows it couldn't decode.
-data class EntryPage(val entries: List<LedgerEntry>, val complete: Boolean, val unreadable: Int = 0)
-
-// What a rollback took back from a player who was not there to give it: the form, how many, and who ran
-// the rollback. `key` is where it is kept, to be forgiven once taken.
-class OwedItem(
-    val key: ByteArray,
-    val formId: Long,
-    val qty: Int,
-    val actor: UUID?,
-    val since: Long = 0,
-    val slots: List<Int> = emptyList(),
+// `walkedOut`: out of its steps, where a deeper read stops too.
+data class EntryPage(
+    val entries: List<LedgerEntry>,
+    val complete: Boolean,
+    val unreadable: Int = 0,
+    val walkedOut: Boolean = false,
 )
+
+// The page a walk fills: of the rows offered it takes those [keep] keeps, and it counts the ones walked for them.
+private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolean, private val steps: Int) {
+    private val found = ArrayList<LedgerEntry>()
+    private var walked = 0
+    private var undecoded = 0
+
+    // One row past the limit is what separates a walk that ended from one that was cut off, and it costs a single
+    // decode. Guessing from the size instead is wrong both ways: a range that ends exactly on the limit reads as cut
+    // off, and rows dropped by the time window read as room to spare.
+    val overflowed: Boolean get() = found.size > limit
+
+    /** Counts one more row walked; false once there were [steps] of them. */
+    fun step(): Boolean = walked++ < steps
+
+    fun offer(entry: LedgerEntry) {
+        if (keep(entry)) found += entry
+    }
+
+    fun unreadable() {
+        undecoded++
+    }
+
+    fun page() = EntryPage(found.take(limit), !overflowed && walked <= steps, undecoded, walked > steps)
+}
 
 // Raised by a change to the key layout, the set of column families or the meaning of stored numbers:
 // the record version in the value covers none of them, so without the bump an older database opens and
@@ -71,12 +96,16 @@ class OwedItem(
 // touching the layout; an ordinary entry's header byte is pinned to 0x00, so only this number can refuse
 // such a database. WIDENS_FROM differ only by families this build adds on open, and an older build then
 // refuses the result by the stamp. Version 7 added the chunk-time index, version 9 the actor index, which
-// stays empty for older rows: none of them has a cause it holds.
+// stays empty for older rows: none of them has a cause it holds. The records of rollbacks in `meta` and the index entries of
+// what commands made raise nothing: an older build reads past them, and what its purge leaves of them leads to no row.
 private const val SCHEMA_VERSION = 9L
 private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
 
 // The widened schemas from before the chunk-time index, which is built from their rows on the first open.
 private val WITHOUT_CHUNK_INDEX = 4L..6L
+
+// How many of the last givings back are told apart by when they ran.
+private const val GIVINGS = 4096
 
 // How many times a giving back is followed to the giving back of itself: a rollback, its undo, the
 // undo of that. Past this a posting is taken as given back, which is the side that cannot mint items.
@@ -133,7 +162,7 @@ private const val BY_ACTOR_FAMILY = 12
 
 // Rows that name their player only as the actor, with none of the player's own slots at either end, so the player's
 // holders never lead to them: a throw straight out of somebody's container, and CoreProtect's deposits and
-// withdrawals, which face the void.
+// withdrawals, which face the void. Indexed beside them is what a command did to a pile ([LedgerEntry.commanded]).
 private val ACTOR_INDEXED = setOf(Cause.CONTAINER_THROW, Cause.CP_CONTAINER_ADD, Cause.CP_CONTAINER_REMOVE)
 
 private val IMPORTED_MOVES = setOf(Cause.CP_CONTAINER_ADD, Cause.CP_CONTAINER_REMOVE)
@@ -423,8 +452,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // ordinal as the key, the compensating tx_id as the value.
     private val compensatedCf: ColumnFamilyHandle
 
-    // What a rollback took back from a player who was offline, kept until they join: the player and an
-    // ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
+    // What a rollback is to take from a player who was offline or, below zero, to give them, kept until they join: see [Debts].
     private val confiscationsCf: ColumnFamilyHandle
 
     // Every posting of a container or a block position again, by world, chunk and time: see [ChunkTime].
@@ -463,6 +491,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private val writing = java.util.concurrent.locks.ReentrantLock()
 
     private var nextTxId: Long = 0
+
+    // When which transaction gave something back, for a page of a lookup to hold still while a rollback runs. Since the start
+    // and of late only: no page is turned longer than that.
+    private val givings = ConcurrentSkipListMap<Long, Long>()
     private val registryCounters = ConcurrentHashMap<RegistryNamespace, Long>()
 
     // The schema the base carried when it was opened, null for a new one.
@@ -521,7 +553,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
-    private val overlay = NoteOverlay(db, placedFormsCf, nestedOwnersCf, gate, writeOptions, progress)
+    private val overlay = NoteOverlay(db, listOf(placedFormsCf, nestedOwnersCf), gate, writeOptions, progress) { rows, also ->
+        writing.withLock { writeAll(listOf(rows), also) }
+    }
     private val notes = PlacedNotes(overlay, db, nestedOwnersCf)
 
     private val writerThread = Thread(::runWriter, "pfauprotect-ledger-writer").apply { isDaemon = true }
@@ -536,7 +570,14 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // them finds nothing.
     private val knownIds = IdResolver { ns, uuid -> registries.lookupUuid(ns, uuid) ?: UNASSIGNED }
     private val checks = LedgerChecks(db, entriesCf, metaCf, gate, registries) { transactionEntries(it) }
-    private val debts = Debts(db, confiscationsCf, gate, syncWriteOptions, ::writeSynced)
+    private val undo = UndoBook(db, metaCf, gate, registries)
+    private val settlements = Settlements(db, metaCf, gate, registries)
+    private val debts = Debts(db, confiscationsCf, gate, registries, undo) { fill ->
+        writeSynced { batch ->
+            fill(batch)
+            beforeWrite()
+        }
+    }
 
     init {
         failClosed {
@@ -586,6 +627,12 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     fun holderEntries(holder: Holder, fromTs: Long, toTs: Long, limit: Int = 100): List<LedgerEntry> =
         holderPage(holder, fromTs, toTs, limit = limit).entries
 
+    /** Whether any row was filed under [holder] up to [at]; what was submitted before the call counts. */
+    fun everFiled(holder: Holder, at: Long): Boolean {
+        drain()
+        return holderPage(holder, 0, at, limit = 1).entries.isNotEmpty()
+    }
+
     fun holderPage(
         holder: Holder,
         fromTs: Long,
@@ -599,7 +646,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // filter that rarely matches would otherwise walk a holder's whole history under the read lock.
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
-        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs, toTs, reverse, limit, keep, steps)
+        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs..toTs, reverse, PageFill(limit, keep, steps))
     }
 
     /**
@@ -633,11 +680,13 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         return ChunkTime.key(key.copyOfRange(1, POSITIONAL_HEAD_SIZE), key[0].toInt() and BYTE_MASK, key, POSITIONAL_HEAD_SIZE)
     }
 
-    // The chunk-time entry of a player's posting that has a spot, which has no position in its key. Its
-    // value is the posting's key, as the entry cannot be turned back into it.
+    // The chunk-time entry of a posting with a spot that has no position in its key: a player's, or what a command
+    // made or took on the ground or on an entity, whose other end is the void. Its value is the posting's key, as the
+    // entry cannot be turned back into it.
     private fun spotKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val spot = entry.spot ?: return null
-        if (entry.holder !is PlayerHolder) return null
+        val commanded = entry.counterparty == Void && entry.cause != Cause.ROLLBACK
+        if (entry.holder !is PlayerHolder && !commanded) return null
         val scope = ByteWriter(EntryCodec.WORLD_NO_SIZE).shortBE(ids.id(RegistryNamespace.WORLD, spot.world)).toByteArray()
         val position = Zcode.encode(spot.x, spot.y, spot.z) + key.copyOfRange(key.size - ROW_TAIL_SIZE, key.size)
         return ChunkTime.key(scope, HolderType.SPOT_TAG, position, 0)
@@ -646,39 +695,39 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // The actor-time entry of a row [ACTOR_INDEXED] holds, on the side it left, so each movement has one.
     private fun actorKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val actor = entry.actor ?: return null
-        // A deposit out of the void has no side it left, so its one posting is the one indexed.
-        if (entry.cause !in ACTOR_INDEXED || entry.qty >= 0 && entry.cause != Cause.CP_CONTAINER_ADD) return null
+        // A deposit out of the void has no side it left, so its one posting is the one indexed. So it is with what a command
+        // did to a pile.
+        val indexed = entry.cause in ACTOR_INDEXED && (entry.qty < 0 || entry.cause == Cause.CP_CONTAINER_ADD) || entry.commanded
+        if (!indexed) return null
         return actorIndexKey(ids.id(RegistryNamespace.PLAYER, actor), entry.timestamp, key)
     }
 
     /**
-     * The rows [ACTOR_INDEXED] holds that name [actor], newest first, as many as [keep] keeps up to [limit], stepping
-     * over at most [steps] of them before the page says it was cut short.
+     * The rows the actor index holds that name [actor] ([ACTOR_INDEXED] and commands on piles), newest first, as many as
+     * [keep] keeps up to [limit], stepping over at most [steps] of them before the page says it was cut short.
      */
     fun actorPage(
         actor: UUID,
-        fromTs: Long,
-        toTs: Long,
+        window: LongRange,
         limit: Int,
         keep: (LedgerEntry) -> Boolean = { true },
         steps: Int = Int.MAX_VALUE,
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
         val number = registries.lookupUuid(RegistryNamespace.PLAYER, actor) ?: return EntryPage(emptyList(), true)
         val prefix = ByteWriter(Int.SIZE_BYTES).intBE(number).toByteArray()
-        val found = ArrayList<LedgerEntry>()
-        var walked = 0
-        var unreadable = 0
-        val from = seekKey(prefix, toTs, reverse = true)
+        val page = PageFill(limit, keep, steps)
+        val from = seekKey(prefix, window.last, reverse = true)
         db.forEachUnder(byActorCf, prefix, reverse = true, from = from) { index, _ ->
-            if (timeAt(index, prefix.size) < fromTs || found.size > limit) return@forEachUnder false
-            if (walked++ >= steps) return@forEachUnder false
+            if (timeAt(index, prefix.size) < window.first || page.overflowed) return@forEachUnder false
+            if (!page.step()) return@forEachUnder false
             val key = index.copyOfRange(ACTOR_HEAD_SIZE, index.size)
-            // An entry whose posting is gone cannot be shown, and is counted as a row that could not be read.
-            val entry = db.get(entriesCf, key)?.let { EntryCodec.decodeOrNull(key, it, registries) }
-            if (entry == null) unreadable++ else if (keep(entry)) found += entry
+            // Gone with its posting: a purge by an older build leaves the entries it does not know of.
+            val value = db.get(entriesCf, key) ?: return@forEachUnder true
+            val entry = EntryCodec.decodeOrNull(key, value, registries)
+            if (entry == null) page.unreadable() else page.offer(entry)
             true
         }
-        EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable)
+        page.page()
     }
 
     // Once, on the first open of a base written before the index existed, and before the schema says it has
@@ -718,6 +767,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             WriteBatch().use { batch ->
                 val held = HashMap<Triple<Holder, Long, Int?>, Int>()
                 val broken = HashSet<Long>()
+                val ended = undo.endedBefore(cutoff)
+                val carried = settlements.carriedBy(ended)
+                val standing = HashSet<Long>()
                 var deleted = 0
                 // A posting whose form cannot be read has no opening to stand for it, and deleting it would
                 // take its holder's balance with it: it stays.
@@ -735,6 +787,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                         }
                         deleted++
                         if (!dryRun) deletePosting(batch, key, entry, broken)
+                    } else if (entry != null && entry.txId in carried) {
+                        standing += entry.txId
                     }
                 }
                 val openings = held.filterValues { it != 0 }.map { (key, qty) ->
@@ -747,6 +801,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 }
                 if (!dryRun) {
                     for (opening in openings) writeTransaction(batch, listOf(opening))
+                    undo.purge(batch, ended, standing)
                     batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
                     db.write(writeOptions, batch)
                 }
@@ -814,16 +869,73 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         totals
     }
 
-    fun sweep(limit: Int): SweepReport = checks.sweep(limit)
+    fun sweep(limit: Int, own: Walk? = null): SweepReport = checks.sweep(limit, own)
 
-    fun blockPostings(limit: Int): BlockPostingsPage = checks.blockPostings(limit)
+    fun blockPostings(limit: Int, own: Walk? = null): BlockPostingsPage = checks.blockPostings(limit, own)
 
-    fun owe(player: UUID, formId: Long, qty: Int, actor: UUID?, since: Long = 0, slots: List<Int> = emptyList()) =
-        debts.owe(player) { key -> OwedItem(key, formId, qty, actor, since, slots) }
+    fun owe(player: UUID, debt: Debt) = debts.owe(player, debt)
 
-    fun owedBy(player: UUID): List<OwedItem> = debts.owedBy(player)
+    fun owedBy(player: UUID, unclaimed: Boolean = false): List<OwedItem> = debts.owedBy(player, unclaimed)
+
+    /** A form for a row that moves nothing to be written under, whichever; null in a ledger that has none. */
+    internal fun anyForm(): ByteArray? = forms.any()
+
+    /** What everybody owes and is owed, for an undoing to find what the rollback it undoes left on record. */
+    internal fun allOwed(): List<OwedItem> = debts.all()
+
+    /** What joins are taking at this moment. */
+    internal val chases = Chases()
+
+    internal fun claim(item: OwedItem): Boolean = debts.claim(item)
+
+    internal fun release(items: List<OwedItem>) = debts.release(items)
+
+    internal fun stands(item: OwedItem): Boolean = debts.stands(item)
 
     fun forgive(owed: List<OwedItem>) = debts.forgive(owed)
+
+    internal fun exchange(all: Exchange) = debts.exchange(all)
+
+    /** On record before the rollback's first row, and once more with its end when its last one is written. */
+    internal fun fileRun(run: RunNote) {
+        if (run.end == 0L) return writeSynced { undo.fileRun(it, run) }
+        // The world is changed by then: refused, it must not stop what is still to be taken back.
+        debts.kept.write("the end of the rollback begun at ${Instant.ofEpochMilli(run.start)}") { undo.fileRun(it, run) }
+    }
+
+    internal fun runs(): List<RunNote> = undo.runs()
+
+    internal fun runsAt(time: Long): List<RunNote> = undo.runsAt(time)
+
+    internal fun settled(run: Long, place: Holder): List<Settlement> = settlements.of(run, place)
+
+    /** What was settled with what came out of these places, whichever rollback took it. */
+    internal fun settledOutOf(places: Set<Holder>): List<Settlement> = settlements.since(0).filter { it.party.source in places }
+
+    internal fun settledBySource(): Map<Holder?, List<Settlement>> = settlements.ever().groupBy { it.party.source }
+
+    /** The piles undoings since then put down again, by the posting that had taken each off the ground. */
+    internal fun laidSince(since: Long): Map<PostingRef, List<Settlement>> = settlements.since(since)
+        .filter { it.share.qty <= 0 && it.party.who is ItemEntityRef }
+        .mapNotNull { laid -> laid.party.ref?.let { it to laid } }.groupBy({ it.first }, { it.second })
+
+    /**
+     * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to any
+     * rollback, or owed to one. By the player and the posting as well, how much of that is theirs.
+     */
+    internal fun asked(): Map<Any, Int> {
+        val asked = HashMap<Any, Int>()
+        val shares = settlements.since(0).map { (it.party.who as? PlayerHolder)?.uuid to it.share } +
+            debts.all().flatMap { owed -> owed.debt.answer?.shares.orEmpty().map { owed.player to it } }
+        for ((who, share) in shares) {
+            if (share.got == null || share.qty <= 0) continue
+            asked.merge(share.got, share.qty, Int::plus)
+            if (who != null) asked.merge(who to share.got, share.qty, Int::plus)
+        }
+        return asked
+    }
+
+    internal fun handsOf(run: Long): List<HandNote> = undo.hands(run)
 
     fun ownerAt(world: UUID, x: Int, y: Int, z: Int): UUID? = notes.ownerAt(world, x, y, z)
 
@@ -838,6 +950,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     override fun clearFormAt(at: WorldBlock) = notes.clearFormAt(at)
 
     override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.takeFormsAt(positions)
+
+    override fun writeOff(positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) =
+        notes.writeOff(positions, some, row)
 
     override fun close() {
         intake.withLock { running = false }
@@ -898,11 +1013,14 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         stopping = { !running },
         // The transaction queue too: one queued between the writer's last poll and the stop is still to be written.
         idle = { overlay.isEmpty && queue.isEmpty() },
-        beforeEach = overlay::writePending,
+        beforeEach = {
+            overlay.writePending()
+            debts.kept.retry()
+        },
     ) { batch ->
         writing.withLock { writeAll(batch) }
         transactionsWritten.addAndGet(batch.size.toLong())
-    }
+    }.also { debts.kept.lose() }
 
     // Stands in, in tests, for a disk that refuses the batch.
     @Volatile
@@ -913,7 +1031,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     // it again as it was.
     // Anything thrown, errors included, takes the forms and transaction numbers back before the retry.
     @Suppress("TooGenericExceptionCaught")
-    private fun writeAll(transactions: List<List<Transfer>>) {
+    private fun writeAll(transactions: List<List<Transfer>>, also: (WriteBatch) -> Unit = {}) {
         val txIdBefore = nextTxId
         forms.recording()
         try {
@@ -935,6 +1053,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 // Once for the batch, after the last number it took: written per transaction, each was another
                 // version of the same key in the memtable, and the meta family flushed every few seconds.
                 batch.put(metaCf, META_TX_ID, longBytes(nextTxId))
+                also(batch)
                 beforeWrite()
                 db.write(writeOptions, batch)
             }
@@ -1033,8 +1152,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private fun writeTransaction(batch: WriteBatch, transaction: List<Transfer>, given: Long? = null) {
         val txId = given ?: nextTxId++
         val keys = ArrayList<ByteArray>(transaction.size * 2)
+        var notes = 0
         for (transfer in transaction) {
             val itemFormId = forms.idOf(transfer.form)
+            val leaving = PostingRef(txId, keys.size).takeIf { transfer.from.addressable }
+            for (note in transfer.notes) undo.file(batch, note, txId, notes++, leaving)
             for (posting in postingsOf(transfer, itemFormId, txId)) {
                 if (!posting.holder.addressable) continue
                 val entry = posting.copy(ordinal = keys.size)
@@ -1053,46 +1175,51 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (transaction.size > 1) batch.put(txCf, longBytes(txId), packKeys(keys))
         // In the batch that gives them back, so a crash cannot leave the items returned and the
         // postings still waiting to be returned a second time.
-        for (transfer in transaction) {
-            for (ref in transfer.reverts) batch.put(compensatedCf, refKey(ref), longBytes(txId))
-        }
+        givingBack(batch, transaction.flatMap { it.reverts }, txId)
+    }
+
+    private fun givingBack(batch: WriteBatch, refs: List<PostingRef>, txId: Long) {
+        if (refs.isEmpty()) return
+        givings.putIfAbsent(System.currentTimeMillis(), txId)
+        if (givings.size > GIVINGS) givings.pollFirstEntry()
+        for (ref in refs) batch.put(compensatedCf, refKey(ref), longBytes(txId))
     }
 
     private fun refKey(ref: PostingRef): ByteArray = ByteWriter(Long.SIZE_BYTES + 1).longBE(ref.txId).byte(ref.ordinal).toByteArray()
+
+    /** What gave this posting back last, whether that stands or not, what gave that back in turn, and so on to the end. */
+    internal fun giversOf(ref: PostingRef): List<Long> = gate.reading({ emptyList() }) {
+        val first = db.get(compensatedCf, refKey(ref))?.let { ByteReader(it).longBE() }
+        if (first == null) emptyList() else db.newIterator(compensatedCf).use { giversFrom(it, first) }
+    }
+
+    // One link past the depth at most.
+    private fun giversFrom(iter: RocksIterator, first: Long): List<Long> = generateSequence(first) { giver ->
+        val prefix = longBytes(giver)
+        iter.seek(prefix)
+        // A chain cut short by an error flips the parity of everything after it.
+        if (!iter.isValid) iter.status()
+        if (iter.isValid && iter.key().startsWith(prefix)) ByteReader(iter.value()).longBE() else null
+    }.take(MAX_UNDO_DEPTH + 1).toList()
 
     /**
      * Which of these postings a rollback has already given back, each with the transaction that gave
      * it back. A giving back can be given back in turn — a rollback undone by rolling back its own rows
      * — and then the posting is owed again, so the chain is followed to its end: an odd number of links
      * is given back, an even one is not. A compensating transaction counts as undone when any of its
-     * postings was given back.
+     * postings was given back. [asOf], what was given back from that moment on is left out.
      */
-    fun compensated(refs: Collection<PostingRef>): Map<PostingRef, Long> = gate.reading({ emptyMap() }) {
+    fun compensated(refs: Collection<PostingRef>, asOf: Long = Long.MAX_VALUE): Map<PostingRef, Long> = gate.reading({ emptyMap() }) {
         if (refs.isEmpty()) return emptyMap()
+        val since = givings.ceilingEntry(asOf)?.value ?: Long.MAX_VALUE
         val asked = refs.toList()
         val by = db.multiGetAsList(List(asked.size) { compensatedCf }, asked.map(::refKey))
         val given = HashMap<PostingRef, Long>()
         db.newIterator(compensatedCf).use { iter ->
             asked.forEachIndexed { index, ref ->
                 val first = by[index]?.let { ByteReader(it).longBE() } ?: return@forEachIndexed
-                var giver = first
-                var givenBack = true
-                var ended = false
-                var depth = 0
-                while (!ended && depth++ < MAX_UNDO_DEPTH) {
-                    val prefix = longBytes(giver)
-                    iter.seek(prefix)
-                    // A chain cut short by an error flips the parity of everything after it.
-                    if (!iter.isValid) iter.status()
-                    val key = if (iter.isValid) iter.key() else null
-                    if (key == null || !key.startsWith(prefix)) {
-                        ended = true
-                    } else {
-                        giver = ByteReader(iter.value()).longBE()
-                        givenBack = !givenBack
-                    }
-                }
-                if (givenBack || !ended) given[ref] = first
+                // One followed to the depth and not to its end is odd too, and taken for given back.
+                if (giversFrom(iter, first).takeWhile { it < since }.size % 2 == 1) given[ref] = first
             }
         }
         given
@@ -1138,35 +1265,20 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         action: (ByteArray, ByteArray) -> Boolean,
     ) = db.forEachUnder(entriesCf, prefix, reverse, from, action)
 
-    private fun scan(
-        prefix: ByteArray,
-        fromTs: Long,
-        toTs: Long,
-        reverse: Boolean,
-        limit: Int,
-        keep: (LedgerEntry) -> Boolean = { true },
-        steps: Int = Int.MAX_VALUE,
-    ): EntryPage {
-        val found = ArrayList<LedgerEntry>()
-        if (limit <= 0) return EntryPage(found, false)
+    private fun scan(prefix: ByteArray, window: LongRange, reverse: Boolean, page: PageFill): EntryPage {
+        if (page.limit <= 0) return EntryPage(emptyList(), false)
         // A holder's keys run straight on into the time, so its walk starts at the window and stops where it
         // ends: the rows outside it would otherwise use up `steps` before the window is reached.
-        val from = seekKey(prefix, if (reverse) toTs else fromTs, reverse)
-        var unreadable = 0
-        var walked = 0
-        // One row past the limit is what separates a scan that ended from one that was cut off, and
-        // it costs a single decode. Guessing from the size instead is wrong both ways: a range that
-        // ends exactly on the limit reads as cut off, and rows dropped by the time window read as
-        // room to spare.
+        val from = seekKey(prefix, if (reverse) window.last else window.first, reverse)
         forEachUnder(prefix, reverse, from) { key, value ->
-            if (timeAt(key, prefix.size).let { if (reverse) it < fromTs else it > toTs }) return@forEachUnder false
-            if (walked++ >= steps) return@forEachUnder false
+            if (timeAt(key, prefix.size).let { if (reverse) it < window.first else it > window.last }) return@forEachUnder false
+            if (!page.step()) return@forEachUnder false
             val entry = EntryCodec.decodeOrNull(key, value, registries)
             // A row that does not decode cannot say when it was written, so it counts whatever the window.
-            if (entry == null) unreadable++ else if (entry.timestamp in fromTs..toTs && keep(entry)) found += entry
-            found.size <= limit
+            if (entry == null) page.unreadable() else if (entry.timestamp in window) page.offer(entry)
+            !page.overflowed
         }
-        return EntryPage(found.take(limit), found.size <= limit && walked <= steps, unreadable)
+        return page.page()
     }
 
     // An interned row must land in the same batch as the counter that named it, or a crash in between
@@ -1216,6 +1328,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
         fun valueOf(id: Long): ByteArray? = valueById[id]
 
+        fun any(): ByteArray? = valueById.values.firstOrNull()
+
         // The ids this thread mints from `recording()` on, so the writer can forget the ones whose rows a
         // rolled-back transaction took with it. Other threads stage into batches of their own.
         private val minted = ThreadLocal<MutableList<Long>?>()
@@ -1242,68 +1356,5 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             idByValue[FormKey(value)] = id
             valueById[id] = value
         }
-    }
-}
-
-// What to make room for in a debt's value: its own numbers, then each slot's.
-private const val DEBT_SIZE = 34
-private const val VAR_INT_SIZE = 5
-
-// What rollbacks owe players who were not there to give it back, kept until they join: the player and an
-// ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
-internal class Debts(
-    private val db: RocksDB,
-    private val cf: ColumnFamilyHandle,
-    private val gate: BaseGate,
-    private val syncWriteOptions: WriteOptions,
-    private val writeSynced: ((WriteBatch) -> Unit) -> Unit,
-) {
-    private val nextOwed = AtomicLong(System.currentTimeMillis() * 1000)
-
-    /**
-     * Owes a player's items to a rollback that could not reach them: they were offline. Written at once
-     * and fsynced, because the rollback has already put the items back where they came from and the
-     * only other record of the debt is in memory. `since`, when the rollback's window opened, lets the join
-     * follow what the player no longer holds into where they put it; it trails the value, so a debt written
-     * before it was kept reads as one with nothing to follow. `slots`, where something owed to the player
-     * goes back to (a totem into the hand it was spent from), trails `since` the same way, which is then
-     * written even when it is zero. An older build reads the value up to `since` and stops there.
-     */
-    fun owe(player: UUID, debt: (key: ByteArray) -> OwedItem) {
-        gate.reading({ error(LEDGER_CLOSED) }) {
-            val key = ByteWriter(UUID_SIZE + Long.SIZE_BYTES).uuid(player).longBE(nextOwed.getAndIncrement()).toByteArray()
-            val item = debt(key)
-            val slots = item.slots
-            val value = ByteWriter(DEBT_SIZE + VAR_INT_SIZE * slots.size)
-                .varLong(item.formId).varInt(item.qty).byte(if (item.actor == null) 0 else 1)
-            item.actor?.let { value.uuid(it) }
-            if (item.since > 0 || slots.isNotEmpty()) value.varLong(item.since)
-            if (slots.isNotEmpty()) {
-                value.varInt(slots.size)
-                for (slot in slots) value.varInt(slot)
-            }
-            db.put(cf, syncWriteOptions, key, value.toByteArray())
-        }
-    }
-
-    fun owedBy(player: UUID): List<OwedItem> = gate.reading({ emptyList() }) {
-        val prefix = ByteWriter(UUID_SIZE).uuid(player).toByteArray()
-        val found = ArrayList<OwedItem>()
-        db.forEachUnder(cf, prefix, reverse = false) { key, bytes ->
-            val value = ByteReader(bytes)
-            val formId = value.varLong()
-            val qty = value.varInt()
-            val actor = if (value.byte() == 1) value.uuid() else null
-            val since = if (value.remaining > 0) value.varLong() else 0
-            val slots = if (value.remaining > 0) List(value.varInt()) { value.varInt() } else emptyList()
-            found += OwedItem(key, formId, qty, actor, since, slots)
-            true
-        }
-        found
-    }
-
-    fun forgive(owed: List<OwedItem>) {
-        if (owed.isEmpty()) return
-        gate.reading({}) { writeSynced { batch -> for (item in owed) batch.delete(cf, item.key) } }
     }
 }

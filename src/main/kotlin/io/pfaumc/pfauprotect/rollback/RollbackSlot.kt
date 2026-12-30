@@ -3,11 +3,9 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.LookupTarget
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 // A chunk task that never runs — its world unloaded under it — would hold the one rollback slot for
-// good. Past this a running rollback is taken as lost and the slot handed on.
+// good. Past this with no sign of life a running rollback is taken as lost and the slot handed on.
 internal const val STALE_MILLIS = 10 * 60_000L
 
 // [at] is when it was asked until it is [shown], then when it was shown.
@@ -20,25 +18,82 @@ internal sealed interface Taking {
     class Started(val asked: Asked, val at: Long) : Taking
 }
 
-/** The previews waiting for apply, and the one rollback that may run at a time. */
-internal class RollbackSlot(private val clock: () -> Long = System::currentTimeMillis) {
-    private val pending = ConcurrentHashMap<String, Asked>()
+/** Whose turn it is on the world: one rollback at a time, and none beside a purge. */
+internal class Turn(private val clock: () -> Long) {
+    // When the rollback running now started, or zero. Below zero a purge holds it: nothing to tell of or to stop.
+    private var running = 0L
 
-    // When the rollback running now started, or zero.
-    private val running = AtomicLong()
+    // When it last said that it goes on, or [NEVER_LOST].
+    private var alive = 0L
 
     // Asked by /pp cancel while one runs: the chunks not yet begun are left as they are.
-    private val stopping = AtomicBoolean()
+    private var stopping = false
 
-    val stopRequested: Boolean get() = stopping.get()
+    @Synchronized
+    fun runningSince(): Long? = running.takeIf { it > 0 }
 
-    fun runningSince(): Long? = running.get().takeIf { it != 0L }
+    // Two rollbacks over one place would each read the other's work as not done yet.
+    fun begin(): Long? = clock().takeIf(::take)
+
+    /**
+     * Keeps rollbacks out until [release]; null while one runs. For a purge, however long: the ledger takes no rows
+     * meanwhile, and a rollback would wait for its own in vain with the world already changed.
+     */
+    fun hold(): Long? = (-clock()).takeIf(::take)
+
+    @Synchronized
+    private fun take(mark: Long): Boolean {
+        if (running < 0 || running > 0 && clock() - alive < STALE_MILLIS) return false
+        running = mark
+        // It begins by reading.
+        alive = NEVER_LOST
+        stopping = false
+        return true
+    }
+
+    /**
+     * Asked by the run of [startedAt] before each step: false once it was told to stop, or is [lost]. What only [reads] ends
+     * or fails, however long it takes; what waits for a region may never run.
+     */
+    @Synchronized
+    fun goesOn(startedAt: Long, reads: Boolean): Boolean {
+        if (lost(startedAt)) return false
+        alive = if (reads) NEVER_LOST else clock()
+        return !stopping
+    }
+
+    /** Whether the run of [startedAt] was taken as lost, and its turn by another. */
+    @Synchronized
+    fun lost(startedAt: Long): Boolean = running != startedAt
+
+    /** Whether one runs that stops now, asked for the first time or again. */
+    @Synchronized
+    fun stop(): Boolean = (running > 0).also { if (it) stopping = true }
+
+    // Only its own turn: a run taken as lost that finishes after all must not free the next one's.
+    @Synchronized
+    fun release(startedAt: Long) {
+        if (running == startedAt) running = 0
+    }
+}
+
+private const val NEVER_LOST = Long.MAX_VALUE
+
+/** The previews waiting for apply, and the [turn] one of them takes. */
+internal class RollbackSlot(private val clock: () -> Long = System::currentTimeMillis) {
+    val turn = Turn(clock)
+    private val pending = ConcurrentHashMap<String, Asked>()
 
     fun preview(key: String, target: LookupTarget, query: LookupQuery): Asked {
-        val asked = Asked(target, query, clock())
+        val now = clock()
+        // Apply runs what was shown: counted anew from its own moment, `time:` would leave out the first of it.
+        val asked = Asked(target, query.spanFrom(now), now)
         pending[key] = asked
         return asked
     }
+
+    /** Whether [asked] was neither taken, dropped nor replaced so far, shown yet or not. */
+    fun waits(key: String, asked: Asked): Boolean = pending[key]?.query === asked.query
 
     /**
      * [asked] is read and shown now: its time for apply starts here, not when it was asked, as a long read
@@ -75,24 +130,14 @@ internal class RollbackSlot(private val clock: () -> Long = System::currentTimeM
     }
 
     private fun start(key: String, asked: Asked): Taking {
-        // Two rollbacks over one place would each read the other's work as not done yet.
-        val started = running.get()
-        val now = clock()
-        if (started != 0L && now - started < STALE_MILLIS || !running.compareAndSet(started, now)) {
-            pending[key] = asked
+        val now = turn.begin()
+        if (now == null) {
+            pending.putIfAbsent(key, asked)
             return Taking.Busy
         }
-        // Cleared here, not when the chunks start: a /pp cancel while it still reads must hold.
-        stopping.set(false)
         return Taking.Started(asked, now)
     }
 
-    fun drop(key: String): Boolean = pending.remove(key) != null
-
-    fun stop(): Boolean = running.get() != 0L && stopping.compareAndSet(false, true)
-
-    // Only its own slot: a run taken as lost that finishes after all must not free the next one's.
-    fun release(startedAt: Long) {
-        running.compareAndSet(startedAt, 0)
-    }
+    /** Whether there was one still: past its time, what a cancel is to stop is the rollback that runs. */
+    fun drop(key: String): Boolean = pending.remove(key)?.let { !it.shown || clock() - it.at <= PENDING_MILLIS } == true
 }

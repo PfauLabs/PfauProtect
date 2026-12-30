@@ -158,7 +158,7 @@ class CoreProtectImportTest : BothPlanes() {
         val box = shared.holderEntries(Container(world, 9, 64, 9, 0), 0, Long.MAX_VALUE)
         assertEquals(listOf(Cause.CP_CONTAINER_ADD to 5, Cause.CP_CONTAINER_REMOVE to -2), box.map { it.cause to it.qty })
         assertTrue(box.all { it.actor == alice && it.txId < 0 })
-        assertEquals(2, shared.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.size)
+        assertEquals(2, shared.actorPage(alice, 0..Long.MAX_VALUE, 10).entries.size)
         assertTrue(shared.holderEntries(Container(world, 9, 63, 9, 0), 0, Long.MAX_VALUE).isEmpty())
         assertTrue(shared.slotBalances(ownHolders(alice), Long.MAX_VALUE).values.all { it.isEmpty() })
 

@@ -9,6 +9,7 @@ import io.papermc.paper.registry.data.dialog.type.DialogType
 import io.pfaumc.pfauprotect.Texts
 import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.contentsLink
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
 import io.pfaumc.pfauprotect.say
@@ -116,7 +117,7 @@ private fun heading(contents: Stored): Component =
  * without an action would close it.
  */
 internal fun showContents(player: Player, payload: Long, contents: Stored) {
-    val grid = "/pp contents $payload"
+    val grid = contentsLink(payload)
     val cells = (0 until contents.cells).map { slot ->
         val stack = contents.items[slot]
         if (stack == null) {
@@ -144,7 +145,7 @@ internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int
         Ui.text(tr("Back", "Назад")),
         null,
         100,
-        DialogAction.staticAction(ClickEvent.runCommand("/pp contents $payload")),
+        DialogAction.staticAction(ClickEvent.runCommand(contentsLink(payload))),
     )
     val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, 100, null)
     // Escape runs the second button of a confirmation, which is Close.
@@ -168,13 +169,27 @@ internal fun Plugin.openContents(player: Player, ledger: RocksItemLog, payload: 
  * Told by the frame's own row: only it knows the place, the item's row names no more than the frame. What a rollback
  * did to a frame is nobody's putting in.
  */
-internal fun framed(ledger: RocksItemLog, row: EntityRow): Boolean? {
-    val byHand = row.kind == EntityKind.CHANGED && row.cause != Cause.ROLLBACK
-    if (!byHand || !row.isFrame) return null
+internal fun framed(ledger: RocksItemLog, row: EntityRow): Boolean? = if (row.isFrame) Framed(ledger, row).putIn else null
+
+/** What a frame held on either side of a row of its own: empty where nothing, null where none can tell. */
+internal class Framed(private val ledger: RocksItemLog, private val row: EntityRow) {
+    private val before = held(row.payloadBefore)
+    private val after = held(row.payloadAfter)
+
+    /** The items by name. */
+    val names: List<String> get() = listOfNotNull(before, after).filter { it.isNotEmpty() }
+
+    /** [framed]. */
+    val putIn: Boolean? get() {
+        val byHand = row.kind == EntityKind.CHANGED && row.cause != Cause.ROLLBACK
+        return after?.isNotEmpty().takeIf { byHand && before != null && before.isEmpty() == it }
+    }
+
     // A payload another game version wrote may not read, and the row is then a change like any other.
-    fun holds(payload: Long?) = payload?.let(ledger::payload)?.let { runCatching { nbtOf(it).contains("Item") }.getOrNull() }
-    val (before, after) = holds(row.payloadBefore) to holds(row.payloadAfter)
-    return after.takeIf { before != null && before != after }
+    private fun held(payload: Long?): String? = payload?.let(ledger::payload)?.let { bytes ->
+        val tag = runCatching { nbtOf(bytes) }.getOrNull()
+        if (tag == null || "Item" in tag) tag?.getCompoundOrEmpty("Item")?.getStringOr("id", "?") else ""
+    }
 }
 
 /** `+` or `-` for a frame filled or emptied, whatever became of the entity for any other. */

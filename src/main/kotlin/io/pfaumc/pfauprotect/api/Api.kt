@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.ROLLBACK_PERMISSION
 import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.Ui
+import io.pfaumc.pfauprotect.command.Action
 import io.pfaumc.pfauprotect.command.ChatRead
 import io.pfaumc.pfauprotect.command.ChatRun
 import io.pfaumc.pfauprotect.command.LookupQuery
@@ -20,11 +21,9 @@ import io.pfaumc.pfauprotect.command.lookupTargetAt
 import io.pfaumc.pfauprotect.command.parseLookupQuery
 import io.pfaumc.pfauprotect.command.readChat
 import io.pfaumc.pfauprotect.command.refuse
+import io.pfaumc.pfauprotect.command.saidIn
 import io.pfaumc.pfauprotect.command.targetOr
-import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.rollback.PENDING_MILLIS
-import io.pfaumc.pfauprotect.storage.BlockChange
-import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ChatKind
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.EntityRow
@@ -52,7 +51,7 @@ internal class Api(
     private val plugin: Plugin,
     private val lookups: Lookups,
     private val chatLog: ChatLog,
-    private val blocks: BlockLogs,
+    private val changes: PluginChanges,
     // Rollbacks.preview and pendingSince.
     private val startPreview: (CommandSender, LookupTarget, LookupQuery, (PreviewResult) -> Unit) -> Unit,
     private val pendingSince: (UUID) -> Long?,
@@ -61,7 +60,13 @@ internal class Api(
 ) : PfauProtectApi {
     // The newest preview asked through the API, per player. Two asked within one millisecond share a time, so each
     // gets its own id to tell whose entry it is.
-    private class Asked(val id: Long, val at: Long, val result: PreviewResult)
+    private class Asked(val id: Long, val at: Long, @Volatile var result: PreviewResult = PreviewResult("running")) {
+        // The one before it, once this one is refused: whoever still falls back to it is told of that one as it stands.
+        @Volatile
+        var instead: Asked? = null
+
+        fun standing(): Asked = generateSequence(this) { it.instead }.last()
+    }
     private val previews = ConcurrentHashMap<UUID, Asked>()
     private val asks = AtomicLong()
 
@@ -100,10 +105,7 @@ internal class Api(
     override fun previewRollback(sender: CommandSender, at: Location, words: String) =
         startPreview(sender, lookupTargetAt(at), parseLookupQuery(words)) {}
 
-    override fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData) {
-        val log = blocks.get(block.world.uid) ?: return
-        log.submit(listOf(BlockChange(block.x, block.y, block.z, before.asString, after.asString, Cause.BLK_PLUGIN, actor = actor)))
-    }
+    override fun logChange(actor: UUID?, block: Block, before: BlockData, after: BlockData) = changes.file(actor, block, before, after)
 
     override fun lookup(request: LookupRequest, asPlayer: UUID?) = lookupAs(request, asPlayer?.let(::Access))
 
@@ -119,7 +121,7 @@ internal class Api(
      */
     fun lookupAs(request: LookupRequest, access: Access?, here: Boolean = false): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val parsed = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
+        val parsed = queryOf(request.words, request.since, request.until).pinned().copy(hide = hidden(access))
         val query = if (here && parsed.impliedGlobal) parsed.copy(radius = null, impliedGlobal = false) else parsed
         val world = request.world ?: query.atWorld ?: query.event?.world?.takeIf { query.at == null } ?: refuse("A lookup needs a world.")
         val asked = query.targetOr(LookupTarget(world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
@@ -129,59 +131,48 @@ internal class Api(
 
     /**
      * The other half of a double chest standing at [target], asked where it stands. A chunk not in memory is not
-     * loaded for it: that chest is read one half alone.
+     * loaded for it: there the journal says what stands.
      */
-    private fun withTwin(target: LookupTarget): LookupTarget {
-        val server = serverOf() ?: return target
-        val world = server.getWorld(target.world) ?: return target
-        val found = CompletableFuture<LookupTarget>()
-        // A plugin going down refuses the task, and a lagging region may not get to it: either way one half is read.
+    private fun withTwin(target: LookupTarget): LookupTarget =
+        serverOf()?.let { standing(it, target) } ?: target.copy(twin = lookups.twinOf(target))
+
+    private fun standing(server: org.bukkit.Server, target: LookupTarget): LookupTarget? {
+        val world = server.getWorld(target.world) ?: return null
+        val found = CompletableFuture<LookupTarget?>()
+        // A plugin going down refuses the task, and a lagging region may not get to it.
         return try {
             server.regionScheduler.execute(plugin, world, target.x shr 4, target.z shr 4) {
                 val loaded = world.isChunkLoaded(target.x shr 4, target.z shr 4)
-                found.complete(if (loaded) target.copy(twin = chestTwinOf(world.getBlockAt(target.x, target.y, target.z))) else target)
+                found.complete(if (loaded) target.copy(twin = chestTwinOf(world.getBlockAt(target.x, target.y, target.z))) else null)
             }
             found.get(TWIN_SECONDS, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
-            target
+            null
         } catch (_: IllegalPluginAccessException) {
-            target
+            null
         }
     }
 
+    /** Whether a word of `action:` takes withdrawals by whatever name: beside `steal` the owner's would read as thefts. */
+    fun takesContainers(word: String) = word.split(',', '&').any { Action.of(it)?.withdraws == true }
+
     fun actorActionsAs(request: LookupRequest, access: Access?): CompletableFuture<LookupPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val query = queryOf(request.words, request.since, request.until).copy(hide = hidden(access))
+        val query = queryOf(request.words, request.since, request.until).pinned().copy(hide = hidden(access))
+        val local = query.radius?.takeIf { !query.global } ?: query.at ?: query.event ?: query.part.word ?: query.players.firstOrNull()
+        if (local != null) refuse("A player's actions are read in every world: radius:, at:, event:, part: and player: say nothing here.")
         lookups.rows.pageOf(lookups.findAllWorlds(query), query)
     }
 
     fun chatAs(request: ChatRequest, access: Access?): CompletableFuture<ChatPage> = off {
         require(access, LOOKUP_PERMISSION, ask)
-        val query = queryOf(request.words, request.since, request.until, chat = true).copy(hide = hidden(access))
+        val query = queryOf(request.words, request.since, request.until, chat = true).pinned().copy(hide = hidden(access))
         lookups.requireKnown(chatPlayers(query))
         val kinds = request.kinds.map { it.lowercase() }.toSet()
-        val unknown = kinds - CHAT_KINDS
-        if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
-        if (request.radius != null && request.world == null) refuse("A radius needs a world and x/y/z.")
-        val worldName = request.world?.let { Ui.worldName(it) }
-        fun near(world: String, x: Int, y: Int, z: Int): Boolean {
-            val radius = request.radius ?: return worldName == null || world == worldName
-            return world == worldName && maxOf(abs(x - request.x), abs(y - request.y), abs(z - request.z)) <= radius
-        }
-        val said = lookups.chatFilter(query)
-        val read = if (kinds == setOf("death")) {
-            ChatRead(emptyList(), false)
-        } else {
-            readChat(chatLog, query) { line ->
-                // `chat` is chat whichever half, or none known.
-                (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) &&
-                    (request.world == null || near(line.world, line.x, line.y, line.z))
-            }
-        }
-        // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
-        val wantsDeaths = (kinds.isEmpty() || "death" in kinds) && query.users.isNotEmpty() && query.filter == null &&
-            query.excluded.isEmpty() && chatActionsOf(query).isEmpty()
-        val (found, deathsComplete) = if (wantsDeaths) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
+        requireReadable(request, kinds)
+        val near = areaOf(request)
+        val read = linesOf(request, query, kinds, near)
+        val (found, deathsComplete) = deathsOf(query, kinds)
         val deaths = found.filter { (world, row) -> request.world == null || near(Ui.worldName(world), row.x, row.y, row.z) }
         // Entries (a token each, when hidden) are made after the page is cut, not for every row before it.
         // Stable: equal times keep their order.
@@ -191,25 +182,68 @@ internal class Api(
             ).sortedByDescending { it.first }
         val lines = merged.drop(query.limit * (query.page - 1)).take(query.limit).map { it.second() }
         // A death read cut short may have older deaths behind it.
-        ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete)
+        ChatPage(lines, query.page, merged.size > query.limit * query.page || read.cut || !deathsComplete, query.asOf)
+    }
+
+    private fun requireReadable(request: ChatRequest, kinds: Set<String>) {
+        val unknown = kinds - CHAT_KINDS
+        if (unknown.isNotEmpty()) refuse("Unknown kind: ${unknown.joinToString(", ")}; expected ${CHAT_KINDS.joinToString(", ")}.")
+        if (request.radius != null && request.world == null) refuse("A radius needs a world and x/y/z.")
+        if (request.radius != null && request.radius !in 0..Settings.maxRadius) refuse("A radius is from 0 to ${Settings.maxRadius}.")
+    }
+
+    // Whether a place of a world by its name lies within the request's radius, else in its world, else anywhere.
+    private fun areaOf(request: ChatRequest): (String, Int, Int, Int) -> Boolean {
+        val worldName = request.world?.let { Ui.worldName(it) }
+        return { world, x, y, z ->
+            val radius = request.radius
+            if (radius == null) {
+                worldName == null || world == worldName
+            } else {
+                world == worldName && maxOf(abs(x - request.x), abs(y - request.y), abs(z - request.z)) <= radius
+            }
+        }
+    }
+
+    private fun linesOf(request: ChatRequest, query: LookupQuery, kinds: Set<String>, near: (String, Int, Int, Int) -> Boolean): ChatRead {
+        val said = lookups.chatFilter(query)
+        if (kinds == setOf("death")) return ChatRead(emptyList(), false)
+        return readChat(chatLog, query) { line ->
+            // `chat` is chat whichever half, or none known.
+            (kinds.isEmpty() || line.kind.name.lowercase() in kinds || "chat" in kinds && line.kind.said) && said(line) &&
+                (request.world == null || near(line.world, line.x, line.y, line.z))
+        }
+    }
+
+    // A death has no text to filter on, is no chat line to exclude a player's from, and is none of the chat's actions.
+    private fun deathsOf(query: LookupQuery, kinds: Set<String>): Pair<List<Pair<UUID, EntityRow>>, Boolean> {
+        val wanted = (kinds.isEmpty() || "death" in kinds) && query.users.isNotEmpty() && query.filter == null &&
+            query.excluded.isEmpty() && chatActionsOf(query).isEmpty()
+        return if (wanted) lookups.deaths(query) else emptyList<Pair<UUID, EntityRow>>() to true
     }
 
     fun previewAs(access: Access, request: LookupRequest): CompletableFuture<PreviewResult> {
         val result = CompletableFuture<PreviewResult>()
+        val id = asks.incrementAndGet()
+        // Before its turn comes: with every thread busy, the status would still tell of the one before.
+        val mine = Asked(id, System.currentTimeMillis())
+        val before = previews.put(access.player, mine)
+        // It took nothing from the one before.
+        val neverBegan = {
+            mine.result = NONE
+            // Past those refused by now: with requests one over another these would make a chain as long as they are many.
+            mine.instead = before?.standing()
+            previews.computeIfPresent(access.player) { _, current -> if (current.id == id) before else current }
+        }
         off {
             require(access, ROLLBACK_PERMISSION, ask)
             // No `hide` here: the sender is the online player themselves, whom Rollbacks.preview asks for coordinates.
             val query = queryOf(request.words, request.since, request.until)
             val player = playerOf(access.player)
                 ?: throw PfauProtectException(PfauProtectException.OFFLINE, "A preview is shown in the game, and the player is not online.")
-            val id = asks.incrementAndGet()
-            previews[access.player] = Asked(id, System.currentTimeMillis(), PreviewResult("running"))
-            // Only this preview's own entry: a newer one asked meanwhile is not this one's to drop or overwrite.
-            fun settle(to: PreviewResult?) = previews.computeIfPresent(access.player) { _, current ->
-                if (current.id != id) current else to?.let { Asked(id, current.at, it) }
-            }
+
             val left = {
-                settle(null)
+                neverBegan()
                 result.completeExceptionally(PfauProtectException(PfauProtectException.OFFLINE, LEFT))
             }
             // Where the player stands is theirs to read, on their own thread; the preview reads off it from there.
@@ -220,12 +254,18 @@ internal class Api(
                     query.targetOr(LookupTarget(request.world, request.x, request.y, request.z, "${request.x} ${request.y} ${request.z}"))
                 }
                 startPreview(player, target, query) { done ->
-                    settle(done)
+                    // Its own entry alone, also while a newer one hides it: refused, that one leaves this to be told of again.
+                    mine.result = done
                     result.complete(done)
                 }
             }, { left() })
             if (scheduled == null) left()
-        }.whenComplete { _, failure -> if (failure != null) result.completeExceptionally(failure.cause ?: failure) }
+        }.whenComplete { _, failure ->
+            if (failure != null) {
+                neverBegan()
+                result.completeExceptionally(failure.cause ?: failure)
+            }
+        }
         return result
     }
 
@@ -237,12 +277,14 @@ internal class Api(
     // A ready preview stops being one once it is applied, dropped, replaced or lapses; one still running past what
     // a read takes has failed somewhere that could not say so. A long window reads for minutes.
     override fun previewStatus(player: UUID): PreviewResult {
-        val asked = previews[player] ?: return NONE
+        val asked = previews[player]?.standing() ?: return NONE
         val last = asked.result
-        if (last.status == "running") return if (System.currentTimeMillis() - asked.at > READ_MILLIS) NONE else last
-        val expires = last.expiresAt ?: return last
-        val pending = pendingSince(player)
-        return if (pending != null && pending + PENDING_MILLIS == expires) last else NONE
+        val stands = when {
+            last.status == "running" -> System.currentTimeMillis() - asked.at <= READ_MILLIS
+            last.expiresAt == null -> true
+            else -> pendingSince(player)?.let { it + PENDING_MILLIS } == last.expiresAt
+        }
+        return if (stands) last else NONE
     }
 
     private fun entryOf(run: ChatRun, hide: Boolean): ChatEntry {
@@ -252,7 +294,7 @@ internal class Api(
             HitInfo(player(line.player), player(it.victim), run.damage, line.text.ifEmpty { null }, it.confidence.name.lowercase())
         }
         val entry = ChatEntry(
-            line.timestamp, line.kind.name.lowercase(), player(line.player), line.text,
+            line.timestamp, line.kind.name.lowercase(), player(line.player), saidIn(line, hide),
             line.world.takeIf { placed }, line.x.takeIf { placed }, line.y.takeIf { placed }, line.z.takeIf { placed }, hit, run.rows,
         )
         // A world that is no longer loaded has no token: its line then carries no place at all.
@@ -279,7 +321,7 @@ private val NONE = PreviewResult("none")
 
 private const val THREADS = 4
 
-// A region task waits behind at most a tick or two of a lagging region; past that the lookup reads one half.
+// A region task waits behind at most a tick or two of a lagging region; past that the other half is looked for in the journal.
 private const val TWIN_SECONDS = 2L
 
 // Longer than any read the walk budgets let through: a three-day window over a warehouse reads for minutes.
@@ -288,6 +330,9 @@ private const val READ_MILLIS = 30 * 60_000L
 private const val LEFT = "The player left before the preview could start."
 
 private val CHAT_KINDS = ChatKind.entries.map { it.name.lowercase() }.toSet() + "death"
+
+// Read as of now, for the next page to be read as of then.
+private fun LookupQuery.pinned() = copy(asOf = asOf ?: System.currentTimeMillis())
 
 /**
  * The words as `/pp lookup` reads them, with an absolute window in place of `time:` when one is given: what an

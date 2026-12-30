@@ -13,6 +13,7 @@ import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents
 import io.pfaumc.pfauprotect.api.Api
 import io.pfaumc.pfauprotect.api.PfauProtectApi
 import io.pfaumc.pfauprotect.api.PfauProtectPreLogEvent
+import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.Energy
@@ -26,21 +27,25 @@ import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.BlockMechanismListener
 import io.pfaumc.pfauprotect.capture.block.CommandBrackets
 import io.pfaumc.pfauprotect.capture.block.HandTouches
+import io.pfaumc.pfauprotect.capture.block.LecternCaptureListener
 import io.pfaumc.pfauprotect.capture.block.MechanismCaptureListener
 import io.pfaumc.pfauprotect.capture.block.PistonCycles
 import io.pfaumc.pfauprotect.capture.block.ReadBacks
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.TickCoalescer
+import io.pfaumc.pfauprotect.capture.entity.CommandEdits
 import io.pfaumc.pfauprotect.capture.entity.EntityCapture
 import io.pfaumc.pfauprotect.capture.item.CommandListener
 import io.pfaumc.pfauprotect.capture.item.ContainerCaptureListener
 import io.pfaumc.pfauprotect.capture.item.CopperGolemListener
 import io.pfaumc.pfauprotect.capture.item.HolderListener
 import io.pfaumc.pfauprotect.capture.item.ItemUseListener
+import io.pfaumc.pfauprotect.capture.item.LootListener
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.MobItemListener
 import io.pfaumc.pfauprotect.capture.item.NestedCaptureListener
 import io.pfaumc.pfauprotect.capture.item.ProjectileListener
+import io.pfaumc.pfauprotect.capture.item.SpillListener
 import io.pfaumc.pfauprotect.capture.item.WorldItemListener
 import io.pfaumc.pfauprotect.capture.item.unspentDrop
 import io.pfaumc.pfauprotect.check.Mismatch
@@ -83,14 +88,17 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.rollback.Captures
 import io.pfaumc.pfauprotect.rollback.ChunkRollback
 import io.pfaumc.pfauprotect.rollback.Confiscations
+import io.pfaumc.pfauprotect.rollback.EntityHold
 import io.pfaumc.pfauprotect.rollback.EntityRollback
 import io.pfaumc.pfauprotect.rollback.Journal
 import io.pfaumc.pfauprotect.rollback.Rollbacks
 import io.pfaumc.pfauprotect.rollback.Runner
 import io.pfaumc.pfauprotect.rollback.nameOrId
 import io.pfaumc.pfauprotect.storage.BLOCK_BACKLOG_LIMIT
+import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.ChatLog
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
@@ -110,7 +118,9 @@ import org.bukkit.command.CommandSender
 import org.bukkit.command.ConsoleCommandSender
 import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.entity.Entity
+import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
+import org.bukkit.entity.Vehicle
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -128,6 +138,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.LongAdder
 import java.util.logging.Level
+import net.minecraft.world.entity.Entity as NmsEntity
 
 internal const val TARGET_RANGE = 6
 
@@ -322,7 +333,7 @@ internal class Running(
     var tokens: Tokens? = null,
     var api: Api? = null,
     // The one CoreProtect import of this run, if one was started, with the thread that runs it.
-    var cpImport: Pair<CoreProtectImport, Thread>? = null,
+    @Volatile var cpImport: Pair<CoreProtectImport, Thread>? = null,
 ) {
     fun drainAll() {
         ledger.drain()
@@ -344,12 +355,15 @@ class PfauProtectPlugin : JavaPlugin() {
         cleaningUpOnFailure({ if (running == null) ledger.close() }) { enable(ledger) }
     }
 
-    private fun enable(ledger: RocksItemLog) {
+    // What an enabled plugin is made of, built in the order the parts depend on each other.
+    private inner class Wiring(val ledger: RocksItemLog) {
+        val plugin = this@PfauProtectPlugin
         val energy = Energy()
         val nudges = Nudges()
         val touches = HandTouches()
         val readBacks = ReadBacks()
         val pistons = PistonCycles()
+
         // A row that names somebody is what an observer or a comparator next to it answers to, and any
         // row at all is what a touch waiting to be read back leaves to the capture that filed it.
         val blocks = BlockLogs(dataFolder.toPath().resolve("blocks"), ledger, { world, changes ->
@@ -374,7 +388,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val mechanisms = TickCoalescer(uncovered::submit)
         val origins = SpawnOrigins(mechanisms)
         val capture = ContainerCaptureListener(
-            this,
+            plugin,
             uncovered::submit,
             codec,
             ledger.registries,
@@ -393,8 +407,9 @@ class PfauProtectPlugin : JavaPlugin() {
                     null
                 }
             },
-            filed = { holder, at -> ledger.holderPage(holder, 0, at, limit = 1).entries.isNotEmpty() },
+            filed = ledger::everFiled,
             stashOf = { if (hasStash(it)) stashContents(it) else emptyList() },
+            settle = mechanisms::flush,
             swapSink = { rows -> uncovered.submit(rows, unbounded = true) },
         ) { intent, qty ->
             unspentDrop(mechanisms, intent, qty) { server.getPlayer(it)?.gameMode == GameMode.CREATIVE }
@@ -403,10 +418,10 @@ class PfauProtectPlugin : JavaPlugin() {
         val refusals = Refusals()
         val entities = EntityOrigins()
         val destruction = BlockDestructionListener(
-            this, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
+            plugin, blocks, attribution, codec, origins, entities, ledger, ledger, uncovered::submit,
             energy, touches, pistons, readBacks, ::onRegion,
         )
-        val lookups = Lookups(this, ledger, blocks, codec)
+        val lookups = Lookups(plugin, ledger, blocks, codec)
         val inspector = Inspector(lookups)
         val worldItems = WorldItemListener(codec, mechanisms, origins, capture, attribution, entities)
         val chat = ChatLog(dataFolder.toPath().resolve("chat"))
@@ -417,21 +432,30 @@ class PfauProtectPlugin : JavaPlugin() {
             entities,
             later = ::onRegion,
             // A null task means the entity was gone before it could be scheduled, and neither ever runs.
-            laterOn = { entity, task, retired -> entity.scheduler.run(this, { task() }, retired) ?: retired() },
-            offThread = { task -> server.asyncScheduler.runNow(this) { task() } },
+            laterOn = { entity, task, retired -> entity.scheduler.run(plugin, { task() }, retired) ?: retired() },
+            offThread = { task -> server.asyncScheduler.runNow(plugin) { task() } },
             hits = chat::submit,
         )
-        val confiscations = Confiscations(this, ledger, codec, capture, worldItems, uncovered::submit)
+        val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
+        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
+        val captures = Captures(capture, worldItems, inventories)
+        val confiscations = Confiscations(plugin, journal, codec, captures, uncovered::submit)
         val chunkRollback = ChunkRollback(
-            this,
+            plugin,
             codec,
             blocks,
             ledger,
             uncovered::submit,
-            EntityRollback(this, blocks, uncovered::submit, formOf = ledger::form, forget = entityCapture::forget),
+            EntityRollback(
+                plugin,
+                blocks,
+                uncovered::submit,
+                formOf = ledger::form,
+                EntityHold(codec, captures, ledger::form, uncovered::submit),
+                entityCapture::forget,
+            ),
         )
-        val journal = Journal(ledger, blocks, holdStill = { fileHeld(pistons) }, letGo = pistons::resume)
-        val rollbacks = Rollbacks(this, journal, lookups, Runner(this, ledger, blocks, chunkRollback, confiscations), codec)
+        val rollbacks = Rollbacks(plugin, journal, lookups, Runner(plugin, ledger, chunkRollback, confiscations), codec)
         val checks = Passes(
             ledger,
             PlaneSync(ledger, blocks),
@@ -439,24 +463,68 @@ class PfauProtectPlugin : JavaPlugin() {
             worldName = { server.getWorld(it)?.name ?: it.toString() },
             placeOf = { at, hide -> placeText(at.world, at.x, at.y, at.z, hide) },
         )
-        val running = Running(
-            ledger, blocks, uncovered, codec, capture, mechanisms, origins,
-            lookups, inspector, Reconciliation(ledger), checks, rollbacks, chat,
-        )
+        val loot = LootListener(plugin, codec, uncovered::submit)
+        val creativeModes = CreativeModes(plugin, stash, capture)
+        val spills = SpillListener(codec, origins, loot, entityCapture::vanishing)
+    }
+
+    private fun enable(ledger: RocksItemLog) {
+        val wiring = Wiring(ledger)
+        val running = with(wiring) {
+            Running(
+                ledger, blocks, uncovered, codec, capture, mechanisms, origins,
+                lookups, inspector, Reconciliation(ledger), checks, rollbacks, chat,
+            )
+        }
         this.running = running
         ledger.registries.batched { fillTypeRegistries(ledger.registries) }
+        openWorlds(wiring.blocks)
+        wiring.listenToWorld()
+        wiring.listenToHandling()
+        // A reload sees players no join event will come for. Through the join read all the same: a join that raced the
+        // enable may still be reading the ledger.
+        server.onlinePlayers.forEach { player ->
+            player.scheduler.run(this, { wiring.capture.afterJoinRead(player) { wiring.creativeModes.sync(player) } }, null)
+        }
+        val api = wiring.offerApi(running)
+        wiring.startClocks(running)
+        warnAboutSilencedHoppers()
+        registerCommand(wiring.commandBrackets())
+        if (Settings.metricsPort > 0) {
+            // A port already taken costs the scrape, not the history: everything else is up by now.
+            running.metrics = runCatching { metricsEndpoint(running) }
+                .onFailure {
+                    logger.log(Level.SEVERE, "metrics could not listen on ${Settings.metricsAddress}:${Settings.metricsPort}", it)
+                }
+                .getOrNull()
+        }
+        if (Settings.mcpEnabled) startMcp(running, api)
+        logger.info(
+            "ledger open, ${running.blocks.worlds.size} world bases, registry sizes: " +
+                RegistryNamespace.entries.joinToString { "${it.name.lowercase()}=${ledger.registries.size(it)}" },
+        )
+        for (warning in ledger.registries.fillWarnings()) logger.warning(warning)
+    }
+
+    private fun openWorlds(blocks: BlockLogs) {
         listen(WorldBaseListener(blocks))
         // Enabling after startup, every world is already loaded and none of them will ever raise the
         // load event again.
         for (world in server.worlds) if (world.name !in Settings.disabledWorlds) blocks.open(world.uid)
+    }
+
+    private fun Wiring.listenToWorld() {
         listen(
             // A change to a world with no base open is dropped rather than journalled, so this goes after
             // the load handler and after the bases opened by hand. Against the other handlers of equal
             // priority the order is free: nothing it reads is written by any of them.
             BlockCaptureListener(blocks, attribution, touches, ::onBlock, ::restricted),
+            LecternCaptureListener(blocks),
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),
+            // Before the capture of entities and the spills: a cart broken unopened is read with its loot rolled.
+            loot,
             // After the attribution of entities, whose notes it reads for who brought a mob in, and before the
             // item capture, which takes the marks off a dying mob's slots that its snapshot has to keep.
             entityCapture,
@@ -464,19 +532,21 @@ class PfauProtectPlugin : JavaPlugin() {
             ItemUseListener(capture, codec),
             ProjectileListener(capture, codec, mechanisms, origins),
         )
-        val inventories = MobInventories(codec, mechanisms, ledger, uncovered::submit, ::onEntity)
+    }
+
+    private fun Wiring.listenToHandling() {
         val warnUnknownCreative = { entry: String ->
             logger.warning("config.yml: creative: '$entry' names no block, block tag or glob match; ignored")
         }
-        val creativeModes = CreativeModes(this, stash, capture)
         listen(
             inventories,
             CopperGolemListener(codec, uncovered::submit) { golem, look ->
-                golem.scheduler.runAtFixedRate(this, { task -> if (!look()) task.cancel() }, null, 1, 1)
+                golem.scheduler.runAtFixedRate(plugin, { task -> if (!look()) task.cancel() }, null, 1, 1)
             },
             MobItemListener(codec, mechanisms, origins, inventories, ::onRegion),
             CommandListener(capture, codec, origins, ::onEntity),
             HolderListener(capture, codec, origins, ::onBlock),
+            spills,
             MechanismCaptureListener(codec, mechanisms),
             // Breaking a shulker box, the nested capture writes the owner mark onto the stack that was
             // just dropped and the block capture then reads the form of that same stack. Handlers of equal
@@ -504,22 +574,24 @@ class PfauProtectPlugin : JavaPlugin() {
             CreativeBlast(),
             CreativeMechanisms(),
         )
-        // A reload sees players no join event will come for. Through the join read all the same: a join that raced the
-        // enable may still be reading the ledger.
-        server.onlinePlayers.forEach { player ->
-            player.scheduler.run(this, { capture.afterJoinRead(player) { creativeModes.sync(player) } }, null)
-        }
-        val api = Api(this, lookups, chat, blocks, rollbacks::preview, rollbacks::pendingSince)
+    }
+
+    private fun Wiring.offerApi(running: Running): Api {
+        val api = Api(plugin, lookups, chat, PluginChanges(blocks, ledger), rollbacks::preview, rollbacks::pendingSince)
         running.api = api
-        server.servicesManager.register(PfauProtectApi::class.java, api, this, ServicePriority.Normal)
-        server.globalRegionScheduler.runAtFixedRate(this, {
+        server.servicesManager.register(PfauProtectApi::class.java, api, plugin, ServicePriority.Normal)
+        return api
+    }
+
+    private fun Wiring.startClocks(running: Running) {
+        server.globalRegionScheduler.runAtFixedRate(plugin, {
             origins.sweep()
             attribution.sweepRemovals()
             mechanisms.flush()
             destruction.settle()
         }, 1, 1)
         fun every(period: Long, unit: TimeUnit = TimeUnit.MINUTES, task: () -> Unit) =
-            server.asyncScheduler.runAtFixedRate(this, { task() }, period, period, unit)
+            server.asyncScheduler.runAtFixedRate(plugin, { task() }, period, period, unit)
         every(NOTE_MINUTES) {
             attribution.sweep()
             entities.sweep()
@@ -533,23 +605,29 @@ class PfauProtectPlugin : JavaPlugin() {
         every(RECONCILE_MINUTES) { reconcileEveryone() }
         every(1, TimeUnit.DAYS) { reportUncovered(uncovered) }
         // A minute in rather than a day, so a server restarted daily still forgets what it was told to.
-        server.asyncScheduler.runAtFixedRate(this, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
-        warnAboutSilencedHoppers()
-        registerCommand(CommandBrackets(blocks, codec, ledger, uncovered::submit))
-        if (Settings.metricsPort > 0) {
-            // A port already taken costs the scrape, not the history: everything else is up by now.
-            running.metrics = runCatching { metricsEndpoint(running) }
-                .onFailure {
-                    logger.log(Level.SEVERE, "metrics could not listen on ${Settings.metricsAddress}:${Settings.metricsPort}", it)
-                }
-                .getOrNull()
+        server.asyncScheduler.runAtFixedRate(plugin, { forgetChat(chat) }, 1, 24 * 60, TimeUnit.MINUTES)
+    }
+
+    private fun Wiring.commandBrackets(): CommandBrackets {
+        val edits = CommandEdits(blocks, codec, inventories, uncovered::submit, touch = entityCapture::touch)
+        val filed = { world: UUID, rows: List<BlockChange> ->
+            blocks.get(world)?.submit(rows)
+            attribution.commanded(world, rows)
         }
-        if (Settings.mcpEnabled) startMcp(running, api)
-        logger.info(
-            "ledger open, ${blocks.worlds.size} world bases, registry sizes: " +
-                RegistryNamespace.entries.joinToString { "${it.name.lowercase()}=${ledger.registries.size(it)}" },
-        )
-        for (warning in ledger.registries.fillWarnings()) logger.warning(warning)
+
+        // `/kill` breaks a cart with no event: its loot, its end and what spills are written ahead, in the order a blow's are.
+        fun taken(entity: Entity, actor: UUID?): () -> Unit {
+            val spilling = entity is Vehicle && entity !is LivingEntity
+            if (spilling) loot.rolls(entity, actor)
+            entityCapture.ending(entity, actor)
+            if (spilling) spills.spills(entity, actor)
+            return {}
+        }
+
+        val read = { entity: NmsEntity, cause: Cause, actor: UUID? ->
+            if (cause == Cause.ENTITY_BROKEN) taken(entity.bukkitEntity, actor) else edits.reading(entity, cause, actor)
+        }
+        return CommandBrackets(filed, codec, ledger, read, sink = uncovered::submit)
     }
 
     // Players are still online here and their pending region tasks are already cancelled, so the last
@@ -576,11 +654,13 @@ class PfauProtectPlugin : JavaPlugin() {
             closeReporting("the API's threads") { running.api?.close() }
             // It writes into the bases straight, so it has to be off them before they close; its marks let it go on later.
             closeReporting("the CoreProtect import") {
-                running.cpImport?.let { (job, thread) ->
+                // One about to start is waited for; one that comes later finds the plugin off.
+                synchronized(running) { running.cpImport }?.let { (job, thread) ->
                     job.stop()
                     thread.join(IMPORT_STOP_MILLIS)
                 }
             }
+            closeReporting("what rollbacks settled") { running.rollbacks.close() }
             closeReporting("the world block bases") { running.blocks.close() }
             closeReporting("the ledger") { running.ledger.close() }
             closeReporting("the chat log") { running.chat.close() }
@@ -788,18 +868,22 @@ class PfauProtectPlugin : JavaPlugin() {
                 ),
         )
 
+    // The inspector shows the same lines as a lookup, so its readers may follow what is linked there too.
+    private fun readsLines(sender: CommandSender) = sender !is ConsoleCommandSender &&
+        (sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION))
+
     // What a click on a container in a lookup line runs; a link's target, so it is not in help. The player
     // is checked in the executor, as for `tp`: a node a probe without an executor fails is asked about on
     // every click.
     private fun contentsNode() = Commands.literal("contents")
-        .requires { it.sender.hasPermission(LOOKUP_PERMISSION) && it.sender !is ConsoleCommandSender }
+        .requires { readsLines(it.sender) }
         .then(
-            Commands.argument("payload", LongArgumentType.longArg(0))
-                .executes { contents(it.source, LongArgumentType.getLong(it, "payload"), null) }
+            Commands.argument("payload", StringArgumentType.word())
+                .executes { contents(it.source, StringArgumentType.getString(it, "payload"), null) }
                 .then(
                     Commands.argument("slot", IntegerArgumentType.integer(0))
                         .executes {
-                            contents(it.source, LongArgumentType.getLong(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
+                            contents(it.source, StringArgumentType.getString(it, "payload"), IntegerArgumentType.getInteger(it, "slot"))
                         },
                 ),
         )
@@ -808,11 +892,7 @@ class PfauProtectPlugin : JavaPlugin() {
     // mob killed or rolled back is where its story was told. A link's target, like `contents`. The inspector
     // shows the same lines, and the same story of a live entity on a click, so its readers may follow it too.
     private fun entityNode() = Commands.literal("entity")
-        .requires {
-            val sender = it.sender
-            val reads = sender.hasPermission(LOOKUP_PERMISSION) || sender.hasPermission(INSPECT_PERMISSION)
-            reads && sender !is ConsoleCommandSender
-        }
+        .requires { readsLines(it.sender) }
         .then(
             Commands.argument("uuid", StringArgumentType.word()).then(
                 Commands.argument("place", StringArgumentType.word()).then(
@@ -992,8 +1072,13 @@ class PfauProtectPlugin : JavaPlugin() {
         return Command.SINGLE_SUCCESS
     }
 
-    private fun contents(source: CommandSourceStack, payload: Long, slot: Int?): Int {
+    private fun contents(source: CommandSourceStack, link: String, slot: Int?): Int {
         val player = source.executor as? Player ?: return 0
+        val payload = linkedPayload(link, mayRead = source.sender.hasPermission(LOOKUP_PERMISSION))
+        if (payload == null) {
+            source.sender.say(tr("Open contents by a click on a line.", "Содержимое открывается кликом по строке."))
+            return 0
+        }
         return withRunning(source) { running, _ -> openContents(player, running.ledger, payload, slot) }
     }
 
@@ -1109,6 +1194,15 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun importStart(source: CommandSourceStack, until: String, from: String, path: String): Int = withRunning(
         source,
     ) { running, sender ->
+        // Where the journal begins is read from the base.
+        offThread(
+            sender,
+            "the import did not start",
+            tr("The import did not start; the server log has the details.", "Импорт не начался; подробности в логе сервера."),
+        ) { synchronized(running) { if (isEnabled) startImport(running, sender, until, from, path) } }
+    }
+
+    private fun startImport(running: Running, sender: CommandSender, until: String, from: String, path: String) {
         if (running.cpImport?.second?.isAlive == true) {
             sender.say(
                 tr(
@@ -1116,7 +1210,7 @@ class PfauProtectPlugin : JavaPlugin() {
                     "Импорт уже идёт; '/pp import status' покажет, докуда он дошёл.",
                 ),
             )
-            return 0
+            return
         }
         val moment = runCatching { Instant.parse(until).toEpochMilli() }.getOrNull()
         if (moment == null) {
@@ -1126,13 +1220,13 @@ class PfauProtectPlugin : JavaPlugin() {
                     "Импорт отклонён: 'until' – это момент, например 2026-10-14T06:00:00Z.",
                 ),
             )
-            return 0
+            return
         }
         val file = Path.of(path)
         val refusal = importRefusal(moment, running.ledger.journalStart(), from, path)
         if (refusal != null) {
             sender.say(refusal)
-            return 0
+            return
         }
         val job = CoreProtectImport(
             file,
@@ -1176,7 +1270,7 @@ class PfauProtectPlugin : JavaPlugin() {
             null -> if (thread.isAlive) Phrase("running", "идёт") else Phrase("ended", "прерван")
             "done" -> Phrase(outcome, "завершён")
             "stopped" -> Phrase(outcome, "остановлен")
-            else -> Phrase(outcome, "не удался, подробности в логе сервера")
+            else -> Phrase(outcome, "не удался ($outcome), подробности в логе сервера")
         }
         sender.say(
             tr(

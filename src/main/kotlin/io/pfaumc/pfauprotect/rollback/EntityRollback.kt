@@ -1,8 +1,10 @@
 package io.pfaumc.pfauprotect.rollback
 
+import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.entity.LIKED
+import io.pfaumc.pfauprotect.capture.entity.OWN_KEYS
+import io.pfaumc.pfauprotect.capture.entity.TOUCHED
 import io.pfaumc.pfauprotect.capture.entity.VOLATILE
-import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.keepingOthersMarks
 import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
@@ -26,6 +28,7 @@ import net.minecraft.world.entity.EntitySpawnReason
 import net.minecraft.world.entity.EntitySpawnRequest
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.decoration.LeashFenceKnotEntity
+import net.minecraft.world.entity.vehicle.ContainerEntity
 import net.minecraft.world.level.storage.TagValueInput
 import org.bukkit.Bukkit
 import org.bukkit.Location
@@ -74,8 +77,14 @@ internal fun followingAsBefore(merged: CompoundTag, before: CompoundTag) {
     if (liked == null) memories.remove(LIKED) else memories.put(LIKED, liked.copy())
 }
 
-/** Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. */
-internal fun refilled(left: ByteArray?, now: ByteArray): Boolean = left != null && nbtOf(left).get("Item") != nbtOf(now).get("Item")
+/**
+ * Whether a frame holds another item than the undone changes [left] in it: going back would take that one away. An empty
+ * one has nothing to lose, whoever emptied it.
+ */
+internal fun refilled(left: ByteArray?, now: ByteArray): Boolean {
+    val held = nbtOf(now).get("Item")
+    return left != null && held != null && held != nbtOf(left).get("Item")
+}
 
 // Only what brought an entity into the world has nothing before it, and a rollback of that takes it away.
 private fun EntityPlan.nbt(): ByteArray = checkNotNull(before) { "$type $uuid has nothing to go back to" }
@@ -89,8 +98,9 @@ class EntityRollback(
     private val sink: (List<Transfer>) -> Unit,
     // The ledger's forms, from memory: nothing here may read the database.
     private val formOf: (Long) -> ByteArray?,
-    // Tells the entity capture that a removal is the rollback's own and written by it.
-    private val forget: (UUID) -> Unit,
+    private val hold: EntityHold,
+    // Tells the entity capture that a removal is the rollback's own and written by it, or that one is back and may go again.
+    private val forget: (UUID, gone: Boolean) -> Unit,
 ) {
     /**
      * Each entity goes by what its oldest row in the window says it was before: brought back if
@@ -121,9 +131,13 @@ class EntityRollback(
             val went = kind == EntityKind.REMOVED || kind != EntityKind.CREATED && plan.removed
             when {
                 alive == null && went -> {
-                    tally.entitiesBack++
-                    plan.bucket?.let { tally.buckets += it }
-                    if (apply && bringBack(plan)) brought += plan.uuid
+                    if (apply) {
+                        bringBack(plan)
+                    } else {
+                        tally.entitiesBack++
+                        tally.follow(plan) { formOf(it) != null }
+                        tally.back(plan)
+                    }
                 }
                 kind == EntityKind.CREATED -> undoAppearance(alive, plan)
                 kind == EntityKind.REMOVED -> {
@@ -135,7 +149,6 @@ class EntityRollback(
                 }
                 alive == null -> tally.entitiesGoneSince++
                 else -> {
-                    tally.entitiesReverted++
                     // Whether it already is what it was can only be read on its own thread, so the preview asks
                     // there too, and one already as it was is neither counted nor written again.
                     tally.jobs += EntityJob(alive) { total -> changeBack(alive, plan, total) }
@@ -145,18 +158,22 @@ class EntityRollback(
 
         private fun undoAppearance(alive: Entity?, plan: EntityPlan) {
             if (alive != null) {
-                tally.entitiesTaken++
-                if (apply) tally.jobs += EntityJob(alive) { takeAway(alive, plan) }
+                if (apply) {
+                    tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) }
+                } else {
+                    tally.entitiesTaken++
+                    tally.undid += plan.undid
+                }
                 return
             }
             // Gone already, but what fell out of it lies there: wool and mutton of a sheep the griefer let
             // loose on a roof, which fell off it and died.
             tally.entitiesAlready++
-            tally.piles += plan.drops
+            tally.piles += plan.fallen
         }
 
         // On the region that owns the place it went from.
-        private fun bringBack(plan: EntityPlan): Boolean {
+        private fun bringBack(plan: EntityPlan) {
             val tag = plan.snapshot()
             for (key in DYING) tag.remove(key)
             seats += seatsOf(plan.uuid, tag)
@@ -165,57 +182,81 @@ class EntityRollback(
             if (entity == null || !level.tryAddFreshEntityWithPassengers(entity, CreatureSpawnEvent.SpawnReason.CUSTOM)) {
                 tally.failed++
                 plugin.logger.warning("a rollback could not bring back ${plan.type} ${plan.uuid}")
-                return false
+                return
             }
-            slotsBack(plan, tally)
-            tally.piles += plan.drops
-            file(listOf(rowOf(plan, EntityKind.CREATED)))
-            return true
+            forget(plan.uuid, false)
+            hold.keeping(entity.bukkitEntity, plan.moves.others, actor, back = null)
+            val at = System.currentTimeMillis()
+            slotsBack(plan, tally, at)
+            tally.back(plan)
+            tally.entitiesBack++
+            brought += plan.uuid
+            // As what it was brought back: the rows undone are told by it.
+            file(listOf(rowOf(plan, EntityKind.CREATED, after = plan.before, at = at)))
         }
 
-        // On the entity's own thread. Its slots go with it, and the capture writes them off as it does for
-        // any entity taken out of the world.
-        private fun takeAway(entity: Entity, plan: EntityPlan) {
-            if (!entity.isValid) return
-            val before = snapshotOf(entity)
-            forget(entity.uniqueId)
+        // On the entity's own thread. What others put into it is laid on the ground first: brought back by an undoing, it comes
+        // without that, as it lies where it lay.
+        private fun takeAway(entity: Entity, plan: EntityPlan, total: Tally) {
+            val now = System.currentTimeMillis()
+            // One nobody opened yet holds nothing but the table its loot is still to be rolled from, and laying it out drops that.
+            val handle = (entity as CraftEntity).handle
+            val unopened = if (lootWaits(handle)) snapshotOf(entity) else null
+            if (unopened != null) (handle as ContainerEntity).setContainerLootTable(null)
+            hold.layOut(entity, actor, now, plan.put)
+            val before = unopened ?: snapshotOf(entity)
+            forget(entity.uniqueId, true)
+            // From the moment of its own row on: undoing this puts them back as that has them. What an earlier rollback gave
+            // its slots counts as given back no more, and the next one asks for it again.
+            hold.empty(entity, actor, now + 1, plan.slots.filter { it.cause == Cause.ROLLBACK })
             entity.remove()
-            file(listOf(rowOf(plan, EntityKind.REMOVED, before = before)))
+            synchronized(total) {
+                total.entitiesTaken++
+                total.undid += plan.undid
+            }
+            // After what it was emptied of, which undoing this leaves be.
+            file(listOf(rowOf(plan, EntityKind.REMOVED, before = before, at = now + 1)))
         }
 
         // On the entity's own thread, against the tally of the whole rollback.
         private fun changeBack(entity: Entity, plan: EntityPlan, total: Tally) {
             val done = asItWas(entity, plan, level.world)
             val stopped = !done && snapshotOf(entity)?.let { refilled(plan.left, it) } == true
+            if (!done && !stopped) {
+                // Only led, it keeps what its slots came to on the way.
+                val slotsToo = !plan.healOnly && (!plan.led || plan.changed)
+                if (apply) revert(entity, plan, total) else if (slotsToo) total.follow(plan) { formOf(it) != null }
+            }
             synchronized(total) {
-                if (done || stopped) total.entitiesReverted--
                 if (done) total.entitiesAlready++
                 if (stopped) total.entitiesStopped++
-                if (!done && !stopped) total.piles += plan.drops
+                if (!done && !stopped) {
+                    total.entitiesReverted++
+                    total.piles += plan.fallen
+                    total.undid += plan.undid
+                }
             }
-            if (apply && !done && !stopped) revert(entity, plan, total)
         }
 
         // What a hand changed goes back, and a mob led away goes back to where it
         // stood, in the world it stood in: one taken through a portal is in another by now. What changes by
         // itself stays as it is now.
         private fun revert(entity: Entity, plan: EntityPlan, total: Tally) {
-            if (!entity.isValid) return
-            val now = snapshotOf(entity) ?: return
+            val now = checkNotNull(snapshotOf(entity)) { "${plan.type} ${plan.uuid} is not one to be saved" }
             // Read before anything else and set only once the rest is loaded: the load puts back health as `now` has it.
             val health = healthBack(entity, plan)
             val heal = { if (health != null) (entity as LivingEntity).health = health }
             if (plan.led && !plan.healOnly) {
-                file(ledBack(entity, plan, now, total, heal))
-                return
+                return leadBack(entity, plan, now, total, heal)
             }
-            if (!plan.healOnly) putBack(entity, now, plan.snapshot())
+            if (!plan.healOnly) hold.keeping(entity, plan.moves.others, actor) { putBack(entity, now, plan.snapshot(), plan.commanded) }
             heal()
-            if (!plan.healOnly) slotsBack(plan, total)
-            file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))))
+            val at = System.currentTimeMillis()
+            if (!plan.healOnly) slotsBack(plan, total, at)
+            file(listOf(rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity), at = at)))
         }
 
-        private fun ledBack(entity: Entity, plan: EntityPlan, now: ByteArray, total: Tally, heal: () -> Unit): List<EntityChange> {
+        private fun leadBack(entity: Entity, plan: EntityPlan, now: ByteArray, total: Tally, heal: () -> Unit) {
             entity.leaveVehicle()
             // The one who rode it off gets off here; a teleport would carry them back along with it.
             entity.eject()
@@ -223,33 +264,34 @@ class EntityRollback(
             val before = plan.snapshot()
             // What a hand changed on the way goes back with it: a horse tamed by riding it off, an allay handed an
             // item to follow its thief, a saddle taken off. Read again once let go, or the load ties it up again.
-            val loose = snapshotOf(entity)?.takeIf { plan.changed && changedBetween(plan.nbt(), it) }
+            val loose = snapshotOf(entity)?.takeIf { plan.changed && plan.differs(it) }
+            val at = System.currentTimeMillis()
             if (loose != null) {
-                putBack(entity, loose, before)
-                slotsBack(plan, total)
+                hold.keeping(entity, plan.moves.others, actor) { putBack(entity, loose, before, plan.commanded) }
+                slotsBack(plan, total, at)
             }
             heal()
-            val there = Home(before, level.world).bring(entity)
+            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity), at = at)
             // Two rows of one event when it was changed back as well: the move and the change, so undoing this
             // rollback, by its event too, finds both and does both again, as a led and changed story does. No move
-            // where no home could be reached, or undoing it would plan one; what was done there is a change.
-            val moved = there?.let { rowOf(plan, EntityKind.MOVED, before = now) }
-            val changedBack = rowOf(plan, EntityKind.CHANGED, before = now, after = snapshotOf(entity))
-                .takeIf { loose != null || there == null }
-            return listOfNotNull(moved, changedBack)
+            // where it did not get home, or undoing it would plan one; what was done there is a change.
+            Home(before, level.world).bring(entity) { arrived ->
+                val moved = rowOf(plan, EntityKind.MOVED, before = now, at = at).takeIf { arrived }
+                file(listOfNotNull(moved, changedBack.takeIf { loose != null || !arrived }))
+            }
         }
 
         // What the entity's own slots did after the moment it went back to: the NBT already holds them as
-        // they were, so here they are only written, and what left is followed to whoever has it.
-        private fun slotsBack(plan: EntityPlan, into: Tally) {
-            val now = System.currentTimeMillis()
+        // they were, so here they are only written, and what left is followed to whoever has it. [at] is the moment of the
+        // entity's row: undoing this reads the slots from there on.
+        private fun slotsBack(plan: EntityPlan, into: Tally, at: Long) {
+            into.follow(plan) { formOf(it) != null }
             val moves = plan.slots.mapNotNull { posting ->
                 val form = formOf(posting.itemFormId) ?: return@mapNotNull null
                 val qty = -posting.qty
-                synchronized(into) { into.traces += Trace(posting.counterparty, posting.itemFormId, qty) }
                 Transfer(
                     Cause.ROLLBACK, if (qty > 0) Void else posting.holder, if (qty > 0) posting.holder else Void,
-                    form, posting.damage, abs(qty), now, actor = actor, reverts = listOf(posting.ref),
+                    form, posting.damage, abs(qty), at, actor = actor, reverts = listOf(posting.ref),
                 )
             }
             if (moves.isNotEmpty()) sink(moves)
@@ -259,33 +301,48 @@ class EntityRollback(
             logs.get(level.world.uid)?.submit(rows)
         }
 
-        private fun rowOf(plan: EntityPlan, kind: EntityKind, before: ByteArray? = null, after: ByteArray? = null) = EntityChange(
-            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid,
+        private fun rowOf(
+            plan: EntityPlan,
+            kind: EntityKind,
+            before: ByteArray? = null,
+            after: ByteArray? = null,
+            at: Long = System.currentTimeMillis(),
+        ) = EntityChange(
+            plan.at.x, plan.at.y, plan.at.z, kind, Cause.ROLLBACK, plan.type, plan.uuid, at,
             actor = actor, before = before, after = after,
         )
     }
 }
 
-// Every key a hand can change as [before] has it, what changes by itself as [now] has it.
-private fun putBack(entity: Entity, now: ByteArray, before: CompoundTag) {
-    val merged = nbtOf(now)
+// Every key a hand can change, and every one a command did, as [before] has it; what changes by itself as [now] has it.
+internal fun restored(now: CompoundTag, before: CompoundTag, commanded: Set<String>): CompoundTag {
+    val merged = now.copy()
     val wanted = keepingOthersMarks(before, merged)
-    for (key in wanted.keySet()) if (key !in VOLATILE) wanted.get(key)?.let { merged.put(key, it.copy()) }
-    for (key in merged.keySet().toList()) if (key !in VOLATILE && !wanted.contains(key)) merged.remove(key)
+    fun goesBack(key: String) = key !in VOLATILE || key in commanded
+    for (key in wanted.keySet()) if (goesBack(key)) wanted.get(key)?.let { merged.put(key, it.copy()) }
+    for (key in merged.keySet().toList()) if (goesBack(key) && !wanted.contains(key)) merged.remove(key)
     followingAsBefore(merged, before)
+    return merged
+}
+
+private fun putBack(entity: Entity, now: ByteArray, before: CompoundTag, commanded: Set<String>) {
+    val merged = restored(nbtOf(now), before, commanded)
     val handle = (entity as CraftEntity).handle
+    // Loading only adds to the marks: a note of what is in a slot, made since, would outlive what it speaks of.
+    val marks = merged.getCompoundOrEmpty("BukkitValues")
+    val data = entity.persistentDataContainer
+    for (key in data.keys) if (key.toString().startsWith(OWN_KEYS) && key != TOUCHED && !marks.contains(key.toString())) data.remove(key)
     handle.load(TagValueInput.create(ProblemReporter.DISCARDING, handle.registryAccess(), merged))
 }
 
 // On the entity's own thread: every key a hand can change as it was, and one led away back where it stood,
 // let go and seated as it sat.
 private fun asItWas(entity: Entity, plan: EntityPlan, world: World): Boolean {
-    if (!entity.isValid) return true
     if (healthBack(entity, plan) != null) return false
     val home = plan.healOnly || !plan.led || Home(plan.snapshot(), world).holds(entity)
     // Only led: its NBT is left as it is, and what ticks on by itself in it says nothing.
     val left = plan.healOnly || plan.led && !plan.changed
-    return home && (left || snapshotOf(entity)?.let { changedBetween(plan.nbt(), it) } != true)
+    return home && (left || snapshotOf(entity)?.let { plan.differs(it) } != true)
 }
 
 // The health a struck mob had before the blows, where it has less now; health is otherwise left as it is.
@@ -337,15 +394,17 @@ private class Home(private val before: CompoundTag, private val world: World) {
 
     // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the two gets home
     // second seats them, the other is not there yet. One that did not get home stays out. One let go from a fence is
-    // tied to it again. Null where no home can be reached.
-    fun bring(entity: Entity): Location? {
-        val at = place ?: return null
-        entity.teleportAsync(at).thenAccept { arrived ->
-            if (!arrived) return@thenAccept
-            seat(seatsOf(entity.uniqueId, before))
-            knot?.let { tieBack(entity, it) }
+    // tied to it again. [then] is told whether it got home, once that is known: a teleport may be refused.
+    fun bring(entity: Entity, then: (Boolean) -> Unit) {
+        val at = place ?: return then(false)
+        entity.teleportAsync(at).whenComplete { answer, _ ->
+            val arrived = answer == true
+            then(arrived)
+            if (arrived) {
+                seat(seatsOf(entity.uniqueId, before))
+                knot?.let { tieBack(entity, it) }
+            }
         }
-        return at
     }
 
     // Where it stood, let go and seated as it sat.

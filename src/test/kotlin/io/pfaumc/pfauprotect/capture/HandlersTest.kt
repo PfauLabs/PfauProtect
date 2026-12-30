@@ -11,15 +11,18 @@ import java.io.File
 
 class HandlersTest {
     // A click's cancelled flag speaks for its block half alone, and a right click in the air is raised
-    // already denied. These ask the half they act on, or only read back what the click left.
+    // already denied. These ask the half they act on, or only read back what the click left. A pile refused to the world has
+    // left the cart it fell out of all the same.
     private val allowed = setOf(
         "HolderListener.onBlockUse",
         "ItemUseListener.onUse",
         "BlockDestructionListener.onTouch",
+        "SpillListener.onSpawn",
     )
 
-    // The chat plugin rewrites a message before the capture can read it: this one only notes what it was.
-    private val early = setOf("ChatCapture.onChatPrefix")
+    // The chat plugin rewrites a message before the capture can read it: this one only notes what it was. A broken cart
+    // rolls its loot, and one gone unannounced is filled again, before the handlers that read what it held.
+    private val early = setOf("ChatCapture.onChatPrefix", "LootListener.onVehicleBreaks", "SpillListener.onGone")
 
     // Attribution hears the same player actions the capture writes, and a refused one names nobody.
     private fun listeners(): List<Class<*>> = listOf("capture", "attribution").flatMap { listeners("io/pfaumc/pfauprotect/$it") }

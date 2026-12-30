@@ -13,14 +13,39 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.logging.Level
 import java.util.logging.Logger
+
+// Longer than a request takes to come in and then waits for its turn and for its tool.
+private val REQUEST_LIMIT = Duration.ofSeconds(45)
+private val TURN_LIMIT = Duration.ofSeconds(10)
+
+/**
+ * Runs each request on a thread of its own, the reading of it included, and gives it up once [limit] is over: a caller who
+ * never sends the rest of a request, with no key asked of them yet, would otherwise keep a thread from everybody else.
+ */
+internal fun timed(threads: ExecutorService, limit: Duration) = Executor { request ->
+    threads.execute {
+        val worker = Thread.currentThread()
+        val watch = threads.submit {
+            Thread.sleep(limit)
+            worker.interrupt()
+        }
+        try {
+            request.run()
+        } finally {
+            watch.cancel(true)
+        }
+    }
+}
 
 /**
  * The MCP add-on: Streamable HTTP at `/mcp`, every message a POST answered by one JSON body, with no sessions and
@@ -49,7 +74,14 @@ internal class McpServer(
         audit.close()
         throw failure
     }
-    private val threads: ExecutorService = Executors.newFixedThreadPool(THREADS) { Thread(it, "pfauprotect-mcp").apply { isDaemon = true } }
+
+    // How many tool calls run at once: the lookups behind them share a few threads with everybody else's. Whose key is good is
+    // known by then. The first to wait is the first to go.
+    private val calls = Semaphore(CALLS, true)
+    private val open = Openings()
+
+    // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
+    private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
 
     init {
         server.createContext("/mcp") { exchange ->
@@ -62,7 +94,7 @@ internal class McpServer(
                 exchange.close()
             }
         }
-        server.executor = threads
+        server.executor = timed(threads, REQUEST_LIMIT)
         server.start()
     }
 
@@ -86,31 +118,51 @@ internal class McpServer(
             exchange.responseHeaders.add("Allow", "POST")
             return send(exchange, 405, null)
         }
-        val caller = when (val who = callerOf(exchange)) {
+        when (val who = callerOf(exchange)) {
             is Rejected -> {
                 if (who.status == 401) exchange.responseHeaders.add("WWW-Authenticate", "Bearer")
                 rejected(who.status)
-                return send(exchange, who.status, null)
+                send(exchange, who.status, null)
             }
-            is Caller -> who
+            // Each holds its body until it is answered, and a caller may send any number at once.
+            is Caller -> if (open.enter(who.access.player)) {
+                try {
+                    converse(exchange, who)
+                } finally {
+                    open.leave(who.access.player)
+                }
+            } else {
+                tooMany.due(who.access.player)?.let { n -> record(who, exchange.requestId, "too_many") { addProperty("rejected", n) } }
+                send(exchange, TOO_MANY, null)
+            }
         }
+    }
+
+    private fun converse(exchange: HttpExchange, caller: Caller) {
         val body = exchange.requestBody.readNBytes(MAX_BODY + 1)
-        if (body.size > MAX_BODY) return send(exchange, 413, null)
+        if (body.size > MAX_BODY) {
+            record(caller, exchange.requestId, "too_large")
+            return send(exchange, 413, null)
+        }
         val message = runCatching { JsonParser.parseString(body.toString(Charsets.UTF_8)) }.getOrNull()
         if (message == null || !message.isJsonObject) {
+            record(caller, exchange.requestId, "bad_request")
             return send(
                 exchange,
                 400,
                 error(JsonNull.INSTANCE, if (message == null) PARSE_ERROR else INVALID_REQUEST, "expected one JSON-RPC message"),
             )
         }
-        val request = message.asJsonObject
+        reply(exchange, caller, message.asJsonObject)
+    }
+
+    private fun reply(exchange: HttpExchange, caller: Caller, request: JsonObject) {
         val method = request.get("method")?.takeIf { it.isJsonPrimitive }?.asString
         val id = request.get("id")
         // A notification, or a response to something this server never asks, wants no answer.
         if (method == null || id == null || id.isJsonNull) return send(exchange, 202, null)
         val params = request.get("params")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-        val answer = answer(id, method, params, caller, exchange.requestHeaders.getFirst("X-Request-Id"))
+        val answer = answer(id, method, params, caller, exchange.requestId)
         send(exchange, 200, answer)
     }
 
@@ -148,7 +200,7 @@ internal class McpServer(
                 "tools/call" -> {
                     tool = params.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: throw BadArguments("tools/call needs a name")
                     arguments = params.get("arguments")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
-                    val done = tools.call(tool, arguments, caller.access, token = caller.mode == "token")
+                    val done = calls.inTurn(TURN_LIMIT) { tools.call(tool, arguments, caller.access, token = caller.mode == "token") }
                     done.code?.let { outcome = it }
                     result(id, toolResult(done))
                 }
@@ -172,7 +224,7 @@ internal class McpServer(
             outcome = FAILED
             result(id, toolResult(refusal(FAILED, "The call failed; the server log has the details.")))
         }
-        record(caller, method, tool, arguments, requestId, outcome)
+        record(caller, requestId, outcome) { addCall(method, tool, arguments) }
         return response
     }
 
@@ -197,48 +249,31 @@ internal class McpServer(
         ),
     )
 
-    private fun record(caller: Caller, method: String, tool: String?, arguments: JsonObject?, requestId: String?, outcome: String) {
+    // What was asked is left out where the request was turned away unread.
+    private fun record(caller: Caller, requestId: String?, outcome: String, asked: JsonObject.() -> Unit = {}) {
         val line = JsonObject().apply {
             addProperty("time", Instant.now().toString())
             addProperty("mode", caller.mode)
             addProperty("player", caller.access.player.toString())
             nameOf(caller.access.player)?.let { addProperty("name", it) }
-            addProperty("method", method.take(MAX_AUDIT_FIELD))
-            tool?.let { addProperty("tool", it.take(MAX_AUDIT_FIELD)) }
-            // A caller's arguments are as long as it likes; past the cap they are kept as cut text.
-            arguments?.let {
-                val text = GSON.toJson(it)
-                if (text.length <= MAX_AUDIT_ARGUMENTS) {
-                    add(
-                        "arguments",
-                        it,
-                    )
-                } else {
-                    addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
-                }
-            }
+            asked()
             requestId?.let { addProperty("request_id", it.take(MAX_AUDIT_FIELD)) }
             addProperty("outcome", outcome)
         }
         write(line)
     }
 
-    private val turnedAway = AtomicInteger()
-    private val turnedAwayAt = AtomicLong()
+    private val badCredentials = Refusals<Int>()
+    private val tooMany = Refusals<UUID>()
 
-    // Requests without a good credential, at most one line a second with how many came since the last: someone
-    // guessing tokens shows up without filling the disk.
-    // ponytail: the tail of a burst waits for the next rejection to be counted.
+    // Requests without a good credential: someone guessing tokens shows up without filling the disk.
     private fun rejected(status: Int) {
-        turnedAway.incrementAndGet()
-        val now = System.currentTimeMillis()
-        val last = turnedAwayAt.get()
-        if (now - last < REJECTED_EVERY_MILLIS || !turnedAwayAt.compareAndSet(last, now)) return
+        val n = badCredentials.due(status) ?: return
         write(
             JsonObject().apply {
                 addProperty("time", Instant.now().toString())
                 addProperty("outcome", if (status == 401) "unauthorized" else "bad_request")
-                addProperty("rejected", turnedAway.getAndSet(0))
+                addProperty("rejected", n)
             },
         )
     }
@@ -273,6 +308,16 @@ internal class McpServer(
         tree(mapOf("jsonrpc" to "2.0", "error" to mapOf("code" to code, "message" to message))).apply { add("id", id) }
 }
 
+/** Runs [call] once one of the permits is free, or tells the caller to come again when none is within [limit]. */
+internal fun Semaphore.inTurn(limit: Duration, call: () -> ToolResult): ToolResult {
+    if (!tryAcquire(limit.toMillis(), TimeUnit.MILLISECONDS)) return refusal(FAILED, "Too many calls at once; try again in a moment.")
+    try {
+        return call()
+    } finally {
+        release()
+    }
+}
+
 internal const val HOWTO_URI = "pfauprotect://howto/investigate"
 
 private val HOWTO_ENTRY = tree(
@@ -292,8 +337,15 @@ private const val INSTRUCTIONS =
 // The newest first: what an unknown version is answered with.
 private val PROTOCOL_VERSIONS = listOf("2025-06-18", "2025-03-26")
 
-private const val THREADS = 4
 private const val MAX_BODY = 1 shl 20
+private const val CALLS = 4
+private const val TOO_MANY = 429
+
+// Requests of known callers read or answered at once, with a body of up to MAX_BODY each.
+internal const val MAX_OPEN = 64
+
+// And of one of them, or whoever sends slowly enough would keep everybody else out.
+internal const val MAX_OPEN_EACH = 16
 private const val MAX_AUDIT_FIELD = 128
 private const val MAX_AUDIT_ARGUMENTS = 4096
 private const val REJECTED_EVERY_MILLIS = 1000L
@@ -302,3 +354,52 @@ private const val INVALID_REQUEST = -32600
 private const val METHOD_NOT_FOUND = -32601
 private const val INVALID_PARAMS = -32602
 private const val INTERNAL_ERROR = -32603
+
+// Who has how many requests open.
+private class Openings {
+    private val each = HashMap<UUID, Int>()
+
+    @Synchronized
+    fun enter(player: UUID): Boolean {
+        val mine = each[player] ?: 0
+        if (mine >= MAX_OPEN_EACH || each.values.sum() >= MAX_OPEN) return false
+        each[player] = mine + 1
+        return true
+    }
+
+    @Synchronized
+    fun leave(player: UUID) {
+        each.computeIfPresent(player) { _, n -> (n - 1).takeIf { it > 0 } }
+    }
+}
+
+// Requests turned away unread, which cost whoever sends them next to nothing: at most one line a second for each [K].
+// ponytail: the tail of a burst waits for the next one to be counted.
+private class Refusals<K : Any> {
+    private class Count(var since: Int = 0, var at: Long = 0)
+
+    private val counts = HashMap<K, Count>()
+
+    /** How many there were since the last line, this one included; null when no line is due yet. */
+    @Synchronized
+    fun due(of: K): Int? {
+        val count = counts.getOrPut(of) { Count() }
+        count.since++
+        val now = System.currentTimeMillis()
+        if (now - count.at < REJECTED_EVERY_MILLIS) return null
+        count.at = now
+        return count.since.also { count.since = 0 }
+    }
+}
+
+private val HttpExchange.requestId: String? get() = requestHeaders.getFirst("X-Request-Id")
+
+private fun JsonObject.addCall(method: String, tool: String?, arguments: JsonObject?) {
+    addProperty("method", method.take(MAX_AUDIT_FIELD))
+    tool?.let { addProperty("tool", it.take(MAX_AUDIT_FIELD)) }
+    // A caller's arguments are as long as it likes; past the cap they are kept as cut text.
+    arguments?.let {
+        val text = GSON.toJson(it)
+        if (text.length <= MAX_AUDIT_ARGUMENTS) add("arguments", it) else addProperty("arguments", text.take(MAX_AUDIT_ARGUMENTS) + "...")
+    }
+}

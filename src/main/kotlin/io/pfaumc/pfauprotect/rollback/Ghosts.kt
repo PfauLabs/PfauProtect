@@ -61,6 +61,14 @@ private class Peek : InventoryHolder {
 
 private fun chunkOf(at: WorldBlock) = at.world to Chunk.getChunkKey(blockToSectionCoord(at.x), blockToSectionCoord(at.z))
 
+/** The halves of a chest in two chunks are drawn each with no sight of the other: how they stand as a pair, once all are known. */
+internal fun halvesAcross(ghosts: List<Ghost>): Map<WorldBlock, BlockData> = ghosts.groupBy { it.at.world }.flatMap { (world, all) ->
+    val drawn = all.associate { BlockPos(it.at.x, it.at.y, it.at.z) to (it.data as CraftBlockData).state }
+    val chests = drawn.filterValues { it.block is ChestBlock }
+    pairChests(chests.keys, chests::getValue, chests::containsKey)
+        .map { (pos, state) -> WorldBlock(world, pos.x, pos.y, pos.z) to state.asBlockData() }
+}.toMap()
+
 /** The ghosts a player is shown: the nearest first, those of other worlds after them, [limit] at most. */
 internal fun nearest(ghosts: List<Ghost>, world: UUID, from: Vector, limit: Int): List<Ghost> {
     fun squared(block: Int, at: Double) = (block + BLOCK_CENTRE - at).let { it * it }
@@ -81,8 +89,11 @@ class Ghosts(private val plugin: Plugin) : Listener {
 
     private val shown = ConcurrentHashMap<UUID, Shown>()
 
-    fun show(player: Player, ghosts: List<Ghost>, contents: Map<WorldBlock, Contents> = emptyMap()) {
+    fun show(player: Player, drawn: List<Ghost>, held: Map<WorldBlock, Contents> = emptyMap(), wanted: () -> Boolean = { true }) {
         val at = player.location
+        val halves = halvesAcross(drawn)
+        val ghosts = drawn.map { ghost -> halves[ghost.at]?.let { Ghost(ghost.at, it) } ?: ghost }
+        val contents = held.mapValues { (block, inside) -> halves[block]?.let { Contents(it, inside.items) } ?: inside }
         val kept = nearest(ghosts, at.world.uid, at.toVector(), GHOST_LIMIT)
         val mine = Shown(kept.groupBy { it.chunk }, contents)
         // The old preview's blocks are told back as they are, except those the new one shows: a restore that
@@ -91,6 +102,8 @@ class Ghosts(private val plugin: Plugin) : Listener {
         val old = if (empty) shown.remove(player.uniqueId) else shown.put(player.uniqueId, mine)
         old?.let { restore(player, it, except = kept.mapTo(HashSet()) { ghost -> ghost.at }) }
         if (empty) return
+        // Applied or dropped the moment it was told of, before there were any to take down.
+        if (!wanted()) return hide(player)
         if (kept.isNotEmpty()) {
             send(player, kept.filter { it.at.world == at.world.uid })
             player.say(
@@ -117,13 +130,24 @@ class Ghosts(private val plugin: Plugin) : Listener {
                 ),
             )
         }
-        Bukkit.getAsyncScheduler().runDelayed(plugin, {
+        plugin.server.asyncScheduler.runDelayed(plugin, {
             if (shown.remove(player.uniqueId, mine)) restore(player, mine)
         }, PENDING_MILLIS, TimeUnit.MILLISECONDS)
     }
 
-    fun hide(player: Player) {
-        shown.remove(player.uniqueId)?.let { restore(player, it) }
+    fun hide(player: Player) = takeDown(player)()
+
+    /**
+     * Ends the preview and hands back the telling of what really stands there, for once the rollback is through.
+     * Told before it, the blocks are read as they were and may reach the client after the ones put back.
+     */
+    fun takeDown(player: Player): () -> Unit {
+        val old = shown.remove(player.uniqueId) ?: return {}
+        return {
+            // A preview shown meanwhile keeps its own ghosts.
+            val anew = shown[player.uniqueId]?.byChunk?.values.orEmpty().flatten().mapTo(HashSet()) { it.at }
+            restore(player, old, except = anew)
+        }
     }
 
     @EventHandler
@@ -196,7 +220,7 @@ class Ghosts(private val plugin: Plugin) : Listener {
             mine.byChunk[chunkOf(at)]?.find { it.at == at }
         }
         if (ghosts.isEmpty()) return
-        event.player.scheduler.runDelayed(plugin, { send(event.player, ghosts) }, null, 1)
+        event.player.scheduler.runDelayed(plugin, { if (shown[event.player.uniqueId] === mine) send(event.player, ghosts) }, null, 1)
     }
 
     private fun send(player: Player, ghosts: List<Ghost>) {
@@ -215,11 +239,11 @@ class Ghosts(private val plugin: Plugin) : Listener {
     private fun restore(player: Player, mine: Shown, except: Set<WorldBlock> = emptySet()) {
         for ((key, all) in mine.byChunk) {
             val group = all.map { it.at }.filter { it !in except }
-            val world = Bukkit.getWorld(key.first)
+            val world = plugin.server.getWorld(key.first)
             if (group.isEmpty() || world == null) continue
             val chunkX = blockToSectionCoord(group.first().x)
             val chunkZ = blockToSectionCoord(group.first().z)
-            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ) {
+            plugin.server.regionScheduler.execute(plugin, world, chunkX, chunkZ) {
                 if (!world.isChunkLoaded(chunkX, chunkZ)) return@execute
                 val real = group.associate { Position.block(it.x, it.y, it.z) to world.getBlockData(it.x, it.y, it.z) }
                 player.scheduler.run(plugin, {

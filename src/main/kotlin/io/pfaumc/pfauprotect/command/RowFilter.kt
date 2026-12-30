@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.command
 
 import io.pfaumc.pfauprotect.attribution.blockNameOf
+import io.pfaumc.pfauprotect.capture.block.potted
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -19,15 +20,33 @@ import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
+import java.util.Optional
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val VANILLA_NAMESPACE = "minecraft"
+
+// What a rollback leaves: earlier rollbacks and a purge's opening balances unless they are named, and always the rows that only
+// say what was in a slot when it was first read. Undone, these would empty a chest filled long before.
+private val NOT_DONE_THEN = setOf(Cause.ROLLBACK, Cause.PURGE_OPENING, Cause.INVENTORY_LOAD)
 
 // Every item, block and entity by its bare name: an `exclude:` word is read as one of these before it is read as an action.
 internal val THING_NAMES: Set<String> by lazy {
     listOf(BuiltInRegistries.ITEM, BuiltInRegistries.BLOCK, BuiltInRegistries.ENTITY_TYPE)
         .flatMapTo(HashSet()) { registry -> registry.keySet().filter { it.namespace == VANILLA_NAMESPACE }.map { it.path } }
+}
+
+/** Whether an `exclude:` word names an item, a block or an entity: of this game, or one the ledger has rows of. */
+internal fun namesThing(ledger: RocksItemLog, word: String): Boolean {
+    val name = normalizeItem(word)
+    val id = Identifier.tryParse(name) ?: return false
+    return listOf(BuiltInRegistries.ITEM, BuiltInRegistries.BLOCK, BuiltInRegistries.ENTITY_TYPE).any { it.containsKey(id) } ||
+        ledger.registries.lookupKey(RegistryNamespace.ITEM_TYPE, name) != null ||
+        ledger.registries.idsWhere(RegistryNamespace.BLOCK_STATE) { blockNameOf(it) == name }.isNotEmpty()
 }
 
 // The crafting grid is the player's entity slot, which is also a projectile's or a frame's, hence the isPlayer check.
@@ -58,9 +77,13 @@ internal val BOXED = setOf(
 internal fun boxedInto(entry: LedgerEntry): Boolean? {
     if (entry.cause !in BOXED) return null
     val (from, to) = if (entry.qty > 0) entry.counterparty to entry.holder else entry.holder to entry.counterparty
+    val (giver, taker) = handsOf(from) { false } to handsOf(to) { false }
+
+    // A cart's, a boat's or a donkey's slots are a container's as well; the hand's own are its crafting grid.
+    fun Holder.boxBeside(hand: UUID) = this is Container || this is EntitySlot && uuid != hand
     return when {
-        to is Container && handsOf(from) { false } != null -> true
-        from is Container && handsOf(to) { false } != null -> false
+        giver != null && to.boxBeside(giver) -> true
+        taker != null && from.boxBeside(taker) -> false
         else -> null
     }
 }
@@ -95,8 +118,18 @@ internal fun stateName(ledger: RocksItemLog, id: Int): String = blockNameOf(stat
 internal fun stateOf(ledger: RocksItemLog, id: Int): String =
     ledger.registries.keyOf(RegistryNamespace.BLOCK_STATE, id) ?: "block state $id"
 
-// A rollback reads `user:` as what they did, never as standing near it, and leaves rollback rows (a narrower rollback would undo
-// the first) and purge openings alone unless asked for by name.
+/** What a filter asks of others: whether an id is a player's, and who hung the frame of a row, null where no row tells. */
+internal class Known(val isPlayer: (UUID) -> Boolean = { false }, private val hungBy: (EntityRow) -> UUID? = { null }) {
+    // A frame's story is walked once, however often its item went.
+    private val hung = ConcurrentHashMap<UUID, Optional<UUID>>()
+
+    /** Out of a frame somebody else had hung. One nobody is known to have hung may be the taker's own. */
+    fun stolen(row: EntityRow): Boolean = row.actor != null &&
+        hung.computeIfAbsent(row.uuid) { Optional.ofNullable(hungBy(row)) }.map { it != row.actor }.orElse(false)
+}
+
+// A rollback reads `user:` as what they did, never as standing near it, and leaves alone the rows of [NOT_DONE_THEN]: of its
+// own kind, as a narrower rollback would undo the first.
 internal class RowFilter(
     private val ledger: RocksItemLog,
     query: LookupQuery,
@@ -104,15 +137,19 @@ internal class RowFilter(
     private val users: List<Set<UUID>> = emptyList(),
     excludedPlayers: Map<String, UUID> = emptyMap(),
     private val rollback: Boolean = false,
-    private val isPlayer: (UUID) -> Boolean = { false },
+    private val known: Known = Known(),
 ) {
     internal val namesUsers: Boolean get() = users.isNotEmpty()
     internal fun names(player: UUID): Boolean = users.any { player in it }
+    internal val players: Set<UUID> get() = users.flatMapTo(HashSet()) { it }
     private val causes = query.causes
     private val kinds = query.kinds
     private val all = query.all
     private val amount = query.amount
     internal val event = query.event?.id
+
+    /** Whether earlier rollbacks are asked for by name, to be undone in their turn. */
+    internal val keepsRollbacks: Boolean get() = causes?.contains(Cause.ROLLBACK) ?: !rollback
 
     // Needed only when a group joins actions with `&` or names a crossing or a click direction; otherwise `causes` and `kinds` say it all.
     private val actions = query.actions.map { group -> allOf(group).mapNotNull { Action.of(it) } }
@@ -135,38 +172,49 @@ internal class RowFilter(
     // `names` gets the whole group too: an entity row names the entity only beside the one who did it.
     private class Seen(val items: Set<String?>, val acts: (Action) -> Boolean, val names: (UUID, Collection<UUID>) -> Boolean)
 
-    fun keeps(entry: LedgerEntry): Boolean {
-        if (!caused(entry.cause)) return false
+    /** [withRow]: it goes with the row of its entity, which is what `action:` and `include:` were asked of. */
+    fun keeps(entry: LedgerEntry, withRow: Boolean = false): Boolean {
+        if (!withRow && !caused(entry.cause)) return false
         if (amount != null && abs(entry.qty) !in amount) return false
         if (plain) return true
-        val acts = { action: Action -> action.crossing?.let { crosses(entry, it, isPlayer) } ?: action.takes(entry) }
-        return about(Seen(setOf(itemKey(ledger, entry.itemFormId)), acts) { player, _ -> namesUser(entry, setOf(player)) })
+        val acts = { action: Action -> action.crossing?.let { crosses(entry, it, known.isPlayer) } ?: action.takes(entry) }
+        val seen = Seen(setOf(itemKey(ledger, entry.itemFormId)), acts) { player, _ -> namesUser(entry, setOf(player)) }
+        return about(seen, withRow = withRow)
     }
 
     // `u:A&B` is what A did to B, a kill above all; `u:B` alone stays what B did.
     fun keeps(row: EntityRow): Boolean {
         // A rollback's own rows stay `action:rollback`'s alone, whatever they did to an entity.
         val countsKind = row.cause != Cause.ROLLBACK && row.cause != Cause.PURGE_OPENING
-        val framed = if (plain) null else framed(ledger, row)
-        val boxes = { action: Action -> boxes(action, framed) }
+        val frame = if (plain || !row.isFrame) null else Framed(ledger, row)
+        val boxes = { action: Action -> boxes(action, frame?.putIn) { known.stolen(row) } }
         val ofKind = { action: Action -> countsKind && row.kind in action.kinds || boxes(action) }
         val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || ofKind(action)) }
         val names = { player: UUID, group: Collection<UUID> -> player == row.actor || player == row.uuid && row.actor in group }
         return keepsActed(row.cause, row.eventId, row.confidence, row.kind in kinds && countsKind || asked(boxes)) &&
-            (plain || about(Seen(setOf(row.type), acts, names)))
+            (plain || about(Seen(setOf(row.type) + frame?.names.orEmpty(), acts, names)))
     }
 
     // A row names a block rather than an item, so the filter is about either state; naming an item no block is made of hides the plane.
     fun keeps(row: BlockRow): Boolean {
-        if (!keepsActed(row.cause, row.eventId, row.confidence)) return false
-        if (plain) return true
-        val named = setOf(stateName(ledger, row.stateBefore), stateName(ledger, row.stateAfter))
-        val seen = Seen(named, { it.crossing == null && row.cause in it.causes }) { player, _ -> player == row.actor }
+        val (planted, taken) = pottedIn(row) ?: (null to null)
+        val boxes = { action: Action -> boxes(action, planted?.let { it != Blocks.AIR }) }
+        val kept = keepsActed(row.cause, row.eventId, row.confidence, asked(boxes))
+        if (plain || !kept) return kept
+        val plants = listOfNotNull(planted, taken).filter { it != Blocks.AIR }.map { keyOf(it.asItem()) }
+        val named = setOf(stateName(ledger, row.stateBefore), stateName(ledger, row.stateAfter)) + plants
+        val acts = { action: Action -> action.crossing == null && (row.cause in action.causes || boxes(action)) }
+        val seen = Seen(named, acts) { player, _ -> player == row.actor }
         return about(seen, shape = row.cause == Cause.BLK_SHAPE)
     }
 
-    // Theft is told by who put the container down, which a frame's row does not say.
-    private fun boxes(action: Action, framed: Boolean?) = framed != null && action != Action.STEAL && framed in action.boxed
+    // A rollback's own rows are nobody's planting.
+    private fun pottedIn(row: BlockRow): Pair<Block, Block>? =
+        if (plain || row.cause == Cause.ROLLBACK) null else potted(stateOf(ledger, row.stateBefore), stateOf(ledger, row.stateAfter))
+
+    // Theft is told by who put the container down, which a pot's row does not say.
+    private fun boxes(action: Action, framed: Boolean?, stolen: () -> Boolean = { false }) =
+        framed != null && framed in action.boxed && (action != Action.STEAL || stolen())
 
     private fun asked(of: (Action) -> Boolean) = actions?.any { it.any(of) } == true
 
@@ -176,17 +224,26 @@ internal class RowFilter(
     }
 
     // The shape rows a rollback takes along are not asked about `&` of actions: they ride with whatever went back beside them.
-    private fun about(seen: Seen, shape: Boolean = false): Boolean =
+    private fun about(seen: Seen, shape: Boolean = false, withRow: Boolean = false): Boolean =
         (users.isEmpty() || users.any { group -> group.all { seen.names(it, group) } }) &&
-            (actions == null || rollback && shape || actions.any { group -> group.all(seen.acts) }) &&
-            (included.isEmpty() || included.any { group -> group.all { it in seen.items } }) &&
-            excluded.none { group -> leavesOut(group, seen) }
+            (actions == null || withRow || rollback && shape || actions.any { group -> group.all(seen.acts) }) &&
+            (included.isEmpty() || withRow || included.any { group -> group.all { it in seen.items } }) &&
+            excluded.none { group ->
+                val players = group.mapNotNull { it.player }
+                group.all { word ->
+                    word.player?.let { seen.names(it, players) } == true || word.item in seen.items || word.action?.let(seen.acts) == true
+                }
+            }
 
-    private fun leavesOut(group: List<Word>, seen: Seen): Boolean {
-        val players = group.mapNotNull { it.player }
-        return group.all { word ->
-            word.player?.let { seen.names(it, players) } == true || word.item in seen.items || word.action?.let(seen.acts) == true
+    /** Whether what a rollback run [by] somebody moved, items of these [forms], is asked for; null where only some of it is. */
+    internal fun keepsMoved(by: UUID?, forms: Set<Long>): Boolean? {
+        val theirs = { word: Word -> by != null && word.player == by }
+        if (forms.isEmpty()) return included.isEmpty() && excluded.none { it.all(theirs) }
+        val kept = forms.map { itemKey(ledger, it) }.count { item ->
+            (included.isEmpty() || included.any { group -> group.all { it == item } }) &&
+                excluded.none { group -> group.all { it.item == item || theirs(it) } }
         }
+        return if (kept == 0) false else true.takeIf { kept == forms.size }
     }
 
     // A neighbour's shape goes back with what went back beside it, so a narrowed rollback takes the shape rows too; undoing a
@@ -195,6 +252,6 @@ internal class RowFilter(
         if (cause == Cause.BLK_SHAPE) {
             return if (rollback) causes?.contains(Cause.ROLLBACK) != true else all || causes?.contains(cause) == true
         }
-        return causes?.contains(cause) ?: (!rollback || cause != Cause.ROLLBACK && cause != Cause.PURGE_OPENING)
+        return causes?.contains(cause) ?: (!rollback || cause !in NOT_DONE_THEN)
     }
 }

@@ -66,11 +66,15 @@ internal fun fillTypeRegistries(registries: Registries) {
 // asNMSCopy deep-copies the component map and the readers run once per slot or per moved item.
 internal fun nmsView(stack: BukkitItemStack): ItemStack = (stack as? CraftItemStack)?.handle ?: CraftItemStack.asNMSCopy(stack)
 
+/** The item with all its components, as `/data` shows it: enough to make the same one by hand. */
+internal fun ItemFormCodec.written(stack: ItemStack): String =
+    ItemStack.CODEC.encodeStart(registryOps, stack).result().map { "$it" }.orElseGet { "$stack" }
+
 class ItemFormCodec(
     private val registries: Registries,
     private val registryAccess: RegistryAccess,
 ) {
-    private val registryOps by lazy { registryAccess.createSerializationContext(NbtOps.INSTANCE) }
+    internal val registryOps by lazy { registryAccess.createSerializationContext(NbtOps.INSTANCE) }
 
     // A registry id never changes once assigned, and the item's key string is built per slot otherwise.
     private val itemTypeIds = ConcurrentHashMap<Item, Int>()

@@ -214,6 +214,22 @@ class AttributionTest : BothPlanes() {
         )
     }
 
+    // Bob let water into Alice's dry stairs. Stairs put down in water stand in somebody else's.
+    @Test
+    fun `water in a block is whose who let it in`() {
+        val water = "minecraft:water[level=0]"
+        fun stairs(wet: Boolean) = "minecraft:oak_stairs[facing=north,waterlogged=$wet]"
+        fun poured(x: Int, before: String, by: UUID, cause: Cause = Cause.BLK_BUCKET): UUID? {
+            journalled(at(x, 64, 10), before, stairs(wet = true), by, cause = cause)
+            return attribution.journalPlacerAt(at(x, 64, 10), water, POURING_CAUSES)?.actor
+        }
+        journalled(at(10, 64, 10), AIR, stairs(wet = false), alice)
+        assertEquals(bob, poured(10, stairs(wet = false), bob))
+        assertNull(poured(12, water, alice, Cause.BLK_PLAYER_PLACE))
+        assertNull(poured(14, water, bob))
+        assertNull(poured(16, stairs(wet = true), bob))
+    }
+
     @Test
     fun `a row that named nobody lends nobody`() {
         val here = at(10, 64, 10)
@@ -331,6 +347,68 @@ class AttributionTest : BothPlanes() {
         attribution.removed(at(6, 65, 5), alice)
 
         assertEquals(alice, attribution.supportRemoverAt(at(5, 65, 5))?.actor)
+    }
+
+    // Alice digs out what a cactus stood by, and a leaf on its other side decays before it gives way.
+    @Test
+    fun `what went by itself beside a block does not hide who took its support`() {
+        attribution.removed(at(5, 64, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 65, 5), null)
+        assertEquals(alice, attribution.supportRemoverAt(at(5, 65, 5))?.actor)
+
+        // What it stood on went by itself after she had dug beside it.
+        attribution.removed(at(7, 66, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 65, 5), null)
+        assertNull(attribution.supportRemoverAt(at(6, 66, 5)))
+
+        // Or at its corner.
+        attribution.removed(at(21, 64, 5), alice)
+        clock += 10
+        attribution.removed(at(21, 65, 5), null)
+        assertEquals(alice, attribution.supportRemoverAt(at(20, 65, 5))?.actor)
+    }
+
+    // Bob digs beside. Sand put into the air falls because it was put there, by whatever means; standing sand, because of him.
+    @Test
+    fun `a block falls by who took its support or by who put it where it had none`() {
+        val sand = at(5, 64, 5)
+        fun ran(by: UUID?) =
+            attribution.commanded(world, listOf(BlockChange(5, 64, 5, "minecraft:air", SAND, Cause.BLK_COMMAND, clock, actor = by)))
+        fun after(put: () -> Unit): UUID? {
+            clock += SUPPORT_MILLIS + 1
+            attribution.removed(at(6, 64, 5), bob)
+            clock += 10
+            put()
+            return attribution.droppedBy(sand, SAND)?.actor
+        }
+        assertEquals(alice, after { attribution.placed(sand, SAND, alice) })
+        clock += 1
+        attribution.removed(at(5, 63, 5), bob)
+        assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
+        attribution.placed(sand, "minecraft:air", bob)
+        assertEquals(alice, after { ran(alice) })
+        assertNull(after { ran(null) })
+        assertEquals(bob, attribution.droppedBy(sand, "minecraft:gravel")?.actor, "another block came there since")
+        // Water running by a moment later is not what it stood on.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), bob)
+        clock += 10
+        attribution.removed(at(6, 64, 5), null)
+        assertEquals(bob, attribution.droppedBy(sand, SAND)?.actor)
+        // Nor is whoever digs beside it later the one who took what it stood on.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), alice)
+        clock += 10
+        attribution.removed(at(6, 64, 5), bob)
+        assertEquals(alice, attribution.droppedBy(sand, SAND)?.actor)
+        // Nor does a console take anything away by setting a block into the air beside.
+        clock += SUPPORT_MILLIS + 1
+        attribution.removed(at(5, 63, 5), bob)
+        clock += 10
+        attribution.commanded(world, listOf(BlockChange(6, 64, 5, "minecraft:air", SAND, Cause.BLK_COMMAND, clock)))
+        assertEquals(bob, attribution.supportRemoverAt(sand)?.actor)
     }
 
     // A silverfish appears inside the block that was broken, which is the one cell the support search

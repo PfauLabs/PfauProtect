@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
+import java.util.logging.Logger
 
 private const val WATERLOGGED = "minecraft:oak_slab[type=bottom,waterlogged=true]"
 
@@ -32,8 +33,12 @@ class PlaneSyncTest : BothPlanes() {
     // The store only ever clamps a stored time forward, so a row written here can never be older than
     // one written before it: within a test the calls have to run oldest first.
     private fun blockRow(x: Int, y: Int, z: Int, before: String, after: String, ts: Long = longAgo) {
-        val cause = if (after == AIR || after == SOURCE_WATER) Cause.BLK_PLAYER_BREAK else Cause.BLK_PLAYER_PLACE
-        log.submit(listOf(BlockChange(x, y, z, before, after, cause, ts, actor = alice)))
+        val gone = after == AIR || after == SOURCE_WATER
+        changed(WorldBlock(world, x, y, z), before, after, if (gone) Cause.BLK_PLAYER_BREAK else Cause.BLK_PLAYER_PLACE, ts)
+    }
+
+    private fun changed(at: WorldBlock, before: String, after: String, cause: Cause, ts: Long = longAgo) {
+        log.submit(listOf(BlockChange(at.x, at.y, at.z, before, after, cause, ts, actor = alice)))
     }
 
     private fun standAndFall(x: Int, y: Int, z: Int, ts: Long = longAgo) {
@@ -110,6 +115,54 @@ class PlaneSyncTest : BothPlanes() {
 
         assertTrue(report.overdrawn.isEmpty())
         assertEquals(1, report.unrecorded)
+    }
+
+    @Test
+    fun `a block no item was made into is not overdrawn when it goes, however it came to stand`() {
+        val causes = listOf(Cause.BLK_COMMAND, Cause.BLK_CREATIVE_PLACE, Cause.BLK_GROW, Cause.BLK_LIQUID_FORM, Cause.ROLLBACK)
+        for ((x, cause) in causes.withIndex()) {
+            changed(WorldBlock(world, x, 64, 9), AIR, STONE, cause)
+            blockRow(x, 64, 9, STONE, AIR)
+            releasedAt(x, 64, 9, stoneForm)
+        }
+        drainBoth()
+
+        val report = assertPlanesAgree(now)
+
+        assertEquals(emptyList<Overdraft>(), report.overdrawn)
+        assertEquals(causes.size, report.checked)
+    }
+
+    @Test
+    fun `a block given back by a rollback may go again, but only once`() {
+        val at = WorldBlock(world, 9, 64, 9)
+        heldAt(9, 64, 9, stoneForm)
+        standAndFall(9, 64, 9)
+        repeat(2) { releasedAt(9, 64, 9, stoneForm) }
+        changed(at, AIR, STONE, Cause.ROLLBACK)
+        blockRow(9, 64, 9, STONE, AIR)
+        drainBoth()
+
+        assertEquals(emptyList<Overdraft>(), assertPlanesAgree(now).overdrawn)
+
+        releasedAt(9, 64, 9, stoneForm)
+        drainBoth()
+
+        assertEquals(Overdraft(at, -2, 0), assertPlanesAgree(now).overdrawn.single())
+    }
+
+    // Bark stripped leaves the log's own item behind it: no other block came to stand.
+    @Test
+    fun `a block changed where it stands does not excuse writing its item off twice`() {
+        val at = WorldBlock(world, 9, 64, 9)
+        heldAt(9, 64, 9, stoneForm)
+        blockRow(9, 64, 9, AIR, "minecraft:oak_log[axis=y]")
+        changed(at, "minecraft:oak_log[axis=y]", "minecraft:stripped_oak_log[axis=y]", Cause.BLK_PLAYER_USE)
+        blockRow(9, 64, 9, "minecraft:stripped_oak_log[axis=y]", AIR)
+        repeat(2) { releasedAt(9, 64, 9, stoneForm) }
+        drainBoth()
+
+        assertEquals(Overdraft(at, -1, 0), assertPlanesAgree(now).overdrawn.single())
     }
 
     @Test
@@ -276,6 +329,23 @@ class PlaneSyncTest : BothPlanes() {
         assertTrue(rest.reachedEnd)
         assertFalse(rest.gaps.map { it.at }.contains(first.gaps.single().at))
         assertEquals(4, (first.gaps + rest.gaps).map { it.at }.toSet().size)
+    }
+
+    // It was passed by while it was settling, and the pass stopped on its limit further on.
+    @Test
+    fun `what was touched too recently is judged by the pass for that wherever the other stopped`() {
+        heldAt(0, 64, 0, stoneForm, now)
+        standAndFall(0, 64, 0)
+        repeat(4_100) { heldAt(1 + it, 64, 0, stoneForm) }
+        drainBoth()
+        val passes = Passes(shared, sync, Logger.getAnonymousLogger(), { "world" }) { at, _ -> "${at.x}" }
+        val said = ArrayList<String>()
+        passes.checkPlanes(rounds = 2, judgeRecent = false, { en, _ -> said += en })
+        assertTrue(said.any { "verify recent" in it }) { "$said" }
+
+        said.clear()
+        passes.checkPlanes(rounds = 50, judgeRecent = true, { en, _ -> said += en })
+        assertTrue(said.any { "gap in world at 0" in it }) { "$said" }
     }
 
     @Test

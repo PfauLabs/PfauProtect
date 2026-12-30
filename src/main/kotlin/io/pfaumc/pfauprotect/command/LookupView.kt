@@ -15,6 +15,7 @@ import io.pfaumc.pfauprotect.Ui
 import io.pfaumc.pfauprotect.attribution.AIRS
 import io.pfaumc.pfauprotect.capture.entity.TRANSFORMED
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.contentsLink
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
@@ -389,7 +390,8 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
             false -> Cause.CONTAINER_REMOVE
         }
         val act = act(if (gained) "+" else "-", entry.cause, inPlace, worded)
-        val flow = if (into != null) {
+        // A cart or a donkey stands nowhere a line could name: it is said which.
+        val flow = if (into != null && from !is EntitySlot && to !is EntitySlot) {
             null
         } else {
             Component.text().append(names.holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(names.holder(to, hide)).build()
@@ -470,7 +472,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         val hint = Ui.text(tr("Click: what was inside", "Клик: что было внутри"), Ui.MUTED)
         return subject.decorate(TextDecoration.UNDERLINED)
             .hoverEvent(HoverEvent.showText(Component.text().append(hover).append(Component.newline()).append(hint)))
-            .clickEvent(ClickEvent.runCommand("/pp contents $payload"))
+            .clickEvent(ClickEvent.runCommand(contentsLink(payload)))
     }
 
     internal fun drawEntity(row: EntityRow, rows: Int): Component {

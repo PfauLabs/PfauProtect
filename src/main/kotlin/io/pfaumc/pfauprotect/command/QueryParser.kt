@@ -146,6 +146,20 @@ private val STEAL_EXCLUDED = DynamicCommandExceptionType {
 private val CHAT_ONLY_ACTION = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it' is a half of chat, which only /pp chat reads", "'$it' – половина чата, её читает только /pp chat"))
 }
+private val EVENT_AND_PLAYER = DynamicCommandExceptionType {
+    LiteralMessage(
+        tr(
+            "'$it': one event is asked for by its place, so player: is not taken beside it; use user:",
+            "'$it': событие ищут по его месту, поэтому player: рядом с ним не принимается; вместо него user:",
+        ),
+    )
+}
+private val CHAT_ONLY_FILTER = DynamicCommandExceptionType {
+    LiteralMessage(tr("'$it:' searches chat, which only /pp chat reads", "'$it:' ищет в чате, его читает только /pp chat"))
+}
+private val NOT_IN_CHAT = DynamicCommandExceptionType {
+    LiteralMessage(tr("'$it' says nothing of chat lines", "'$it' к строкам чата не относится"))
+}
 private val BAD_LIMIT = DynamicCommandExceptionType {
     LiteralMessage(tr("'$it' is not a row count between 1 and $MAX_LIMIT", "'$it' – не число строк от 1 до $MAX_LIMIT"))
 }
@@ -209,7 +223,7 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
     }
 
     private fun flag(token: String, start: Int): LookupQuery = when (token.lowercase()) {
-        "#count", "#sum", "#summary" -> query.copy(count = true)
+        "#count", "#sum", "#summary" -> if (chat) fail(NOT_IN_CHAT, token, start) else query.copy(count = true)
         "#all", "#nogroup" -> query.copy(all = true)
         else -> fail(UNKNOWN_FLAG, token, start)
     }
@@ -219,6 +233,9 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
         val key = token.substring(0, colon).lowercase()
         val value = token.substring(colon + 1)
         val param = Param.of(key) ?: fail(UNKNOWN_PARAMETER, key, start)
+        // Taken and passed over, it would leave a rollback undoing more than was asked.
+        if (param == Param.FILTER && !chat) fail(CHAT_ONLY_FILTER, key, start)
+        if (chat && param !in CHAT_READS) fail(NOT_IN_CHAT, "$key:", start)
         val valueStart = start + colon + 1
         // Separators alone are no value: `u:&` read as no list would leave a rollback every row of its radius. A `filter:` comma is text.
         val terms = if (param == Param.FILTER) allOf(value) else value.split(',', '&').filter { it.isNotBlank() }
@@ -277,6 +294,8 @@ private class QueryParse(private val reader: StringReader, private val now: Zone
     private fun finished(): LookupQuery {
         // Page buttons ask again with `asof:` pinned: `t:14:00` typed at 13:59 is yesterday's, and must stay so at 14:01.
         val pinned = query.asOf?.let { Instant.ofEpochMilli(it).atZone(now.zone) } ?: now
+        // By its number alone: whoever may not see coordinates typed a token for them.
+        query.event?.let { if (query.players.isNotEmpty()) fail(EVENT_AND_PLAYER, "event:${it.id}") }
         val timed = rawTime?.let { raw -> timeSpanOrNull(raw, pinned)?.let { query.withSpan(it) } } ?: query
         return timed.userEverywhere()
     }
@@ -444,7 +463,7 @@ class LookupArgument(
     private val starts: List<String> = when {
         chat -> CHAT_PARAMS.map { "${it.canonical}:" } + "#all"
         rollback -> Param.entries.filter { it !in ANSWER_ONLY }.map { "${it.canonical}:" }
-        else -> Param.prefixes + listOf("#count", "#all")
+        else -> Param.prefixes - "${Param.FILTER.canonical}:" + listOf("#count", "#all")
     }
 
     override fun <S : Any> listSuggestions(context: CommandContext<S>, builder: SuggestionsBuilder): CompletableFuture<Suggestions> {
@@ -526,6 +545,9 @@ private object OfflineNames {
 }
 
 private val CHAT_PARAMS = listOf(Param.USER, Param.TIME, Param.FILTER, Param.ACTION, Param.EXCLUDE, Param.PAGE)
+
+// With what the page buttons add.
+private val CHAT_READS = CHAT_PARAMS + Param.LIMIT + Param.ASOF
 
 // An `exclude:` word that is also an item, block or entity is the thing, so each action is offered under its first name no thing has.
 private val EXCLUDABLE: List<String> by lazy {

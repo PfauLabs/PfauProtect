@@ -1,19 +1,22 @@
 package io.pfaumc.pfauprotect.capture.block
 import com.destroystokyo.paper.event.block.BlockDestroyEvent
+import io.papermc.paper.threadedregions.scheduler.RegionScheduler
 import io.pfaumc.pfauprotect.AIR
 import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.DIRT
 import io.pfaumc.pfauprotect.GRASS
 import io.pfaumc.pfauprotect.SOURCE_WATER
+import io.pfaumc.pfauprotect.STONE
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
+import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.attribution.EntityOrigins
-import io.pfaumc.pfauprotect.attribution.Falling
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.check.SETTLE_MILLIS
 import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.model.Cause
@@ -27,16 +30,22 @@ import io.pfaumc.pfauprotect.playerStub
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.worldStub
+import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.LevelReader
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.PoweredRailBlock
+import net.minecraft.world.level.block.RailBlock
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
+import net.minecraft.world.level.block.state.properties.RailShape
+import net.minecraft.world.level.levelgen.structure.BoundingBox
 import org.bukkit.ExplosionResult
 import org.bukkit.Location
+import org.bukkit.Server
 import org.bukkit.World
 import org.bukkit.block.BlockFace
 import org.bukkit.block.BlockState
@@ -45,23 +54,23 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.entity.Creeper
 import org.bukkit.entity.Entity
 import org.bukkit.entity.EntityType
-import org.bukkit.entity.FallingBlock
 import org.bukkit.entity.Player
 import org.bukkit.entity.TNTPrimed
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
-import org.bukkit.event.entity.EntityChangeBlockEvent
 import org.bukkit.event.entity.EntityExplodeEvent
-import org.bukkit.event.entity.EntityRemoveEvent
+import org.bukkit.event.world.PortalCreateEvent
+import org.bukkit.plugin.Plugin
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.UUID
 import net.minecraft.world.item.ItemStack as NmsItemStack
+import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
 private const val OAK_LOG = "minecraft:oak_log[axis=y]"
 private const val SHULKER_BOX = "minecraft:shulker_box[facing=up]"
@@ -72,37 +81,40 @@ private const val PISTON_HEAD = "minecraft:piston_head[facing=east,short=false,t
 private const val WHITE_BED_HEAD = "minecraft:white_bed[facing=east,occupied=false,part=head]"
 private const val WHITE_BED_FOOT = "minecraft:white_bed[facing=east,occupied=false,part=foot]"
 
-@ExtendWith(Vanilla::class)
-class BlockDestructionTest : BothPlanes() {
+// The destruction listener over both planes, with what it writes to the items kept in a list.
+open class DestructionPlanes : BothPlanes() {
     override val world: UUID = UUID.fromString("00000000-0000-4000-8000-000000000003")
-    private val codec by lazy { ItemFormCodec(shared.registries, ServerRegistries.access) }
+    protected val codec by lazy { ItemFormCodec(shared.registries, ServerRegistries.access) }
 
     // The first varint of a form is the item type, which is what decides whether the form remembered
     // at a position still belongs to the block standing in it. A trailing byte sets each apart from the
     // shell a position with nothing remembered would give back.
-    private fun named(data: BlockData) = codec.shellOf(data)!! + 1
-    private val namedBed by lazy { named(whiteBedHead) }
-    private val dirtForm by lazy { named(Blocks.DIRT.defaultBlockState().asBlockData()) }
-    private val grassForm by lazy { named(Blocks.GRASS_BLOCK.defaultBlockState().asBlockData()) }
-    private val sandForm by lazy { named(Blocks.SAND.defaultBlockState().asBlockData()) }
+    protected fun named(data: BlockData) = codec.shellOf(data)!! + 1
+    protected val namedBed by lazy { named(whiteBedHead) }
+    protected val dirtForm by lazy { named(Blocks.DIRT.defaultBlockState().asBlockData()) }
+    protected val grassForm by lazy { named(Blocks.GRASS_BLOCK.defaultBlockState().asBlockData()) }
+    protected val sandForm by lazy { named(Blocks.SAND.defaultBlockState().asBlockData()) }
 
-    private val spawns = Spawns()
-    private val origins = spawns.origins
-    private val entityOrigins = EntityOrigins()
+    internal val spawns = Spawns()
+    protected val origins = spawns.origins
+    protected val entityOrigins = EntityOrigins()
 
-    private val airData: BlockData get() = Blocks.AIR.defaultBlockState().asBlockData()
+    protected val airData: BlockData get() = Blocks.AIR.defaultBlockState().asBlockData()
 
     // Late enough for every row the handlers write at the wall clock to have settled.
-    private val settled get() = System.currentTimeMillis() + 10 * SETTLE_MILLIS
+    protected val settled get() = System.currentTimeMillis() + 10 * SETTLE_MILLIS
 
-    private fun listener(
+    // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
+    protected var plugin: Plugin = disabledPlugin()
+
+    protected fun listener(
         attribution: Attribution = Attribution(shared.registries, logs),
         sink: (List<Transfer>) -> Unit = {},
         touches: HandTouches = HandTouches { now },
+        readBacks: ReadBacks = ReadBacks { now },
         later: (Location, () -> Unit) -> Unit = { _, _ -> },
     ) = BlockDestructionListener(
-        // Disabled, so a read-back is never queued: there is no region scheduler to queue it on.
-        plugin = disabledPlugin(),
+        plugin = plugin,
         logs = logs,
         attribution = attribution,
         codec = codec,
@@ -112,7 +124,7 @@ class BlockDestructionTest : BothPlanes() {
         owners = shared,
         sink = sink,
         touches = touches,
-        readBacks = ReadBacks { now },
+        readBacks = readBacks,
         later = later,
     )
 
@@ -121,7 +133,7 @@ class BlockDestructionTest : BothPlanes() {
      * really makes it. The payload is handed in rather than read off the block, which is what the
      * read-back does as well: by the time it runs there is nothing left to read one from.
      */
-    private fun releasedBy(
+    protected fun releasedBy(
         listener: BlockDestructionListener,
         at: WorldBlock,
         before: BlockData,
@@ -132,10 +144,28 @@ class BlockDestructionTest : BothPlanes() {
         return listener.released(site, remembered, Cause.BLK_FADE, null, now)
     }
 
-    private fun nameOf(stateId: Int) = shared.registries.keyOf(RegistryNamespace.BLOCK_STATE, stateId)
+    protected fun nameOf(stateId: Int) = shared.registries.keyOf(RegistryNamespace.BLOCK_STATE, stateId)
 
-    private fun rowsAt(x: Int, y: Int, z: Int) = log.at(x, y, z, 0, Long.MAX_VALUE, limit = 100, reverse = false)
+    protected fun rowsAt(x: Int, y: Int, z: Int) = log.at(x, y, z, 0, Long.MAX_VALUE, limit = 100, reverse = false)
 
+    protected data class Watched(
+        val attribution: Attribution,
+        val listener: BlockDestructionListener,
+        val written: List<List<Transfer>>,
+        val nextTick: List<() -> Unit>,
+    )
+
+    protected fun watched(touches: HandTouches = HandTouches { now }): Watched {
+        val attribution = Attribution(shared.registries, logs)
+        val written = ArrayList<List<Transfer>>()
+        val nextTick = ArrayList<() -> Unit>()
+        val listener = listener(attribution, { written += it }, touches, later = { _, task -> nextTick += task })
+        return Watched(attribution, listener, written, nextTick)
+    }
+}
+
+@ExtendWith(Vanilla::class)
+class BlockDestructionTest : DestructionPlanes() {
     // A block that turned into another item-backed block was not destroyed, so a write-off would invent
     // a loss; an exchange on a position left empty would credit it with something nobody made.
     @Test
@@ -310,137 +340,67 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(emptyList<String>(), shared.sweep(100).gaps)
     }
 
-    /**
-     * The same movement with a flight in the middle of it. The two ends are separate events — nothing
-     * positional survives the flight — and the item plane still books one transfer between the two
-     * positions rather than a loss and a birth.
-     */
+    // Alice's water stood there for long; then the powder is put beside somebody else's fresh water.
     @Test
-    fun `a block that fell is written at both ends and transferred once`() {
-        val (attribution, listener, written) = watched()
-        val entity = UUID.fromString("00000000-0000-4000-8000-0000000000f4")
-        val from = WorldBlock(world, 5, 70, 5)
-        val to = WorldBlock(world, 5, 64, 5)
-        heldAt(5, 70, 5, sandForm)
-        shared.setFormAt(from, sandForm)
-        log.submit(listOf(BlockChange(5, 70, 5, AIR, SAND, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice)))
-        drainBoth()
-        // Bob took away what held it up.
-        attribution.removed(WorldBlock(world, 5, 69, 5), bob)
-        val sand = Blocks.SAND.defaultBlockState().asBlockData()
-        val falling = stub(FallingBlock::class.java, mapOf("getUniqueId" to entity, "getBlockData" to sand))
-
-        listener.onEntityChangeBlock(EntityChangeBlockEvent(falling, blockStub(world, 5, 70, 5, sand), airData))
-        assertEquals(emptyList<List<Transfer>>(), written)
-        listener.onEntityChangeBlock(EntityChangeBlockEvent(falling, blockStub(world, 5, 64, 5, airData), sand))
-
-        val move = written.flatten().single()
-        assertEquals(from, move.from)
-        assertEquals(to, move.to)
-        assertArrayEquals(sandForm, move.form)
-        assertEquals(Cause.BLK_FALL_LAND, move.cause)
-        assertEquals(bob, move.actor)
-        assertEquals(Confidence.FACT, move.confidence)
-
-        shared.submit(listOf(move))
-        drainBoth()
-        val start = rowsAt(5, 70, 5)[1]
-        val land = log.standingAt(5, 64, 5).row!!
-        // Two events, not one: a flight has a tick or a minute in it and nothing joins its ends.
-        assertNotEquals(start.eventId, land.eventId)
-        assertEquals(listOf(Cause.BLK_FALL_START, Cause.BLK_FALL_LAND), listOf(start.cause, land.cause))
-        // Who took the support away is the ladder's guess, and the landing carries that same guess on.
-        assertEquals(listOf(bob, bob), listOf(start.actor, land.actor))
-        assertEquals(listOf(Confidence.INFERRED, Confidence.INFERRED), listOf(start.confidence, land.confidence))
-        assertEquals(AIR, nameOf(start.stateAfter))
-        assertEquals(SAND, nameOf(land.stateAfter))
-
-        assertEquals(0, shared.holderEntries(from, 0, Long.MAX_VALUE).sumOf { it.qty })
-        assertEquals(1, shared.holderEntries(to, 0, Long.MAX_VALUE).sumOf { it.qty })
-
-        val report = assertPlanesAgree(settled)
-        assertEquals(2, report.checked)
-        assertEquals(emptyList<String>(), shared.sweep(100).gaps)
-    }
-
-    private fun fallingStub(entity: UUID, x: Double, y: Double, z: Double) = stub(
-        FallingBlock::class.java,
-        mapOf("getUniqueId" to entity, "getLocation" to Location(worldStub(world), x, y, z)),
-    )
-
-    private data class Watched(
-        val attribution: Attribution,
-        val listener: BlockDestructionListener,
-        val written: List<List<Transfer>>,
-        val nextTick: List<() -> Unit>,
-    )
-
-    private fun watched(touches: HandTouches = HandTouches { now }): Watched {
-        val attribution = Attribution(shared.registries, logs)
-        val written = ArrayList<List<Transfer>>()
-        val nextTick = ArrayList<() -> Unit>()
-        return Watched(attribution, listener(attribution, { written += it }, touches) { _, task -> nextTick += task }, written, nextTick)
+    fun `what hardens is on the last to put any of it down`() {
+        var clock = T0
+        val attribution = Attribution(shared.registries, logs) { clock++ }
+        val powder = Blocks.CONCRETE_POWDER.white().defaultBlockState().asBlockData()
+        val water = blockStub(world, 7, 64, 9, Blocks.WATER.defaultBlockState().asBlockData())
+        val air = blockStub(world, 0, 0, 0, airData)
+        val beside = SIX_FACES.associateWith { air } + (BlockFace.EAST to water)
+        val block = blockStub(world, 6, 64, 9, powder, neighbours = beside)
+        fun hardenedBy() = listener(attribution).formedBy(block, powder.asString)?.actor
+        attribution.placed(WorldBlock(world, 7, 64, 9), water.blockData.asString, alice)
+        attribution.placed(WorldBlock(world, 6, 64, 9), powder.asString, bob)
+        assertEquals(bob, hardenedBy())
+        attribution.placed(WorldBlock(world, 7, 64, 9), water.blockData.asString, alice)
+        assertEquals(alice, hardenedBy())
     }
 
     @Test
-    fun `a flight that never landed is written off where it started`() {
-        val (attribution, listener, written, nextTick) = watched()
-        val entity = UUID.fromString("00000000-0000-4000-8000-0000000000f1")
-        val from = WorldBlock(world, 2, 70, 2)
-        val sand = Blocks.SAND.defaultBlockState().asBlockData()
-        val named = releasedBy(listener, from, sand, AIR).single().form + 1
-        heldAt(2, 70, 2, named)
-        log.submit(listOf(BlockChange(2, 70, 2, AIR, SAND, Cause.BLK_PLAYER_PLACE, longAgo, actor = alice)))
-        log.submit(listOf(BlockChange(2, 70, 2, SAND, AIR, Cause.BLK_FALL_START, longAgo + 1)))
-        // The form left with the block: the position was free the moment it broke loose, and reading
-        // the table now would take whatever has moved in behind it instead.
-        attribution.tookOff(entity, Falling(from, SAND, Attributed(bob), named))
-
-        listener.onEntityRemove(EntityRemoveEvent(fallingStub(entity, 2.5, -70.0, 2.5), EntityRemoveEvent.Cause.OUT_OF_WORLD))
-        // Nothing until the tick in which a drop could have claimed it is over.
-        assertEquals(emptyList<List<Transfer>>(), written)
-        nextTick.forEach { it() }
-
-        val off = written.single().single()
-        assertEquals(from, off.from)
-        assertEquals(Void, off.to)
-        assertEquals(Cause.BLK_FALL_START, off.cause)
-        assertEquals(bob, off.actor)
-        assertArrayEquals(named, off.form)
-        assertNull(attribution.landed(entity))
-
-        shared.submit(listOf(off))
-        drainBoth()
-        assertEquals(0, shared.holderEntries(from, 0, Long.MAX_VALUE).sumOf { it.qty })
-        assertEquals(emptyList<String>(), shared.sweep(100).gaps)
+    fun `a cactus crowded out is on who put the block beside it`() {
+        val attribution = Attribution(shared.registries, logs) { T0 }
+        val stone = blockStub(world, 7, 64, 3, Blocks.STONE.defaultBlockState().asBlockData())
+        val air = blockStub(world, 0, 0, 0, airData)
+        val cactus = Blocks.CACTUS.defaultBlockState().asBlockData()
+        val item = CraftItemStack.asBukkitMirror(NmsItemStack(Items.CACTUS))
+        val beside = SIX_FACES.associateWith { air } + (BlockFace.EAST to stone)
+        val block = blockStub(world, 6, 64, 3, cactus, neighbours = beside, drops = listOf(item))
+        attribution.placed(WorldBlock(world, 7, 64, 3), stone.blockData.asString, bob)
+        listener(attribution).onBlockDestroy(BlockDestroyEvent(block, airData, cactus, 0, true))
+        assertEquals(1, origins.claim(UUID.randomUUID(), Spot(world, 6.5, 64.0, 3.5), codec.encodeOrNull(item)!!.key, 1))
+        assertEquals(bob, spawns.rows().last().actor)
     }
 
-    /**
-     * Sand that comes down on a torch is removed and then drops itself inside the same call, and that
-     * item is what the position gave up: one movement out of the position into the item, on whoever
-     * let the sand fall, and nothing left over to write off.
-     */
     @Test
-    fun `a flight broken on landing drops out of the position it left`() {
-        val (attribution, listener, written, nextTick) = watched()
-        val entity = UUID.fromString("00000000-0000-4000-8000-0000000000f3")
-        val from = WorldBlock(world, 4, 70, 4)
-        attribution.tookOff(entity, Falling(from, SAND, Attributed(bob), sandForm))
+    fun `a rail gives way without the block below it or the one it climbs`() {
+        val at = BlockPos(0, 64, 0)
+        val climbing = Blocks.RAIL.defaultBlockState().setValue(RailBlock.SHAPE, RailShape.ASCENDING_EAST)
+        fun falls(state: NmsBlockState, vararg stones: BlockPos): Boolean {
+            val level = stub(
+                LevelReader::class.java,
+                mapOf(
+                    "getBlockState" to { args: Array<out Any?> ->
+                        (if (args[0] in stones) Blocks.STONE else Blocks.AIR).defaultBlockState()
+                    },
+                ),
+            )
+            return givesWay(state, level, at)
+        }
+        assertFalse(falls(climbing, at.below(), at.east()))
+        assertTrue(falls(climbing, at.below()))
+        assertTrue(falls(climbing, at.east()))
+        assertFalse(falls(Blocks.RAIL.defaultBlockState(), at.below()))
+    }
 
-        listener.onEntityRemove(EntityRemoveEvent(fallingStub(entity, 4.5, 64.0, 4.5), EntityRemoveEvent.Cause.DISCARD))
-        val item = UUID.randomUUID()
-        assertEquals(1, origins.claim(item, Spot(world, 4.5, 64.0, 4.5), ItemKey(sandForm, null), 1))
-        nextTick.forEach { it() }
-
-        assertEquals(emptyList<List<Transfer>>(), written)
-        val row = spawns.rows().single()
-        assertEquals(from, row.from)
-        assertEquals(ItemEntityRef(item), row.to)
-        assertArrayEquals(sandForm, row.form)
-        assertEquals(1, row.qty)
-        assertEquals(Cause.BLK_FALL_START, row.cause)
-        assertEquals(bob, row.actor)
-        assertEquals(Confidence.FACT, row.confidence)
+    // A vine a hand gave another side is that hand's own row.
+    @Test
+    fun `a side a vine lost with its wall is a change of shape and one it gained is not`() {
+        val (both, one) = listOf(true, false).map { "minecraft:vine[east=$it,north=true,south=false,up=false,west=false]" }
+        assertTrue(reshaped(both, one))
+        assertFalse(reshaped(one, both))
+        assertTrue(handMade(one, both))
     }
 
     /**
@@ -463,23 +423,6 @@ class BlockDestructionTest : BothPlanes() {
         val named = vine + 1
         assertEquals(emptyList<Transfer>(), releasedBy(listener, at, tip, stem.asString, remembered = named))
         assertArrayEquals(named, shared.formAt(WorldBlock(world, 3, 64, 3)))
-    }
-
-    // An unloading chunk saves the block mid-flight and it comes back to land; written off here, the
-    // landing would credit a position nothing was taken from.
-    @Test
-    fun `a flight whose chunk unloads is not an ending`() {
-        val (attribution, listener, written, nextTick) = watched()
-        val entity = UUID.fromString("00000000-0000-4000-8000-0000000000f2")
-        val from = WorldBlock(world, 3, 70, 3)
-        attribution.tookOff(entity, Falling(from, SAND, Attributed(bob), sandForm))
-
-        listener.onEntityRemove(EntityRemoveEvent(fallingStub(entity, 3.5, 70.0, 3.5), EntityRemoveEvent.Cause.UNLOAD))
-        nextTick.forEach { it() }
-
-        assertEquals(emptyList<List<Transfer>>(), written)
-        // The flight is still there for the landing that follows the chunk coming back.
-        assertEquals(from, attribution.landed(entity)?.from)
     }
 
     // Who lit it is seen; where the entity came from and who put the dynamite down are guesses; a creeper's
@@ -568,6 +511,101 @@ class BlockDestructionTest : BothPlanes() {
         assertEquals(ItemEntityRef(entity), row.to)
         assertEquals(Cause.BLK_FADE, row.cause)
         assertEquals(alice, row.actor)
+    }
+
+    // `/fill` took what a torch and a cactus stood on, beyond what it filled and where Bob had dug before. The torch goes within
+    // the command, the cactus a tick after it. A console fills for nobody. What leaves with no destroy event has its drops
+    // expected from the shake.
+    @Test
+    fun `what a command leaves without support is its author's also beyond its area`() {
+        var clock = T0
+        val attribution = Attribution(shared.registries, logs) { clock++ }
+        fun fallen(x: Int, by: UUID?, late: Boolean): UUID? {
+            attribution.removed(WorldBlock(world, x, 63, 7), bob)
+            attribution.removed(WorldBlock(world, x + 1, 64, 7), bob)
+            val item = CraftItemStack.asBukkitMirror(NmsItemStack(if (late) Items.CACTUS else Items.TORCH))
+            val data = (if (late) Blocks.CACTUS else Blocks.TORCH).defaultBlockState().asBlockData()
+            val block = blockStub(world, x, 64, 7, data, drops = listOf(item))
+            val falls = { listener(attribution).onBlockDestroy(BlockDestroyEvent(block, airData, data, 0, true)) }
+            val filled = CommandBirths.Area(world, BoundingBox(x, 63, 7, x, 63, 7), Cause.CMD_SETBLOCK_FILL_FILL, by)
+            CommandBirths.during(listOf(filled)) { if (!late) falls() }
+            attribution.commanded(world, listOf(BlockChange(x, 63, 7, SAND, AIR, Cause.BLK_COMMAND, T0, actor = by)))
+            if (late) falls()
+            assertEquals(1, origins.claim(UUID.randomUUID(), Spot(world, x + 0.3, 64.0, 7.6), codec.encodeOrNull(item)!!.key, 1))
+            return spawns.rows().last().also { assertEquals(Cause.BLK_FADE, it.cause) }.actor
+        }
+        for ((i, late) in listOf(false, true).withIndex()) {
+            assertEquals(alice, fallen(5 + 40 * i, alice, late))
+            assertNull(fallen(25 + 40 * i, null, late))
+        }
+
+        val quiet = listOf(Blocks.POWERED_RAIL, Blocks.REDSTONE_WIRE, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.TORCH, Blocks.CACTUS)
+        assertEquals(listOf(true, true, true, true, false, false), quiet.map(::goesUnannounced))
+        val climbing = Blocks.POWERED_RAIL.defaultBlockState().setValue(PoweredRailBlock.SHAPE, RailShape.ASCENDING_WEST)
+        val flat = listOf(Blocks.RAIL, Blocks.TORCH).map { it.defaultBlockState() }
+        assertEquals(listOf(Direction.WEST, null, null), (listOf(climbing) + flat).map(::leansOn))
+    }
+
+    // Alice dug under a cactus, and a portal nobody built fills the hole before the cactus gives way.
+    @Test
+    fun `what enters a hole does not hide who dug it`() {
+        val attribution = Attribution(shared.registries, logs) { T0 }
+        attribution.removed(WorldBlock(world, 5, 63, 7), alice)
+        val hole = blockStub(world, 5, 63, 7, airData)
+        val portal = Blocks.NETHER_PORTAL.defaultBlockState().asBlockData()
+        val filled = stub(BlockState::class.java, mapOf("getBlock" to hole, "getBlockData" to portal))
+        listener(attribution).onPortalCreate(PortalCreateEvent(listOf(filled), worldStub(world), null, PortalCreateEvent.CreateReason.FIRE))
+        assertEquals(alice, attribution.supportRemoverAt(WorldBlock(world, 5, 64, 7))?.actor)
+    }
+
+    // Bob poured lava there once. The water a command sets beside it has no row before the command is through.
+    @Test
+    fun `what hardens while a command runs is the command's`() {
+        val lava = Blocks.LAVA.defaultBlockState().asBlockData()
+        val attribution = Attribution(shared.registries, logs) { T0 }.apply { placed(WorldBlock(world, 5, 64, 7), lava.asString, bob) }
+        val block = blockStub(world, 5, 64, 7, lava, SIX_FACES.associateWith { blockStub(world, 0, 0, 0, airData) })
+        fun hardened(by: UUID?) = CommandBirths.during(
+            listOf(CommandBirths.Area(world, BoundingBox(6, 64, 7, 6, 64, 7), Cause.CMD_SETBLOCK_FILL_FILL, by)),
+        ) { listener(attribution).formedBy(block, lava.asString) }
+        assertEquals(alice, hardened(alice)?.actor)
+        assertNull(hardened(null), "the console's")
+        assertEquals(bob, listener(attribution).formedBy(block, lava.asString)?.actor)
+    }
+
+    // Lava lights the air a plank burnt away in this tick left: the burn's own read is on its way and files the plank to
+    // fire. Lit in plain air, the fire is a row of its own.
+    @Test
+    fun `lava lighting the place of a block just burnt leaves the row to the burn`() {
+        val fire = Blocks.FIRE.defaultBlockState().asBlockData().asString
+        val readBacks = ReadBacks { now }
+        val listener = listener(readBacks = readBacks)
+        assertTrue(readBacks.claim(WorldBlock(world, 1, 64, 1)))
+
+        listener.lavaLit(blockStub(world, 1, 64, 1, airData), fire, null)
+        listener.lavaLit(blockStub(world, 3, 64, 1, airData), fire, null)
+        log.drain()
+        assertTrue(rowsAt(1, 64, 1).isEmpty())
+        assertEquals(listOf(Cause.BLK_FIRE_SPREAD), rowsAt(3, 64, 1).map { it.cause })
+    }
+
+    // The burn's read notes the place on Alice, who lit the plank; the fire that stands there came of Bob's lava.
+    @Test
+    fun `a fire lava lit where a block burnt stays on whoever poured the lava`() {
+        val fire = Blocks.FIRE.defaultBlockState().asBlockData().asString
+        val at = WorldBlock(world, 1, 64, 1)
+        val attribution = Attribution(shared.registries, logs)
+        val readBacks = ReadBacks { now }.also { it.claim(at) }
+        val queued = ArrayList<Runnable>()
+        val execute = { a: Array<out Any?> -> null.also { queued += a.last() as Runnable } }
+        val regions = stub(RegionScheduler::class.java, mapOf("execute" to execute))
+        val server = stub(Server::class.java, mapOf("getRegionScheduler" to regions))
+        plugin = stub(Plugin::class.java, mapOf("isEnabled" to true, "getServer" to server))
+
+        listener(attribution, readBacks = readBacks)
+            .lavaLit(blockStub(world, 1, 64, 1, airData), fire, Attributed(bob))
+        attribution.placed(at, fire, alice)
+        queued.forEach(Runnable::run)
+        assertEquals(bob, attribution.placerAt(at, fire)?.actor)
     }
 
     // Bob cracks brittle ice underfoot until it gives way. The fade to air and the cracks it shakes into the ice next

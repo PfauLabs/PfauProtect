@@ -79,54 +79,60 @@ internal class McpTools(private val api: Api, private val version: String, priva
             )
         }
         "lookup" -> wait(api.lookupAs(placed(args, words(args, LOOKUP_WORDS)), access, here = true))
-        "container_history" -> {
-            val radius = args.int("radius")?.takeIf { it > 0 }
-            // One position reads its contents alone, which only a read without a radius keeps apart from the block;
-            // an area reads the container rows of every chest in it, or the thefts alone: beside `a:container`, one more
-            // action only adds its rows.
-            val action = if (args.bool("steal") == true) "a:steal" else "a:container".takeIf { radius != null }.orEmpty()
-            val part = if (radius == null) "part:contents" else "r:$radius"
-            wait(api.lookupAs(placed(args, words(args, CONTAINER_WORDS) + " $part $action"), access, here = true))
-        }
+        "container_history" -> containerHistory(args, access)
         "actor_actions" -> {
             if (args.list("users").isEmpty()) throw BadArguments("actor_actions needs users")
             val request = LookupRequest(words = words(args, ACTOR_WORDS), since = args.moment("since"), until = args.moment("until"))
             wait(api.actorActionsAs(request, access))
         }
-        "chat_pvp_log" -> {
-            // A world alone, without a radius, still filters lines to that world.
-            val worldOnly = args.string("place") == null && args.int("radius") == null &&
-                listOf("x", "y", "z").all { args.get(it)?.isJsonNull != false }
-            val onlyWorld = if (worldOnly) args.string("world")?.let { worldOf(it).uid } else null
-            val spot = if (onlyWorld != null) null else spotOf(args)
-            val request = ChatRequest(
-                words = words(args, CHAT_WORDS), since = args.moment("since"), until = args.moment("until"),
-                kinds = args.list("kinds").toSet(), world = onlyWorld ?: spot?.world,
-                x = spot?.x ?: 0, y = spot?.y ?: 0, z = spot?.z ?: 0, radius = args.int("radius"),
-            )
-            if (request.radius != null && spot == null) throw BadArguments("radius needs world, x, y and z, or place")
-            wait(api.chatAs(request, access))
-        }
-        "start_preview" -> {
-            val spot = spotOf(args)
-            val request = LookupRequest(
-                spot?.world,
-                spot?.x ?: 0,
-                spot?.y ?: 0,
-                spot?.z ?: 0,
-                words(args, PREVIEW_WORDS),
-                args.moment("since"),
-                args.moment("until"),
-            )
-            // A big area reads longer than a gateway waits: it is then running, and preview_status tells the rest.
-            try {
-                wait(api.previewAs(access, request), PREVIEW_SECONDS)
-            } catch (_: TimeoutException) {
-                api.previewStatusAs(access)
-            }
-        }
+        "chat_pvp_log" -> chatPvpLog(args, access)
+        "start_preview" -> startPreview(args, access)
         "preview_status" -> api.previewStatusAs(access)
         else -> throw BadArguments("unknown tool: $name")
+    }
+
+    private fun containerHistory(args: JsonObject, access: Access): Any {
+        val radius = args.radius()?.takeIf { it > 0 }
+        // One position reads its contents alone, which only a read without a radius keeps apart from the block;
+        // an area reads the container rows of every chest in it, or the thefts alone: beside `a:container`, one more
+        // action only adds its rows.
+        val action = if (args.bool("steal") == true) "a:steal" else "a:container".takeIf { radius != null }.orEmpty()
+        val part = if (radius == null) "part:contents" else "r:$radius"
+        return wait(api.lookupAs(placed(args, words(args, CONTAINER_WORDS) + " $part $action"), access, here = true))
+    }
+
+    private fun chatPvpLog(args: JsonObject, access: Access): Any {
+        // A world alone, without a radius, still filters lines to that world.
+        val worldOnly = args.string("place") == null && args.int("radius") == null &&
+            listOf("x", "y", "z").all { args.get(it)?.isJsonNull != false }
+        val onlyWorld = if (worldOnly) args.string("world")?.let { worldOf(it).uid } else null
+        val spot = if (onlyWorld != null) null else spotOf(args)
+        val request = ChatRequest(
+            words = words(args, CHAT_WORDS), since = args.moment("since"), until = args.moment("until"),
+            kinds = args.list("kinds").toSet(), world = onlyWorld ?: spot?.world,
+            x = spot?.x ?: 0, y = spot?.y ?: 0, z = spot?.z ?: 0, radius = args.radius(),
+        )
+        if (request.radius != null && spot == null) throw BadArguments("radius needs world, x, y and z, or place")
+        return wait(api.chatAs(request, access))
+    }
+
+    private fun startPreview(args: JsonObject, access: Access): Any {
+        val spot = spotOf(args)
+        val request = LookupRequest(
+            spot?.world,
+            spot?.x ?: 0,
+            spot?.y ?: 0,
+            spot?.z ?: 0,
+            words(args, PREVIEW_WORDS),
+            args.moment("since"),
+            args.moment("until"),
+        )
+        // A big area reads longer than a gateway waits: it is then running, and preview_status tells the rest.
+        return try {
+            wait(api.previewAs(access, request), PREVIEW_SECONDS)
+        } catch (_: TimeoutException) {
+            api.previewStatusAs(access)
+        }
     }
 
     private fun placed(args: JsonObject, words: String): LookupRequest {
@@ -151,36 +157,8 @@ internal class McpTools(private val api: Api, private val version: String, priva
     private fun worldOf(name: String): World =
         worlds().firstOrNull { it.name == name || it.uid.toString() == name } ?: throw BadArguments("unknown world: $name")
 
-    // Each argument a tool takes and the word it stands for; a value with a space in it would be read as two words.
-    private fun words(args: JsonObject, takes: Set<String>): String {
-        val out = ArrayList<String>()
-        fun word(text: String): String {
-            if (text.isBlank() || text.any { it.isWhitespace() }) throw BadArguments("'$text' cannot hold spaces or be empty")
-            return text
-        }
-        fun list(key: String, prefix: String) =
-            args.list(key).takeIf { it.isNotEmpty() }?.let { out += prefix + it.joinToString(",", transform = ::word) }
-        for (key in takes) when (key) {
-            "users" -> list("users", "u:")
-            "actions" -> list("actions", "a:")
-            "include" -> list("include", "i:")
-            "exclude" -> list("exclude", "e:")
-            "time" -> args.string("time")?.let { out += "t:" + word(it) }
-            "radius" -> args.int("radius")?.let { out += "r:$it" }
-            "amount" -> args.string("amount")?.let { out += "amount:" + word(it) }
-            "rolledback" -> args.bool("rolledback")?.let { out += "rolledback:" + if (it) "yes" else "no" }
-            "steal" -> if (args.bool("steal") == true) out += "a:steal"
-            "text" -> args.string("text")?.let { out += "f:" + word(it) }
-            "pvp" -> if (args.bool("pvp") == true) out += "a:pvp"
-            "global" -> if (args.bool("global") == true) out += "a:global"
-            "local" -> if (args.bool("local") == true) out += "a:local"
-            "page" -> args.int("page")?.let { out += "page:$it" }
-            "limit" -> args.int("limit")?.let { out += "limit:$it" }
-            "all" -> if (args.bool("all") == true) out += "#all"
-            "words" -> args.string("words")?.let { out += it }
-        }
-        return out.joinToString(" ")
-    }
+    private fun words(args: JsonObject, takes: Set<String>): String =
+        takes.mapNotNull(ArgumentWords(args, api::takesContainers)::of).joinToString(" ")
 
     private fun <T> wait(future: CompletableFuture<T>, seconds: Long = CALL_SECONDS): T = try {
         future.get(seconds, TimeUnit.SECONDS)
@@ -193,7 +171,56 @@ internal class McpTools(private val api: Api, private val version: String, priva
     }
 }
 
+// The arguments that are one word of `/pp lookup` each, by the prefix it is written with.
+private val LIST_PREFIXES = mapOf("users" to "u:", "actions" to "a:", "include" to "i:", "exclude" to "e:")
+private val TEXT_PREFIXES = mapOf("time" to "t:", "amount" to "amount:", "text" to "f:")
+private val NUMBER_PREFIXES = mapOf("radius" to "r:", "page" to "page:", "limit" to "limit:", "as_of" to "asof:")
+private val FLAG_WORDS = mapOf("pvp" to "a:pvp", "global" to "a:global", "local" to "a:local", "all" to "#all")
+
+// Each argument a tool takes and the word it stands for; a value with a space in it would be read as two words.
+private class ArgumentWords(private val args: JsonObject, private val takesContainers: (String) -> Boolean) {
+    fun of(key: String): String? = when (key) {
+        in LIST_PREFIXES -> listed(key)
+        in TEXT_PREFIXES -> args.string(key)?.let { TEXT_PREFIXES.getValue(key) + oneWord(it) }
+        in NUMBER_PREFIXES -> number(key)
+        in FLAG_WORDS -> FLAG_WORDS[key].takeIf { args.bool(key) == true }
+        "rolledback" -> args.bool(key)?.let { "rolledback:" + if (it) "yes" else "no" }
+        "steal" -> steal()
+        "words" -> args.string(key)
+        else -> null
+    }
+
+    private fun oneWord(text: String): String {
+        if (text.isBlank() || text.any { it.isWhitespace() }) throw BadArguments("'$text' cannot hold spaces or be empty")
+        return text
+    }
+
+    private fun listed(key: String): String? = args.list(key).takeIf { it.isNotEmpty() }
+        ?.let { LIST_PREFIXES.getValue(key) + it.joinToString(",", transform = ::oneWord) }
+
+    private fun number(key: String): String? {
+        val value: Number? = when (key) {
+            "radius" -> args.radius()
+            "as_of" -> args.moment(key)
+            else -> args.int(key)
+        }
+        return value?.let { NUMBER_PREFIXES.getValue(key) + it }
+    }
+
+    // Beside other actions it adds the thefts to their rows, and the owner's withdrawals would read as thefts.
+    private fun steal(): String? {
+        if (args.bool("steal") != true) return null
+        val named = args.list("actions") + args.string("words").orEmpty().split(' ')
+            .filter { it.substringBefore(':').lowercase() in ACTION_KEYS }.map { it.substringAfter(':') }
+        if (named.any(takesContainers)) throw BadArguments("steal takes no action with withdrawals in it: container, inventory, drop")
+        return "a:steal"
+    }
+}
+
 internal fun refusal(code: String, message: String) = ToolResult(tree(mapOf("error" to mapOf("code" to code, "message" to message))), code)
+
+// Below zero the command's word for it means the whole world.
+private fun JsonObject.radius(): Int? = int("radius")?.also { if (it < 0) throw BadArguments("radius must be 0 or more") }
 
 private fun JsonObject.string(key: String): String? = get(key)?.takeIf { !it.isJsonNull }?.let {
     if (!it.isJsonPrimitive) throw BadArguments("$key must be a string")
@@ -229,14 +256,20 @@ private fun resource(path: String): String = McpTools::class.java.getResource(pa
 
 internal const val FAILED = "failed"
 
+private val ACTION_KEYS = setOf("a", "action")
 private const val MCP_PERMISSION = "pfauprotect.mcp"
 
 private const val CALL_SECONDS = 18L
 private const val PREVIEW_SECONDS = 15L
 
 private val LOOKUP_WORDS =
-    setOf("users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "limit", "all", "words")
-private val CONTAINER_WORDS = setOf("users", "time", "page", "limit", "all")
-private val ACTOR_WORDS = setOf("users", "time", "actions", "include", "exclude", "amount", "rolledback", "page", "limit", "all")
-private val CHAT_WORDS = setOf("users", "time", "text", "pvp", "global", "local", "exclude", "page", "limit", "all")
+    setOf(
+        "users", "time", "radius", "actions", "include", "exclude", "amount", "rolledback", "steal", "page", "as_of", "limit", "all",
+        "words",
+    )
+private val CONTAINER_WORDS = setOf("users", "time", "page", "as_of", "limit", "all")
+private val ACTOR_WORDS =
+    setOf("users", "time", "actions", "include", "exclude", "amount", "rolledback", "page", "as_of", "limit", "all")
+private val CHAT_WORDS =
+    setOf("users", "time", "text", "pvp", "global", "local", "exclude", "page", "as_of", "limit", "all")
 private val PREVIEW_WORDS = setOf("users", "time", "radius", "actions", "include", "exclude", "words")

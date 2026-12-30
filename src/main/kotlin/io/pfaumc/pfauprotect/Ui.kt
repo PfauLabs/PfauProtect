@@ -159,9 +159,8 @@ object Ui {
     // No dot: the one after an id ends the sentence.
     private val ITEM_ID = Regex("minecraft:[a-z0-9_/]+")
 
-    fun entity(key: String): Component = game(
-        key,
-    ) { BuiltInRegistries.ENTITY_TYPE.getOptional(it).map { e -> e.descriptionId }.orElse(null) }
+    fun entity(key: String): Component =
+        game(key) { BuiltInRegistries.ENTITY_TYPE.getOptional(it).map { e -> e.descriptionId }.orElse(null) }
 
     /** A key that may name an entity, an item or a block: what pressed a switch, what a kill was made with. */
     fun any(key: String): Component = game(key) { id ->

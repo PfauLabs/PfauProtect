@@ -7,19 +7,28 @@ import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Kept
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.LedgerEntry
+import io.pfaumc.pfauprotect.model.Nested
+import io.pfaumc.pfauprotect.model.Party
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
+import io.pfaumc.pfauprotect.model.Settlement
+import io.pfaumc.pfauprotect.model.Share
+import io.pfaumc.pfauprotect.model.Swap
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
+import io.pfaumc.pfauprotect.owe
 import io.pfaumc.pfauprotect.world
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -32,6 +41,8 @@ import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class StorageTest : OneLedger() {
@@ -172,6 +183,21 @@ class StorageTest : OneLedger() {
 
         assertEquals(6, sweptInSteps(100), "the rest of the seeded rows plus the one written since the pause")
         assertEquals(1, log.holderEntries(position, 0, Long.MAX_VALUE).size)
+    }
+
+    // The periodic pass stopped half way; a check run by hand reads from the first row and leaves its place alone.
+    @Test
+    fun `a walk of one's own starts at the first row and moves nobody else's`() {
+        val whole = sweptInSteps(100)
+        val blocks = log.blockPostings(1_000).positions.size
+        log.sweep(2)
+        log.blockPostings(1)
+        assertEquals(whole, log.sweep(1_000, Walk()).checked)
+        assertEquals(blocks, log.blockPostings(1_000, Walk()).positions.size)
+        val own = Walk()
+        assertFalse(log.sweep(3, own).reachedEnd)
+        assertEquals(whole - 3, log.sweep(1_000, own).checked)
+        assertEquals(whole - 2, sweptInSteps(100), "the stored one goes on from where it stood")
     }
 
     private fun sweptInSteps(step: Int): Int {
@@ -328,12 +354,220 @@ class StorageTest : OneLedger() {
     // value after `since`, which is written as zero to keep its place.
     @Test
     fun `a debt keeps the slots it goes back to`() {
-        log.owe(alice, 7, -1, bob, slots = listOf(40))
-        log.owe(alice, 8, -1, null, since = T0, slots = listOf(3, 4))
+        log.owe(alice, Debt(7, -1, bob, kept = Kept(listOf(40))))
+        log.owe(alice, Debt(8, -1, null, T0, Kept(listOf(3, 4))))
         log.owe(alice, 9, 2, null)
 
-        assertEquals(listOf(listOf(40), listOf(3, 4), emptyList()), log.owedBy(alice).map { it.slots })
+        assertEquals(listOf(listOf(40), listOf(3, 4), emptyList()), log.owedBy(alice).map { it.debt.kept.slots })
         assertEquals(listOf(0L, T0, 0L), log.owedBy(alice).map { it.since })
+    }
+
+    // By its form alone a worn tool would come back as good as new, out of a debt and out of what a rollback settled.
+    @Test
+    fun `a debt and a settlement keep how worn an item was`() {
+        log.owe(alice, Debt(7, -2, bob, T0, Kept(listOf(40), listOf(0, 12))))
+        val answer = Answer(T0 + 9, 7, listOf(Share(chest, -1)))
+        log.owe(alice, Debt(7, -1, bob, T0, Kept(worn = listOf(300)), answer))
+        val party = Party(PlayerInv(alice, 0), T0, T0 + 1, worn = listOf(5, 6, 0))
+        val pile = Party(PlayerInv(bob, 0), T0, source = chest.copy(slot = 0), worn = listOf(9))
+        val notes = listOf(party, pile).map { Settlement(T0, 7, Share(chest, it.worn.size), it) }
+        log.submit(Transfer(Cause.ROLLBACK, chest, Void, byteArrayOf(1), null, 1, T0, notes = notes))
+        reopen()
+
+        val (bare, answering) = log.owedBy(alice).map { it.debt }
+        assertEquals(listOf(listOf(40), listOf(0, 12)), listOf(bare.kept.slots, bare.kept.worn))
+        assertNull(bare.answer)
+        assertEquals(listOf(listOf(300), listOf(7L)), listOf(answering.kept.worn, listOf(answering.answer!!.formId)))
+        val (first, second) = log.settled(T0, chest).sortedBy { -it.share.qty }
+        assertEquals(listOf(5, 6, 0), first.party.worn)
+        assertNull(first.party.source ?: first.party.ref)
+        assertEquals(listOf(9), second.party.worn)
+        assertEquals(chest.copy(slot = 0), second.party.source)
+        assertNotNull(second.party.ref)
+        // The first of them went back: the rest are as they were.
+        log.exchange(Exchange(undone = mapOf(first to 1)))
+        log.drain()
+        assertEquals(listOf(6, 0), log.settled(T0, chest).first { it.share.qty == 2 }.party.worn)
+    }
+
+    // A drain gives up at once on a writer that was refused, though it is about to try again.
+    private fun untilRetried(refused: () -> Boolean = { true }) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!refused() || log.backlog > 0 || log.failing) {
+            check(System.nanoTime() < deadline) { "the writer did not write again what was refused" }
+            Thread.sleep(5)
+        }
+    }
+
+    // Whoever it is of may join before the disk has room again, and is asked for it all the same.
+    @Test
+    fun `a debt the disk refused is on record until it is written`() {
+        log.beforeWrite = { throw RocksDBException("No space left on device") }
+        log.owe(alice, Debt(7, 5, bob, T0))
+        log.owe(bob, Debt(8, 2, bob, T0))
+        val refused = log.owedBy(alice).single()
+        assertTrue(log.stands(refused))
+        assertEquals(listOf(7L to 5, 8L to 2), log.allOwed().map { it.formId to it.qty })
+        log.forgive(listOf(refused))
+        assertTrue(log.owedBy(alice).isEmpty())
+
+        log.beforeWrite = {}
+        log.submit(dropTransfer(T0))
+        untilRetried()
+        assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
+        reopen()
+        assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
+    }
+
+    // Read the moment it is owed, it is paid with its own write on the way to the disk, and is not to come back by that.
+    @Test
+    fun `a debt settled while it was being written stays settled`() {
+        log.beforeWrite = {
+            log.beforeWrite = {}
+            log.forgive(log.owedBy(alice))
+        }
+        log.owe(alice, Debt(7, 5, bob, T0))
+        assertTrue(log.owedBy(alice).isEmpty())
+        reopen()
+        assertTrue(log.owedBy(alice).isEmpty())
+    }
+
+    @Test
+    fun `an exchange that fails leaves every debt as it was`() {
+        log.owe(alice, Debt(7, 5, bob, T0))
+        val owed = log.owedBy(alice)
+        val unfiled = Settlement(T0, 7, Share(PlayerInv(bob, 0), 1), Party(PlayerInv(bob, 0), T0))
+        assertThrows(IllegalStateException::class.java) {
+            log.exchange(Exchange(forgiven = owed, owed = listOf(bob to Debt(8, 2, bob, T0)), undone = mapOf(unfiled to 1)))
+        }
+        assertTrue(log.stands(owed.single()))
+        assertEquals(listOf(7L), log.allOwed().map { it.formId })
+    }
+
+    // What a debt answers for trails the slots, and one written before there was any reads as one without.
+    @Test
+    fun `a debt keeps what it answers for`() {
+        val swap = Swap(5, 1, 7, 2, T0)
+        val shares = listOf(Share(chest, 3, PostingRef(12, 1)), Share(PlayerInv(bob, 2), -2))
+        log.owe(alice, Debt(7, 5, bob, T0, answer = Answer(T0 + 9, 6, shares, swap)))
+        log.owe(alice, 8, 1, null, since = T0)
+        reopen()
+
+        val (kept, plain) = log.owedBy(alice).map { it.debt }
+        val answer = kept.answer!!
+        assertEquals(listOf(T0 + 9, 6L), listOf(answer.run, answer.formId))
+        assertEquals(listOf(chest to 3, PlayerInv(bob, 2) to -2), answer.shares.map { it.place to it.qty })
+        assertEquals(listOf(PostingRef(12, 1), null), answer.shares.map { it.got })
+        assertEquals(
+            listOf<Number>(5L, 1, 7L, 2, T0),
+            answer.swap!!.let { listOf(it.tookForm, it.tookQty, it.gaveForm, it.gaveQty, it.since) },
+        )
+        assertNull(plain.answer)
+    }
+
+    // A rollback's records go with its rows: gone sooner, the rows could still be undone and nobody would get anything back.
+    @Test
+    fun `a purge leaves what a rollback settled for as long as any of its rows`() {
+        val form = byteArrayOf(1)
+        fun run(start: Long, end: Long) {
+            log.fileRun(RunNote(start, end, bob))
+            val settled = Settlement(start, 7, Share(chest, 5), Party(PlayerInv(alice, 0), start - 1))
+            log.submit(Transfer(Cause.ROLLBACK, Void, chest, form, null, 5, start, notes = listOf(settled)))
+        }
+        run(T0, T0 + 100)
+        run(T0 + 1_000, T0 + 3_000)
+        // The server stopped under this one.
+        run(T0 + 5_000, 0)
+        log.drain()
+
+        log.purgeBefore(T0 + 2_000, dryRun = true)
+        assertEquals(3, log.runs().size)
+        log.purgeBefore(T0 + 2_000, dryRun = false)
+        assertEquals(listOf(T0 + 1_000, T0 + 5_000), log.runs().map { it.start })
+        assertTrue(log.settled(T0, chest).isEmpty())
+        assertEquals(listOf(5), log.settled(T0 + 1_000, chest).map { it.share.qty })
+        assertEquals(listOf(T0 + 5_000), log.runsAt(T0 + 9_000).map { it.start })
+    }
+
+    // A mob led home files its row late, so a rollback is put down as over a second after its last chunk.
+    @Test
+    fun `a rollback over before the next began is not at work under it`() {
+        log.fileRun(RunNote(T0, T0 + 300, bob))
+        log.fileRun(RunNote(T0 + 400, T0 + 2_000, bob))
+        assertEquals(listOf(T0), log.runsAt(T0 + 399).map { it.start })
+        assertEquals(listOf(T0 + 400), log.runsAt(T0 + 400).map { it.start })
+        assertEquals(listOf(T0 + 399, T0 + 3_000), log.runs().map { it.last })
+        // One taken for lost that went on.
+        log.fileRun(RunNote(T0, T0 + 700, bob))
+        assertEquals(listOf(T0 + 400, T0), log.runsAt(T0 + 500).map { it.start })
+    }
+
+    // Bob joined long after the rollback, and what he had stashed was taken out of his chest then: its row outlives the run.
+    @Test
+    fun `a purge leaves what a late join settled for as long as the row it came out by`() {
+        val form = byteArrayOf(1)
+        val stash = Container(world, 5, 64, 5, 0)
+        log.fileRun(RunNote(T0, T0 + 100, bob))
+        fun late(at: Long) = log.submit(
+            Transfer(
+                Cause.ROLLBACK,
+                stash,
+                Void,
+                form,
+                null,
+                1,
+                at,
+                notes = listOf(Settlement(T0, 7, Share(chest, 1), Party(PlayerInv(bob, 0), T0 - 1, source = stash))),
+            ),
+        )
+        late(T0 + 5_000)
+        late(T0 + 9_000)
+        log.drain()
+        assertEquals(2, log.settledOutOf(setOf(stash)).size)
+
+        log.purgeBefore(T0 + 7_000, dryRun = false)
+        assertEquals(1, log.settledOutOf(setOf(stash)).size)
+        log.purgeBefore(T0 + 10_000, dryRun = false)
+        assertTrue(log.settledOutOf(setOf(stash)).isEmpty())
+    }
+
+    // The disk is full while Bob joins and pays: struck off, his debt is not asked for again, and a new one is not lost.
+    @Test
+    fun `a debt the disk refused is written once it can be`() {
+        log.owe(bob, Debt(7, 3, alice))
+        val paid = log.owedBy(bob)
+        val full = AtomicBoolean(true)
+        log.beforeWrite = { if (full.get()) throw RocksDBException("No space left on device") }
+        assertTrue(paid.all(log::claim))
+        log.forgive(paid)
+        log.release(paid)
+        assertTrue(log.owedBy(bob).isEmpty())
+        assertFalse(log.stands(paid.single()))
+        log.owe(alice, Debt(8, 2, bob))
+        // What the end of a rollback is not written for, it still takes back.
+        log.fileRun(RunNote(T0, T0 + 100, bob))
+        assertTrue(log.runs().isEmpty())
+
+        full.set(false)
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (log.runs().isEmpty()) {
+            check(System.nanoTime() < deadline) { "what was refused was not written again" }
+            Thread.sleep(5)
+        }
+        reopen()
+        assertTrue(log.owedBy(bob).isEmpty())
+        assertEquals(listOf(2), log.owedBy(alice).map { it.qty })
+        assertEquals(listOf(T0 + 100), log.runs().map { it.end })
+    }
+
+    // A box changed in the pass that first sees it: its rows are still with the writer when the question comes.
+    @Test
+    fun `what was submitted before the question is on record already`() {
+        val box = Nested(UUID.randomUUID(), 0)
+        repeat(2_000) { log.submit(Transfer(Cause.ITEM_VANISHED, chest, Void, byteArrayOf(1), null, 1, T0)) }
+        log.submit(Transfer(Cause.ITEM_VANISHED, Void, box, byteArrayOf(1), null, 1, T0))
+        assertTrue(log.everFiled(box, Long.MAX_VALUE))
+        assertFalse(log.everFiled(Nested(UUID.randomUUID(), 0), Long.MAX_VALUE))
     }
 
     // A rollback goes ahead on what a region read hands it, so a row the read could not decode has to
@@ -541,11 +775,7 @@ class StorageTest : OneLedger() {
         val refusals = AtomicInteger(1)
         log.beforeWrite = { if (refusals.getAndDecrement() > 0) throw RocksDBException("No space left on device") }
         log.submit(Transfer(Cause.CONTAINER_ADD, aliceInv, chest, shovel, null, 1, T0 + 40))
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (refusals.get() >= 0 || log.backlog > 0 || log.failing) {
-            check(System.nanoTime() < deadline) { "the writer did not write the refused batch again" }
-            Thread.sleep(5)
-        }
+        untilRetried { refusals.get() < 0 }
 
         reopen()
         assertEquals(listOf(-1), aliceRows(shovel).map { it.qty })
@@ -572,6 +802,146 @@ class StorageTest : OneLedger() {
         log.drain()
         assertArrayEquals(pickaxe, log.formAt(here))
         assertNull(log.formAt(there))
+    }
+
+    // What stands at a place and what was written off there, oldest first, by the writer's own order.
+    private fun formsOf(at: WorldBlock) = log.formAt(at)?.toList() to
+        log.holderEntries(at, 0, Long.MAX_VALUE).sortedBy { it.txId }.map { log.form(it.itemFormId)!!.toList() to it.qty }
+
+    private fun writeOff(at: WorldBlock) = log.writeOff(listOf(at, at.copy(y = 200))) { where, form ->
+        Transfer(Cause.BLK_COMMAND, where, Void, form, null, 1, T0 + 50)
+    }
+
+    // The writer waits in the middle of a batch for as long as [body] runs, so all of it is still on its way.
+    private fun whileWriting(body: () -> Unit) {
+        val (writing, go) = CountDownLatch(1) to CountDownLatch(1)
+        log.beforeWrite = {
+            writing.countDown()
+            go.await()
+        }
+        log.submit(Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, T0 + 40))
+        writing.await()
+        try {
+            body()
+        } finally {
+            log.beforeWrite = {}
+            go.countDown()
+        }
+    }
+
+    // The writer is the one to tell whose the form is, and until then it is there to be broken with the block.
+    @Test
+    fun `a form that may stay is there until the writer has told`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        log.setFormAt(at, pickaxe)
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { _, _ -> null }
+            assertArrayEquals(pickaxe, log.formAt(at))
+        }
+        log.drain()
+        assertArrayEquals(pickaxe, log.formAt(at))
+
+        // Broken before the writer got to it, it went with the drop, and is not written off beside that.
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { where, form -> Transfer(Cause.BLK_PLUGIN, where, Void, form, null, 1, T0 + 50) }
+            assertEquals(1, log.takeFormsAt(listOf(at)).size)
+        }
+        log.drain()
+        assertEquals(null to emptyList<Any>(), formsOf(at))
+
+        // Nor with another block there since.
+        log.setFormAt(at, pickaxe)
+        log.drain()
+        whileWriting {
+            log.writeOff(listOf(at), some = true) { where, form -> Transfer(Cause.BLK_PLUGIN, where, Void, form, null, 1, T0 + 50) }
+            assertEquals(1, log.takeFormsAt(listOf(at)).size)
+            for (form in listOf(pickaxe, cobblestone)) log.setFormAt(at, form)
+        }
+        log.drain()
+        assertEquals(cobblestone.toList() to emptyList<Any>(), formsOf(at))
+
+        // One broken before all that says nothing of the one the plugin took.
+        whileWriting {
+            log.clearFormAt(at)
+            log.setFormAt(at, pickaxe)
+            log.writeOff(listOf(at), some = true) { where, form -> Transfer(Cause.BLK_PLUGIN, where, Void, form, null, 1, T0 + 60) }
+            log.setFormAt(at, cobblestone)
+        }
+        log.drain()
+        assertEquals(cobblestone.toList() to listOf(pickaxe.toList() to -1), formsOf(at))
+    }
+
+    // A command takes a block away, a player puts the very same one down, and only then the writer gets to either.
+    @Test
+    fun `a block put down after a write-off keeps its own form`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        log.setFormAt(at, pickaxe)
+        log.drain()
+        whileWriting {
+            writeOff(at)
+            assertNull(log.formAt(at))
+            log.setFormAt(at, pickaxe)
+            assertArrayEquals(pickaxe, log.formAt(at))
+        }
+        log.drain()
+        val once = pickaxe.toList() to listOf(pickaxe.toList() to -1)
+        assertEquals(once, formsOf(at))
+        reopen()
+        assertEquals(once, formsOf(at))
+
+        whileWriting {
+            writeOff(at)
+            log.setFormAt(at, cobblestone)
+            writeOff(at)
+        }
+        log.drain()
+        assertEquals(null to listOf(pickaxe, pickaxe, cobblestone).map { it.toList() to -1 }, formsOf(at))
+    }
+
+    // Thrown on, it would be tried again ahead of every batch, and nothing would be written any more.
+    @Test
+    fun `a form no row can be made of is lost alone`() {
+        val (bad, good) = WorldBlock(world, 1, 2, 3) to WorldBlock(world, 1, 2, 4)
+        for (at in listOf(bad, good)) log.setFormAt(at, pickaxe)
+        log.writeOff(listOf(bad, good)) { where, form ->
+            check(where != bad) { "damaged" }
+            Transfer(Cause.BLK_COMMAND, where, Void, form, null, 1, T0 + 50)
+        }
+        log.drain()
+        assertEquals(null to emptyList<Any>(), formsOf(bad))
+        assertEquals(null to listOf(pickaxe.toList() to -1), formsOf(good))
+        log.writeOff(listOf(good)) { _, _ -> error("damaged") }
+        log.submit(dropTransfer(T0 + 60))
+        log.drain()
+        assertFalse(log.failing)
+    }
+
+    // The row and the clearing go down together: once each on a disk that refused them at first, both when the server stops
+    // with them still queued, neither when the disk never takes them.
+    @Test
+    fun `a write-off is written whole or not at all`() {
+        val at = WorldBlock(world, 1, 2, 3)
+        val written = null to listOf(pickaxe.toList() to -1)
+        fun placed() {
+            log.setFormAt(at, pickaxe)
+            log.drain()
+        }
+        val refusals = AtomicInteger(1)
+        placed()
+        log.beforeWrite = { if (refusals.getAndDecrement() > 0) throw RocksDBException("No space left on device") }
+        writeOff(at)
+        untilRetried { refusals.get() < 0 }
+        assertEquals(written, formsOf(at))
+
+        placed()
+        log.beforeWrite = { throw RocksDBException("No space left on device") }
+        writeOff(at)
+        reopen()
+        assertEquals(pickaxe.toList() to written.second, formsOf(at))
+
+        whileWriting { writeOff(at) }
+        reopen()
+        assertEquals(null to written.second + written.second, formsOf(at))
     }
 
     // A shulker loses its mark when it is broken, so the name has to outlive the box standing there,
@@ -937,24 +1307,38 @@ class StorageTest : OneLedger() {
             assertEquals(listOf(1), page.entries.map { it.qty }, "reverse $reverse")
             assertTrue(page.complete, "reverse $reverse")
         }
+        // Out of steps it stops where a longer page would too, out of room it does not.
+        assertTrue(log.holderPage(chest, T0 + 50, T0 + 200, limit = 10, steps = 5).walkedOut)
+        assertFalse(log.holderPage(chest, T0 + 50, T0 + 200, limit = 5, steps = 10).walkedOut)
     }
 
     // A throw out of a chest touches none of the thrower's slots, so only the actor index leads from them to it:
-    // once per movement, on the chest's side, and a purge takes the entry with the posting.
+    // once per movement, on the chest's side.
     @Test
-    fun `a throw out of a chest is found by its actor and its index entry goes with a purge`() {
+    fun `a throw out of a chest is found by its actor`() {
         log.submit(
             Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt),
         )
         log.submit(dropTransfer(T0 + 50))
         log.drain()
 
-        assertEquals(listOf(chest to -3), log.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.map { it.holder to it.qty })
-        assertTrue(log.actorPage(alice, T0 + 41, Long.MAX_VALUE, 10).entries.isEmpty())
-        assertTrue(log.actorPage(bob, 0, Long.MAX_VALUE, 10).entries.isEmpty())
+        assertEquals(listOf(chest to -3), log.actorPage(alice, 0..Long.MAX_VALUE, 10).entries.map { it.holder to it.qty })
+        assertTrue(log.actorPage(alice, T0 + 41..Long.MAX_VALUE, 10).entries.isEmpty())
+        assertTrue(log.actorPage(bob, 0..Long.MAX_VALUE, 10).entries.isEmpty())
 
+        // An older build's purge knows not every index entry: one left without its row is no row that does not read.
+        reopen { empty("entries") }
+        assertEquals(0 to 0, log.actorPage(alice, 0..Long.MAX_VALUE, 10).let { it.entries.size to it.unreadable })
+    }
+
+    @Test
+    fun `a purge takes the actor's index entry with the posting`() {
+        log.submit(
+            Transfer(Cause.CONTAINER_THROW, chest, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 40, actor = alice, spot = dropAt),
+        )
+        log.drain()
         log.purgeBefore(T0 + 100, dryRun = false)
-        assertTrue(log.actorPage(alice, 0, Long.MAX_VALUE, 10).entries.isEmpty())
+        assertTrue(log.actorPage(alice, 0..Long.MAX_VALUE, 10).entries.isEmpty())
         reopen { assertEquals(emptyMap<String, String>(), rawRowsOf(dir, "by_actor")) }
     }
 
@@ -972,6 +1356,24 @@ class StorageTest : OneLedger() {
         val kept = log.holderEntries(aliceInv, T0 + 40, T0 + 40).single()
         assertEquals(-2, kept.qty)
         assertNull(kept.spot)
+    }
+
+    // What a command drops or puts on an entity comes out of the void, so no other half can be found in its place. A pile
+    // a rollback laid is told by the row of what it gave back.
+    @Test
+    fun `what a command made without a place of its own is found around its spot`() {
+        val pile = ItemEntityRef(UUID.randomUUID())
+        val frame = EntitySlot(UUID.randomUUID(), 0)
+        log.submit(Transfer(Cause.CMD_LOOT, Void, pile, torch, null, 2, T0 + 40, actor = alice, spot = dropAt))
+        log.submit(Transfer(Cause.CMD_DATA_MERGE, frame, Void, torch, null, 1, T0 + 41, actor = alice, spot = dropAt))
+        log.submit(Transfer(Cause.ROLLBACK, Void, ItemEntityRef(UUID.randomUUID()), torch, null, 3, T0 + 42, spot = dropAt))
+        log.drain()
+
+        val found = log.boxPage(world, aroundDrop, 0, Long.MAX_VALUE, 10, Steps(100)) { true }.entries
+        assertEquals(setOf(pile to 2, frame to -1), found.map { it.holder to it.qty }.toSet())
+
+        log.purgeBefore(T0 + 100, dryRun = false)
+        reopen { assertTrue(spotRows().isEmpty()) }
     }
 
     // The drop has no positional holder: the spot finds the player's posting, and only that one, so a radius
@@ -992,6 +1394,18 @@ class StorageTest : OneLedger() {
         reopen { assertEquals(emptyList<Pair<String, String>>(), spotRows()) }
     }
 
+    private fun empty(name: String) = rawEdit(dir) { raw, family ->
+        val keys = ArrayList<ByteArray>()
+        raw.newIterator(family(name)).use {
+            it.seekToFirst()
+            while (it.isValid) {
+                keys += it.key()
+                it.next()
+            }
+        }
+        keys.forEach { raw.delete(family(name), it) }
+    }
+
     // A base stamped older than 7 has no chunk-time index; opening it indexes every posting, spot ones included,
     // so a lost index is rebuilt from the values.
     @Test
@@ -999,17 +1413,7 @@ class StorageTest : OneLedger() {
         log.submit(dropTransfer(T0 + 40))
         log.drain()
         reopen {
-            rawEdit(dir) { raw, family ->
-                val keys = ArrayList<ByteArray>()
-                raw.newIterator(family("by_chunk")).use {
-                    it.seekToFirst()
-                    while (it.isValid) {
-                        keys += it.key()
-                        it.next()
-                    }
-                }
-                keys.forEach { raw.delete(family("by_chunk"), it) }
-            }
+            empty("by_chunk")
             stampSchema(dir, 6)
         }
         assertEquals(listOf(-2), log.boxPage(world, aroundDrop, 0, Long.MAX_VALUE, 10, Steps(1000)) { true }.entries.map { it.qty })

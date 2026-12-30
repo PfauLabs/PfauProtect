@@ -1,13 +1,16 @@
 package io.pfaumc.pfauprotect.capture.item
+import io.papermc.paper.event.entity.EntityEquipmentChangedEvent
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.blockAt
 import io.pfaumc.pfauprotect.capture.block.Spot
 import io.pfaumc.pfauprotect.captureListener
+import io.pfaumc.pfauprotect.disabledPlugin
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Kind
 import io.pfaumc.pfauprotect.model.Nested
@@ -22,14 +25,21 @@ import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.worldStub
 import net.kyori.adventure.text.Component
+import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
+import net.minecraft.world.CompoundContainer
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.item.enchantment.Enchantments
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.ChestBlockEntity
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.craftbukkit.inventory.CraftInventory
+import org.bukkit.craftbukkit.inventory.CraftInventoryDoubleChest
 import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.bukkit.damage.DamageSource
+import org.bukkit.entity.Horse
 import org.bukkit.entity.Item
 import org.bukkit.entity.Player
 import org.bukkit.event.entity.PlayerDeathEvent
@@ -39,12 +49,15 @@ import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.inventory.BlockInventoryHolder
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryView
 import org.bukkit.inventory.PlayerInventory
 import org.bukkit.inventory.StonecutterInventory
+import org.bukkit.persistence.PersistentDataContainer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -79,7 +92,6 @@ class ForeignSlotTest {
             spawns.origins,
             written::add,
             unspent = { intent, qty -> unspent += intent to qty },
-            currentTick = { tick },
         )
     }
 
@@ -90,13 +102,14 @@ class ForeignSlotTest {
             player,
             mapOf(
                 "getName" to "clicker",
+                "getTicksLived" to { _: Array<out Any?> -> tick },
                 "getOpenInventory" to { _: Array<out Any?> -> view },
                 "getInventory" to stub(
                     PlayerInventory::class.java,
                     mapOf(
                         "getSize" to 41,
                         "getStorageContents" to arrayOfNulls<BukkitItemStack>(36),
-                        "getItem" to { args: Array<out Any?> -> own[args[0] as Int] },
+                        "getItem" to { args: Array<out Any?> -> (args[0] as? Int)?.let(own::get) },
                     ),
                 ),
                 "getItemOnCursor" to { _: Array<out Any?> -> cursor },
@@ -187,6 +200,32 @@ class ForeignSlotTest {
         assertEquals(emptyList<Pair<Intent, Int>>(), unspent)
     }
 
+    // A rollback empties a box lying in a chest the player has open and writes that itself. The same box in the player's own
+    // slots is their pass's to write, under the reason the rollback left.
+    @Test
+    fun `what is taken out of a box is written by the pass only in the player's own slots`() {
+        val box = fullBox()
+        val owner = NestedItems.own(box)
+        val emptied = CraftItemStack.asBukkitMirror(box.copy().apply { set(DataComponents.CONTAINER, ItemContainerContents.EMPTY) })
+        val chest = arrayOfNulls<BukkitItemStack>(27)
+        val (clicker, view) = seated(inventoryStub(chest, InventoryType.CHEST, Inventory::class.java), InventoryType.CHEST)
+        fun taken(slots: Array<BukkitItemStack?>, told: () -> Unit = {}): List<List<Any?>> {
+            slots[4] = CraftItemStack.asBukkitMirror(box)
+            listener.onOpen(InventoryOpenEvent(view))
+            written.clear()
+            slots[4] = emptied
+            told()
+            listener.recompute(clicker)
+            slots[4] = null
+            return written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) }
+        }
+        assertEquals(emptyList<Any>(), taken(chest))
+        listener.recompute(clicker)
+        val diamond = codec.encode(NmsItemStack(Items.DIAMOND)).form
+        val rows = taken(own) { listener.intend(clicker, Intent(Cause.ROLLBACK, to = Void, form = diamond, qty = 4)) }
+        assertEquals(listOf(listOf(Nested(owner, 0), Void, 4, Cause.ROLLBACK)), rows)
+    }
+
     // The ender chest's slots are the player's own, so a drop key there stays an ordinary drop out of them.
     @Test
     fun `a drop key over the ender chest is a drop out of the player's own slot`() {
@@ -247,6 +286,38 @@ class ForeignSlotTest {
         )
     }
 
+    // The table deals its loot into the slots by itself: which got what is only seen once it has. What lay there is not of it,
+    // and what a hopper took along in the same moment is.
+    @Test
+    fun `loot a chest cart rolled is filed in the slots it fell into`() {
+        val cart = UUID.randomUUID()
+        val slots = arrayOf(BukkitItemStack(Material.BONE, 3), null, BukkitItemStack(Material.BONE, 4), BukkitItemStack(Material.STONE, 9))
+        val generated = listOf(Items.BONE to 5, Items.DIAMOND to 1).map { (item, n) -> Stack(codec.encode(NmsItemStack(item)).key, n) }
+        val loot = LootListener(disabledPlugin(), codec, written::add)
+        loot.recordLoot(inventoryStub(slots, InventoryType.CHEST, Inventory::class.java), generated, player) { EntitySlot(cart, it) }
+        assertEquals(
+            listOf(0 to 3, 2 to 2, 0 to 1).map { (slot, n) -> listOf(Void, EntitySlot(cart, slot), n, Cause.LOOT_GENERATE) },
+            written.flatten().map { listOf(it.from, it.to, it.qty, it.cause) },
+        )
+
+        // With no slot free there was no room for the diamond, and it never was.
+        written.clear()
+        val full = inventoryStub(arrayOf(BukkitItemStack(Material.BONE, 5)), InventoryType.CHEST, Inventory::class.java)
+        loot.recordLoot(full, generated, player) { EntitySlot(cart, it) }
+        assertEquals(listOf(0 to 5), written.flatten().map { it.to.slot to it.qty })
+    }
+
+    // A box broken under an open window keeps what was in it, and what is read there is nowhere in the world.
+    @Test
+    fun `a window over a chest that was broken shows a chest that is gone`() {
+        val (left, right) = List(2) { ChestBlockEntity(BlockPos(it, 64, 0), Blocks.CHEST.defaultBlockState()) }
+        val both = CraftInventoryDoubleChest(CompoundContainer(left, right))
+        assertFalse(isGone(both))
+        right.setRemoved()
+        assertTrue(isGone(both))
+        assertFalse(isGone(CraftInventory(left)))
+    }
+
     private fun fullBox() = NmsItemStack(Items.SHULKER_BOX).apply {
         set(DataComponents.CONTAINER, ItemContainerContents.fromItems(listOf(NmsItemStack(Items.DIAMOND, 4))))
     }
@@ -281,6 +352,19 @@ class ForeignSlotTest {
         assertEquals(Cause.DIRECT_NEW_ITEM, lastCause(clicker, 5))
     }
 
+    // `/enchant` changes what the player holds: what the furnace they stand at smelts by the same pass is its own.
+    @Test
+    fun `a command's change leaves the slots of the block alone`() {
+        val slots = arrayOfNulls<BukkitItemStack>(3)
+        val (clicker, view) = atFurnace(slots)
+        listener.onOpen(InventoryOpenEvent(view))
+        listener.intend(clicker, mutation(Cause.CMD_ENCHANT, untilTick = 105))
+        slots[2] = BukkitItemStack(Material.IRON_INGOT)
+        listener.recompute(clicker)
+
+        assertEquals(emptyList<List<Transfer>>(), written)
+    }
+
     @ParameterizedTest
     @CsvSource("105, CMD_GIVE", "106, DIRECT_NEW_ITEM")
     fun `a command's reason waits through its last tick and no further`(lastPass: Int, explained: Cause) {
@@ -289,6 +373,33 @@ class ForeignSlotTest {
         listener.recompute(clicker)
         tick = lastPass
         listener.recompute(clicker)
+
+        assertEquals(explained, lastCause(clicker, 3))
+    }
+
+    // A click with an empty hand takes off what the mob has on: said on the mob's own tick, right after. What another takes off
+    // it later is not the clicker's, whatever the ticks of the region it stands in by then.
+    @ParameterizedTest
+    @CsvSource("13, CONTAINER_REMOVE", "14, DIRECT_NEW_ITEM")
+    fun `what comes off a mob is the clicker's while the mob itself is at that click`(then: Int, explained: Cause) {
+        var lived = 10
+        val mob = stub(
+            Horse::class.java,
+            mapOf(
+                "getUniqueId" to world,
+                "getTicksLived" to { _: Array<out Any?> -> lived },
+                "getPersistentDataContainer" to stub(PersistentDataContainer::class.java, mapOf("isEmpty" to true)),
+            ),
+        )
+        val clicker = furnaceOpen()
+        val clicks = HolderListener(listener, codec, spawns.origins) { _, _ -> }
+        clicks.onInteractEntity(PlayerInteractEntityEvent(clicker, mob, EquipmentSlot.HAND))
+        lived = then
+        val off = stub(
+            EntityEquipmentChangedEvent.EquipmentChange::class.java,
+            mapOf("oldItem" to BukkitItemStack(Material.STONE, 3), "newItem" to BukkitItemStack(Material.AIR)),
+        )
+        clicks.onEquipment(EntityEquipmentChangedEvent(mob, mapOf(EquipmentSlot.SADDLE to off)))
 
         assertEquals(explained, lastCause(clicker, 3))
     }

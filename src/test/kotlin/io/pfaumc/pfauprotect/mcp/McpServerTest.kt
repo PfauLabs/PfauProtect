@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.api.Api
+import io.pfaumc.pfauprotect.api.PluginChanges
 import io.pfaumc.pfauprotect.api.allowed
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.command.MAX_PAGE
@@ -32,11 +33,17 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
 @ExtendWith(Vanilla::class)
@@ -54,7 +61,8 @@ class McpServerTest : BothPlanes() {
         val lookups = lookupsOf(shared, logs)
         // Nobody is online: what the gateway vouches for counts, and for a token's owner the server says they
         // hold everything but pfauprotect.mcp unless the test grants that too.
-        val api = Api(stub(Plugin::class.java), lookups, chat, logs, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
+        val changes = PluginChanges(logs, shared)
+        val api = Api(stub(Plugin::class.java), lookups, chat, changes, { _, _, _, _ -> }, { null }, { null }) { access, permission ->
             if (access.granted != null) allowed(access, permission) { null } else permission != "pfauprotect.mcp" || tokenHoldsMcp
         }
         val worlds = {
@@ -103,6 +111,68 @@ class McpServerTest : BothPlanes() {
         }
     }
 
+    // Four callers with half a request each, with no key asked of them yet, once held every thread there was.
+    @Test
+    fun `callers who never finish their request do not stop the others`() {
+        val head = "POST /mcp HTTP/1.1\r\nHost: x\r\n"
+        val key = "Authorization: Bearer $SECRET\r\nX-PfauProtect-Player: $alice\r\n"
+        val halves = listOf(head, "${head}Content-Length: 100\r\n\r\n", "$head${key}Content-Length: 100\r\n\r\n")
+        val stuck = List(6) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(halves[it % 3].toByteArray()) } }
+        try {
+            // They were here first, and are taken up first.
+            repeat(3) {
+                val answered = CompletableFuture.supplyAsync { post("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", *gateway()) }
+                assertEquals(200, answered.get(5, TimeUnit.SECONDS).statusCode())
+            }
+        } finally {
+            stuck.forEach(Socket::close)
+        }
+    }
+
+    // Each request holds its body until it is answered: any number of them at once would fill the memory of the game. One who
+    // sends too many keeps nobody else out.
+    @Test
+    fun `a caller who sends more at once than there is room for is told to come again`() {
+        val key = "Authorization: Bearer $SECRET\r\nX-PfauProtect-Player: $alice\r\n"
+        val half = "POST /mcp HTTP/1.1\r\nHost: x\r\n${key}Content-Length: 100\r\n\r\n"
+        fun ping() = post("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", *gateway()).statusCode()
+        fun until(status: Int) = (0..5_000).any { ping() == status }
+        val stuck = List(MAX_OPEN_EACH) { Socket("127.0.0.1", server.port).apply { getOutputStream().write(half.toByteArray()) } }
+        try {
+            assertTrue(until(429))
+            val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+            assertEquals(200, post(ping, "Authorization" to "Bearer $SECRET", "X-PfauProtect-Player" to bob.toString()).statusCode())
+        } finally {
+            stuck.forEach(Socket::close)
+        }
+        assertTrue(until(200))
+        val turnedAway = audit().first { it.get("outcome").asString == "too_many" }
+        assertEquals(alice.toString(), turnedAway.get("player").asString)
+    }
+
+    // One left waiting for as long as a request may take would be answered by a failure that says nothing.
+    @Test
+    fun `a call that does not get its turn is told to come again`() {
+        val turns = Semaphore(1)
+        val done = turns.inTurn(Duration.ofSeconds(5)) {
+            assertEquals(FAILED, turns.inTurn(Duration.ofMillis(10)) { error("it is not its turn") }.code)
+            ToolResult(JsonObject())
+        }
+        assertFalse(done.isError)
+        assertEquals(1, turns.availablePermits())
+    }
+
+    @Test
+    fun `a request that takes too long is given up`() {
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().factory()).use { threads ->
+            val given = CompletableFuture<Boolean>()
+            timed(threads, Duration.ofMillis(50)).execute {
+                given.complete(runCatching { Thread.sleep(60_000) }.exceptionOrNull() is InterruptedException)
+            }
+            assertTrue(given.get(5, TimeUnit.SECONDS))
+        }
+    }
+
     @Test
     fun `the add-on is off unless the config turns it on`() {
         val shipped = YamlConfiguration.loadConfiguration(javaClass.getResourceAsStream("/config.yml")!!.reader())
@@ -113,7 +183,8 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `a gateway is answered with the version it asked for, or the newest one`() {
         fun initialize(version: String) = post(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"$version","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":""" +
+                """{"protocolVersion":"$version","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}""",
             *gateway(),
         )
         val known = JsonParser.parseString(initialize("2025-03-26").body()).asJsonObject
@@ -136,6 +207,7 @@ class McpServerTest : BothPlanes() {
             assertTrue(error.has("id") && error.get("id").isJsonNull, answered.body())
             assertEquals(code, error.getAsJsonObject("error").get("code").asInt)
         }
+        assertEquals(listOf("bad_request", "bad_request"), audit().map { it.get("outcome").asString })
     }
 
     @Test
@@ -166,6 +238,8 @@ class McpServerTest : BothPlanes() {
         assertEquals(401, post(ping, "Authorization" to "Bearer $second").statusCode())
     }
 
+    private fun audit() = Files.readAllLines(dir.resolve("audit.log")).map { JsonParser.parseString(it).asJsonObject }
+
     // The gateway found no permission for the player: the call is refused, and the next one with it goes through.
     @Test
     fun `a call without the permission is refused as the tool's own error`() {
@@ -177,7 +251,7 @@ class McpServerTest : BothPlanes() {
         val answered = call("lookup", arguments, *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"))
         assertFalse(answered.get("isError").asBoolean, "$answered")
 
-        val audit = Files.readAllLines(dir.resolve("audit.log")).map { JsonParser.parseString(it).asJsonObject }
+        val audit = audit()
         assertEquals(listOf("forbidden", "ok"), audit.map { it.get("outcome").asString })
         assertEquals("req-1", audit.first().get("request_id").asString)
         assertEquals("lookup", audit.first().get("tool").asString)
@@ -212,7 +286,8 @@ class McpServerTest : BothPlanes() {
     @Test
     fun `an argument the tool does not take is refused`() {
         val response = post(
-            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}""",
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"lookup","arguments":""" +
+                """{"world":"world","x":0,"y":64,"z":0,"raduis":5}}}""",
             *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
         )
         val error = JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error")
@@ -223,11 +298,46 @@ class McpServerTest : BothPlanes() {
     // Unknown world: an argument the tool cannot take, which the protocol answers as invalid params.
     @Test
     fun `bad arguments are an error of the protocol`() {
-        val response = post(
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup","arguments":{"world":"nowhere","x":0,"y":0,"z":0,"time":"1h","since":5}}}""",
-            *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
-        )
-        assertEquals(-32602, JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error").get("code").asInt)
+        val spot = """"world":"world","x":0,"y":0,"z":0"""
+        for ((tool, arguments) in listOf(
+            "lookup" to """"world":"nowhere","x":0,"y":0,"z":0,"time":"1h"""",
+            "lookup" to """$spot,"radius":-1""",
+            "container_history" to """$spot,"radius":-1""",
+            "chat_pvp_log" to """$spot,"radius":-1""",
+            "lookup" to """$spot,"radius":5,"actions":["-container"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["withdraw"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["drop,chest"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["+inventory"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"actions":["drop"],"steal":true""",
+            "lookup" to """$spot,"radius":5,"words":"#all a:-container","steal":true""",
+        )) {
+            val response = post(
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"$tool","arguments":{$arguments}}}""",
+                *gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup"),
+            )
+            val error = JsonParser.parseString(response.body()).asJsonObject.getAsJsonObject("error")
+            assertEquals(-32602, error?.get("code")?.asInt, arguments)
+        }
+    }
+
+    // `chest` goes for the action as well, and here it is the thing looked for.
+    @Test
+    fun `thefts are asked for by what was stolen`() {
+        val reader = gateway("X-PfauProtect-Permissions" to "pfauprotect.lookup")
+        for (beside in listOf(""""words":"i:chest"""", """"actions":["+container","-inventory","item","steal"]""")) {
+            val answer = call("lookup", """{"world":"world","x":0,"y":0,"z":0,"radius":5,$beside,"steal":true}""", *reader)
+            assertFalse(answer.get("isError")?.asBoolean == true, "$answer")
+        }
+    }
+
+    // Nobody is online here to be shown one.
+    @Test
+    fun `a preview is started for the moderator the call is made for`() {
+        val may = gateway("X-PfauProtect-Permissions" to "pfauprotect.rollback")
+        val refused = call("start_preview", """{"world":"world","x":0,"y":64,"z":0,"radius":5,"time":"1h"}""", *may)
+        assertTrue(refused.get("isError").asBoolean)
+        assertTrue("offline" in refused.toString(), "$refused")
+        assertEquals("none", call("preview_status", "{}", *may).getAsJsonObject("structuredContent").get("status").asString)
     }
 
     // The owner's own moves are no theft, whether one chest is asked about or all of them around.
@@ -271,7 +381,8 @@ class McpServerTest : BothPlanes() {
 
             val unknown = JsonParser.parseString(
                 post(
-                    """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":{"place":"0000-0000-0000-0000"}}}""",
+                    """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup","arguments":""" +
+                        """{"place":"0000-0000-0000-0000"}}}""",
                     *blind,
                 ).body(),
             ).asJsonObject.getAsJsonObject("error")

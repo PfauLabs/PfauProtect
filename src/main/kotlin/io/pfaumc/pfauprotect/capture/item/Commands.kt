@@ -24,7 +24,10 @@ internal const val COMMAND_LINGER_TICKS = 5
 private const val GIVE_DROP_MILLIS = 5_000L
 
 // A command's name the way the server reads it: no slash, no namespace, lower case.
-internal fun commandName(line: String) = line.trim().removePrefix("/").substringBefore(' ').substringAfter(':').lowercase()
+internal fun commandName(line: String) = commandLabel(line).substringAfter(':')
+
+// As typed: `/minecraft:give` is the game's own also where another plugin has a `give`.
+private fun commandLabel(line: String) = line.trim().removePrefix("/").substringBefore(' ').lowercase()
 
 // `execute … run give …` runs the give; everything before the last `run` only changes who and where.
 internal fun commandWords(line: String): List<String> {
@@ -39,8 +42,8 @@ internal fun commandWords(line: String): List<String> {
 internal fun executed(line: String) = commandName(line) == "execute"
 
 // Which reasons a command leaves on the players it names, and who those players are, by argument.
-// Only commands that reach into a player's own slots are read here; one that fills a chest or spawns an
-// item on the ground has no player to explain and stays a birth or an end nobody named.
+// Only commands that reach into a player's own slots are read here; what they do to blocks, mobs and the ground is read by
+// [io.pfaumc.pfauprotect.capture.block.CommandBrackets].
 internal class CommandUse(val targets: String?, val gain: Cause? = null, val loss: Cause? = null, val change: Cause? = null)
 
 internal fun commandUse(words: List<String>): CommandUse? {
@@ -50,16 +53,15 @@ internal fun commandUse(words: List<String>): CommandUse? {
         "give" -> CommandUse(args.getOrNull(0), gain = Cause.CMD_GIVE)
         "clear" -> CommandUse(args.getOrNull(0), loss = Cause.CMD_CLEAR)
         "enchant" -> CommandUse(args.getOrNull(0), change = Cause.CMD_ENCHANT)
-        "item" -> when {
-            args.getOrNull(1) != "entity" -> null
-            args.getOrNull(0) == "replace" ->
-                CommandUse(args.getOrNull(2), gain = Cause.CMD_ITEM_REPLACE, loss = Cause.CMD_ITEM_REPLACE)
-            args.getOrNull(0) == "modify" -> CommandUse(args.getOrNull(2), change = Cause.CMD_ITEM_MODIFY)
-            else -> null
-        }
-        "loot" -> if (args.getOrNull(0) == "give") CommandUse(args.getOrNull(1), gain = Cause.CMD_LOOT) else null
+        "loot" -> lootUse(args)
         else -> null
     }
+}
+
+private fun lootUse(args: List<String>): CommandUse? = when {
+    args.getOrNull(0) == "give" -> CommandUse(args.getOrNull(1), gain = Cause.CMD_LOOT)
+    args.take(2) == listOf("replace", "entity") -> CommandUse(args.getOrNull(2), gain = Cause.CMD_LOOT, loss = Cause.CMD_LOOT)
+    else -> null
 }
 
 class CommandListener(
@@ -82,7 +84,9 @@ class CommandListener(
     // The command runs after this returns, and a tick later the pass sees what it did to each player.
     private fun heard(sender: CommandSender, line: String) {
         val words = commandWords(line)
-        val use = commandUse(words) ?: return
+        // One the server is about to refuse gives nobody a reason.
+        val use = commandUse(words)
+            ?.takeUnless { Bukkit.getCommandMap().getCommand(commandLabel(line))?.testPermissionSilent(sender) == false } ?: return
         val players = targetsOf(sender, use.targets, executed(line))
         if (players.isEmpty()) return
         // /give names the item, so its gain and the ghost the server drops at the player's feet for the
@@ -91,12 +95,11 @@ class CommandListener(
         val count = words.getOrNull(3)?.toIntOrNull() ?: 1
         val thrownUntil = System.currentTimeMillis() + GIVE_DROP_MILLIS
         for (player in players) {
-            // What does not fit is thrown at the player's feet, as the player, wherever the player is
+            // What does not fit falls at the player's feet, theirs alone to pick up, wherever the player is
             // by the time the command runs.
             given?.let { origins.expectThrown(player.uniqueId, Void, Cause.CMD_GIVE, it.key, count, thrownUntil) }
             val leave: () -> Unit = {
-                // On the player's own thread, so the tick is the one the player's region counts.
-                val until = Bukkit.getCurrentTick() + COMMAND_LINGER_TICKS
+                val until = player.ticksLived + COMMAND_LINGER_TICKS
                 listOfNotNull(
                     use.gain?.let { Intent(it, from = Void, form = given?.form, untilTick = until) },
                     use.loss?.let { Intent(it, to = Void, untilTick = until) },

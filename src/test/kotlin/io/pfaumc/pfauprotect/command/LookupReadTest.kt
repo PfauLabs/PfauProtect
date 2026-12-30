@@ -43,6 +43,7 @@ import net.kyori.adventure.text.format.TextDecoration
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.TagParser
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
@@ -53,6 +54,7 @@ import org.bukkit.entity.Player
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -663,7 +665,8 @@ class LookupReadTest : BothPlanes() {
         shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), PlayerEnder(alice, 3), diamond, null, 1, T0 + 7))
         shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 2), Nested(UUID.randomUUID(), 0), diamond, null, 1, T0 + 8))
         shared.drain()
-        fun filter(words: String, isPlayer: (UUID) -> Boolean = { false }) = RowFilter(shared, parseLookupQuery(words), isPlayer = isPlayer)
+        fun filter(words: String, isPlayer: (UUID) -> Boolean = { false }) =
+            RowFilter(shared, parseLookupQuery(words), known = Known(isPlayer))
 
         // A slot-0 read covers every slot, so one move can answer with both its halves.
         fun RowFilter.on(ts: Long, holder: Holder) =
@@ -701,6 +704,12 @@ class LookupReadTest : BothPlanes() {
         assertTrue(parseLookupQuery("a:+inventory").crosses)
         assertFalse(parseLookupQuery("a:drop").crosses)
         assertNotNull(refusalOf(parseLookupQuery("t:1h r:5 a:-inventory")))
+        // What only a lookup narrows by is refused beside an event as well.
+        val event = EventRef(7, 1, 64, 1, T0)
+        for (word in listOf("part:contents", "a:steal", "amount:>5", "rolledback:no")) {
+            assertNotNull(refusalOf(parseLookupQuery(word).copy(event = event)), word)
+        }
+        assertNull(refusalOf(LookupQuery(event = event)))
     }
 
     @Test
@@ -910,7 +919,10 @@ class LookupReadTest : BothPlanes() {
             "action:container" to listOf("-", "+"),
             "action:+container" to listOf("+"),
             "action:-container" to listOf("-"),
+            // Nobody is known to have hung it.
             "action:steal" to emptyList(),
+            "include:diamond" to listOf("~", "-", "~", "+"),
+            "include:emerald" to emptyList(),
             "exclude:container" to listOf("~", "~"),
             "" to listOf("~", "-", "~", "+"),
         )
@@ -918,6 +930,144 @@ class LookupReadTest : BothPlanes() {
             val lines = said(parseLookupQuery("$action radius:3")).filter { "item_frame" in it }
             val told = lines.map { if ("+ put in" in it) "+" else if ("- took out" in it) "-" else "~" }
             assertEquals(signs, told, "$action: $lines")
+        }
+    }
+
+    @Test
+    fun `an item out of a frame somebody else hung is stolen`() {
+        fun frame(item: String?) = bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
+        for ((x, hanger) in listOf(10 to bob, 11 to alice)) {
+            val uuid = UUID.randomUUID()
+            val type = "minecraft:item_frame"
+            val hung = EntityChange(x, 64, -3, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, type, uuid, T0, actor = hanger)
+            val changed = EntityChange(x, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, type, uuid, T0, actor = alice)
+            log.submit(listOf(hung))
+            log.submit(listOf(changed.copy(timestamp = T0 + 1000, before = frame(null), after = frame("minecraft:diamond"))))
+            log.submit(listOf(changed.copy(timestamp = T0 + 2000, before = frame("minecraft:diamond"), after = frame(null))))
+        }
+        log.drain()
+
+        val lines = said(parseLookupQuery("a:steal radius:3")).filter { "item_frame" in it }
+        assertEquals(1, lines.size, "$lines")
+        assertTrue("- took out" in lines.single() && "10 64 -3" in lines.single(), "out of the other's frame, not her own: $lines")
+    }
+
+    // Alice opened her donkey here, and Bob robbed it a thousand blocks off, where the rows of its slots cannot say.
+    @Test
+    fun `what was taken out of a donkey elsewhere is not told of here`() {
+        val donkey = UUID.randomUUID()
+        fun opened(x: Int, by: UUID, at: Long) = log.submit(
+            listOf(EntityChange(x, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:donkey", donkey, at, actor = by)),
+        )
+        fun took(by: UUID, at: Long) =
+            shared.submit(Transfer(Cause.CONTAINER_REMOVE, EntitySlot(donkey, 1), PlayerInv(by, 0), stone, null, 1, at))
+        fun lines(): Int {
+            drainBoth()
+            return said(parseLookupQuery("a:-container radius:3")).count { "\ncontainer_remove}" in it }
+        }
+        took(alice, T0)
+        opened(10, alice, T0 + 1000)
+        took(alice, T0 + 1500)
+        opened(1010, bob, T0 + 2000)
+        took(bob, T0 + 2500)
+        assertEquals(1, lines())
+        opened(10, bob, T0 + 200_000)
+        took(bob, T0 + 200_500)
+        assertEquals(2, lines())
+    }
+
+    // Nobody hung it as far as the journal knows: whoever rolled its breaking back is not its owner.
+    @Test
+    fun `a frame a rollback put back is nobody's to steal from`() {
+        fun frame(item: String?) = bytesOf(CompoundTag().apply { item?.let { put("Item", CompoundTag().apply { putString("id", it) }) } })
+        val uuid = UUID.randomUUID()
+        val row = EntityChange(10, 64, -3, EntityKind.CREATED, Cause.ROLLBACK, "minecraft:item_frame", uuid, T0, actor = bob)
+        log.submit(listOf(row))
+        val taken =
+            EntityChange(10, 64, -3, EntityKind.CHANGED, Cause.ENTITY_CHANGED, "minecraft:item_frame", uuid, T0 + 1000, actor = alice)
+        log.submit(listOf(taken.copy(before = frame("minecraft:diamond"), after = frame(null))))
+        log.drain()
+        assertEquals(emptyList<String>(), said(parseLookupQuery("a:steal radius:3")).filter { "item_frame" in it })
+    }
+
+    // Loot rolled in a chest of the world's makes whoever takes from it a thief, but says nothing of a chest put there after
+    // more rows than are read.
+    @Test
+    fun `loot of a chest long gone does not make its place the world's`() {
+        val chest = "minecraft:chest[facing=north,type=single,waterlogged=false]"
+        val at = Container(world, 10, 64, -3, 0)
+        shared.submit(Transfer(Cause.LOOT_GENERATE, Void, at, stone, null, 1, T0))
+        log.submit(listOf(BlockChange(10, 64, -3, chest, AIR, Cause.BLK_PLAYER_BREAK, T0 + 1, actor = bob)))
+        log.submit(listOf(BlockChange(10, 64, -3, AIR, chest, Cause.BLK_PLAYER_PLACE, T0 + 2, actor = alice)))
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, at, PlayerInv(alice, 0), stone, null, 1, T0 + 5000))
+        fun stolen(): Int {
+            shared.drain()
+            log.drain()
+            return said(parseLookupQuery("a:steal radius:3")).count { "\ncontainer_remove}" in it }
+        }
+        assertEquals(0, stolen())
+        repeat(201) { log.submit(listOf(BlockChange(10, 64, -3, chest, chest, Cause.BLK_COMMAND, T0 + 10 + it))) }
+        assertEquals(0, stolen(), "her own chest, though too much happened to it to be read")
+        shared.submit(Transfer(Cause.LOOT_GENERATE, Void, at, stone, null, 1, T0 + 4000))
+        assertEquals(1, stolen(), "rolled in the one that stands there")
+        logs.close(world)
+        assertEquals(0, said(parseLookupQuery("a:steal radius:3")).count { "\ncontainer_remove}" in it }, "nothing tells whose it was")
+    }
+
+    // The sign went from A to B before the window opened and to C inside it; A is what the rollback put back.
+    @Test
+    fun `an edit a rollback reached past the window's start reads as rolled back`() {
+        fun sign(line: String) = bytesOf(TagParser.parseCompoundFully("{front_text:{messages:[\"$line\",\"\",\"\",\"\"]}}"))
+        val sign = "minecraft:oak_sign[rotation=0,waterlogged=false]"
+        fun edit(from: String, to: String, cause: Cause, at: Long) =
+            log.submit(listOf(BlockChange(10, 64, -3, sign, sign, cause, at, payloadBefore = sign(from), payloadAfter = sign(to))))
+        edit("A", "B", Cause.BLK_SIGN_EDIT, T0)
+        edit("B", "C", Cause.BLK_SIGN_EDIT, T0 + 1000)
+        edit("C", "A", Cause.ROLLBACK, T0 + 2000)
+        log.drain()
+        fun marked(from: Long) = said(LookupQuery(radius = 1, all = true, fromMillis = from, untilMillis = T0 + 1500))
+            .map { "rolled back" in it && "→" in it }
+        assertEquals(1, marked(T0 + 500).count { it })
+        assertEquals(2, marked(T0 - 500).count { it })
+
+        // B again and then back to A: only the edit after those, past the window's end, is what a rollback to A undoes.
+        edit("A", "B", Cause.BLK_SIGN_EDIT, T0 + 10_000)
+        edit("B", "A", Cause.BLK_SIGN_EDIT, T0 + 11_000)
+        edit("A", "C", Cause.BLK_SIGN_EDIT, T0 + 12_000)
+        edit("C", "A", Cause.ROLLBACK, T0 + 13_000)
+        log.drain()
+        val window = LookupQuery(radius = 1, all = true, fromMillis = T0 + 9000, untilMillis = T0 + 11_500)
+        assertEquals(0, said(window).count { "rolled back" in it && "→" in it })
+
+        // However many edits came after the one it reached.
+        edit("A", "D0", Cause.BLK_SIGN_EDIT, T0 + 20_000)
+        repeat(300) { edit("D$it", "D${it + 1}", Cause.BLK_SIGN_EDIT, T0 + 20_001 + it) }
+        edit("D300", "A", Cause.ROLLBACK, T0 + 30_000)
+        log.drain()
+        val first = LookupQuery(radius = 1, all = true, fromMillis = T0 + 19_000, untilMillis = T0 + 20_000)
+        assertEquals(1, said(first).count { "rolled back" in it && "→" in it })
+    }
+
+    // A plant in a flower pot is a block of its own, and the item's row has no place: the pot's row is the one a radius finds.
+    @Test
+    fun `a flower pot filled and emptied is a deposit and a withdrawal, by the plant's name too`() {
+        val states = listOf("minecraft:flower_pot", "minecraft:potted_poppy", "minecraft:flower_pot")
+        states.zipWithNext().forEachIndexed { i, (before, after) ->
+            log.submit(listOf(BlockChange(10, 64, -3, before, after, Cause.BLK_PLAYER_USE, T0 + i, actor = alice)))
+        }
+        log.submit(listOf(BlockChange(10, 64, -3, states[2], states[1], Cause.ROLLBACK, T0 + 9, actor = bob)))
+        log.drain()
+        val (put, taken) = log.at(10, 64, -3, 0, T0 + 5, limit = 10, reverse = false)
+        val undone = log.at(10, 64, -3, T0 + 9, T0 + 9, limit = 10, reverse = false).single()
+        fun kept(words: String, rollback: Boolean = false) =
+            RowFilter(shared, parseLookupQuery(words), rollback = rollback).let { filter -> listOf(put, taken, undone).map(filter::keeps) }
+
+        for (rollback in listOf(false, true)) {
+            assertEquals(listOf(true, true, false), kept("a:container", rollback))
+            assertEquals(listOf(true, false, false), kept("a:+container", rollback))
+            assertEquals(listOf(false, true, false), kept("a:-container", rollback))
+            assertEquals(listOf(true, true, false), kept("a:container i:poppy", rollback))
+            assertEquals(listOf(false, false, false), kept("a:container i:tulip", rollback))
         }
     }
 
@@ -1525,11 +1675,63 @@ class LookupReadTest : BothPlanes() {
             asked++
             return id == alice
         }
-        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), isPlayer = ::isPlayer)
+        fun filter(vararg users: Set<UUID>) = RowFilter(shared, parseLookupQuery("a:+inventory"), users.toList(), known = Known(::isPlayer))
 
         assertFalse(filter(setOf(bob)).keeps(entry))
         assertEquals(0, asked)
         assertTrue(filter(setOf(alice)).keeps(entry))
         assertTrue(asked > 0)
+    }
+
+    @Test
+    fun `of an earlier rollback's giving back a filter takes what is all of the items it names`() {
+        val (gem, dirt) = listOf(Items.DIAMOND, Items.DIRT).map { codec.encode(NmsItemStack(it)).form }
+        for (form in listOf(gem, dirt)) shared.submit(Transfer(Cause.INVENTORY_LOAD, Void, PlayerInv(alice, 0), form, null, 1, T0))
+        shared.drain()
+        val (diamonds, soil) = listOf(gem, dirt).map { shared.forms.lookup(it)!! }
+        fun kept(words: String, vararg forms: Long, by: UUID = alice) =
+            RowFilter(shared, parseLookupQuery("a:rollback $words"), excludedPlayers = mapOf("bob" to bob), rollback = true)
+                .keepsMoved(by, forms.toSet())
+        assertEquals(
+            listOf(true, null, false),
+            listOf(kept("i:diamond", diamonds), kept("i:diamond", diamonds, soil), kept("i:diamond", soil)),
+        )
+        assertEquals(
+            listOf(false, null, true),
+            listOf(kept("e:diamond", diamonds), kept("e:diamond", diamonds, soil), kept("e:diamond", soil)),
+        )
+        assertEquals(listOf(false, true), listOf(kept("e:bob", diamonds, by = bob), kept("e:bob", diamonds)))
+        assertEquals(listOf(false, true), listOf(kept("e:bob&diamond", diamonds, by = bob), kept("e:bob&diamond", diamonds)))
+        assertEquals(listOf(false, true), listOf(kept("i:diamond"), kept("e:diamond")), "it moved nothing")
+    }
+
+    // Only the half put down second has a row that says it was joined.
+    @Test
+    fun `either half of a double chest leads to the other`() {
+        fun chest(type: String) = "minecraft:chest[facing=north,type=$type,waterlogged=false]"
+        fun put(x: Int, type: String, at: Long) =
+            log.submit(listOf(BlockChange(x, 64, -3, AIR, chest(type), Cause.BLK_PLAYER_PLACE, at, actor = alice)))
+        fun twinAt(x: Int) = lookupsOf(shared, logs, codec, { null }, { null }).twinOf(LookupTarget(world, x, 64, -3, "$x 64 -3"))?.x
+        put(10, "single", T0)
+        put(9, "left", T0 + 1_000)
+        log.drain()
+        assertEquals(listOf(9, 10), listOf(twinAt(10), twinAt(9)))
+
+        // Broken and put down anew on its own, it is half of nothing: the row beside it is older.
+        put(10, "single", T0 + 2_000)
+        log.drain()
+        assertEquals(listOf(null, null), listOf(twinAt(10), twinAt(9)))
+
+        // Joined since from the other side, it is half of that one.
+        put(8, "left", T0 + 3_000)
+        log.drain()
+        assertEquals(listOf(8, 9), listOf(twinAt(9), twinAt(8)))
+
+        // Taken away in the very millisecond the other was joined to it: the later event says so.
+        put(7, "left", T0 + 4_000)
+        log.submit(listOf(BlockChange(8, 64, -3, chest("left"), chest("right"), Cause.BLK_SHAPE, T0 + 4_000, actor = alice)))
+        log.submit(listOf(BlockChange(7, 64, -3, chest("left"), AIR, Cause.BLK_PLAYER_BREAK, T0 + 4_000, actor = alice)))
+        log.drain()
+        assertNull(twinAt(8))
     }
 }
