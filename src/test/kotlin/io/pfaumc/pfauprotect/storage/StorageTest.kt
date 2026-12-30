@@ -410,9 +410,9 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
     }
 
-    // Read the moment it is owed, it is paid before its own write has its turn, and is not to come back by that.
+    // Read the moment it is owed, it is paid with its own write on the way to the disk, and is not to come back by that.
     @Test
-    fun `a debt settled before it was written stays settled`() {
+    fun `a debt settled while it was being written stays settled`() {
         log.beforeWrite = {
             log.beforeWrite = {}
             log.forgive(log.owedBy(alice))

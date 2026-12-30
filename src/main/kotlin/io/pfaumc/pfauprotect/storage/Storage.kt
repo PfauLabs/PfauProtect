@@ -573,8 +573,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     private val undo = UndoBook(db, metaCf, gate, registries)
     private val settlements = Settlements(db, metaCf, gate, registries)
     private val debts = Debts(db, confiscationsCf, gate, registries, undo) { fill ->
-        beforeWrite()
-        writeSynced(fill)
+        writeSynced { batch ->
+            fill(batch)
+            beforeWrite()
+        }
     }
 
     init {

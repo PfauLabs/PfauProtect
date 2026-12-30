@@ -211,6 +211,8 @@ internal class Debts(
         } finally {
             if (!refused) items.forEach { unwritten.remove(it.number) }
         }
+        // Settled while it was on its way to the disk: its end may have gone down before it did.
+        forgive(items.filter { it.number in struck })
     }
 
     /** [unclaimed]: without what is being settled right now. */
@@ -265,7 +267,8 @@ internal class Debts(
             }
         }
         // Not before: one that failed leaves them owed. Until then nobody else settles them, claimed as they are.
-        all.forgiven.mapTo(struck) { it.number }
+        // Once more by themselves: the write of one may have been on its way to the disk behind that.
+        forgive(all.forgiven)
     }
 }
 
