@@ -390,6 +390,15 @@ class StorageTest : OneLedger() {
         assertEquals(listOf(6, 0), log.settled(T0, chest).first { it.share.qty == 2 }.party.worn)
     }
 
+    // A drain gives up at once on a writer that was refused, though it is about to try again.
+    private fun untilRetried(refused: () -> Boolean = { true }) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!refused() || log.backlog > 0 || log.failing) {
+            check(System.nanoTime() < deadline) { "the writer did not write again what was refused" }
+            Thread.sleep(5)
+        }
+    }
+
     // Whoever it is of may join before the disk has room again, and is asked for it all the same.
     @Test
     fun `a debt the disk refused is on record until it is written`() {
@@ -404,7 +413,7 @@ class StorageTest : OneLedger() {
 
         log.beforeWrite = {}
         log.submit(dropTransfer(T0))
-        log.drain()
+        untilRetried()
         assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
         reopen()
         assertEquals(listOf(8L to 2), log.allOwed().map { it.formId to it.qty })
@@ -766,11 +775,7 @@ class StorageTest : OneLedger() {
         val refusals = AtomicInteger(1)
         log.beforeWrite = { if (refusals.getAndDecrement() > 0) throw RocksDBException("No space left on device") }
         log.submit(Transfer(Cause.CONTAINER_ADD, aliceInv, chest, shovel, null, 1, T0 + 40))
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (refusals.get() >= 0 || log.backlog > 0 || log.failing) {
-            check(System.nanoTime() < deadline) { "the writer did not write the refused batch again" }
-            Thread.sleep(5)
-        }
+        untilRetried { refusals.get() < 0 }
 
         reopen()
         assertEquals(listOf(-1), aliceRows(shovel).map { it.qty })
@@ -925,11 +930,7 @@ class StorageTest : OneLedger() {
         placed()
         log.beforeWrite = { if (refusals.getAndDecrement() > 0) throw RocksDBException("No space left on device") }
         writeOff(at)
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (refusals.get() >= 0 || log.backlog > 0 || log.failing) {
-            check(System.nanoTime() < deadline) { "the writer did not write the refused write-off again" }
-            Thread.sleep(5)
-        }
+        untilRetried { refusals.get() < 0 }
         assertEquals(written, formsOf(at))
 
         placed()
