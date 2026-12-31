@@ -31,7 +31,10 @@ import io.pfaumc.pfauprotect.storage.rawEdit
 import io.pfaumc.pfauprotect.storage.rawRowsOf
 import io.pfaumc.pfauprotect.stub
 import io.pfaumc.pfauprotect.world
+import io.pfaumc.pfauprotect.worldStub
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.DoubleTag
+import net.minecraft.nbt.ListTag
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.bukkit.entity.Entity
@@ -43,6 +46,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import java.util.HexFormat
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.logging.Logger
 import kotlin.math.abs
 
@@ -589,5 +593,30 @@ class RollbackEntityTest : PlannedRollbacks() {
             val one = boxAround(at, 64, at, 0)
             assertTrue(RollbackReader(shared, logs).around(world, one, 0, Long.MAX_VALUE, rollbackFilter(alice)) is Refused, "$at")
         }
+    }
+
+    // The teleport of a frog led into another region was over before its answer was asked for: heard on the thread it
+    // left, the frog came home and was not tied to its fence again.
+    @Test
+    fun `a mob brought home is seated and tied on its own thread`() {
+        val waiting = ArrayList<Any?>()
+        var touched = 0
+        val later = { a: Array<out Any?> -> null.also { waiting += a[1] } }
+        val frog = stub(
+            Entity::class.java,
+            mapOf(
+                "teleportAsync" to CompletableFuture.completedFuture(true),
+                "getScheduler" to stub(EntityScheduler::class.java, mapOf("run" to later)),
+                "getUniqueId" to { _: Array<out Any?> -> UUID.randomUUID().also { touched++ } },
+            ),
+        )
+        val stood = CompoundTag().apply { put("Pos", ListTag().apply { repeat(3) { add(DoubleTag.valueOf(1.5)) } }) }
+        var arrived = false
+        Home(stood, worldStub(world)).bring(stub(Plugin::class.java), frog) { arrived = it }
+
+        assertTrue(arrived)
+        assertEquals(0, touched)
+        done(waiting.single())
+        assertEquals(1, touched)
     }
 }

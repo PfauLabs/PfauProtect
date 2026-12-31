@@ -278,7 +278,7 @@ class EntityRollback(
             // Two rows of one event when it was changed back as well: the move and the change, so undoing this
             // rollback, by its event too, finds both and does both again, as a led and changed story does. No move
             // where it did not get home, or undoing it would plan one; what was done there is a change.
-            Home(before, level.world).bring(entity) { arrived ->
+            Home(before, level.world).bring(plugin, entity) { arrived ->
                 val moved = rowOf(plan, EntityKind.MOVED, before = now, at = at).takeIf { arrived }
                 file(listOfNotNull(moved, changedBack.takeIf { loose != null || !arrived }))
             }
@@ -376,7 +376,7 @@ private fun seatable(rider: Entity, vehicle: Entity): Boolean {
 }
 
 /** Where a mob led away stood in the snapshot [before], what it sat in and the fence it was tied to. */
-private class Home(private val before: CompoundTag, private val world: World) {
+internal class Home(private val before: CompoundTag, private val world: World) {
     // In the world the snapshot was taken in: undoing a rollback that brought an entity back through a portal sends it
     // back beyond, where the rollback found it. A world it names that is not loaded is no home to go to, and its
     // coordinates are no place in this one.
@@ -398,14 +398,18 @@ private class Home(private val before: CompoundTag, private val world: World) {
     // Home, it gets back into what it sat in: a cow in a boat the griefer rode off. Whichever of the two gets home
     // second seats them, the other is not there yet. One that did not get home stays out. One let go from a fence is
     // tied to it again. [then] is told whether it got home, once that is known: a teleport may be refused.
-    fun bring(entity: Entity, then: (Boolean) -> Unit) {
+    // The answer may be there before it is asked for, and is then heard on the thread of the region the mob left: what
+    // is done to it at home waits for its own thread there.
+    fun bring(plugin: Plugin, entity: Entity, then: (Boolean) -> Unit) {
         val at = place ?: return then(false)
         entity.teleportAsync(at).whenComplete { answer, _ ->
             val arrived = answer == true
             then(arrived)
             if (arrived) {
-                seat(seatsOf(entity.uniqueId, before))
-                knot?.let { tieBack(entity, it) }
+                entity.scheduler.run(plugin, { _ ->
+                    seat(seatsOf(entity.uniqueId, before))
+                    knot?.let { tieBack(entity, it) }
+                }, null)
             }
         }
     }
