@@ -12,16 +12,25 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.boxAround
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.command.Action
+import io.pfaumc.pfauprotect.command.EventRef
 import io.pfaumc.pfauprotect.command.LookupQuery
 import io.pfaumc.pfauprotect.command.RowFilter
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
+import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
+import io.pfaumc.pfauprotect.storage.EntityChange
+import io.pfaumc.pfauprotect.storage.EntryCodec
+import io.pfaumc.pfauprotect.storage.rawPut
+import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -334,5 +343,91 @@ class RollbackWindowTest : PlannedRollbacks() {
         val decision = decide(sign, text(standing), { false }, position)
         val left = if (decision.retagged) decision.settled.back?.payloadBefore?.let(::lineOf) else standing
         return left + if (decision.settled.conflict) ", stopped" else ""
+    }
+}
+
+/** What a dispenser put down goes back into it when a rollback takes that away. */
+@ExtendWith(Vanilla::class)
+class DispenserRollbackTest : PlannedRollbacks() {
+    private val diamond = byteArrayOf(9)
+
+    // Bob set off a dispenser that put a cart down, and another whose cart is not in this rollback; a third slot threw its
+    // item out as one.
+    private fun cartPutDown(): UUID {
+        val cart = UUID.randomUUID()
+        val put = EntityChange(5, 64, 6, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, "minecraft:minecart", cart, T0, actor = bob)
+        log.submit(listOf(put))
+        log.drain()
+        fun out(slot: Int, to: Holder) =
+            shared.submit(Transfer(Cause.DISPENSER_EJECT, Container(world, 5, 64, 5, slot), to, diamond, null, 1, T0, actor = bob))
+        out(0, EntitySlot(cart, 16))
+        out(1, EntitySlot(UUID.randomUUID(), 16))
+        out(2, ItemEntityRef(UUID.randomUUID()))
+        shared.drain()
+        return cart
+    }
+
+    private fun slotsRefilled(plans: List<PositionPlan>) = plans.flatMap { p -> p.refills.map { it.at.slot } }
+
+    // The dispenser stands beside its cart: the event of the cart's row alone took the cart and gave nothing back.
+    @Test
+    fun `the rollback of a dispensed cart's own row gives the dispenser its item back`() {
+        cartPutDown()
+        val event = log.entitiesAt(5, 64, 6, 0, Long.MAX_VALUE, 10).rows.single().eventId
+        val query = LookupQuery(event = EventRef(event, 5, 64, 6, T0))
+        val planned = positions(around(RowFilter(shared, query, emptyList(), emptyMap(), rollback = true)))
+        assertEquals(listOf(0), slotsRefilled(planned))
+    }
+
+    // Without a radius the players' rows say where to read, and none of Bob's leads to the dispenser: the cart alone does.
+    // Undone the same way, the cart is brought back and its item goes out again.
+    @Test
+    fun `a dispenser nobody's row leads to gets its item back and gives it up again`() {
+        val cart = cartPutDown()
+        val spots = setOf(WorldBlock(world, 5, 64, 6))
+        fun refills(keeps: RowFilter) =
+            positions(RollbackReader(shared, logs).at(world, spots, Within(0..Long.MAX_VALUE), keeps) as Planned).flatMap { it.refills }
+        val item = refills(rollbackFilter(bob)).single()
+        assertEquals(Container(world, 5, 64, 5, 0) to 1, item.at to item.qty)
+
+        val back = T0 + 1000
+        val nbt = bytesOf(CompoundTag())
+        val taken = EntityChange(
+            5, 64, 6, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:minecart", cart, back, actor = alice, before = nbt,
+        )
+        log.submit(listOf(taken))
+        log.drain()
+        val given = Transfer(Cause.ROLLBACK, Void, item.at, diamond, null, 1, back, actor = alice, reverts = listOf(item.posting))
+        shared.submit(given)
+        shared.drain()
+        assertEquals(listOf(item.at to -1), refills(rollbackFilter(alice, causes = setOf(Cause.ROLLBACK))).map { it.at to it.qty })
+    }
+
+    // The cart must not go while what its dispenser gave up cannot be told.
+    @Test
+    fun `a dispenser's row that cannot be read refuses the rollback of its cart`() {
+        cartPutDown()
+        val item = Container(world, 5, 64, 5, 0)
+        val out = shared.holderEntries(item, 0, Long.MAX_VALUE).single { it.holder == item }
+        val key = EntryCodec.key(item, out.timestamp, out.txId, out.ordinal, shared.registries)
+        closeAll()
+        rawPut(dir.resolve("items"), "entries", key, byteArrayOf(0x07))
+        openPlanes()
+
+        val cartAt = setOf(WorldBlock(world, 5, 64, 6))
+        val read = RollbackReader(shared, logs).at(world, cartAt, Within(0..Long.MAX_VALUE), rollbackFilter(bob))
+        assertTrue(read is Refused)
+    }
+
+    // `action:spawn` takes the first away, so its item goes back; the other's, and what was thrown out, stay as they are.
+    @Test
+    fun `a dispenser gets back what it put down when a narrowed rollback takes that away`() {
+        val cart = cartPutDown()
+
+        val planned = positions(around(rollbackFilter(bob, causes = Action.SPAWN.causes)))
+        assertEquals(listOf(cart), planned.flatMap { p -> p.entities.map { it.uuid } })
+        assertEquals(listOf(0), slotsRefilled(planned))
+        val broken = positions(around(rollbackFilter(bob, causes = Action.BLOCK.causes)))
+        assertEquals(emptyList<Int>(), slotsRefilled(broken))
     }
 }

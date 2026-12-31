@@ -12,6 +12,7 @@ import io.pfaumc.pfauprotect.capture.block.tableIn
 import io.pfaumc.pfauprotect.capture.block.tookTable
 import io.pfaumc.pfauprotect.capture.entity.changedBetween
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
@@ -23,6 +24,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.RocksItemLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
@@ -571,4 +573,52 @@ private fun written(key: String, value: Tag, tag: CompoundTag): Any = when (key)
     "SpawnPotentials" -> (value as? ListTag)?.takeUnless { it.isEmpty() }
         ?: tag.getCompoundOrEmpty("SpawnData").getCompoundOrEmpty("entity").getStringOr("id", "")
     else -> value
+}
+
+/**
+ * What a dispenser put down is the item it gave up: taken away, that goes back in, and brought back by the undoing of a
+ * rollback, it goes out again. The dispenser stands beside it, where no row of a player's or of the entity's event leads
+ * and the words may leave its slots out, so it is found by where the entity's own item came from.
+ */
+internal class Dispensed(private val ledger: RocksItemLog, private val world: UUID, private val toTs: Long) {
+    /** Why the dispensers' part cannot be told, and the entity must not go without it. */
+    var refused: Refused? = null
+        private set
+
+    fun with(entities: List<EntityRow>): List<LedgerEntry> {
+        val found = LinkedHashMap<PostingRef, LedgerEntry>()
+        for (row in entities) {
+            val appeared = row.kind == EntityKind.CREATED && row.cause == Cause.PLACE_ENTITY_ITEM
+            val takenBack = row.kind == EntityKind.REMOVED && row.cause == Cause.ROLLBACK
+            val out = (if (appeared || takenBack) givenUpFor(row.uuid) else null) ?: continue
+            (if (appeared) out else givenBack(out, found.keys))?.let { found[it.ref] = it }
+        }
+        return found.values.toList()
+    }
+
+    private fun givenUpFor(uuid: UUID): LedgerEntry? {
+        val item = EntitySlot(uuid, ENTITY_ITEM_SLOT)
+        val came = read(item, 0..toTs) { it.cause == Cause.DISPENSER_EJECT && it.holder == item }.firstOrNull()
+        val box = (came?.counterparty as? Container)?.takeIf { it.world == world } ?: return null
+        return read(box, came.timestamp..came.timestamp) { it.txId == came.txId && it.counterparty == item }.firstOrNull()
+    }
+
+    // Two carts out of one dispenser went back in by one transaction, each into its slot.
+    private fun givenBack(out: LedgerEntry, taken: Set<PostingRef>): LedgerEntry? {
+        val by = ledger.compensated(listOf(out.ref))[out.ref] ?: return null
+        val back = read(out.holder, out.timestamp..toTs) {
+            it.txId == by && it.qty > 0 && it.itemFormId == out.itemFormId && it.ref !in taken
+        }
+        return back.firstOrNull { it.holder == out.holder } ?: back.firstOrNull()
+    }
+
+    private fun read(holder: Holder, window: LongRange, keep: (LedgerEntry) -> Boolean): List<LedgerEntry> {
+        val page = ledger.holderPage(holder, window.first, window.last, limit = MAX_ROLLBACK_ROWS, keep = keep, steps = WALK_BUDGET)
+        refused = refused ?: when {
+            !page.complete -> tooMuch(History.ITEM, "item walk budget $WALK_BUDGET of $holder")
+            page.unreadable > 0 -> unreadable(page.unreadable)
+            else -> null
+        }
+        return page.entries
+    }
 }

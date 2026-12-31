@@ -30,6 +30,7 @@ import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
+import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.model.block
@@ -233,7 +234,7 @@ internal fun tooMuch(what: History, limit: String): Refused {
     return Refused(what.phrase)
 }
 
-private fun unreadable(count: Int) = refused(
+internal fun unreadable(count: Int) = refused(
     Phrase(
         "$count rows in that window could not be read by this build, and a rollback over part of the " +
             "history would put back part of the place; nothing was done",
@@ -288,15 +289,15 @@ private class Collected(val asked: WorldRead) {
     val spots: MutableSet<Triple<Int, Int, Int>>? = keeps.event?.let { HashSet() }
     val entityRows = ArrayList<EntityRow>()
 
-    // The entities whose appearance is undone.
-    private val takenAway = HashSet<UUID>()
-
     // Every entity's appearance in the window, whatever the filter keeps: what was not there when it opened.
     val created = ArrayList<EntityRow>()
 
     // Every setting back of an entity by an earlier rollback, likewise.
     val setBack = ArrayList<EntityRow>()
     val slots = ArrayList<LedgerEntry>()
+
+    // Of the slots' postings, those that go with an entity undone here, wherever and whatever else is asked.
+    private val alongside = HashSet<PostingRef>()
     val losses = ArrayList<LedgerEntry>()
 
     /** What commands made on the ground. */
@@ -340,7 +341,6 @@ private class Collected(val asked: WorldRead) {
         // A kill CoreProtect knew of came with no NBT to bring the mob back from: it is there to be looked up,
         // and a rollback over it goes on with the rest rather than refusing, or counting, a row it could never undo.
         entities.filterTo(entityRows) { keeps.keeps(it) && it.cause != Cause.CP_ENTITY_KILLED }
-        entityRows.filter { it.kind == EntityKind.CREATED }.mapTo(takenAway) { it.uuid }
         // A rollback's own bringing back is nobody's placing: a frame it put back and the griefer blew up again comes back.
         entities.filterTo(created) { it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }
         entities.filterTo(setBack) { it.kind == EntityKind.CHANGED && it.cause == Cause.ROLLBACK }
@@ -359,15 +359,20 @@ private class Collected(val asked: WorldRead) {
         }
     }
 
+    fun addAlongside(entries: List<LedgerEntry>) {
+        val read = slots.mapTo(HashSet()) { it.ref }
+        entries.filterTo(slots) { alongside.add(it.ref) && it.ref !in read }
+    }
+
+    fun goesAlong(entry: LedgerEntry): Boolean = entry.ref in alongside
+
     // What a block's own break or placing moved, the block itself and its slots, goes back with the block
     // whatever words narrowed the rollback to blocks: `action:block` put a griefed shulker box back empty, and
     // left the box the griefer carried off full. Only a kept row's own: same place, same player, same moment, a
-    // placing's unpacking with the placing and a break's drops with the break. So does what a dispenser put down:
-    // `action:spawn` took the cart away and left the dispenser without one.
+    // placing's unpacking with the placing and a break's drops with the break.
     fun keeps(entry: LedgerEntry): Boolean = keeps.keeps(entry) || when (entry.cause) {
         in ON_PLACE -> carried(entry, placing = true)
         in ON_BREAK -> carried(entry, placing = false)
-        Cause.DISPENSER_EJECT -> (entry.counterparty as? EntitySlot)?.uuid in takenAway
         else -> entry.commandBorn && carried(entry, placing = false)
     }
 
@@ -550,8 +555,12 @@ class RollbackReader(
         }
     }
 
-    private fun planOf(read: Collected): Reading =
-        if (read.unreadable > 0) unreadable(read.unreadable) else Planner(ledger, itemOf, formOf, read).plan(Neighbourhood(ledger, read))
+    private fun planOf(read: Collected): Reading {
+        if (read.unreadable > 0) return unreadable(read.unreadable)
+        val dispensed = Dispensed(ledger, read.asked.world, read.asked.toTs)
+        read.addAlongside(dispensed.with(read.entityRows))
+        return dispensed.refused ?: Planner(ledger, itemOf, formOf, read).plan(Neighbourhood(ledger, read))
+    }
 }
 
 /**
@@ -735,7 +744,7 @@ private class Planner(
     }
 
     private fun ofEvent(entry: LedgerEntry) =
-        read.spots?.let { spots -> entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots } != false
+        read.spots?.let { spots -> entry.standsAt?.let { Triple(it.x, it.y, it.z) } in spots } != false || read.goesAlong(entry)
 
     // A death with nobody behind it is no one's to take back.
     private fun countsAsDeath(row: EntityRow) =
