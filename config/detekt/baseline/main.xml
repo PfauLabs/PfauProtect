@@ -341,7 +341,6 @@
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR) fun onCompost</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDispense</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onFurnaceBurn</ID>
-    <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onSpawn</ID>
     <ID>ReturnCount:BlockMechanisms.kt:BlockMechanismListener$private fun smelted</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) fun onDropItem</ID>
     <ID>ReturnCount:ContainerCapture.kt:ContainerCaptureListener$private fun topHolders: ((Int) -&gt; Holder)?</ID>

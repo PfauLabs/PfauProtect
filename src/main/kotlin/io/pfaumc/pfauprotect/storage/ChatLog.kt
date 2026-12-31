@@ -231,8 +231,9 @@ class ChatLog(dir: Path) : AutoCloseable {
     }
 
     /**
-     * Deletes every line older than [cutoff] and says how many there were; [dryRun] only counts them. Nothing
-     * else hangs on a line, so unlike the planes nothing is kept back.
+     * Deletes every line older than [cutoff] and says how many there were; [dryRun] only counts them. No other
+     * line hangs on one, so unlike the planes nothing is kept back but the names, as the ledger keeps its own:
+     * a number given up would be handed out again.
      */
     fun purgeBefore(cutoff: Long, dryRun: Boolean): Long = gate.reading({ 0 }) {
         // Sequences are kept positive, so the first key of the cutoff's millisecond is at sequence zero.

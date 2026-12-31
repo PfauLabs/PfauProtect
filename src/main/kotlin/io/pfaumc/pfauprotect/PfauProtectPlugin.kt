@@ -555,7 +555,7 @@ class PfauProtectPlugin : JavaPlugin() {
             NestedCaptureListener(ledger, codec, mechanisms),
             BlockMechanismListener(
                 codec, mechanisms, origins, ledger, uncovered::submit, energy, entities, ledger, capture::intend,
-                ::onBlock,
+                ::onBlock, entityCapture::putDown,
             ),
             worldItems,
             // After the capture's own join handler, whose starting point for the player's first pass the

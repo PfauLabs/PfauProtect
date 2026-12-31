@@ -288,6 +288,9 @@ private class Collected(val asked: WorldRead) {
     val spots: MutableSet<Triple<Int, Int, Int>>? = keeps.event?.let { HashSet() }
     val entityRows = ArrayList<EntityRow>()
 
+    // The entities whose appearance is undone.
+    private val takenAway = HashSet<UUID>()
+
     // Every entity's appearance in the window, whatever the filter keeps: what was not there when it opened.
     val created = ArrayList<EntityRow>()
 
@@ -337,6 +340,7 @@ private class Collected(val asked: WorldRead) {
         // A kill CoreProtect knew of came with no NBT to bring the mob back from: it is there to be looked up,
         // and a rollback over it goes on with the rest rather than refusing, or counting, a row it could never undo.
         entities.filterTo(entityRows) { keeps.keeps(it) && it.cause != Cause.CP_ENTITY_KILLED }
+        entityRows.filter { it.kind == EntityKind.CREATED }.mapTo(takenAway) { it.uuid }
         // A rollback's own bringing back is nobody's placing: a frame it put back and the griefer blew up again comes back.
         entities.filterTo(created) { it.kind == EntityKind.CREATED && it.cause != Cause.ROLLBACK }
         entities.filterTo(setBack) { it.kind == EntityKind.CHANGED && it.cause == Cause.ROLLBACK }
@@ -358,10 +362,12 @@ private class Collected(val asked: WorldRead) {
     // What a block's own break or placing moved, the block itself and its slots, goes back with the block
     // whatever words narrowed the rollback to blocks: `action:block` put a griefed shulker box back empty, and
     // left the box the griefer carried off full. Only a kept row's own: same place, same player, same moment, a
-    // placing's unpacking with the placing and a break's drops with the break.
+    // placing's unpacking with the placing and a break's drops with the break. So does what a dispenser put down:
+    // `action:spawn` took the cart away and left the dispenser without one.
     fun keeps(entry: LedgerEntry): Boolean = keeps.keeps(entry) || when (entry.cause) {
         in ON_PLACE -> carried(entry, placing = true)
         in ON_BREAK -> carried(entry, placing = false)
+        Cause.DISPENSER_EJECT -> (entry.counterparty as? EntitySlot)?.uuid in takenAway
         else -> entry.commandBorn && carried(entry, placing = false)
     }
 

@@ -24,6 +24,8 @@ import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
+import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
 import io.pfaumc.pfauprotect.model.LIGHTNING
 import io.pfaumc.pfauprotect.model.Nested
@@ -521,6 +523,28 @@ class RollbackTest : PlannedRollbacks() {
 
         val planned = positions(around(rollbackFilter(bob, causes = Action.BLOCK_BREAK.causes)))
         assertEquals(listOf(16), planned.single().refills.map { it.qty })
+    }
+
+    // Bob set off a dispenser that put a cart down, and another whose cart is not in this rollback. `action:spawn` takes the
+    // first away, so its item goes back; the other's, and what was thrown out as an item, stay as they are.
+    @Test
+    fun `a dispenser gets back what it put down when a narrowed rollback takes that away`() {
+        val cart = UUID.randomUUID()
+        val put = EntityChange(5, 64, 6, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, "minecraft:minecart", cart, T0, actor = bob)
+        log.submit(listOf(put))
+        log.drain()
+        fun out(slot: Int, to: Holder) =
+            shared.submit(Transfer(Cause.DISPENSER_EJECT, Container(world, 5, 64, 5, slot), to, diamond, null, 1, T0, actor = bob))
+        out(0, EntitySlot(cart, 16))
+        out(1, EntitySlot(UUID.randomUUID(), 16))
+        out(2, ItemEntityRef(UUID.randomUUID()))
+        shared.drain()
+
+        val planned = positions(around(rollbackFilter(bob, causes = Action.SPAWN.causes)))
+        assertEquals(listOf(cart), planned.flatMap { p -> p.entities.map { it.uuid } })
+        assertEquals(listOf(0), planned.flatMap { p -> p.refills.map { it.at.slot } })
+        val broken = positions(around(rollbackFilter(bob, causes = Action.BLOCK.causes)))
+        assertEquals(emptyList<Int>(), broken.flatMap { p -> p.refills.map { it.at.slot } })
     }
 
     // Bob turned the page and broke the lectern within the same second. `action:interact` keeps the turn alone, and

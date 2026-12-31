@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.T0
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.attribution.Attribution
 import io.pfaumc.pfauprotect.bob
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.MobInventories
 import io.pfaumc.pfauprotect.capture.item.NestedItems
@@ -250,6 +251,18 @@ class ConfiscationTest : TracedLoot() {
         assertEquals(listOf(Stash(his.copy(slot = 0), 5), Stash(older, 2)), owed.trail.stashes)
         // Written with the debt of an offline player, whose join follows the stashes again from it.
         assertEquals(T0, owed.since)
+    }
+
+    // A dispenser put two carts down and gets both items back. One cart is taken away with its item; the other is not
+    // this rollback's to take, and is asked for its own.
+    @Test
+    fun `what a dispenser put down is not asked for once it is taken away`() {
+        val (gone, stays) = List(2) { EntitySlot(UUID.randomUUID(), ENTITY_ITEM_SLOT) }
+        for (cart in listOf(gone, stays)) log.submit(Transfer(Cause.DISPENSER_EJECT, chest, cart, diamond, null, 1, T0))
+        log.drain()
+
+        val tally = Tally().apply { add(returned(gone to 1, stays to 1).apply { goneAlong += gone }) }
+        assertEquals(mapOf<Taker, Int>(Stored(stays.copy(slot = 0)) to 1), owed(tally))
     }
 
     // A debt with no window behind it has nothing to follow, and the loot bob hid would stay his.

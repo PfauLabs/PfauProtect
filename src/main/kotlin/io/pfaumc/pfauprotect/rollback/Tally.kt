@@ -115,6 +115,9 @@ class Tally {
     // Those of them that go on holding what they hold: a chest put back over another in its place.
     val kept = HashSet<WorldBlock>()
     val traces = ArrayList<Trace>()
+
+    // The slots of what a dispenser put down that is taken away: the item it was goes with it, and nobody has it.
+    val goneAlong = HashSet<Holder>()
     val piles = ArrayList<Fell>()
     val breaks = ArrayList<LedgerEntry>()
 
@@ -191,6 +194,7 @@ class Tally {
         undone += other.undone
         kept += other.kept
         traces += other.traces
+        goneAlong += other.goneAlong
         piles += other.piles
         breaks += other.breaks
         undid += other.undid

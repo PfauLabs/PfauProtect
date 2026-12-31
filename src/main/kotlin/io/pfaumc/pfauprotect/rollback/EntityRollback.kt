@@ -10,8 +10,10 @@ import io.pfaumc.pfauprotect.capture.entity.likedOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.entity.seatsOf
 import io.pfaumc.pfauprotect.capture.entity.snapshotOf
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.storage.BlockLogs
@@ -158,6 +160,7 @@ class EntityRollback(
 
         private fun undoAppearance(alive: Entity?, plan: EntityPlan) {
             if (alive != null) {
+                tally.goneAlong += EntitySlot(plan.uuid, ENTITY_ITEM_SLOT)
                 if (apply) {
                     tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) }
                 } else {

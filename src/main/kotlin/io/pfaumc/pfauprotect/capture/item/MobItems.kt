@@ -28,6 +28,7 @@ import org.bukkit.entity.AbstractHorse
 import org.bukkit.entity.AbstractNautilus
 import org.bukkit.entity.Allay
 import org.bukkit.entity.Armadillo
+import org.bukkit.entity.ArmorStand
 import org.bukkit.entity.Boat
 import org.bukkit.entity.Cat
 import org.bukkit.entity.Chicken
@@ -343,7 +344,10 @@ class MobItemListener(
      * left to its own first reading.
      */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onSummoned(event: EntitySpawnEvent) = summoned(event.entity)
+    fun onSummoned(event: EntitySpawnEvent) {
+        dispensed(event.entity)
+        summoned(event.entity)
+    }
 
     // A boat or a minecart joins the world under an event of its own.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -352,12 +356,12 @@ class MobItemListener(
         summoned(event.vehicle)
     }
 
-    // A cart or a boat a dispenser put down: the server names no reason for it but the default, the one
+    // A cart, a boat or an armour stand a dispenser put down: the server names no reason for it but the default, the one
     // a hand's has too, and what ties it to the dispenser is the note left there for the item to come out
     // of its slot. Taken by the entity, the item is held on it as a hand's is, and the dispenser counts it
     // gone out rather than spent.
     private fun dispensed(entity: Entity) {
-        if (entity !is Minecart && entity !is Boat) return
+        if (entity !is Minecart && entity !is Boat && entity !is ArmorStand) return
         val encoded = codec.encodeOrNull(entity.pickItemStack) ?: return
         val held = EntitySlot(entity.uniqueId, ENTITY_ITEM_SLOT)
         if (origins.claimInto(held, spotOf(entity.location), encoded.key)) bookHeld(entity, ENTITY_ITEM_SLOT, encoded.form)

@@ -591,7 +591,7 @@ internal fun owedFor(
 
 /** What a rollback gave back, as so much asked of whoever has it. */
 private class Claims(private val ledger: RocksItemLog, private val tally: Tally, spent: Spent) {
-    private val given = tally.traces.filter { it.qty > 0 }
+    private val given = tally.traces.filter { it.qty > 0 && it.lead !in tally.goneAlong }
     private val takenBack = tally.traces.filter { it.qty <= 0 }
     private val tracer = Tracer(Histories(ledger, tally.since), spent, undoneHops(takenBack))
     private val trails = Trails(ledger, tracer)
