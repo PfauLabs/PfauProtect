@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.HexFormat
+import java.util.UUID
 
 class ChatLogTest {
     // Reopening loses no line, nor one of two said in the same millisecond.
@@ -41,23 +43,68 @@ class ChatLogTest {
 
         assertEquals("00000000000007d0", key.take(16), "the time, big-endian, then a sequence")
         assertEquals(24, key.length)
-        val expected = "00" + "01" + "000000000000400080000000000000b0" +
-            "00000005" + "world".toByteArray().hex() + "00000001" + "00000040" + "00000002" +
-            "/give".toByteArray().hex()
-        assertEquals(expected, value)
+        // The version and the kind; the numbers of the player and the world; the place, each coordinate a zigzag.
+        assertEquals("01" + "01" + "00" + "01" + "02" + "8001" + "04" + "/give".toByteArray().hex(), value)
+        assertEquals(mapOf(bobHex to "00", "world".toByteArray().hex() to "01"), rawRowsOf(dir, "names"))
     }
 
-    // A hit's victim, damage and confidence sit between the place and the text; the other kinds are as they were.
+    private val aliceHex = alice.toString().replace("-", "")
+    private val bobHex = bob.toString().replace("-", "")
+
+    // A hit's victim, damage and confidence sit between the place and the text.
     @Test
     fun `a hit comes back with whom it struck`(@TempDir dir: Path) {
         val hit = ChatLine(2_000, ChatKind.HIT, bob, "minecraft:wolf", "world", 1, 64, 2, Hit(alice, 7f, Confidence.INFERRED))
         ChatLog(dir).use { it.submit(hit) }
         val value = rawRowsOf(dir, "default").values.single()
-        val expected = "00" + "04" + "000000000000400080000000000000b0" +
-            "00000005" + "world".toByteArray().hex() + "00000001" + "00000040" + "00000002" +
-            alice.toString().replace("-", "") + "40e00000" + "01" + "minecraft:wolf".toByteArray().hex()
+        val expected = "01" + "04" + "00" + "01" + "02" + "8001" + "04" +
+            "02" + "40e00000" + "01" + "minecraft:wolf".toByteArray().hex()
         assertEquals(expected, value)
         ChatLog(dir).use { assertEquals(listOf(hit), it.read(0, Long.MAX_VALUE, 10) { true }) }
+    }
+
+    // The base an older build left has no names in it and spells out every line; those stay, and read beside new ones.
+    @Test
+    fun `lines of the older layout read beside the new ones`(@TempDir dir: Path) {
+        val place = "00000005" + "world".toByteArray().hex() + "00000001" + "ffffffc0" + "00000002"
+        val older = mapOf(
+            "00000000000003e8" + "00000001" to "00" + "01" + bobHex + place + "/give".toByteArray().hex(),
+            "00000000000007d0" + "00000001" to
+                "00" + "04" + bobHex + place + aliceHex + "40e00000" + "01" + "minecraft:wolf".toByteArray().hex(),
+        )
+        rawEdit(dir, listOf("default")) { raw, family ->
+            for ((key, value) in older) raw.put(family("default"), HexFormat.of().parseHex(key), HexFormat.of().parseHex(value))
+        }
+        val lines = listOf(
+            ChatLine(3_000, ChatKind.TOTEM, alice, "", "world_nether", -5, 300, 7, Hit(bob, 2f, Confidence.FACT)),
+            ChatLine(2_000, ChatKind.HIT, bob, "minecraft:wolf", "world", 1, -64, 2, Hit(alice, 7f, Confidence.INFERRED)),
+            ChatLine(1_000, ChatKind.COMMAND, bob, "/give", "world", 1, -64, 2),
+        )
+        ChatLog(dir).use { log ->
+            assertEquals(lines.drop(1), log.read(0, Long.MAX_VALUE, 10) { true })
+            log.submit(lines.first())
+        }
+        ChatLog(dir).use { assertEquals(lines, it.read(0, Long.MAX_VALUE, 10) { true }) }
+        assertEquals(older, rawRowsOf(dir, "default").filterKeys { it in older })
+    }
+
+    // Numbers go on from the ones on disk: one handed out twice would put a line in another player's mouth.
+    @Test
+    fun `a name keeps its number over a restart and a purge`(@TempDir dir: Path) {
+        val players = List(200) { UUID(7, it.toLong()) }
+        val lines = players.mapIndexed { i, player -> ChatLine(1_000L + i, ChatKind.CHAT, player, "line $i", "world") }
+        ChatLog(dir).use { log -> log.importLines(lines.take(100).map { it to 1 }) }
+        ChatLog(dir).use { log ->
+            log.purgeBefore(1_050, dryRun = false)
+            log.importLines(lines.drop(100).map { it to 1 })
+            log.submit(ChatLine(9_000, ChatKind.CHAT, players.first(), "again", "world"))
+        }
+        ChatLog(dir).use { log ->
+            val read = log.read(0, Long.MAX_VALUE, 1_000) { true }.reversed()
+            assertEquals(lines.drop(50), read.dropLast(1))
+            assertEquals(players.first(), read.last().player)
+        }
+        assertEquals((0..200).toList(), rawRowsOf(dir, "names").values.map { ByteReader(HexFormat.of().parseHex(it)).varInt() }.sorted())
     }
 
     // A lookup or a line can arrive while the plugin is being disabled; after the close it meets a base

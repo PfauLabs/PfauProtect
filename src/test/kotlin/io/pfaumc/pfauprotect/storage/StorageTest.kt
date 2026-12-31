@@ -212,9 +212,9 @@ class StorageTest : OneLedger() {
     // Versions 5, 6 and 7 only add families, so an older ledger is opened, given them and stamped anew, with
     // every row it had still there; 6 also indexes the rows it had by chunk and time. Version 8 adds the spot
     // to a value and its entries to the index, but a 7 has the index and no spot rows, so it only gets the stamp.
-    // Version 9 adds the actor index, which no older row belongs in.
+    // Version 9 adds the actor index, which no older row belongs in, and 10 no family at all.
     @Test
-    fun `a version 4 to 8 ledger is widened in place`(@TempDir older: Path) {
+    fun `a version 4 to 9 ledger is widened in place`(@TempDir older: Path) {
         var current = 0L
         reopen { current = storedSchemaOf(dir) }
         val widensFrom = mapOf(
@@ -223,6 +223,7 @@ class StorageTest : OneLedger() {
             6L to everyColumnFamily - "by_chunk" - "by_actor",
             7L to everyColumnFamily - "by_actor",
             8L to everyColumnFamily - "by_actor",
+            9L to everyColumnFamily,
         )
         for ((version, earlier) in widensFrom) {
             val base = older.resolve("v$version")
@@ -614,7 +615,7 @@ class StorageTest : OneLedger() {
     @Test
     fun `a fresh ledger is stamped with the version that matches its families`() {
         reopen {
-            assertEquals(9L, storedSchemaOf(dir))
+            assertEquals(10L, storedSchemaOf(dir))
             assertEquals(everyColumnFamily.sorted(), familiesOf(dir).sorted())
         }
     }
@@ -755,15 +756,19 @@ class StorageTest : OneLedger() {
         assertEquals(4, postings.size)
         val (txKey, packed) = stored.getValue("tx").entries.single()
         assertEquals("%016x".format(nextBefore), txKey, "the id the counter stood at")
-        assertEquals("04", packed.take(2))
-        val unpacked = ArrayList<String>()
-        var at = 2
+        // The marker, four postings, the earliest time; then each one's holder and how long after that it was.
+        val moment = longBytes(T0 + 50).hex()
+        assertEquals("0004" + moment, packed.take(20))
+        val holders = ArrayList<String>()
+        var at = 20
         while (at < packed.length) {
             val length = packed.substring(at, at + 2).toInt(16)
-            unpacked += packed.substring(at + 2, at + 2 + 2 * length)
-            at += 2 + 2 * length
+            holders += packed.substring(at + 2, at + 2 + 2 * length)
+            assertEquals("00", packed.substring(at + 2 + 2 * length, at + 4 + 2 * length))
+            at += 4 + 2 * length
         }
-        assertEquals(postings.sorted(), unpacked.sorted())
+        val whole = holders.mapIndexed { ordinal, holder -> holder + moment + txKey + byteHex(ordinal) }
+        assertEquals(postings.sorted(), whole.sorted())
         assertEquals("%016x".format(nextBefore + 1), stored.getValue("meta")[txIdKey], "the next id to hand out")
     }
 
@@ -1261,7 +1266,7 @@ class StorageTest : OneLedger() {
         assertTrue(openings.all { it.counterparty == Void && it.timestamp == cutoff }, "$openings")
     }
 
-    // The row naming a transaction's postings holds their whole keys, players and places among them: it goes with the
+    // The row naming a transaction's postings names their holders, players and places among them: it goes with the
     // first posting purged, also when the one numbered zero is the newer and stays.
     @Test
     fun `a purge forgets the index of a transaction it takes any posting of`() {
@@ -1290,6 +1295,88 @@ class StorageTest : OneLedger() {
     private fun dropTransfer(ts: Long) = Transfer(
         Cause.DROP_FROM_HAND, aliceInv, ItemEntityRef(UUID.randomUUID()), torch, null, 2, ts, actor = alice, spot = dropAt,
     )
+
+    @Test
+    fun `a spot entry keeps its stored layout`() {
+        log.submit(dropTransfer(T0 + 40))
+        log.drain()
+        reopen {
+            val (index, holder) = spotRows().single()
+            // The world's number, the chunk, then the tail the posting's key ends with.
+            val posting = rawRowsOf(dir, "entries").keys.single { it.endsWith(index.substring(16, 50)) && it.startsWith("00") }
+            assertEquals(posting.dropLast(34), holder)
+        }
+    }
+
+    private fun byteHex(value: Int) = byteArrayOf(value.toByte()).hex()
+
+    // As schema 9 left them: the row of a transaction and the entry of a spot with the whole keys of their postings.
+    private fun rewriteAsSchema9() {
+        val postings = rawRowsOf(dir, "entries").keys
+        val bytes = HexFormat.of()
+        for (txKey in rawRowsOf(dir, "tx").keys) {
+            val own = postings.filter { it.substring(it.length - 18, it.length - 2) == txKey }.sortedBy { it.takeLast(2) }
+            val packed = byteHex(own.size) + own.joinToString("") { byteHex(it.length / 2) + it }
+            rawPut(dir, "tx", bytes.parseHex(txKey), bytes.parseHex(packed))
+        }
+        for ((index, holder) in spotRows()) {
+            val whole = holder + index.substring(16, 50)
+            assertTrue(whole in postings, "$whole is no posting")
+            rawPut(dir, "by_chunk", bytes.parseHex(index), bytes.parseHex(whole))
+        }
+        stampSchema(dir, 9)
+    }
+
+    // Rows are never rewritten, so a base from before schema 10 holds both layouts from then on: whoever reads one has
+    // to read the other to the same answer, and a purge has to take either.
+    @Test
+    fun `rows of schema 9 read as they did beside the new ones`() {
+        fun four(ts: Long) = listOf(
+            Transfer(Cause.CONTAINER_ADD, aliceInv, chest, torch, null, 1, ts, actor = bob),
+            Transfer(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chestUpperSlot, torch, null, 2, ts + 3, actor = bob),
+        )
+        fun transactionAt(ts: Long) = log.holderEntries(aliceInv, ts, ts).single().let(log::transactionEntries)
+        fun drops() = log.boxPage(world, aroundDrop, 0, Long.MAX_VALUE, 10, Steps(1000)) { true }.entries
+        log.submit(four(T0 + 40))
+        log.submit(dropTransfer(T0 + 50))
+        log.drain()
+        val before = transactionAt(T0 + 40)
+        assertEquals(4, before.size)
+        val dropped = drops()
+        val start = log.journalStart()
+        assertEquals(T0 + 40, start)
+        val stored = HashMap<String, Map<String, String>>()
+        reopen {
+            rewriteAsSchema9()
+            for (family in listOf("tx", "by_chunk")) stored[family] = rawRowsOf(dir, family)
+        }
+
+        assertEquals(before, transactionAt(T0 + 40))
+        assertNull(log.transactionEntries(before.first(), 3))
+        assertEquals(before, log.transactionEntries(before.last(), 4))
+        assertEquals(dropped, drops())
+        assertEquals(start, log.journalStart())
+
+        log.submit(four(T0 + 1_040))
+        log.submit(dropTransfer(T0 + 1_050))
+        log.drain()
+        assertEquals(before, transactionAt(T0 + 40))
+        assertEquals(4, transactionAt(T0 + 1_040).size)
+        assertEquals(listOf(T0 + 1_050, T0 + 50), drops().map { it.timestamp })
+        assertEquals(emptyList<String>(), log.sweep(1_000).gaps)
+        reopen {
+            assertEquals(10L, storedSchemaOf(dir))
+            for ((family, rows) in stored) assertEquals(rows, rawRowsOf(dir, family).filterKeys { it in rows }, family)
+        }
+
+        log.purgeBefore(T0 + 500, dryRun = false)
+        assertEquals(listOf(T0 + 1_050), drops().map { it.timestamp })
+        assertEquals(4, transactionAt(T0 + 1_040).size)
+        reopen {
+            assertEquals(1, rawRowsOf(dir, "tx").size)
+            assertEquals(1, spotRows().size)
+        }
+    }
 
     // A holder's walk starts at its window: twenty newer rows past the window's end must not use up a budget of five
     // steps before the one row inside it is reached, read either way.

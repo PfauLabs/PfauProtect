@@ -102,6 +102,53 @@ class CodecTest {
         assertEquals(1, ByteWriter().zigZagInt(-64).toByteArray().size)
     }
 
+    private val everyRowHolder = listOf(
+        PlayerInv(alice, 4), PlayerEquip(playerB, 1), PlayerCursor(alice), PlayerEnder(playerB, 26), CreativeStash(alice, 0),
+        Container(worldA, -30_000_000, -64, 30_000_000, 5), WorldBlock(worldB, 1, 320, -1),
+        EntitySlot(entity, 3), ItemEntityRef(entity), Nested(entity, 7),
+    )
+
+    // Times apart both ways and by more than an int holds; a transaction of an import has a negative number.
+    @Test
+    fun `a transaction's postings come back as the keys they were`() {
+        for (txId in listOf(0L, 42L, -7L)) {
+            val keys = everyRowHolder.mapIndexed { i, holder ->
+                EntryCodec.key(holder, T0 + listOf(0L, 5L, -5L, 5_000_000_000L)[i % 4], txId, i, registries)
+            }
+            for (count in listOf(0, 1, keys.size)) {
+                val some = keys.take(count)
+                val packed = PostingKeys.pack(some)
+                assertEquals(some.map { it.hex() }, PostingKeys.unpack(txId, packed)?.map { it.hex() })
+                assertEquals(some.map { it.hex() }, PostingKeys.unpack(txId, packed, count)?.map { it.hex() })
+                if (count > 0) assertNull(PostingKeys.unpack(txId, packed, count - 1))
+            }
+        }
+        val most = List(EntryCodec.MAX_ORDINAL + 1) { EntryCodec.key(PlayerInv(alice, 0), T0, 1L, it, registries) }
+        assertEquals(most.map { it.hex() }, PostingKeys.unpack(1L, PostingKeys.pack(most))?.map { it.hex() })
+    }
+
+    @Test
+    fun `a transaction's whole keys of before schema 10 still read`() {
+        val one = EntryCodec.key(PlayerInv(alice, 4), T0, 1L, 0, registries)
+        for (count in listOf(0, 1, 127, 128, 256)) {
+            val w = ByteWriter().varInt(count)
+            repeat(count) { w.varInt(one.size).bytes(one) }
+            val read = PostingKeys.unpack(1L, w.toByteArray())
+            assertEquals(List(count) { one.hex() }, read?.map { it.hex() }, "$count keys")
+        }
+    }
+
+    // The two are told apart by length alone, so no holder may be as long as the shortest whole key.
+    @Test
+    fun `a posting cited by its holder and one cited by its whole key are the same posting`() {
+        for (holder in everyRowHolder) {
+            val key = EntryCodec.key(holder, T0, 9L, 3, registries)
+            val tail = key.copyOfRange(key.size - ROW_TAIL_SIZE, key.size)
+            assertEquals(key.hex(), PostingKeys.whole(PostingKeys.identityOf(key), tail).hex(), "$holder")
+            assertEquals(key.hex(), PostingKeys.whole(key, tail).hex(), "$holder")
+        }
+    }
+
     @Test
     fun `truncated and overlong reads fail with a clear error`() {
         assertThrows(IllegalArgumentException::class.java) { ByteReader(ByteArray(0)).byte() }
