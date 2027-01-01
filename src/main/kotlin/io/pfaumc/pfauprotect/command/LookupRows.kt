@@ -53,7 +53,7 @@ internal class LookupRows(
 ) {
     /** A page of [found] as the API's rows, folded and cut as a player's page is. */
     fun pageOf(found: Found, query: LookupQuery): LookupPage {
-        val page = paged(found.lines, query.copy(reach = found.reach))
+        val page = paged(found, query.copy(reach = found.reach))
         // A caller reads rows, not hovers: what a block line took into its hover follows it as rows again.
         val rows = page.runs.flatMap { run ->
             val twins = entryLines(told(run.twins), query.asOf).map { Folded(it, 1, it.fold.amount, it.timestamp) }
@@ -333,7 +333,7 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
                 !Action.REMOVE.takes(entry) -> false
                 chest != null -> fromChest(entry, chest, read.placers)
                 cart == null || taker == null -> false
-                else -> notTheirs(cart, taker, read)
+                else -> notTheirs(cart, taker, entry.timestamp, read)
             }
         }
     }
@@ -347,7 +347,7 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     // A cart or a boat keeps the item it was put down from in a slot of its own, and that row says whose it was: unless a purge
     // took the row and left what was in the slot. Out of a dispenser it is whoever's set that off or had put that there. A
     // donkey has none, nor has what stood there before the plugin.
-    private fun notTheirs(cart: UUID, taker: UUID, read: Seen): Boolean {
+    private fun notTheirs(cart: UUID, taker: UUID, at: Long, read: Seen): Boolean {
         val put = read.carts.getOrPut(cart) {
             ledger.holderPage(EntitySlot(cart, 0), 0, Long.MAX_VALUE, limit = 1, keep = {
                 it.cause in PUT_DOWN && it.qty > 0 || it.cause == Cause.PURGE_OPENING
@@ -359,33 +359,41 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
             return owners.isNotEmpty() && taker !in owners
         }
         val own = read.theirs.getOrPut(taker) { ownOf(taker) }
-        return cart !in own.entities && own.complete
+        return own.complete && own.since[cart]?.let { at < it } != false
     }
 
-    /** What a player put down or tamed, by their own rows: it goes about, and is found by no place. [complete], all of those read. */
-    private class Own(val entities: Set<UUID>, val complete: Boolean)
+    /**
+     * What a player put down or tamed, by their own rows, each with the moment it was theirs from: it goes about, and is found by
+     * no place. [complete], all of those read.
+     */
+    private class Own(val since: Map<UUID, Long>, val complete: Boolean)
 
     private fun ownOf(player: UUID): Own {
         val logs = blocks.worlds.map { blocks.get(it) }
-        val found = HashSet<UUID>()
+        val since = HashMap<UUID, Long>()
         var unread = false
         val reads = logs.mapNotNull { log ->
             log?.byActor(player, 0, Long.MAX_VALUE, 1, HOLDER_STEPS, { false }) { row ->
-                val owned = broughtIn(row) || row.kind in REWRITTEN && (ownedBy(player, row) ?: false.also { unread = true })
-                if (owned) found += row.uuid
+                val from = if (broughtIn(row)) row.timestamp else ownedFrom(player, row) { unread = true }
+                if (from != null) since.merge(row.uuid, from, ::minOf)
                 false
             }
         }
-        return Own(found, !unread && reads.size == logs.size && reads.all { it.complete })
+        return Own(since, !unread && reads.size == logs.size && reads.all { it.complete })
     }
 
     private fun broughtIn(row: EntityRow) = row.kind == EntityKind.CREATED && row.cause != Cause.ROLLBACK
 
-    // Before it was tamed it was nobody's. Null where a snapshot that may say so does not read.
-    private fun ownedBy(player: UUID, row: EntityRow): Boolean? {
-        val tags = listOfNotNull(row.payloadBefore, row.payloadAfter).map { ledger.tagOf(it) }
-        val theirs = tags.any { it?.read("Owner", UUIDUtil.CODEC)?.orElse(null) == player }
-        return theirs.takeIf { it || null !in tags }
+    // Before it was tamed it was nobody's. Null where it is not theirs by this row, [unread] told where a snapshot that may say
+    // so does not read. One that is theirs after such a snapshot may have been theirs before.
+    private inline fun ownedFrom(player: UUID, row: EntityRow, unread: () -> Unit): Long? {
+        if (row.kind !in REWRITTEN) return null
+        val payloads = listOf(row.payloadBefore, row.payloadAfter)
+        val tags = payloads.map { it?.let(ledger::tagOf) }
+        val (was, now) = tags.map { it?.read("Owner", UUIDUtil.CODEC)?.orElse(null) == player }
+        val lost = payloads.zip(tags).any { (payload, tag) -> payload != null && tag == null }
+        if (!was && !now && lost) unread()
+        return if (was || now && lost) 0 else row.timestamp.takeIf { now }
     }
 
     // [looted]: when loot was first made in it since the oldest of the rows; what stood there earlier may have been another
@@ -476,11 +484,12 @@ internal class Paged(val runs: List<Folded>, val more: Boolean)
 internal fun shownOf(found: List<Line>, query: LookupQuery): List<Line> =
     (query.rolledBack?.let { wanted -> found.filter { it.fold.undone == wanted } } ?: found).sortedByDescending { it.timestamp }
 
-internal fun paged(found: List<Line>, query: LookupQuery): Paged {
-    val matched = shownOf(found, query)
+internal fun paged(found: Found, query: LookupQuery): Paged {
+    val matched = shownOf(found.lines, query)
     val runs = folded(matched, query.all)
-    // The read stops before the filter runs, so a cut-short page must say so even when few rows matched.
-    val more = runs.size > query.limit * query.page || matched.size > query.wanted
+    // The read stops before the filter runs, so a cut-short page must say so even when few rows matched. One that saw
+    // everything folded it all into these.
+    val more = runs.size > query.limit * query.page || !found.complete && matched.size > query.wanted
     return Paged(runs.drop(query.limit * (query.page - 1)).take(query.limit), more)
 }
 

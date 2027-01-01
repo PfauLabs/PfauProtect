@@ -323,6 +323,24 @@ class EntityCaptureTest : BothPlanes() {
         assertEquals(Confidence.INFERRED, row.confidence)
     }
 
+    // The rose was put under it that very second, where a rollback had changed the place before: its row is on the way still.
+    @Test
+    fun `a mob that died of a change not written yet names who made it`() {
+        fun change(by: UUID, cause: Cause, at: Long) =
+            log.submit(listOf(BlockChange(3, 83, 3, "minecraft:stone", "minecraft:air", cause, at, actor = by)))
+        change(alice, Cause.ROLLBACK, now - 1_000)
+        log.drain()
+        val mob = dying(ground, 20f, ::fall)
+        capture().onDeath(EntityDeathEvent(mob, stub(DamageSource::class.java), mutableListOf()))
+        tasks.removeFirst()()
+        change(bob, Cause.BLK_PLAYER_BREAK, now)
+        // Whoever tidies up after it is not behind it.
+        change(alice, Cause.BLK_PLAYER_PLACE, now + 60_000)
+        runTasks()
+        log.drain()
+        assertEquals(bob, rowsHere().single { it.uuid == mob.uniqueId }.actor)
+    }
+
     @Test
     fun `a frame that fell off its wall names whoever took the wall away`() {
         log.submit(listOf(BlockChange(3, 64, 2, "minecraft:stone", "minecraft:air", Cause.BLK_PLAYER_BREAK, now, actor = bob)))

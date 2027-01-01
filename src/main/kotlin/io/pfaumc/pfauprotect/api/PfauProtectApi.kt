@@ -205,7 +205,13 @@ data class ChatPage @JvmOverloads constructor(val lines: List<ChatEntry>, val pa
 
 data class PreviewBlocks @JvmOverloads constructor(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
 
-data class PreviewEntities @JvmOverloads constructor(val back: Int, val taken: Int, val reverted: Int, val already: Int, val stopped: Int = 0)
+data class PreviewEntities @JvmOverloads constructor(
+    val back: Int,
+    val taken: Int,
+    val reverted: Int,
+    val already: Int,
+    val stopped: Int = 0,
+)
 
 /**
  * A preview's state: none, running, ready or refused. Ready carries what applying it would do and when the

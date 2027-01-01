@@ -27,9 +27,10 @@ data class BoxPage<T>(val rows: List<T>, val complete: Boolean)
 
 /**
  * The index entries and rows one lookup may step over in one plane, shared by every walk of it: a radius spans many
- * chunks, and a budget each would let one lookup run up thousands of steps.
+ * chunks, and a budget each would let one lookup run up thousands of steps. Those of one walk may be part [of] them: it takes no
+ * more than its own, and leaves the rest to the others.
  */
-class Steps(private var left: Int) {
+class Steps(private var left: Int, private val of: Steps? = null) {
     var ranOut = false
         private set
 
@@ -38,7 +39,7 @@ class Steps(private var left: Int) {
         private set
 
     fun take(): Boolean {
-        if (left <= 0) {
+        if (left <= 0 || of?.take() == false) {
             ranOut = true
         } else {
             left--

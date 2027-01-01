@@ -77,6 +77,9 @@ batch of block rows, just before it, and are read from disk rather than kept in 
   the hand's own diff: the intent then takes the loss of the player's slot it came from (`swappedIn`).
 - A chest cart or boat struck, blown up or killed by command says so before its chest falls out. One that goes any other way
   spills first and is heard of after (`SpillListener`): the piles wait, within that one call, until the removal names the cart.
+- The loot of a chest nobody has opened is rolled by the plugin right before the chest is broken or `/loot` writes into it
+  (`RolledAhead`, `LootTables.kt`), so it is on record as the chest's loot first. Where the chest is left standing as it was, a
+  command refused or a break only asked about, its table is put back and nothing is filed.
 - The form a placed block was built from is a note against its position (`PlacedForms`, `PlacedNotes.kt`): in memory at
   once, in the base through the ledger's writer. What needs the form in the event reads it there (`takeFormsAt`: a blast,
   a piston, a falling block). A command, a rollback and `logChange` only file what they replaced, so they leave a `writeOff` in the

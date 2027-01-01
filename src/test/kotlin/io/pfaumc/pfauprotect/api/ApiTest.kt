@@ -237,6 +237,8 @@ internal class ApiTest : ApiFixture() {
                 actor = by, spot = WorldBlock(world, 1, 64, 1),
             ),
         )
+        // Before he tamed it, it was not his.
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, EntitySlot(donkey, 3), PlayerInv(bob, 0), form, null, 30, T0 - 1_000, actor = bob))
         taken(cart, alice, 1)
         taken(cart, bob, 2)
         taken(donkey, bob, 3)
@@ -275,7 +277,7 @@ internal class ApiTest : ApiFixture() {
         val stolen = listOf("Alice", "Bob").flatMap { name ->
             api().actorActions(LookupRequest(words = "u:$name a:steal"), null).answer().rows.map { it.amount }
         }
-        assertEquals(setOf(2, 4, 5, 8, 22), stolen.toSet())
+        assertEquals(setOf(2, 4, 5, 8, 22, 30), stolen.toSet())
 
         // Asked for around the place: a window's click names no place, and the cart that was opened there does.
         shared.submit(Transfer(Cause.QUICK_MOVE, EntitySlot(cart, 4), PlayerInv(bob, 0), form, null, 12, T0 + 1_000))

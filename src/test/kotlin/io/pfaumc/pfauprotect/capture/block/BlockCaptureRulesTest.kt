@@ -146,6 +146,17 @@ class BlockCaptureRulesTest {
         assertEquals(emptyList<Block>(), sourcesOf(blockIn(blocks, BlockPos(5, 64, 0))) { true })
     }
 
+    // A plank burnt off a pillar of walls: each below it stands lower now, and the third was put back as it stood after.
+    @Test
+    fun `a pillar of walls is looked at all the way down`() {
+        val wall = Blocks.COBBLESTONE_WALL.defaultBlockState()
+        val blocks = (60..64).associate { BlockPos(0, it, 0) to wall } + (BlockPos(0, 59, 0) to Blocks.STONE.defaultBlockState())
+        fun under(y: Int, owned: (Block) -> Boolean = { true }) = wallsUnder(blockIn(blocks, BlockPos(0, y, 0)), owned).map { it.y }
+        assertEquals(listOf(63, 62, 61, 60), under(64))
+        assertEquals(listOf(63, 62), under(64) { it.y > 61 })
+        assertEquals(emptyList<Int>(), under(59))
+    }
+
     // A bucket on a roof at x 0, its lava run east over the edge and along the ground into a pool of lava
     // somebody else poured, with water beside. Taking the bucket away drains its run; the pool, what the
     // pool feeds and the water stay, and nothing over the region border is touched.

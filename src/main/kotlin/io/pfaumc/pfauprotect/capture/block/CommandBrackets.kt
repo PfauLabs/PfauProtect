@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Supplier
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.math.abs
 import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.level.block.state.BlockState as NmsBlockState
 
@@ -83,6 +84,7 @@ private val CommandSourceStack.typedBy: UUID? get() = (bukkitSender as? Player)?
 // How long a command may be away: `/loot` and `/data` hop to what they take from and then to what they write, loading both,
 // and go without a word where the entity they take from is gone by then.
 private const val PATIENCE_NANOS = 60_000_000_000L
+private val GIVEN_UP = CompletableFuture.delayedExecutor(PATIENCE_NANOS, TimeUnit.NANOSECONDS)
 
 // How long what it is to write is read as closely as can be, and how often after that.
 private const val CLOSE_NANOS = 1_000_000_000L
@@ -346,21 +348,26 @@ internal class Difference(
     }
 
     /**
-     * Takes [qty] of what came into the block of [at] out of the movements, the one into that very slot first, as one that
-     * gives [reverts] back. Where so much did not come, as much had left the slot at the same time, and that is added.
+     * Takes [qty] of what came into the block of [at] out of the movements, below zero of what left it, the one of that very
+     * slot first, as one that gives [reverts] back. Where so much did not move, as much had gone the other way at the same
+     * time, and that is added.
      */
     fun takeApart(at: Container, item: ItemKey, qty: Int, reverts: PostingRef): Transfer {
-        val came = moves.filter {
-            it.from == Void && (it.to as? Container)?.copy(slot = at.slot) == at && it.qty >= qty && it.key.form.contentEquals(item.form)
+        val n = abs(qty)
+        fun there(move: Move) = (if (qty > 0) move.to else move.from) as? Container
+        val own = moves.filter {
+            (if (qty > 0) it.from else it.to) == Void && there(it)?.copy(slot = at.slot) == at && it.qty >= n &&
+                it.key.form.contentEquals(item.form)
         }
-        val move = came.firstOrNull { it.to == at } ?: came.firstOrNull()
+        val move = own.firstOrNull { there(it) == at } ?: own.firstOrNull()
         if (move == null) {
-            moves += Move(at, Void, item, qty, emptied, Kind.TRANSFER)
-            return transfer(Move(Void, at, item, qty, filled, made), listOf(reverts))
+            val (into, out) = Move(Void, at, item, n, filled, made) to Move(at, Void, item, n, emptied, Kind.TRANSFER)
+            moves += if (qty > 0) out else into
+            return transfer(if (qty > 0) into else out, listOf(reverts))
         }
-        val rest = Move(move.from, move.to, move.key, move.qty - qty, move.cause, move.kind)
+        val rest = Move(move.from, move.to, move.key, move.qty - n, move.cause, move.kind)
         if (rest.qty > 0) moves[moves.indexOf(move)] = rest else moves -= move
-        return transfer(Move(move.from, move.to, move.key, qty, move.cause, move.kind), listOf(reverts))
+        return transfer(Move(move.from, move.to, move.key, n, move.cause, move.kind), listOf(reverts))
     }
 
     /** The slot movements as one transaction; `reverts` rides on it into the table of compensations. */
@@ -378,8 +385,8 @@ internal class Difference(
 }
 
 /** The loot just rolled into a block that held nothing else. */
-internal fun rolledRows(world: UUID, pos: BlockPos, now: Standing, timestamp: Long): List<Transfer> =
-    Difference(world, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Kind.TRANSFER, null, timestamp)
+internal fun rolledRows(world: UUID, pos: BlockPos, now: Standing, timestamp: Long, actor: UUID? = null): List<Transfer> =
+    Difference(world, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Cause.LOOT_GENERATE, Kind.TRANSFER, actor, timestamp)
         .apply { add(pos, Standing(now.state, now.payload, null), now, blockRow = false) }
         .transfers()
 
@@ -501,21 +508,33 @@ class CommandBrackets(
 
         override fun read(): () -> Unit {
             // `/loot` names one block.
-            if (by.kind == Writes.LOOT) rollIn(BlockPos(area.minX, area.minY, area.minZ))
+            if (by.kind == Writes.LOOT) rollIn()
             val stood = read(area)
-            return { settle(Before(area, stood, moving), by) }
+            return { if (!shut()) settle(Before(area, stood, moving), by) }
         }
 
-        // Filed ahead of the command: what it writes over had come out of the table by then.
-        private fun rollIn(pos: BlockPos) {
-            if (!rollLoot(area.level.getBlockEntity(pos))) return
-            val rolled = rolledRows(area.level.world.uid, pos, standingAt(area.level, pos, codec), System.currentTimeMillis())
-            if (rolled.isNotEmpty()) sink(rolled)
+        private val pos get() = BlockPos(area.minX, area.minY, area.minZ)
+
+        @Volatile
+        private var rolled: RolledAhead? = null
+
+        // Filed ahead of what the command wrote: what that went over had come out of the table by then.
+        private fun rollIn() {
+            val chest = area.level.getBlockEntity(pos)?.takeIf(::lootWaits) ?: return
+            // Another one stood here at the read before.
+            shut()
+            val ahead = RolledAhead(chest, codec, area.level.registryAccess(), area.level.world.uid, actor = null, sink)
+            rolled = ahead
+            // ponytail: a server stopped within that minute, after a command that went without a word, has the loot in the chest
+            // and not on record.
+            GIVEN_UP.execute { area.queue { ahead.shut(area.level.getBlockEntity(pos)) } }
         }
+
+        private fun shut() = rolled?.shut(area.level.getBlockEntity(pos)) == true
 
         // An answer from elsewhere is a refusal by where the command takes from.
         override fun answered(failed: Boolean, file: () -> Unit) {
-            if (area.owned()) file()
+            if (area.owned()) file() else if (rolled != null) area.queue { shut() }
         }
     }
 
@@ -588,6 +607,11 @@ class CommandBrackets(
         fun written(failed: Boolean) {
             val file = stood
             if (cancel() && file != null) watched.answered(failed, file)
+        }
+
+        /** The command broke off. A clone's own bracket files what had gone by then. */
+        fun dropped() {
+            if (births == null) written(failed = true) else cancel()
         }
 
         fun cancel(): Boolean {
@@ -727,7 +751,7 @@ class CommandBrackets(
                 val told = Told(context.source) { failed -> lates.forEach { it.written(failed) } }
                 return original.run(told.runs(context)).also { ran = true }
             } finally {
-                lates.forEach { if (ran) it.returned() else it.cancel() }
+                lates.forEach { if (ran) it.returned() else it.dropped() }
             }
         }
     }

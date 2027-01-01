@@ -10,11 +10,13 @@ import io.pfaumc.pfauprotect.BothPlanes
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.ServerRegistries
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.item.CommandBirths
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Kind
+import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
@@ -47,6 +49,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.storage.loot.BuiltInLootTables
 import net.minecraft.world.phys.Vec2
@@ -408,6 +411,47 @@ class CommandBracketsTest : BothPlanes() {
 
         val row = rolledRows(world, chest.blockPos, Standing(chest.blockState, null, contentsOf(chest, codec)), 5).single()
         assertEquals(listOf(Cause.LOOT_GENERATE, Void, Container(world, 1, 64, 1, 3), 2), listOf(row.cause, row.from, row.to, row.qty))
+    }
+
+    private fun waiting() = object : ChestBlockEntity(BlockPos(1, 64, 1), Blocks.CHEST.defaultBlockState()) {
+        override fun unpackLootTable(player: Player?) {
+            if (lootTable == null) return
+            lootTable = null
+            setItem(3, ItemStack(Items.BONE, 2))
+        }
+    }.apply { setLootTable(BuiltInLootTables.SIMPLE_DUNGEON) }
+
+    // `/loot insert … mine` with nothing there to mine: nobody has opened the chest, and its loot is for whoever does.
+    @Test
+    fun `a chest a command wrote nothing into waits for its loot as before`() {
+        val codec = ItemFormCodec(shared.registries, ServerRegistries.access)
+        val filed = ArrayList<Transfer>()
+        fun ahead(chest: BlockEntity) = RolledAhead(chest, codec, ServerRegistries.access, world, bob) { filed += it }
+        val refused = waiting()
+        val first = ahead(refused)
+        assertFalse(lootWaits(refused))
+        assertTrue(first.shut(refused))
+        assertTrue(lootWaits(refused))
+        assertFalse(first.shut(refused))
+        assertEquals(0, filed.size)
+
+        val written = waiting()
+        val second = ahead(written)
+        written.setItem(3, ItemStack(Items.DIAMOND))
+        assertFalse(second.shut(written))
+        val row = filed.single()
+        assertEquals(
+            listOf(Cause.LOOT_GENERATE, Void, Container(world, 1, 64, 1, 3), 2, bob),
+            listOf(row.cause, row.from, row.to, row.qty, row.actor),
+        )
+        assertEquals(1, written.getItem(3).count)
+        assertFalse(second.shut(written))
+        assertFalse(ahead(waiting()).shut(standing = null), "broken meanwhile")
+        val named = waiting()
+        val third = ahead(named)
+        named.setLootTable(BuiltInLootTables.IGLOO_CHEST)
+        assertFalse(third.shut(named), "changed in something else")
+        assertEquals(3, filed.size)
     }
 
     // Three in a row are carried one to the east: a chest with diamonds, one nobody opened, and dirt, onto a chest with bones.

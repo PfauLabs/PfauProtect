@@ -305,20 +305,22 @@ internal fun Tally.follow(refill: Refill, moved: Int) {
 internal class GivenBack {
     val postings = ArrayList<PostingRef>()
 
-    // Those of them by which a dispenser gets back what it put down.
+    // Those of them by which a dispenser gets back what it put down, or gives it up again.
     private val dispensed = ArrayList<Refill>()
     var marker: ByteArray? = null
 
     /** [landed] where it went into a container, and not away with one. */
     fun add(refill: Refill, landed: Boolean = false) {
         postings += refill.posting
-        if (landed && refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
+        val returned = refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT
+        if (landed && (returned || refill.dispensed)) dispensed += refill
         marker = marker ?: refill.form
     }
 
     /**
-     * What dispensers got back for what they had put down, out of the [difference] and each a transaction of its own: two
-     * stands out of one slot come back to it as one movement, and the undoing of one would take the other's item too.
+     * What dispensers got back for what they had put down, or gave up for it anew, out of the [difference] and each a
+     * transaction of its own: two stands out of one slot come back to it as one movement, and the undoing of one would take the
+     * other's item too.
      */
     fun apart(difference: Difference): List<List<Transfer>> = dispensed.map { refill ->
         postings -= refill.posting

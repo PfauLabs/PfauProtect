@@ -18,6 +18,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.LedgerEntry
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -85,6 +86,10 @@ class CommandUndoTest : PlannedRollbacks() {
         val everywhere = reader.at(world, spots, Within(0..Long.MAX_VALUE), rollbackFilter(alice)) as Planned
         assertEquals(fallen, positions(everywhere).associate { it.at.x to it.gone.dropped })
         assertEquals(setOf<Holder>(loot, same), everywhere.births.mapTo(HashSet()) { it.holder })
+        // Of a door's other half only what fell there is asked for: all she ever made would be too much for it.
+        fun half(x: Int) = OtherHalves(shared, reader, 0..Long.MAX_VALUE, 0..Long.MAX_VALUE, rollbackFilter(alice))
+            .at(log, setOf(WorldBlock(world, x, 64, 1))) as Planned
+        assertEquals(listOf(dropped.uuid) to emptyList<LedgerEntry>(), positions(half(1)).single().gone.dropped to half(1).births)
 
         // The stone Bob set there is no doing of hers, and what she only took off a pile is.
         log.submit(listOf(BlockChange(5, 64, 1, AIR, STONE, Cause.BLK_PLAYER_PLACE, T0, actor = bob)))

@@ -980,7 +980,10 @@ class EntityCapture(
             }
             if (around.isEmpty()) return@later write(culprit.by)
             offThread {
-                val changed = around.firstNotNullOfOrNull { attribution.journalRemoverAt(it, Settings.freshMillis) }
+                // The change it died of may have been made in the same second and wait to be written still. A disk that refuses
+                // is no reason to lose the death.
+                runCatching(log::drain)
+                val changed = around.firstNotNullOfOrNull { attribution.journalRemoverAt(it, Settings.freshMillis, asOf = now) }
                 if (changed != null) write(changed.inferred()) else if (worth) write(culprit.by)
             }
         }

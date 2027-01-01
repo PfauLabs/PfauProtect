@@ -508,18 +508,19 @@ class Runner(
             total.count(found.hands.moves)
             // What the chunks did is read below: which postings it gave back, and what it put where.
             if (apply) ledger.drain()
-            val spent = Spent(ledger.asked())
+            val settled = ledger.settledOnce()
+            val spent = Spent(ledger.asked(settled))
             val ended = maxOf(System.currentTimeMillis(), total.stamp)
             val undoing = Undoing(ledger, total.undid, found.hands.undone, order, spent)
             if (apply) ledger.fileRun(RunNote(order.run, ended, actor, undoing.undoes))
             // The dead first: what a killer passed on is somebody's loss before it is where a thief's debt may be looked for.
             val fallen = found.plans.flatMap { plan ->
-                plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent) }
+                plan.deaths.distinctBy { it.eventId to it.uuid }.map { Fallen(ledger, it, plan.world, spent, settled) }
             }.map { it to it.restitution() }
             val births = found.plans.flatMap { it.births }
             total.births += births
             val paid = { item: Owed, share: Share, from: Holder -> if (apply) confiscations.notePaid(item, share, from, order) }
-            val owed = merged(owedFor(ledger, total, spent, paid) + undoing.owed)
+            val owed = merged(owedFor(ledger, total, spent, settled, paid) + undoing.owed)
             if (!ask.wanted()) return ask.done(DROPPED)
             carryOut(undoing)
             // What earlier rollbacks gave back to players or took from them, with what crossed hands in this one.

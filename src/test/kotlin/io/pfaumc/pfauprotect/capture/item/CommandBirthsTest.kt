@@ -71,6 +71,22 @@ class CommandBirthsTest {
         }
     }
 
+    // A grief of somebody's far away goes on while the clone waits for its region.
+    @Test
+    fun `what gives way far from where a command is due is not the command's`() {
+        val due = CommandBirths.Area(there, BoundingBox(100, 64, 100, 103, 66, 103), Cause.CMD_CLONE_CONTAINER, alice, javaClass.name)
+        CommandBirths.await(due)
+        try {
+            assertEquals(alice, CommandBirths.behind(there, 110, 90)?.actor)
+            assertNull(CommandBirths.behind(there, 400, 100))
+            assertNull(CommandBirths.behind(there, 100, 400))
+            assertNull(CommandBirths.behind(here, 100, 100))
+        } finally {
+            CommandBirths.written(due)
+        }
+        CommandBirths.during(listOf(area(there, 100))) { assertEquals(alice, CommandBirths.behind(there, 400, 400)?.actor) }
+    }
+
     // Two of them hop to one place at once, and which gets there first is not theirs to say.
     @Test
     fun `what drops where two authors' commands are due is nobody's`() {

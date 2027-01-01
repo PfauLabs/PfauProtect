@@ -20,6 +20,7 @@ import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.model.wornOf
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.SettledOnce
 import java.util.UUID
 import kotlin.math.abs
 
@@ -76,11 +77,13 @@ internal class HandReader(
     private val outward: Boolean,
     private val keeps: (LedgerEntry) -> Boolean,
 ) {
-    private val spent = Spent(ledger.asked())
+    // One read for all the players.
+    private val settled = ledger.settledOnce()
+    private val spent = Spent(ledger.asked(settled))
 
     /** Null when the window holds more than one rollback reads. Off the region thread. */
     fun movesOf(player: UUID): List<HandMove>? {
-        val histories = Histories(ledger, window.first)
+        val histories = Histories(ledger, window.first, settled)
         val undoable = (handRows(player) ?: return null).filter { undoable(it, player) }
         // A mark covers the whole posting while a rollback gave back only what was left of it after pairing, so the
         // pairing keeps the postings already given back: dropped from it, their paired half would be undone again.
@@ -320,8 +323,9 @@ internal class Fallen(
     // Where it happened; the row does not say which world.
     private val world: UUID? = null,
     spent: Spent = Spent(),
+    settled: SettledOnce = ledger.settledOnce(),
 ) {
-    private val histories = Histories(ledger, death.timestamp)
+    private val histories = Histories(ledger, death.timestamp, settled)
     private val losses = Losses(ledger, death.uuid, histories, spent)
     private val read = death.drops.distinct().associateWith { histories.rowsOf(ItemEntityRef(it)) }
 

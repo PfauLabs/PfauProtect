@@ -238,7 +238,7 @@ internal class LookupView(private val names: Names) {
         }
         val placed = place?.let { title.append(Ui.text(" ")).append(it) } ?: title
         if (query.count) return summary(sender, countedRows(found.lines, query), found.complete, placed)
-        val page = paged(found.lines, query)
+        val page = paged(found, query)
         val stopped = stoppedWords(query, pages)
         if (page.runs.isEmpty()) return nothingFound(sender, found.complete, stopped, placed)
         val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }

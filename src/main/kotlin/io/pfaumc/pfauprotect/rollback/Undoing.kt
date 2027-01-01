@@ -27,6 +27,7 @@ import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.storage.RunNote
+import io.pfaumc.pfauprotect.storage.SettledOnce
 import java.util.UUID
 import kotlin.math.abs
 
@@ -128,7 +129,12 @@ private class Pending(val item: OwedItem) {
 }
 
 /** What the rollbacks undone here left on record. */
-private class Earlier(private val ledger: RocksItemLog, private val undid: List<Undid>, private val order: Order) {
+private class Earlier(
+    private val ledger: RocksItemLog,
+    private val undid: List<Undid>,
+    private val order: Order,
+    private val settled: SettledOnce,
+) {
     private val runs: Map<Long, List<RunNote>> = undid.map { it.at }.distinct().associateWith(ledger::runsAt)
     private val records = HashMap<Pair<Long, Holder>, List<Settlement>>()
     private val pool = Spent()
@@ -136,7 +142,7 @@ private class Earlier(private val ledger: RocksItemLog, private val undid: List<
     // What was taken out of the places this undoing puts something back into.
     private val outOf: List<Settlement> by lazy {
         val places = undid.filter { it.qty > 0 }.mapTo(HashSet()) { it.place }
-        if (places.isEmpty()) emptyList() else ledger.settledOutOf(places)
+        settled.outOf(places)
     }
 
     private val all: List<RunNote> by lazy(ledger::runs)
@@ -263,10 +269,9 @@ internal class Undoing(
     private val spent: Spent,
     private val hands: Boolean = false,
 ) {
-    private val earlier = Earlier(ledger, undid, order)
-
-    // One read for everybody followed here.
-    private val settled = lazy(ledger::settledBySource)
+    // One read for everybody followed here, and of its own: what a join settles until its debts are claimed is to be in it.
+    private val settled = ledger.settledOnce()
+    private val earlier = Earlier(ledger, undid, order, settled)
     private val notes = earlier.lastOf(noted)
 
     // What a command made is a place of its own, and is undone with the places.

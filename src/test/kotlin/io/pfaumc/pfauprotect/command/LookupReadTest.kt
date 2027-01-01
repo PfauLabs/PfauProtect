@@ -131,6 +131,14 @@ class LookupReadTest : BothPlanes() {
         assertTrue(second.none { it.contains("block.minecraft.tnt") }, "$second")
     }
 
+    @Test
+    fun `a run that took in everything there is is the last page`() {
+        repeat(10) { log.submit(listOf(BlockChange(10, 64, -3, STONE, AIR, Cause.BLK_TNT, T0 + 1000 + it))) }
+        log.drain()
+        val lines = said(LookupQuery(rows = 1))
+        assertTrue(lines.last().contains("page 1, the last"), "$lines")
+    }
+
     // The block plane's read of one place stops at a count before the filter too: more blasts over the one placement
     // asked for than the deepest read takes (4096) leave it behind the cut, which has to be said rather than answered
     // "nothing recorded".

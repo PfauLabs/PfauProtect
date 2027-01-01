@@ -13,6 +13,7 @@ import io.pfaumc.pfauprotect.attribution.FLOWING_CAUSES
 import io.pfaumc.pfauprotect.attribution.Falling
 import io.pfaumc.pfauprotect.attribution.LIQUIDS
 import io.pfaumc.pfauprotect.attribution.POURING_CAUSES
+import io.pfaumc.pfauprotect.attribution.Pour
 import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.attribution.carryFall
 import io.pfaumc.pfauprotect.attribution.culprit
@@ -688,7 +689,7 @@ class BlockDestructionListener(
             entity != null -> litByEntity(block, lit, entity)
             // Lava sets fire on a random tick, and nothing else announces the fire it puts down.
             event.cause == BlockIgniteEvent.IgniteCause.LAVA ->
-                lavaLit(block, lit, event.ignitingBlock?.let(::pouredBy))
+                lavaLit(block, lit, event.ignitingBlock?.let { pouredBy(listOf(it)) })
         }
     }
 
@@ -739,7 +740,7 @@ class BlockDestructionListener(
     private fun takenUp(source: CraftBlock) {
         val state = source.blockState
         if (state.block !is LiquidBlock || !state.fluidState.isSource) return
-        val by = pouredBy(source).culprit() ?: return
+        val by = pouredBy(listOf(source)).culprit() ?: return
         val world = source.world
         val run = ranFrom(source.position, source.level::getBlockState) { Bukkit.isOwnedByCurrentRegion(world, it.x shr 4, it.z shr 4) }
         for ((at, ran) in run) attribution.placed(WorldBlock(world.uid, at.x, at.y, at.z), ran.asBlockData().asString, by)
@@ -899,7 +900,7 @@ class BlockDestructionListener(
             if (to.type.isAir && by != null && by.culprit() != null) flowed(to, by)
             return
         }
-        defer(to, to.blockData, Cause.BLK_LIQUID_DESTROY, by ?: pouredBy(from))
+        defer(to, to.blockData, Cause.BLK_LIQUID_DESTROY, by ?: pouredBy(listOf(from)))
     }
 
     /**
@@ -920,7 +921,7 @@ class BlockDestructionListener(
 
     // Who hardened this. While a command runs it is the command's: the liquid it set down has no row yet.
     internal fun formedBy(block: Block, before: String): Attributed? {
-        val command = CommandBirths.behind(block.world.uid) ?: return metBy(block, before)
+        val command = CommandBirths.behind(block.world.uid, block.x, block.z) ?: return metBy(block, before)
         return command.actor?.let(::Attributed)
     }
 
@@ -932,25 +933,26 @@ class BlockDestructionListener(
     private fun metBy(block: Block, before: String): Attributed? {
         val liquids = (listOf(block) + SIX_FACES.map(block::getRelative)).filter { isLiquid(it.type) }
         return attribution.latestPlacer(liquids.map { positionOf(it) to it.blockData.asString } + (positionOf(block) to before))
-            ?: liquids.firstNotNullOfOrNull { pouredBy(it) }
+            ?: pouredBy(liquids)
     }
 
     /**
-     * Who poured the liquid acting now. Lava runs on long after its bucket's note ran out, but the source
-     * still has the bucket's row; a find is noted again so the chain carries on as from a fresh pour. One
-     * seek per source, only where a row is about to be written anyway.
+     * Who poured one of the liquids acting now. Lava runs on long after its bucket's note ran out, but the source
+     * still has the bucket's row. One pass over the journal for them all, only where a row is about to be written anyway.
      */
-    private fun pouredBy(liquid: Block): Attributed? {
-        val at = positionOf(liquid)
-        val standing = liquidOf((liquid as CraftBlock).blockState)
-        attribution.placerAt(at, standing)?.let { return it }
-        // Its own flow row first: lava that ran far from its bucket is past any walk back to the source.
-        val found = attribution.journalPlacerAt(at, standing, FLOWING_CAUSES)
-            ?: sourcesOf(liquid).firstNotNullOfOrNull {
-                attribution.journalPlacerAt(positionOf(it), it.blockData.asString, POURING_CAUSES)
+    private fun pouredBy(liquids: List<Block>): Attributed? {
+        val states = liquids.associateWith { liquidOf((it as CraftBlock).blockState) }
+        states.firstNotNullOfOrNull { (liquid, standing) -> attribution.placerAt(positionOf(liquid), standing) }?.let { return it }
+        val pours = states.asSequence().flatMap { (liquid, standing) ->
+            val at = positionOf(liquid)
+            // Its own flow row first: lava that ran far from its bucket is past any walk back to the source.
+            sequenceOf(Pour(at, standing, FLOWING_CAUSES)) + sequence {
+                for (source in sourcesOf(liquid)) {
+                    if (source != liquid) yield(Pour(at, standing, POURING_CAUSES, positionOf(source), source.blockData.asString))
+                }
             }
-        found.noted()?.let { attribution.placed(at, standing, it) }
-        return found
+        }
+        return liquids.firstOrNull()?.let { attribution.journalPourer(it.world.uid, pours) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1197,7 +1199,7 @@ class BlockDestructionListener(
     // Whoever took away what held this block. What falls while a command runs is the command's: its own row is filed only
     // once it is through, and a console's names nobody rather than whoever dug there before.
     private fun underminerOf(block: Block): Attributed? {
-        val command = CommandBirths.behind(block.world.uid)
+        val command = CommandBirths.behind(block.world.uid, block.x, block.z)
             ?: return crowderOf(block) ?: attribution.supportRemoverAt(positionOf(block))
         return command.actor?.let(::Attributed)
     }
@@ -1231,6 +1233,7 @@ class BlockDestructionListener(
             val next = near.getRelative(face)
             if (next != block && Bukkit.isOwnedByCurrentRegion(next) && shapedNow(next)) watched += next
         }
+        watched += watched.flatMap { wallsUnder(it) }
         for (near in watched) {
             val before = near.blockData
             val there = positionOf(near)
@@ -1403,8 +1406,9 @@ class BlockDestructionListener(
         if (commanded(block)) return
         val by = underminerOf(block)
         // The drops follow inside this call, while the support's read-back may still hold the position.
-        if (!readBacks.settled(positionOf(block))) dropsOf(block, Cause.BLK_FADE, by)
+        val drops = !readBacks.settled(positionOf(block))
         defer(block, block.blockData, Cause.BLK_FADE, by, expectsDrops = false)
+        if (drops) dropsOf(block, Cause.BLK_FADE, by)
     }
 
     // Everything an explosion took away, plus the positions the exploding block itself vacated before
@@ -1701,6 +1705,8 @@ class BlockDestructionListener(
      */
     private fun dropsOf(block: Block, cause: Cause, by: Attributed?, boxOwner: UUID? = null, reach: Double = SPAWN_REACH) {
         val at = positionOf(block)
+        // After the block's own row was read: a rollback puts it back with its loot still to be rolled.
+        rolledAhead(block, codec, by.culprit(), sink)?.shut(standing = null)
         expectDrops(origins, codec, block, cause, by.culprit(), boxOwner, reach, tag = at)
         if (!plugin.isEnabled) return
         plugin.server.regionScheduler.runDelayed(plugin, block.location, {

@@ -3,6 +3,7 @@ import io.pfaumc.pfauprotect.Settings
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.rocks.BLOOM_BITS_PER_KEY
 import io.pfaumc.pfauprotect.storage.rocks.BaseGate
 import io.pfaumc.pfauprotect.storage.rocks.COLD_WRITE_BUFFER_BYTES
@@ -15,6 +16,7 @@ import io.pfaumc.pfauprotect.storage.rocks.compactionDebt
 import io.pfaumc.pfauprotect.storage.rocks.compressed
 import io.pfaumc.pfauprotect.storage.rocks.forEachRow
 import io.pfaumc.pfauprotect.storage.rocks.forEachUnder
+import io.pfaumc.pfauprotect.storage.rocks.lastUnderEach
 import io.pfaumc.pfauprotect.storage.rocks.openingOptions
 import io.pfaumc.pfauprotect.storage.rocks.seekKey
 import io.pfaumc.pfauprotect.storage.rocks.tableIn
@@ -638,6 +640,12 @@ class BlockLog(
             false
         }
         BlockStanding(row, torn = found && row == null)
+    }
+
+    /** [standingAt] of each place in turn, until [step] says stop; one without a row, or whose row cannot be read, is passed over. */
+    internal fun <P> standingAmong(places: Sequence<P>, at: (P) -> WorldBlock, step: (P, BlockRow) -> Boolean) = gate.reading({ }) {
+        val prefix = { place: P -> at(place).let { BlockCodec.positionPrefix(it.x, it.y, it.z) } }
+        db.lastUnderEach(rowsCf, places, prefix) { place, key, value -> blockRow(key, value)?.let { step(place, it) } ?: true }
     }
 
     /**

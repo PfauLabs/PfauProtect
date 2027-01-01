@@ -59,6 +59,27 @@ internal inline fun RocksDB.forEachUnder(
     }
 }
 
+// The last row under the [prefix] of each place in turn, all through one iterator, until [action] says stop. The places are
+// asked for one at a time: what is not got to is not even looked for.
+internal inline fun <P> RocksDB.lastUnderEach(
+    cf: ColumnFamilyHandle,
+    places: Sequence<P>,
+    prefix: (P) -> ByteArray,
+    action: (P, ByteArray, ByteArray) -> Boolean,
+) {
+    ReadOptions().setTotalOrderSeek(true).use { options ->
+        newIterator(cf, options).use { iter ->
+            for (place in places) {
+                val under = prefix(place)
+                iter.seekForPrev(lastUnder(under))
+                // As in forEachUnder: a place whose row could not be read looks like one that has none.
+                if (!iter.isValid) iter.status()
+                if (iter.isValid && iter.key().startsWith(under) && !action(place, iter.key(), iter.value())) return
+            }
+        }
+    }
+}
+
 // Every row of a family in key order. Read once and not kept in the block cache, where a whole family would push out
 // what lookups had read.
 internal inline fun RocksDB.forEachRow(cf: ColumnFamilyHandle, action: (ByteArray, ByteArray) -> Unit) {
