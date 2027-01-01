@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Ui
@@ -61,6 +62,7 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -91,7 +93,23 @@ class Confiscations(
     private val ledger = journal.ledger
     private val capture = captures.slots
     private val tools = Tools(plugin, ledger, codec, captures, sink = sink)
-    private val giving = Giving(tools)
+
+    // Whom it is about to ask: a rollback may give one of the dead back their things one by one.
+    private val asked: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+
+    private val giving = Giving(tools) { dead ->
+        // Back to life before it was on the list, they were asked for nothing then. Still dead, they are asked as they come back.
+        val id = dead.uniqueId
+        val over = Runnable { asked -= id }
+        if (plugin.isEnabled && asked.add(id)) {
+            val ask = { _: ScheduledTask ->
+                // Before the list is read: whatever goes on it from now on asks anew.
+                over.run()
+                if (!dead.isDead) collect(dead, delay = 1)
+            }
+            dead.scheduler.runDelayed(plugin, ask, over, RESPAWN_DELAY_TICKS) ?: over.run()
+        }
+    }
     internal val hands = HandWork(tools, giving)
     internal val words = Words(tools)
     internal val reach = Reach(plugin, journal.blocks)
@@ -631,8 +649,20 @@ internal class Gift(
     val answer: Answer? = null,
 )
 
-/** Puts items out of nothing into players' hands, or on the list of what they are owed. */
-internal class Giving(private val tools: Tools) {
+private fun gaveBack(what: String, player: String, left: Int) = if (left > 0) {
+    Phrase(
+        "  gave back $what to $player; $left more once they respawn or join again.",
+        "  возвращено $what игроку $player; ещё $left после возрождения или при следующем входе.",
+    )
+} else {
+    Phrase("  gave back $what to $player.", "  возвращено $what игроку $player.")
+}
+
+/**
+ * Puts items out of nothing into players' hands, or on the list of what they are owed. [waits] is told of who was dead when
+ * they were to get something, once that is on the list.
+ */
+internal class Giving(private val tools: Tools, private val waits: (Player) -> Unit = {}) {
     private val ledger = tools.ledger
     private val codec = tools.codec
 
@@ -775,9 +805,10 @@ internal class Giving(private val tools: Tools) {
         // While a creative stash stands the slots hold the creative set, which leaving creative throws away: what is
         // given goes into the stash instead, and its rows are written here (the pass sees no slot change).
         val stashed = hasStash(player)
+        val dead = player.isDead
         val left = when {
             // The game empties the hands of the dead as they come back to life.
-            player.isDead -> gift.qty
+            dead -> gift.qty
             stashed -> toStash(player, made, gift, order.actor)
             else -> fill(player.inventory, made, gift)
         }
@@ -789,22 +820,19 @@ internal class Giving(private val tools: Tools) {
         val rest = got(player, gift, added, form)
         if (left > 0) {
             val later = Gift(gift.formId, left, gift.kept.after(added), gift.asOf, rest)
-            tools.filing(order.errands.one { owe(player.uniqueId, later, order) })
+            tools.filing(
+                order.errands.one {
+                    owe(player.uniqueId, later, order)
+                    if (dead) waits(player)
+                },
+            )
         }
         val change = gift.answer?.swap?.takeIf { added > 0 && it.gaveQty > 0 }
         if (change != null) {
             Pursuit(tools, this, order).fromPlayer(player, listOf(Owed(Carrier(player.uniqueId), change.gaveForm, change.gaveQty)))
         }
         val name = tools.name(gift.formId)
-        val message = if (left > 0) {
-            Phrase(
-                "  gave back $added $name to ${player.name}; $left more once they respawn or join again.",
-                "  возвращено $added $name игроку ${player.name}; ещё $left после возрождения или при следующем входе.",
-            )
-        } else {
-            Phrase("  gave back $added $name to ${player.name}.", "  возвращено $added $name игроку ${player.name}.")
-        }
-        tools.tell(order, message)
+        tools.tell(order, gaveBack("$added $name", player.name, left))
         for (missed in order.missing.claim(player.uniqueId, gift.formId, added)) missed.pursuit.fromPlayer(player, listOf(missed.item))
     }
 

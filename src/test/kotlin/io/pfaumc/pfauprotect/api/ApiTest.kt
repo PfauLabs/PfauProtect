@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -53,6 +54,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 
+// A wait for another thread that never comes fails the test rather than hangs the run.
+@Timeout(120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 internal class ApiTest : ApiFixture() {
     @Test
     fun `a lookup row says who did what to which thing where`() {
@@ -226,7 +229,10 @@ internal class ApiTest : ApiFixture() {
             ),
         )
         row(EntityKind.CREATED, cart, alice)
-        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
+        val his = bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) })
+        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), his)
+        // He closed it since: his before and after.
+        row(EntityKind.CHANGED, donkey, bob, his, his)
         log.drain()
         fun taken(from: UUID, by: UUID, qty: Int) = shared.submit(
             Transfer(
@@ -234,6 +240,8 @@ internal class ApiTest : ApiFixture() {
                 actor = by, spot = WorldBlock(world, 1, 64, 1),
             ),
         )
+        // Before he tamed it, it was not his.
+        shared.submit(Transfer(Cause.CONTAINER_REMOVE, EntitySlot(donkey, 3), PlayerInv(bob, 0), form, null, 30, T0 - 1_000, actor = bob))
         taken(cart, alice, 1)
         taken(cart, bob, 2)
         taken(donkey, bob, 3)
@@ -272,7 +280,7 @@ internal class ApiTest : ApiFixture() {
         val stolen = listOf("Alice", "Bob").flatMap { name ->
             api().actorActions(LookupRequest(words = "u:$name a:steal"), null).answer().rows.map { it.amount }
         }
-        assertEquals(setOf(2, 4, 5, 8, 22), stolen.toSet())
+        assertEquals(setOf(2, 4, 5, 8, 22, 30), stolen.toSet())
 
         // Asked for around the place: a window's click names no place, and the cart that was opened there does.
         shared.submit(Transfer(Cause.QUICK_MOVE, EntitySlot(cart, 4), PlayerInv(bob, 0), form, null, 12, T0 + 1_000))
@@ -605,12 +613,24 @@ internal class ApiTest : ApiFixture() {
         try {
             val blind = api(ask = { _, permission -> permission != "pfauprotect.coordinates" }).apply { worldIdOf = { world } }
             val told = blind.chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer().lines.single().text
-            assertFalse("11" in told, told)
+            assertTrue(listOf("11", "64", "12").none { it in told }, told)
             val seen = api(ask = { _, _ -> true }).chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer()
             assertEquals("/pp tp 11 64 12 world", seen.lines.single().text)
         } finally {
             Settings.hideCoordinates = before
         }
+    }
+
+    // A plugin built against the jar before these got their last field makes them without it.
+    @Test
+    fun `what the api hands out can be made as before its newest fields`() {
+        val int = Int::class.java
+        val yes = Boolean::class.java
+        val list = List::class.java
+        LookupPage::class.java.getConstructor(list, int, yes, yes, list)
+        ChatPage::class.java.getConstructor(list, int, yes)
+        PreviewBlocks::class.java.getConstructor(int, int, int)
+        PreviewEntities::class.java.getConstructor(int, int, int, int)
     }
 
     // An online player whose own thread runs what is given to it at once.

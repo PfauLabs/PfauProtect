@@ -126,7 +126,7 @@ internal fun showContents(player: Player, payload: Long, contents: Stored) {
             ActionButton.create(face(stack), name(stack), CELL_WIDTH, DialogAction.staticAction(ClickEvent.runCommand("$grid $slot")))
         }
     }
-    val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, CELL_WIDTH * 3, null)
+    val close = ActionButton.create(Ui.text(Texts.close), null, CELL_WIDTH * 3, null)
     val base = DialogBase.builder(heading(contents)).build()
     val type = DialogType.multiAction(cells).exitAction(close).columns(contents.columns).build()
     player.showDialog(Dialog.create { it.empty().base(base).type(type) })
@@ -147,7 +147,7 @@ internal fun showItem(player: Player, payload: Long, contents: Stored, slot: Int
         100,
         DialogAction.staticAction(ClickEvent.runCommand(contentsLink(payload))),
     )
-    val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, 100, null)
+    val close = ActionButton.create(Ui.text(Texts.close), null, 100, null)
     // Escape runs the second button of a confirmation, which is Close.
     player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.confirmation(back, close)) })
 }

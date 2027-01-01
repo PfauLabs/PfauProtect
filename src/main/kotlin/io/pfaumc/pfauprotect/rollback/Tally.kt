@@ -305,24 +305,26 @@ internal fun Tally.follow(refill: Refill, moved: Int) {
 internal class GivenBack {
     val postings = ArrayList<PostingRef>()
 
-    // Those of them by which a dispenser gets back what it put down.
-    private val dispensed = ArrayList<Refill>()
+    // Those of them by which a dispenser gets back what it put down, or gives it up again, and how much did.
+    private val dispensed = ArrayList<Pair<Refill, Int>>()
     var marker: ByteArray? = null
 
-    /** [landed] where it went into a container, and not away with one. */
-    fun add(refill: Refill, landed: Boolean = false) {
+    /** [landed], how much of it went into a container, and not away with one: below zero, out of it. */
+    fun add(refill: Refill, landed: Int = 0) {
         postings += refill.posting
-        if (landed && refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
+        val returned = refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT
+        if (landed != 0 && (returned || refill.dispensed)) dispensed += refill to landed
         marker = marker ?: refill.form
     }
 
     /**
-     * What dispensers got back for what they had put down, out of the [difference] and each a transaction of its own: two
-     * stands out of one slot come back to it as one movement, and the undoing of one would take the other's item too.
+     * What dispensers got back for what they had put down, or gave up for it anew, out of the [difference] and each a
+     * transaction of its own: two stands out of one slot come back to it as one movement, and the undoing of one would take the
+     * other's item too.
      */
-    fun apart(difference: Difference): List<List<Transfer>> = dispensed.map { refill ->
+    fun apart(difference: Difference): List<List<Transfer>> = dispensed.map { (refill, n) ->
         postings -= refill.posting
-        listOf(difference.takeApart(refill.at, ItemKey(refill.form, refill.damage), refill.qty, refill.posting))
+        listOf(difference.takeApart(refill.at, ItemKey(refill.form, refill.damage), n, refill.posting))
     }
 }
 
@@ -374,8 +376,9 @@ internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Held
     if (moved > 0) {
         // What went in and came out again leaves the container as it was: nothing moves to carry
         // the mark on.
-        given.add(refill, landed = true)
-        follow(refill, if (refill.qty > 0) moved else -moved)
+        val landed = if (refill.qty > 0) moved else -moved
+        given.add(refill, landed)
+        follow(refill, landed)
     }
 }
 

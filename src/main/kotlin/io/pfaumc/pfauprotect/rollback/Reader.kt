@@ -464,9 +464,9 @@ class RollbackReader(
 
     /**
      * What a rollback would undo at these positions of one world, read position by position, and what the players made on its
-     * ground by commands.
+     * ground by commands: all over it, or where [halves] of what stands across an edge are read, only there.
      */
-    internal fun at(world: UUID, positions: Set<WorldBlock>, within: Within, keeps: RowFilter): Reading {
+    internal fun at(world: UUID, positions: Set<WorldBlock>, within: Within, keeps: RowFilter, halves: Boolean = false): Reading {
         val log = blocks.get(world) ?: return closed()
         if (positions.size > Settings.maxRollbackPositions) return tooMany(positions.size)
         Debug.log { "rollback read at ${positions.size} positions of $world, window ${within.all}" }
@@ -474,7 +474,7 @@ class RollbackReader(
         val refusal = positions.firstNotNullOfOrNull { at ->
             val ranOut = read.collect(at)?.let { tooMuch(it, "walk budget $WALK_BUDGET at ${at.x} ${at.y} ${at.z}") }
             ranOut ?: itemsAt(at, read) ?: read.overCap()
-        } ?: bornOf(read) ?: read.overCap()
+        } ?: bornOf(read, positions.takeIf { halves }) ?: read.overCap()
         if (refusal != null) return refusal
         Debug.log {
             "  kept ${read.rows.size} block and ${read.entityRows.size} entity rows, ${read.slots.size} slot postings, " +
@@ -494,11 +494,12 @@ class RollbackReader(
     }
 
     // By who ran the command, as the positions of a rollback without a radius are found: a pile is under no position.
-    private fun bornOf(read: Collected): Refused? {
+    // [only] what fell there, where that alone is asked for.
+    private fun bornOf(read: Collected, only: Set<WorldBlock>?): Refused? {
         val asked = read.asked
         for (player in asked.keeps.players) {
             val page = ledger.actorPage(player, asked.fromTs..asked.toTs, MAX_ROLLBACK_ROWS, {
-                it.commanded && it.spot?.world == asked.world && read.keeps(it)
+                it.commanded && it.spot?.world == asked.world && (only == null || it.spot in only) && read.keeps(it)
             })
             if (!page.complete) return tooMuch(History.ITEM, "item rows cap $MAX_ROLLBACK_ROWS of what $player made by command")
             read.addItems(page.entries, page.unreadable)
@@ -835,7 +836,8 @@ private class Planner(
             } else {
                 // Only what goes back in is made; what is taken out is found by its form.
                 val made = if (entry.qty < 0) itemOf(form, entry.damage, entry.timestamp) else null
-                refills.getOrPut(WorldBlock(world, slot.x, slot.y, slot.z)) { ArrayList() } += Refill(entry, form, made, entries[entry])
+                refills.getOrPut(WorldBlock(world, slot.x, slot.y, slot.z)) { ArrayList() } +=
+                    Refill(entry, form, made, entries[entry], dispensed = read.goesAlong(entry))
             }
         }
         return refills

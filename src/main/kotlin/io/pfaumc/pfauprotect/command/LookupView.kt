@@ -150,7 +150,7 @@ private fun dialogPage(player: Player, query: LookupQuery, page: ShownPage) {
         ActionButton.create(Ui.text(mark, Ui.WHO), Ui.text(tr("Page $to", "Стр. $to")), BUTTON_WIDTH, turn)
     }
     val arrows = listOfNotNull(arrow("«", query.page - 1, page.back), arrow("»", query.page + 1, page.forward))
-    val close = ActionButton.create(Ui.text(tr("Close", "Закрыть")), null, BUTTON_WIDTH, null)
+    val close = ActionButton.create(Ui.text(Texts.close), null, BUTTON_WIDTH, null)
     val heading = Component.text().append(Ui.text("PfauProtect · ", Ui.FAINT)).append(page.title)
     if (page.back != null || page.forward != null) heading.append(Ui.text(" · ${Texts.page} ${query.page}", Ui.MUTED))
     // A window's title takes no click, so the place opens the body. One block rather than one per line: each block of a body
@@ -238,7 +238,7 @@ internal class LookupView(private val names: Names) {
         }
         val placed = place?.let { title.append(Ui.text(" ")).append(it) } ?: title
         if (query.count) return summary(sender, countedRows(found.lines, query), found.complete, placed)
-        val page = paged(found.lines, query)
+        val page = paged(found, query)
         val stopped = stoppedWords(query, pages)
         if (page.runs.isEmpty()) return nothingFound(sender, found.complete, stopped, placed)
         val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }

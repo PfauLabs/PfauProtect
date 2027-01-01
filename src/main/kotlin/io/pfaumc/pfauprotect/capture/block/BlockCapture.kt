@@ -118,6 +118,11 @@ private fun brokenRefused(player: ServerPlayer, pos: BlockPos, state: NmsBlockSt
     return player.blockActionRestricted(player.level(), pos, player.gameMode.gameModeForPlayer)
 }
 
+internal fun brokenRefused(event: BlockBreakEvent): Boolean {
+    val block = event.block as? CraftBlock ?: return true
+    return brokenRefused((event.player as CraftPlayer).handle, block.position, block.blockState)
+}
+
 // The whole tag, byte for byte. An edit to a sign has to be reproducible from what was kept, and a
 // display serialisation keeps the letters while losing the styling, the dye, the glow and everything
 // a plugin left in the container underneath them.
@@ -249,6 +254,18 @@ internal fun sourcesOf(liquid: Block, owned: (Block) -> Boolean = Bukkit::isOwne
         }
     }
     return sources
+}
+
+// How far down a pillar of walls is looked at.
+private const val PILLAR = 64
+
+private fun isWall(block: Block) = block.blockData.material.key.key.endsWith("_wall")
+
+/** The walls under this one, top to bottom: each takes its height from the one above, all the way down in one go. */
+internal fun wallsUnder(wall: Block, owned: (Block) -> Boolean = Bukkit::isOwnedByCurrentRegion): List<Block> {
+    if (!isWall(wall)) return emptyList()
+    return generateSequence(wall) { it.getRelative(BlockFace.DOWN) }.drop(1)
+        .takeWhile { owned(it) && isWall(it) }.take(PILLAR).toList()
 }
 
 // A column poured from the build limit and a wide spread of water at its foot, and no further: what is

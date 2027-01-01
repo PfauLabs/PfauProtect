@@ -100,6 +100,9 @@ private val RARE = listOf(630, 731, 1338, 1358, 2613)
 private const val TOLD = 25
 private const val MOST_WRONG = 10
 
+// Of so many tasks, one is the last she is dead for.
+private const val WAKES_IN = 6
+
 // What goes wrong during one rollback.
 private enum class Trouble { NONE, NO_PILES, FEW_PILES, UNLOADED, BLOCK_STAYS, FULL_DISK }
 
@@ -581,12 +584,9 @@ class RollbackModelTest : TracedLoot() {
             settle()
             val first = said.size
             if (trouble == Trouble.FULL_DISK) refuseOne()
-            // In some of the games she looks at the death screen all the while.
-            hers.dead = hers.online && seed % 5 == 4
-            val had = goods.map(hers::count)
-            rollbacks.applyPreview(console)
-            settle()
-            if (hers.dead) revive(had)
+            // In some of the games she looks at the death screen all the while, or for some of it.
+            hers.dead = hers.online && seed % 5 >= 3
+            applyOverHer()
             if (trouble == Trouble.FULL_DISK) {
                 log.beforeWrite = {}
                 // Written after all that was refused before it.
@@ -597,15 +597,33 @@ class RollbackModelTest : TracedLoot() {
             return log.runs().size > runs
         }
 
+        // She comes back to life somewhere in the middle of it, or only when all is done.
+        private fun applyOverHer() {
+            val had = goods.map(hers::count)
+            val died = hers.dead
+            var wakes = died && seed % 5 == 3
+            rollbacks.applyPreview(console)
+            settle {
+                if (wakes && random.nextInt(WAKES_IN) == 0) {
+                    wakes = false
+                    revive(had)
+                }
+            }
+            if (hers.dead) {
+                revive(had)
+                settle()
+            }
+            if (died && trouble != Trouble.FULL_DISK && stillWaits()) failures += "she is alive and still waits"
+        }
+
+        private fun stillWaits() = hers.slots.any { it == null || it.isEmpty } && log.owedBy(hers.id).any { it.qty < 0 }
+
         // What she was given since would be gone with it.
         private fun revive(had: List<Int>) {
             for ((goods, n) in goods.zip(had)) if (hers.count(goods) > n) failures += "the dead are given $goods"
             hers.dead = false
             val at = Location(ground.bukkit, west.toDouble(), 64.0, 0.0)
             confiscations.onRespawn(PlayerPostRespawnAsyncEvent(hers.player, at, false, false, false, RespawnReason.DEATH))
-            settle()
-            val waits = log.owedBy(hers.id).any { it.qty < 0 } && hers.slots.any { it == null || it.isEmpty }
-            if (waits && trouble != Trouble.FULL_DISK) failures += "she is alive and still waits"
         }
 
         private fun refuseOne() {

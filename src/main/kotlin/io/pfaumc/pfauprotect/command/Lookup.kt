@@ -534,7 +534,8 @@ class Lookups(
         }
 
         private fun traderSlots(): List<EntryPage> = traders.flatMap { ownHolders(it) }.map { holder ->
-            holderRows(listOf(holder), fromTs..toTs, query, itemDepth) { inBox(it.spot ?: it.counterparty.block) }
+            val here = { row: LedgerEntry -> keeps.keeps(row) && inBox(row.spot ?: row.counterparty.block) }
+            ledger.holderPage(holder, fromTs, toTs, reverse = true, limit = itemDepth, keep = here, steps = HOLDER_STEPS)
         }
 
         private fun thrownRows(): List<EntryPage> = traders.map { user ->
@@ -777,7 +778,7 @@ class Lookups(
         val rows = opened?.entities.orEmpty().filter(carts)
         // It goes about, and where it was opened since is not on the rows of its slots: they are of whoever opened it here.
         val openings = rows.groupBy { it.uuid }
-        val (inside, cut) = pagesOf(openings.keys.map { EntitySlot(it, 0) }, query) { entry ->
+        val (inside, cut) = pagesOf(openings.keys.map { EntitySlot(it, 0) }, query, cartSteps) { entry ->
             val by = entry.actor ?: playerOf(entry.counterparty)
             val here = openings[(entry.holder as? EntitySlot)?.uuid].orEmpty()
             here.any { it.timestamp <= entry.timestamp && (by == null || by == it.actor) }
@@ -790,8 +791,18 @@ class Lookups(
     }
 
     // Each holder apart: each stops at its own depth.
-    private fun pagesOf(holders: List<Holder>, query: LookupQuery, also: (LedgerEntry) -> Boolean = { true }): Pair<EntryPage, Long> {
-        val pages = holders.map { holderRows(listOf(it), query.fromTs()..query.toTs(), query, also = also) }
+    private fun pagesOf(
+        holders: List<Holder>,
+        query: LookupQuery,
+        steps: Steps? = null,
+        also: (LedgerEntry) -> Boolean = { true },
+    ): Pair<EntryPage, Long> {
+        val keeps = rowFilter(query)
+        val keep = { row: LedgerEntry -> keeps.keeps(row) && also(row) }
+        val pages = holders.map {
+            val own = Steps(HOLDER_STEPS, of = steps)
+            ledger.holderPage(it, query.fromTs(), query.toTs(), reverse = true, limit = query.fetch, keep = keep, shared = own)
+        }
         val cut = pages.maxOfOrNull(::stoppedAt) ?: Long.MIN_VALUE
         return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }, walkedOut = pages.any { ranOutAt(it, cut) }) to cut
     }
@@ -811,21 +822,6 @@ class Lookups(
         Container(world, x, y, z, 0).takeIf { part != Part.BLOCK },
         WorldBlock(world, x, y, z).takeIf { part != Part.CONTENTS },
     )
-
-    private fun holderRows(
-        holders: List<Holder>,
-        window: LongRange,
-        query: LookupQuery,
-        limit: Int = query.fetch,
-        also: (LedgerEntry) -> Boolean = { true },
-    ): EntryPage {
-        val keeps = rowFilter(query)
-        val pages = holders.map { holder ->
-            val keep = { entry: LedgerEntry -> keeps.keeps(entry) && also(entry) }
-            ledger.holderPage(holder, window.first, window.last, reverse = true, limit = limit, keep = keep, steps = HOLDER_STEPS)
-        }
-        return EntryPage(pages.flatMap { it.entries }, pages.all { it.complete }, walkedOut = pages.any { it.walkedOut })
-    }
 
     private fun filter(entries: List<LedgerEntry>, query: LookupQuery): List<LedgerEntry> {
         val keeps = rowFilter(query)

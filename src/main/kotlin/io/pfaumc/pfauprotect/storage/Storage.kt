@@ -66,9 +66,8 @@ data class EntryPage(
 )
 
 // The page a walk fills: of the rows offered it takes those [keep] keeps, and it counts the ones walked for them.
-private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolean, private val steps: Int) {
+private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolean, private val steps: Steps) {
     private val found = ArrayList<LedgerEntry>()
-    private var walked = 0
     private var undecoded = 0
 
     // One row past the limit is what separates a walk that ended from one that was cut off, and it costs a single
@@ -76,8 +75,8 @@ private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolea
     // off, and rows dropped by the time window read as room to spare.
     val overflowed: Boolean get() = found.size > limit
 
-    /** Counts one more row walked; false once there were [steps] of them. */
-    fun step(): Boolean = walked++ < steps
+    /** Counts one more row walked; false once there are no [steps] left. */
+    fun step(): Boolean = steps.take()
 
     fun offer(entry: LedgerEntry) {
         if (keep(entry)) found += entry
@@ -87,7 +86,7 @@ private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolea
         undecoded++
     }
 
-    fun page() = EntryPage(found.take(limit), !overflowed && walked <= steps, undecoded, walked > steps)
+    fun page() = EntryPage(found.take(limit), !overflowed && !steps.ranOut, undecoded, steps.ranOut)
 }
 
 // Raised by a change to the key layout, the set of column families or the meaning of stored numbers:
@@ -647,8 +646,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // How many rows a filtered read may step over in all before it stops and says it was cut short: a
         // filter that rarely matches would otherwise walk a holder's whole history under the read lock.
         steps: Int = Int.MAX_VALUE,
+        // Those of the whole search, where many holders are read for one.
+        shared: Steps = Steps(steps),
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
-        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs..toTs, reverse, PageFill(limit, keep, steps))
+        scan(EntryCodec.holderPrefix(holder, knownIds), fromTs..toTs, reverse, PageFill(limit, keep, shared))
     }
 
     /**
@@ -717,7 +718,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     ): EntryPage = gate.reading({ EntryPage(emptyList(), false) }) {
         val number = registries.lookupUuid(RegistryNamespace.PLAYER, actor) ?: return EntryPage(emptyList(), true)
         val prefix = ByteWriter(Int.SIZE_BYTES).intBE(number).toByteArray()
-        val page = PageFill(limit, keep, steps)
+        val page = PageFill(limit, keep, Steps(steps))
         val from = seekKey(prefix, window.last, reverse = true)
         db.forEachUnder(byActorCf, prefix, reverse = true, from = from) { index, _ ->
             if (timeAt(index, prefix.size) < window.first || page.overflowed) return@forEachUnder false
@@ -911,10 +912,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     internal fun settled(run: Long, place: Holder): List<Settlement> = settlements.of(run, place)
 
-    /** What was settled with what came out of these places, whichever rollback took it. */
-    internal fun settledOutOf(places: Set<Holder>): List<Settlement> = settlements.since(0).filter { it.party.source in places }
-
-    internal fun settledBySource(): Map<Holder?, List<Settlement>> = settlements.ever().groupBy { it.party.source }
+    internal fun settledOnce() = SettledOnce(settlements::ever)
 
     /** The piles undoings since then put down again, by the posting that had taken each off the ground. */
     internal fun laidSince(since: Long): Map<PostingRef, List<Settlement>> = settlements.since(since)
@@ -925,9 +923,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
      * How much of what each posting carried is asked for already, and not given back again: paid by whoever got it to any
      * rollback, or owed to one. By the player and the posting as well, how much of that is theirs.
      */
-    internal fun asked(): Map<Any, Int> {
+    internal fun asked(settled: SettledOnce = settledOnce()): Map<Any, Int> {
         val asked = HashMap<Any, Int>()
-        val shares = settlements.since(0).map { (it.party.who as? PlayerHolder)?.uuid to it.share } +
+        val shares = settled.standing.map { (it.party.who as? PlayerHolder)?.uuid to it.share } +
             debts.all().flatMap { owed -> owed.debt.answer?.shares.orEmpty().map { owed.player to it } }
         for ((who, share) in shares) {
             if (share.got == null || share.qty <= 0) continue
@@ -1205,6 +1203,11 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         if (!iter.isValid) iter.status()
         if (iter.isValid && iter.key().startsWith(prefix)) ByteReader(iter.value()).longBE() else null
     }.take(MAX_UNDO_DEPTH + 1).toList()
+
+    /** The transaction that last gave this posting back, whether that was given back in its turn or not. */
+    internal fun giverOf(ref: PostingRef): Long? = gate.reading({ null }) {
+        db.get(compensatedCf, refKey(ref))?.let { ByteReader(it).longBE() }
+    }
 
     /**
      * Which of these postings a rollback has already given back, each with the transaction that gave

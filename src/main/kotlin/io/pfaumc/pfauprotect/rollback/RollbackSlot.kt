@@ -32,6 +32,10 @@ internal class Turn(private val clock: () -> Long) {
     @Synchronized
     fun runningSince(): Long? = running.takeIf { it > 0 }
 
+    /** Whether [hold] would be refused now. */
+    @Synchronized
+    fun busy(): Boolean = running < 0 || running > 0 && clock() - alive < STALE_MILLIS
+
     // Two rollbacks over one place would each read the other's work as not done yet.
     fun begin(): Long? = clock().takeIf(::take)
 
@@ -43,7 +47,7 @@ internal class Turn(private val clock: () -> Long) {
 
     @Synchronized
     private fun take(mark: Long): Boolean {
-        if (running < 0 || running > 0 && clock() - alive < STALE_MILLIS) return false
+        if (busy()) return false
         running = mark
         // It begins by reading.
         alive = NEVER_LOST

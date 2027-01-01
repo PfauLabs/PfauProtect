@@ -71,6 +71,9 @@ internal const val VAR_INT_SIZE = 5
 
 // The answer of a debt that has none, where something is written behind it.
 private const val NO_RUN = 0L
+
+// How long a debt struck off is kept in mind: far longer than any join or undoing takes that may have read it before.
+private const val STRUCK_NANOS = 3_600_000_000_000L
 private const val NOTE_SIZE = 48
 
 /** Writes that go down at once, each on its own; one the disk refuses is kept for [retry], and [write] says so. */
@@ -111,6 +114,8 @@ internal class KeptWrites(private val writeSynced: ((WriteBatch) -> Unit) -> Uni
             refused.remove()
         }
     }
+
+    val none: Boolean get() = refused.isEmpty()
 
     /** The writer has stopped: what the disk still refuses is gone with this run of the server, and the log has to say so. */
     fun lose() {
@@ -161,6 +166,30 @@ private class DebtCodec(private val registries: Registries) {
     }
 }
 
+/**
+ * The debts settled lately, on disk or still among the kept: whoever read one before that has it on their list still, and it is
+ * not to be settled twice.
+ */
+internal class StruckOff(private val now: () -> Long = System::nanoTime) {
+    private class Struck(val key: ByteArray, val at: Long)
+
+    private val byNumber = ConcurrentHashMap<Long, Struck>()
+
+    operator fun contains(item: OwedItem): Boolean = byNumber.containsKey(item.number)
+
+    fun add(owed: List<OwedItem>) {
+        for (item in owed) byNumber[item.number] = Struck(item.key, now())
+    }
+
+    /** Puts out of mind those settled so long ago that no such list is left, as far as they are [gone] from the disk. */
+    fun forget(gone: (key: ByteArray) -> Boolean): List<Long> {
+        val now = now()
+        val old = byNumber.filterValues { now - it.at > STRUCK_NANOS && gone(it.key) }.keys.toList()
+        old.forEach(byNumber::remove)
+        return old
+    }
+}
+
 // What rollbacks owe players who were not there to give it back, kept until they join: the player and an
 // ever-growing number as the key, the form, the quantity and who ran the rollback as the value.
 internal class Debts(
@@ -174,8 +203,7 @@ internal class Debts(
     val kept = KeptWrites(writeSynced)
     private val codec = DebtCodec(registries)
 
-    // Struck off, on disk or still among the kept.
-    private val struck = ConcurrentHashMap.newKeySet<Long>()
+    private val struck = StruckOff()
 
     // Those the disk refused so far: whoever they are of may join before it takes them.
     private val unwritten = ConcurrentHashMap<Long, OwedItem>()
@@ -196,7 +224,7 @@ internal class Debts(
 
     // Read as soon as it is owed, it may have been settled by the time its turn comes to be written.
     private fun put(batch: WriteBatch, item: OwedItem) {
-        if (item.number !in struck) batch.put(cf, item.key, codec.write(item.debt))
+        if (item !in struck) batch.put(cf, item.key, codec.write(item.debt))
     }
 
     private fun putting(owed: List<Pair<UUID, Debt>>, write: (List<OwedItem>) -> Boolean) {
@@ -212,7 +240,7 @@ internal class Debts(
             if (!refused) items.forEach { unwritten.remove(it.number) }
         }
         // Settled while it was on its way to the disk: its end may have gone down before it did.
-        forgive(items.filter { it.number in struck })
+        forgive(items.filter(struck::contains))
     }
 
     /** [unclaimed]: without what is being settled right now. */
@@ -232,11 +260,11 @@ internal class Debts(
         }
         if (waiting.isNotEmpty()) {
             val written = found.mapTo(HashSet()) { it.number }
-            val (done, still) = waiting.partition { it.number in written || it.number in struck }
+            val (done, still) = waiting.partition { it.number in written || it in struck }
             done.forEach { unwritten.remove(it.number) }
             found += still.sortedBy { it.number }
         }
-        if (struck.isEmpty()) found else found.filterNot { it.number in struck }
+        found.filterNot(struck::contains)
     }
 
     /** Whether the caller is the one to settle this debt: a join, or an undoing that takes it off the record. */
@@ -247,14 +275,18 @@ internal class Debts(
 
     /** Whether it is on record still. */
     fun stands(item: OwedItem): Boolean = gate.reading({ false }) {
-        item.number !in struck && (unwritten.containsKey(item.number) || db.get(cf, item.key) != null)
+        item !in struck && (unwritten.containsKey(item.number) || db.get(cf, item.key) != null)
     }
 
     fun forgive(owed: List<OwedItem>) {
         if (owed.isEmpty()) return
         // Also where the disk refuses it: they stand no more.
-        owed.mapTo(struck) { it.number }
-        gate.reading({}) { kept.write("the end of ${owed.size} debts") { batch -> for (item in owed) batch.delete(cf, item.key) } }
+        struck.add(owed)
+        gate.reading({}) {
+            kept.write("the end of ${owed.size} debts") { batch -> for (item in owed) batch.delete(cf, item.key) }
+            // Not while anything waits for the disk: a debt struck off on its way there would come back with what is written then.
+            if (kept.none && unwritten.isEmpty()) claimed -= struck.forget { db.get(cf, it) == null }.toSet()
+        }
     }
 
     fun exchange(all: Exchange) {
@@ -340,6 +372,25 @@ private fun settlement(key: ByteArray, value: ByteReader, registries: Registries
     return Settlement(run, formId, Share(place, qty, got), Party(who, since, asItWas, source, ref, value.intsIfAny()), swap, key)
 }
 
+/**
+ * All that was ever settled, read the first time it is asked for: everybody one rollback follows goes by the same reading.
+ */
+// ponytail: still the whole history for each rollback and for each join of who owes one; an index of what stands by the posting
+// and by the place it came out of if that gets slow, which is a new kind of record in the base.
+internal class SettledOnce(read: () -> List<Settlement>) {
+    private val ever by lazy(read)
+
+    /** By the place it came out of, also what is undone since. */
+    val bySource: Map<Holder?, List<Settlement>> by lazy { ever.groupBy { it.party.source } }
+
+    val standing: List<Settlement> by lazy { ever.filter(::stands) }
+
+    /** What was settled with what came out of these places, whichever rollback took it. */
+    fun outOf(places: Set<Holder>): List<Settlement> = places.flatMap { bySource[it].orEmpty() }.filter(::stands)
+}
+
+private fun stands(one: Settlement) = one.share.qty != 0 || one.party.who is ItemEntityRef
+
 /** Reads the settlements [UndoBook] files. */
 internal class Settlements(
     private val db: RocksDB,
@@ -359,8 +410,6 @@ internal class Settlements(
 
     /** Whatever was settled, also what is undone since where it says who had paid. */
     fun ever(): List<Settlement> = read(SETTLED, runKey(SETTLED, 0).toByteArray())
-
-    private fun stands(one: Settlement) = one.share.qty != 0 || one.party.who is ItemEntityRef
 
     /** The postings by which what the rollbacks of [runs] settled left where it was; a late join's come long after the run. */
     fun carriedBy(runs: (Long) -> Boolean): Set<Long> = ever().filter { runs(it.run) }.mapNotNullTo(HashSet()) { it.party.ref?.txId }

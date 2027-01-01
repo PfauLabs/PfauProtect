@@ -15,7 +15,6 @@ import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerHolder
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.PostingRef
-import io.pfaumc.pfauprotect.model.Settlement
 import io.pfaumc.pfauprotect.model.Share
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
@@ -25,6 +24,7 @@ import io.pfaumc.pfauprotect.storage.FormKey
 import io.pfaumc.pfauprotect.storage.OwedItem
 import io.pfaumc.pfauprotect.storage.RegistryNamespace
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.SettledOnce
 import io.pfaumc.pfauprotect.storage.itemTypeIdOf
 import java.util.TreeMap
 import java.util.UUID
@@ -237,7 +237,7 @@ private fun keptIn(holder: Holder, player: UUID) = holder is Container || holder
 internal class Histories(
     private val ledger: RocksItemLog,
     private val since: Long,
-    settled: Lazy<Map<Holder?, List<Settlement>>> = lazy(ledger::settledBySource),
+    private val once: SettledOnce = ledger.settledOnce(),
 ) {
     private val piles = HashMap<Holder, EntryPage>()
     private val stores = HashMap<Pair<Holder, Long>, EntryPage>()
@@ -253,7 +253,7 @@ internal class Histories(
     private val laid by lazy { ledger.laidSince(since) }
 
     /** What was settled so far, by the place it came out of: every item followed asks. */
-    val settled by settled
+    val settled get() = once.bySource
 
     private val dues by lazy {
         val notes = ledger.runs().flatMap { ledger.handsOf(it.start) }.filter { it.hands is PlayerInv }
@@ -581,19 +581,20 @@ internal fun owedFor(
     ledger: RocksItemLog,
     tally: Tally,
     spent: Spent = Spent(),
+    settled: SettledOnce = ledger.settledOnce(),
     paid: (Owed, Share, from: Holder) -> Unit = { _, _, _ -> },
 ): List<Owed> {
-    val claims = Claims(ledger, tally, spent)
+    val claims = Claims(ledger, tally, spent, settled)
     val all = merged(claims.all())
     for (item in all) for ((share, from) in item.shares.paid) paid(item, share, from)
     return all.mapNotNull(claims::standing)
 }
 
 /** What a rollback gave back, as so much asked of whoever has it. */
-private class Claims(private val ledger: RocksItemLog, private val tally: Tally, spent: Spent) {
+private class Claims(private val ledger: RocksItemLog, private val tally: Tally, spent: Spent, settled: SettledOnce) {
     private val given = tally.traces.filter { it.qty > 0 && it.lead !in tally.goneAlong }
     private val takenBack = tally.traces.filter { it.qty <= 0 }
-    private val tracer = Tracer(Histories(ledger, tally.since), spent, undoneHops(takenBack))
+    private val tracer = Tracer(Histories(ledger, tally.since, settled), spent, undoneHops(takenBack))
     private val trails = Trails(ledger, tracer)
     private val undone = tally.undone.toHashSet()
     private val emptied = undone - tally.kept
@@ -693,7 +694,8 @@ private fun undoneHops(takenBack: List<Trace>): Map<Hop, Int> {
 internal fun trailsOf(ledger: RocksItemLog, player: UUID, owed: List<OwedItem>): Map<OwedItem, Owed> {
     val debts = owed.filter { it.qty > 0 }
     val since = debts.minOfOrNull { it.since } ?: 0
-    val trails = Trails(ledger, Tracer(Histories(ledger, since), Spent(ledger.asked())))
+    val settled = ledger.settledOnce()
+    val trails = Trails(ledger, Tracer(Histories(ledger, since, settled), Spent(ledger.asked(settled))))
     val undoings = ledger.runs().filter { it.undid.isNotEmpty() }.mapTo(HashSet()) { it.start }
     return debts.associateWith { item ->
         val shares = item.debt.answer?.shares.orEmpty()

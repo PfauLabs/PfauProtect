@@ -133,6 +133,29 @@ class AttributionTest : BothPlanes() {
         assertNull(attribution.journalRemoverAt(wall))
     }
 
+    @Test
+    fun `whoever ran a rollback is not behind what came of the place it put back`() {
+        val wall = at(10, 64, 10)
+        journalled(wall, STONE, AIR, alice, T0, Cause.ROLLBACK)
+        clock = T0 + 5_000
+        assertNull(attribution.journalRemoverAt(wall))
+    }
+
+    // A command can note as many as a `/fill` has blocks: they are not gone through every tick.
+    @Test
+    fun `the notes of what was taken away are gone through once a second`() {
+        val here = at(10, 64, 10)
+        attribution.removed(here, alice)
+        clock = T0 + SUPPORT_MILLIS
+        attribution.sweepRemovals()
+        clock++
+        attribution.sweepRemovals()
+        asOf(T0) { assertEquals(alice, attribution.removerAt(here)?.actor) }
+        clock += 1_000
+        attribution.sweepRemovals()
+        asOf(T0) { assertNull(attribution.removerAt(here)) }
+    }
+
     // Lava sets fire minutes after its bucket, and the source still has the bucket's row, even where the
     // bucket was emptied into lava running there. A dispenser's row that only knew who stood near says
     // no more than that.
@@ -228,6 +251,34 @@ class AttributionTest : BothPlanes() {
         assertNull(poured(12, water, alice, Cause.BLK_PLAYER_PLACE))
         assertNull(poured(14, water, bob))
         assertNull(poured(16, stairs(wet = true), bob))
+    }
+
+    // Lava that met water is asked of through every liquid beside it, and each may have run from several sources.
+    @Test
+    fun `of the liquids that met the first with a name answers and is noted`() {
+        val lava = "minecraft:lava[level=0]"
+        val (first, second, third) = listOf(10, 12, 14).map { at(it, 64, 10) }
+        val spring = at(13, 64, 10)
+        journalled(first, AIR, lava, null, cause = Cause.BLK_LIQUID_FLOW)
+        journalled(spring, AIR, lava, bob, cause = Cause.BLK_BUCKET)
+        journalled(third, AIR, lava, alice, cause = Cause.BLK_LIQUID_FLOW)
+        val asked = ArrayList<WorldBlock>()
+        val pours = sequence {
+            for (pour in listOf(
+                Pour(first, lava, FLOWING_CAUSES),
+                Pour(second, lava, FLOWING_CAUSES),
+                Pour(second, lava, POURING_CAUSES, third, lava),
+                Pour(second, lava, POURING_CAUSES, spring, lava),
+                Pour(third, lava, FLOWING_CAUSES),
+            )) {
+                asked += pour.source
+                yield(pour)
+            }
+        }
+        assertEquals(bob, attribution.journalPourer(first.world, pours)?.actor)
+        assertEquals(listOf(first, second, third, spring), asked)
+        assertEquals(bob, attribution.placerAt(second, lava)?.actor)
+        assertNull(attribution.placerAt(spring, lava))
     }
 
     @Test

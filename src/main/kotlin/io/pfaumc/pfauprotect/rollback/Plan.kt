@@ -24,6 +24,7 @@ import io.pfaumc.pfauprotect.model.PostingRef
 import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.ItemKey
+import io.pfaumc.pfauprotect.storage.MAX_UNDO_DEPTH
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -37,6 +38,8 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import java.util.UUID
 import kotlin.jvm.optionals.getOrNull
+import kotlin.math.abs
+import kotlin.math.sign
 
 /**
  * What a row stands for: a rollback's own, whose creative marks open a millisecond after it, or dynamite going off: what
@@ -71,9 +74,16 @@ class Settled(val back: Step?, val conflict: Boolean) {
  * that put it back goes looking for it. `made` is one of it as it was then, made with the plan where it is
  * made at all: a box or a bundle gets its contents from the ledger, which the region threads must not read.
  * `undoes` is set where the rollback undoes an earlier one: how much of that one's own work this gives back, none where the
- * two only cancel out. Whoever that rollback took it from is on record, and is not looked for anew.
+ * two only cancel out. Whoever that rollback took it from is on record, and is not looked for anew. `dispensed`, it is what
+ * a dispenser gave up for an entity that goes or comes along.
  */
-class Refill(entry: LedgerEntry, val form: ByteArray, val made: Made? = null, val undoes: Int? = null) {
+class Refill(
+    entry: LedgerEntry,
+    val form: ByteArray,
+    val made: Made? = null,
+    val undoes: Int? = null,
+    internal val dispensed: Boolean = false,
+) {
     val at = entry.holder as Container
     val formId: Long = entry.itemFormId
     val damage: Int? = entry.damage
@@ -433,8 +443,8 @@ internal class Halves(private val at: (UUID, Set<WorldBlock>) -> Reading?) {
             // Whom the players killed there and what they made in that world was not asked for.
             val more = found.filterIsInstance<Planned>().map(Planned::places)
             for (plan in more) plans.merge(plan.world, plan, Planned::with)
-            // One refused refuses the whole: half of it would be done otherwise.
             val over = plans.values.any { it.over }
+            // One refused refuses the whole: half of it would be done otherwise.
             val refused = found.firstOrNull { it is Refused }
                 ?: if (over) tooMuch(History.BLOCK, "rows cap $MAX_ROLLBACK_ROWS with the other halves") else null
             if (refused != null) return listOf(refused)
@@ -588,13 +598,23 @@ internal class Dispensed(private val ledger: RocksItemLog, private val world: UU
 
     fun with(entities: List<EntityRow>): List<LedgerEntry> {
         val found = LinkedHashMap<PostingRef, LedgerEntry>()
-        for (row in entities) {
-            val appeared = row.kind == EntityKind.CREATED && row.cause == Cause.PLACE_ENTITY_ITEM
-            val takenBack = row.kind == EntityKind.REMOVED && row.cause == Cause.ROLLBACK
-            val out = (if (appeared || takenBack) givenUpFor(row.uuid) else null) ?: continue
-            (if (appeared) out else givenBack(out, found.keys))?.let { found[it.ref] = it }
+        // How many of the entities each posting stands for.
+        val times = HashMap<PostingRef, Int>()
+        val stories = HashMap<UUID, List<LedgerEntry>>()
+        for (row in entities.filter(::comesOrGoes)) {
+            val story = stories.getOrPut(row.uuid) { givenUpFor(row.uuid)?.let(::storyOf).orEmpty() }
+            val moved = if (row.cause == Cause.PLACE_ENTITY_ITEM) story.firstOrNull() else movedBy(row, story)
+            if (moved != null && times.merge(moved.ref, 1, Int::plus) == 1) found[moved.ref] = moved
         }
-        return found.values.toList()
+        // Two brought back at once by an older build went out as one: with only one of them taken away, the other's item would
+        // come back too, and be there twice.
+        return found.values.filter { it.cause != Cause.ROLLBACK || it.qty > 0 || -it.qty <= times.getValue(it.ref) }
+    }
+
+    private fun comesOrGoes(row: EntityRow) = when (row.kind) {
+        EntityKind.CREATED -> row.cause == Cause.PLACE_ENTITY_ITEM || row.cause == Cause.ROLLBACK
+        EntityKind.REMOVED -> row.cause == Cause.ROLLBACK
+        else -> false
     }
 
     private fun givenUpFor(uuid: UUID): LedgerEntry? {
@@ -604,13 +624,27 @@ internal class Dispensed(private val ledger: RocksItemLog, private val world: UU
         return read(box, came.timestamp..came.timestamp) { it.txId == came.txId && it.counterparty == item }.firstOrNull()
     }
 
-    // Each went back in by a transaction of its own.
-    private fun givenBack(out: LedgerEntry, taken: Set<PostingRef>): LedgerEntry? {
-        val by = ledger.compensated(listOf(out.ref))[out.ref] ?: return null
-        val back = read(out.holder, out.timestamp..Long.MAX_VALUE) {
-            it.txId == by && it.qty > 0 && it.itemFormId == out.itemFormId && it.ref !in taken
+    // Given up, back in by a rollback, out again by the undoing of it, and so on. Each by a transaction of its own.
+    private fun storyOf(out: LedgerEntry): List<LedgerEntry> = generateSequence(out) { last ->
+        ledger.giverOf(last.ref)?.let { by ->
+            val next = read(out.holder, out.timestamp..Long.MAX_VALUE) {
+                it.txId == by && it.qty.sign == -last.qty.sign && it.itemFormId == out.itemFormId
+            }
+            next.firstOrNull { it.holder == out.holder } ?: next.firstOrNull()
         }
-        return back.firstOrNull { it.holder == out.holder } ?: back.firstOrNull()
+    }.take(MAX_UNDO_DEPTH).toList()
+
+    // What went in as a rollback took the entity away, or out as one brought it back. One that brought it back after somebody
+    // broke it is none of the dispenser's.
+    private fun movedBy(row: EntityRow, story: List<LedgerEntry>): LedgerEntry? {
+        if (story.size < 2) return null
+        val run = ledger.wholeRuns(row.timestamp, row.timestamp)
+        val sign = if (row.kind == EntityKind.REMOVED) 1 else -1
+        val alike = story.drop(1).filter { it.qty.sign == sign }
+        // A rollback from before they were kept on record is known by its moment alone, and its rows are not all of one.
+        val unrecorded = sign > 0 && ledger.runsAt(row.timestamp).isEmpty()
+        return alike.firstOrNull { it.timestamp in run }
+            ?: if (unrecorded) alike.minByOrNull { abs(it.timestamp - row.timestamp) } else null
     }
 
     private fun read(holder: Holder, window: LongRange, keep: (LedgerEntry) -> Boolean): List<LedgerEntry> {

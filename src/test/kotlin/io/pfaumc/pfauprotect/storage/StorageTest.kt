@@ -524,12 +524,44 @@ class StorageTest : OneLedger() {
         late(T0 + 5_000)
         late(T0 + 9_000)
         log.drain()
-        assertEquals(2, log.settledOutOf(setOf(stash)).size)
+        assertEquals(2, log.settledOnce().outOf(setOf(stash)).size)
 
         log.purgeBefore(T0 + 7_000, dryRun = false)
-        assertEquals(1, log.settledOutOf(setOf(stash)).size)
+        assertEquals(1, log.settledOnce().outOf(setOf(stash)).size)
         log.purgeBefore(T0 + 10_000, dryRun = false)
-        assertTrue(log.settledOutOf(setOf(stash)).isEmpty())
+        assertTrue(log.settledOnce().outOf(setOf(stash)).isEmpty())
+    }
+
+    // A search goes over the slots of every cart around, and one with a long story leaves the less for the rest.
+    @Test
+    fun `holders read for one search share its steps`() {
+        val carts = List(2) { EntitySlot(UUID.randomUUID(), 1) }
+        for (cart in carts) {
+            repeat(3) { log.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), cart, byteArrayOf(7), null, 1, T0 + it)) }
+        }
+        log.drain()
+        val steps = Steps(5)
+        val pages = carts.map { log.holderPage(it, 0, Long.MAX_VALUE, shared = steps) }
+        assertEquals(listOf(3 to true, 2 to false), pages.map { it.entries.size to it.complete })
+        assertEquals(listOf(false, true), pages.map { it.walkedOut })
+        // One with a longer story than that takes its own share, and the next is read still.
+        val parted = Steps(5)
+        assertEquals(listOf(2, 2), carts.map { log.holderPage(it, 0, Long.MAX_VALUE, shared = Steps(2, of = parted)).entries.size })
+    }
+
+    // Whoever read it before it was paid has it on their list still, for a while: then it is out of mind too.
+    @Test
+    fun `a debt paid long ago is not kept in mind`() {
+        var now = 0L
+        val struck = StruckOff { now }
+        val (first, second, third) = List(3) { OwedItem(bob, ByteArray(24) { _ -> it.toByte() }, Debt(7, 3, alice)) }
+        struck.add(listOf(first, second))
+        now += 3_600_000_000_000L
+        struck.add(listOf(third))
+        assertEquals(emptyList<Long>(), struck.forget { true })
+        now++
+        assertEquals(listOf(first.number), struck.forget { it[23] != second.key[23] }, "the disk has the second still")
+        assertEquals(listOf(false, true, true), listOf(first, second, third).map { it in struck })
     }
 
     // The disk is full while Bob joins and pays: struck off, his debt is not asked for again, and a new one is not lost.

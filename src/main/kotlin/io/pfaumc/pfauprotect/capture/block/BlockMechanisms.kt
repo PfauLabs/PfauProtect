@@ -472,7 +472,12 @@ class BlockMechanismListener(
     // drop event with no break behind it. The other half and what the block held are taken here too: by
     // the drop event both halves are gone (a partner lookup finds air) and the state it carries has the
     // inventory of a jukebox, a bookshelf, a pot, a shelf or a campfire already empty.
-    private class Broken(val at: WorldBlock, val partner: WorldBlock?, val contents: Array<BukkitItemStack?>)
+    private class Broken(
+        val at: WorldBlock,
+        val partner: WorldBlock?,
+        val contents: Array<BukkitItemStack?>,
+        val rolled: RolledAhead?,
+    )
 
     private val breaking = ThreadLocal<Broken?>()
 
@@ -647,9 +652,13 @@ class BlockMechanismListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockBreak(event: BlockBreakEvent) {
         val block = event.block
+        // The capture of blocks has its row by now. Another plugin may only be asking whether the block may be broken, and leaves
+        // it standing: then its loot waits as before.
+        val rolled = if (brokenRefused(event)) null else rolledAhead(block, codec, event.player.uniqueId, sink)
+        if (rolled != null) later(block) { rolled.shut(entityOf(block)) }
         // Copies: the stacks read here mirror the live slots, which the break empties before the drop.
         val contents = spilled(block.getState(false)).map { it?.clone() }.toTypedArray()
-        breaking.set(Broken(positionOf(block), otherHalfOf(block)?.let(::positionOf), contents))
+        breaking.set(Broken(positionOf(block), otherHalfOf(block)?.let(::positionOf), contents, rolled))
     }
 
     // What spilled is read slot by slot from the break, while the entities carrying it already exist.
@@ -657,6 +666,7 @@ class BlockMechanismListener(
     fun onBlockDrop(event: BlockDropItemEvent) {
         val block = event.block
         val broken = brokeHere(block) ?: return revealed(event)
+        broken.rolled?.shut(standing = null)
         val state = event.blockState
         val actor = event.player.uniqueId
         val timestamp = System.currentTimeMillis()

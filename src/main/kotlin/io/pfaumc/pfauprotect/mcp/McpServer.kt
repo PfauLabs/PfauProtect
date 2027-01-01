@@ -80,6 +80,10 @@ internal class McpServer(
     private val calls = Semaphore(CALLS, true)
     private val open = Openings()
 
+    // Above `init`, as all the handler reads: a request may come in the moment the server starts.
+    private val badCredentials = Refusals<Int>()
+    private val tooMany = Refusals<UUID>()
+
     // No cap on how many at once: before the key is read all callers are alike, and strangers' slow requests would fill it.
     private val threads: ExecutorService = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pfauprotect-mcp").factory())
 
@@ -262,9 +266,6 @@ internal class McpServer(
         }
         write(line)
     }
-
-    private val badCredentials = Refusals<Int>()
-    private val tooMany = Refusals<UUID>()
 
     // Requests without a good credential: someone guessing tokens shows up without filling the disk.
     private fun rejected(status: Int) {

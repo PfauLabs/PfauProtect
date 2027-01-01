@@ -157,7 +157,7 @@ data class LookupRow(
  * A page of rows, newest first. [complete] false: the read stopped early, and an empty page clears nobody. [asOf] is the
  * moment it was read at: given back as the word `asof:` with the next page, it keeps the pages from shifting under new rows.
  */
-data class LookupPage(
+data class LookupPage @JvmOverloads constructor(
     val rows: List<LookupRow>,
     val page: Int,
     val more: Boolean,
@@ -201,11 +201,17 @@ data class ChatEntry(
     val place: String? = null,
 )
 
-data class ChatPage(val lines: List<ChatEntry>, val page: Int, val more: Boolean, val asOf: Long? = null)
+data class ChatPage @JvmOverloads constructor(val lines: List<ChatEntry>, val page: Int, val more: Boolean, val asOf: Long? = null)
 
-data class PreviewBlocks(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
+data class PreviewBlocks @JvmOverloads constructor(val change: Int, val unchanged: Int, val conflicts: Int, val failed: Int = 0)
 
-data class PreviewEntities(val back: Int, val taken: Int, val reverted: Int, val already: Int, val stopped: Int = 0)
+data class PreviewEntities @JvmOverloads constructor(
+    val back: Int,
+    val taken: Int,
+    val reverted: Int,
+    val already: Int,
+    val stopped: Int = 0,
+)
 
 /**
  * A preview's state: none, running, ready or refused. Ready carries what applying it would do and when the

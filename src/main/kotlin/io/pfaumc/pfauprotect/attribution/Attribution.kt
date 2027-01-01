@@ -73,6 +73,8 @@ internal val FLOWING_CAUSES = POURING_CAUSES + Cause.BLK_LIQUID_FLOW
 // And for a fire: lit by hand, by lava or by a fireball, leapt from another fire, or left by a block that burnt.
 internal val FIRING_CAUSES = setOf(Cause.BLK_PLAYER_USE, Cause.BLK_FIRE_SPREAD, Cause.BLK_FIREBALL, Cause.BLK_FIRE_BURN)
 
+private const val SWEEP_MILLIS = 1_000L
+
 private const val WATER = "minecraft:water"
 
 internal val LIQUIDS = setOf(WATER, "minecraft:lava")
@@ -131,6 +133,15 @@ data class Falling(
     val state: String,
     val by: Attributed?,
     val form: ByteArray? = null,
+)
+
+/** Where to ask the journal who let the [liquid] run that stands there as [standing]: in its own row, or in that of its source. */
+internal class Pour(
+    val liquid: WorldBlock,
+    val standing: String,
+    val causes: Set<Cause>,
+    val source: WorldBlock = liquid,
+    val state: String = standing,
 )
 
 /**
@@ -216,8 +227,25 @@ class Attribution(
      * The same question of the journal: a seek, asked once per event on its region thread and never
      * per destroyed block. Only a placing row whose position did not already hold this block lends its actor.
      */
-    fun journalPlacerAt(at: WorldBlock, standing: String, causes: Set<Cause> = PLACING_CAUSES): Attributed? {
-        val row = newestRowAt(at) ?: return null
+    fun journalPlacerAt(at: WorldBlock, standing: String, causes: Set<Cause> = PLACING_CAUSES): Attributed? =
+        newestRowAt(at)?.let { placerIn(it, standing, causes) }
+
+    /**
+     * [journalPlacerAt] of the first of [pours], all in one world, that has an answer: one pass over the journal per event,
+     * on its region thread. The find is noted at the liquid, so the chain carries on from there as from a fresh pour.
+     */
+    internal fun journalPourer(world: UUID, pours: Sequence<Pour>): Attributed? {
+        var found: Pair<Pour, Attributed>? = null
+        blocks.get(world)?.standingAmong(pours.distinctBy { it.source to it.causes }, Pour::source) { pour, row ->
+            found = placerIn(row, pour.state, pour.causes)?.let { pour to it }
+            found == null
+        }
+        val (pour, by) = found ?: return null
+        by.noted()?.let { placed(pour.liquid, pour.standing, it) }
+        return by
+    }
+
+    private fun placerIn(row: BlockRow, standing: String, causes: Set<Cause>): Attributed? {
         if (row.cause !in causes) return null
         val after = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateAfter) ?: return null
         val before = registries.keyOf(RegistryNamespace.BLOCK_STATE, row.stateBefore) ?: return null
@@ -353,11 +381,12 @@ class Attribution(
     /**
      * Who last changed this position, by the journal: the newest row there, if it is no older than
      * `within`, for when the tracker note is long gone. A seek: a frame or a painting that falls asks it
-     * once on its region thread, a death asks it off the region thread for the blocks around it.
+     * once on its region thread, a death asks it off the region thread for the blocks around it. Whoever ran the rollback that
+     * put the block there is behind nothing that comes of it. Of what came of it at [asOf], nothing changed since is the cause.
      */
-    fun journalRemoverAt(at: WorldBlock, within: Long = HANGING_MILLIS): Attributed? {
-        val row = newestRowAt(at) ?: return null
-        if (now() - row.timestamp > within) return null
+    fun journalRemoverAt(at: WorldBlock, within: Long = HANGING_MILLIS, asOf: Long? = null): Attributed? {
+        val row = (if (asOf == null) newestRowAt(at) else blocks.get(at.world)?.standingBefore(at.x, at.y, at.z, asOf + 1)) ?: return null
+        if (row.cause == Cause.ROLLBACK || now() - row.timestamp > within) return null
         return journalActorOf(row)
     }
 
@@ -390,9 +419,19 @@ class Attribution(
 
     fun landed(entity: UUID): Falling? = flights.remove(entity)?.falling
 
-    // Per tick: one tick of a vein miner can park thousands of two-second notes. The kills go too,
-    // since every spreading sculk block scans all of them.
+    private var sweptAt = 0L
+
+    // Asked every tick, done every second: one tick of a vein miner can park thousands of two-second notes, and a `/fill`
+    // one for each of its blocks, which are too many to walk twenty times over. The kills go too, since every spreading
+    // sculk block scans all of them.
     fun sweepRemovals() {
+        val now = now()
+        if (now - sweptAt in 0 until SWEEP_MILLIS) return
+        sweptAt = now
+        sweepShort()
+    }
+
+    private fun sweepShort() {
         removals.sweep()
         kills.sweep()
     }
@@ -402,7 +441,7 @@ class Attribution(
      * note left standing here can never be read as a valid one. Minutes apart is often enough.
      */
     fun sweep() {
-        sweepRemovals()
+        sweepShort()
         placements.sweep()
         flights.sweep()
         felled.sweep()

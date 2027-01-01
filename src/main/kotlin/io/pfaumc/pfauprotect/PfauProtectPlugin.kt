@@ -76,10 +76,12 @@ import io.pfaumc.pfauprotect.command.runSelfChecks
 import io.pfaumc.pfauprotect.command.showStatus
 import io.pfaumc.pfauprotect.command.showXray
 import io.pfaumc.pfauprotect.command.targetOr
+import io.pfaumc.pfauprotect.importer.AskedImport
 import io.pfaumc.pfauprotect.importer.CoreProtectImport
 import io.pfaumc.pfauprotect.importer.ImportGame
 import io.pfaumc.pfauprotect.importer.ImportJournals
 import io.pfaumc.pfauprotect.importer.ImportPace
+import io.pfaumc.pfauprotect.importer.ImportTurn
 import io.pfaumc.pfauprotect.importer.coreProtectMeta
 import io.pfaumc.pfauprotect.mcp.McpServer
 import io.pfaumc.pfauprotect.mcp.McpTools
@@ -332,8 +334,7 @@ internal class Running(
     var mcp: McpServer? = null,
     var tokens: Tokens? = null,
     var api: Api? = null,
-    // The one CoreProtect import of this run, if one was started, with the thread that runs it.
-    @Volatile var cpImport: Pair<CoreProtectImport, Thread>? = null,
+    val imports: ImportTurn = ImportTurn(),
 ) {
     fun drainAll() {
         ledger.drain()
@@ -654,11 +655,9 @@ class PfauProtectPlugin : JavaPlugin() {
             closeReporting("the API's threads") { running.api?.close() }
             // It writes into the bases straight, so it has to be off them before they close; its marks let it go on later.
             closeReporting("the CoreProtect import") {
-                // One about to start is waited for; one that comes later finds the plugin off.
-                synchronized(running) { running.cpImport }?.let { (job, thread) ->
-                    job.stop()
-                    thread.join(IMPORT_STOP_MILLIS)
-                }
+                // One about to start is stopped as well; one that comes later finds the plugin off.
+                synchronized(running) { running.imports.stop() }
+                running.imports.last?.second?.join(IMPORT_STOP_MILLIS)
             }
             closeReporting("what rollbacks settled") { running.rollbacks.close() }
             closeReporting("the world block bases") { running.blocks.close() }
@@ -1194,16 +1193,23 @@ class PfauProtectPlugin : JavaPlugin() {
     private fun importStart(source: CommandSourceStack, until: String, from: String, path: String): Int = withRunning(
         source,
     ) { running, sender ->
+        val asked = AskedImport(until, from, path).also(running.imports::ask)
         // Where the journal begins is read from the base.
         offThread(
             sender,
             "the import did not start",
             tr("The import did not start; the server log has the details.", "Импорт не начался; подробности в логе сервера."),
-        ) { synchronized(running) { if (isEnabled) startImport(running, sender, until, from, path) } }
+        ) {
+            try {
+                synchronized(running) { if (isEnabled) startImport(running, sender, asked) }
+            } finally {
+                running.imports.forget(asked)
+            }
+        }
     }
 
-    private fun startImport(running: Running, sender: CommandSender, until: String, from: String, path: String) {
-        if (running.cpImport?.second?.isAlive == true) {
+    private fun startImport(running: Running, sender: CommandSender, asked: AskedImport) {
+        if (running.imports.alive) {
             sender.say(
                 tr(
                     "An import is already running; /pp import status tells how far it got.",
@@ -1212,7 +1218,7 @@ class PfauProtectPlugin : JavaPlugin() {
             )
             return
         }
-        val moment = runCatching { Instant.parse(until).toEpochMilli() }.getOrNull()
+        val moment = runCatching { Instant.parse(asked.until).toEpochMilli() }.getOrNull()
         if (moment == null) {
             sender.say(
                 tr(
@@ -1222,15 +1228,15 @@ class PfauProtectPlugin : JavaPlugin() {
             )
             return
         }
-        val file = Path.of(path)
-        val refusal = importRefusal(moment, running.ledger.journalStart(), from, path)
+        val file = Path.of(asked.path)
+        val refusal = importRefusal(moment, running.ledger.journalStart(), asked.from, asked.path)
         if (refusal != null) {
             sender.say(refusal)
             return
         }
         val job = CoreProtectImport(
             file,
-            copy = from == "copy",
+            copy = asked.from == "copy",
             until = moment,
             journals = ImportJournals(
                 ledger = running.ledger,
@@ -1249,20 +1255,19 @@ class PfauProtectPlugin : JavaPlugin() {
                 freeBytes = { Files.getFileStore(dataFolder.toPath()).usableSpace },
             ),
         )
-        running.cpImport = job to Thread(job::run, "pfauprotect-import").apply {
-            isDaemon = true
-            start()
-        }
-        sender.say(
+        val said = if (running.imports.begin(asked, job)) {
             tr(
-                "Importing CoreProtect history older than $until from $path; /pp import status tells how far it got.",
-                "Импортирую историю CoreProtect старше $until из $path; '/pp import status' покажет, докуда дошло.",
-            ),
-        )
+                "Importing CoreProtect history older than ${asked.until} from $file; /pp import status tells how far it got.",
+                "Импортирую историю CoreProtect старше ${asked.until} из $file; '/pp import status' покажет, докуда дошло.",
+            )
+        } else {
+            tr("The import was stopped before it began.", "Импорт остановлен до начала.")
+        }
+        sender.say(said)
     }
 
     private fun importStatus(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
-        val (job, thread) = running.cpImport ?: run {
+        val (job, thread) = running.imports.last ?: run {
             sender.say(tr("No import was started since the server started.", "С запуска сервера импорт не начинался."))
             return 0
         }
@@ -1282,11 +1287,10 @@ class PfauProtectPlugin : JavaPlugin() {
     }
 
     private fun importStop(source: CommandSourceStack): Int = withRunning(source) { running, sender ->
-        val job = running.cpImport?.first?.takeIf { running.cpImport?.second?.isAlive == true } ?: run {
+        if (!running.imports.stop()) {
             sender.say(tr("No import is running.", "Импорт не идёт."))
             return 0
         }
-        job.stop()
         sender.say(
             tr(
                 "The import stops after the page it is on; running it again goes on from there.",

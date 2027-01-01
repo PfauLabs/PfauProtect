@@ -23,7 +23,7 @@ private const val BYTES_PER_MEGABYTE = 1_048_576.0
 
 internal fun Plugin.purgeHistory(running: Running, sender: CommandSender, age: String, confirm: Boolean): Int {
     val seconds = durationOrNull(age)?.takeIf { it >= PURGE_MIN_SECONDS }
-    if (seconds == null || confirm && running.rollbacks.runningSince() != null) {
+    if (seconds == null || confirm && running.rollbacks.busy()) {
         sender.say(purgeRefusal(seconds))
         return 0
     }

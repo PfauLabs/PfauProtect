@@ -27,6 +27,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -209,6 +210,27 @@ class CoreProtectImportTest : BothPlanes() {
         val read = chat.read(0, Long.MAX_VALUE, rows) { true }.size
         assertTrue(lost > 0 && read > rows / 2, job.counts.toString())
         assertEquals(rows.toLong(), read + lost, job.counts.toString())
+    }
+
+    // Between the command and the beginning the base is read, and nothing ran yet for `/pp import stop` to stop.
+    @Test
+    fun `an import stopped before it begins does not begin`() {
+        val turn = ImportTurn()
+        fun ask() = AskedImport("2026-10-14T06:00:00Z", "copy", "co.db").also(turn::ask)
+        val job = importOf(dir.resolve("none.db"))
+        assertFalse(turn.stop(), "there is none")
+        val asked = ask()
+        assertTrue(turn.stop())
+        assertFalse(turn.begin(asked, job))
+        assertNull(turn.last)
+
+        // One that was refused is none to stop either, and the next one begins.
+        turn.forget(ask())
+        assertFalse(turn.stop())
+        assertTrue(turn.begin(ask(), job))
+        turn.last!!.second.join(10_000)
+        assertFalse(turn.alive)
+        assertTrue(job.outcome!!.startsWith("failed"), "${job.outcome}")
     }
 
     private fun importOf(db: Path, until: Long = this.until) = CoreProtectImport(

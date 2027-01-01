@@ -1,6 +1,8 @@
 package io.pfaumc.pfauprotect.capture.item
 
 import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent
+import io.pfaumc.pfauprotect.attribution.Notes
+import io.pfaumc.pfauprotect.attribution.Stamped
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.spotOf
 import io.pfaumc.pfauprotect.capture.block.toWorldBlock
@@ -24,7 +26,6 @@ import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.InventoryHolder
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.entity.Entity as NmsEntity
 import net.minecraft.world.item.ItemStack as NmsItemStack
 
@@ -51,8 +52,10 @@ class SpillListener(
 
     private val spilling = ThreadLocal<Spill>()
 
+    private class Told(val tick: Int, override val at: Long) : Stamped
+
     // The carts that said so ahead, and in what tick: they go within it, or somebody kept them.
-    private val told = ConcurrentHashMap<UUID, Int>()
+    private val told = Notes<UUID, Told>(TOLD_MILLIS, System::currentTimeMillis)
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onVehicleDestroy(event: VehicleDestroyEvent) = spills(event.vehicle, (event.attacker as? Player)?.uniqueId)
@@ -60,7 +63,9 @@ class SpillListener(
     /** A cart or a boat goes, and its chest falls out of it the moment it does. */
     fun spills(vehicle: Entity, actor: UUID?) {
         val contents = (vehicle as? InventoryHolder)?.inventory?.contents ?: return
-        told[vehicle.uniqueId] = Bukkit.getCurrentTick()
+        // One that was kept after all is never seen to go.
+        told.sweep()
+        told[vehicle.uniqueId] = Told(Bukkit.getCurrentTick(), System.currentTimeMillis())
         loot.landed(vehicle)
         val spot = spotOf(vehicle.location)
         for ((slot, stack) in contents.withIndex()) {
@@ -102,7 +107,7 @@ class SpillListener(
         // By their kind: every item there is comes through here, and a list of all that lies around each would be long.
         val carts = CARTS.flatMap { pile.level().getEntitiesOfClass(it, pile.boundingBox.inflate(1.0)) }
             .map { it.bukkitEntity }.filter { fellFrom(item.location, it.location) }
-        if (carts.isEmpty() || carts.any { told[it.uniqueId] == Bukkit.getCurrentTick() } || !insideSpill()) return null
+        if (carts.isEmpty() || carts.any { told[it.uniqueId]?.tick == Bukkit.getCurrentTick() } || !insideSpill()) return null
         val first = nmsView(item.itemStack)
         return Spill(carts.associate { cart -> cart.uniqueId to Left(checkNotNull(cart.containerEntity()).itemStacks, first) })
     }
@@ -148,6 +153,9 @@ class SpillListener(
 
     private fun Entity.containerEntity() = (this as? CraftEntity)?.handle as? ContainerEntity
 }
+
+// Told of and gone within one tick, however long that is.
+private const val TOLD_MILLIS = 60_000L
 
 // Where the game empties a cart or a boat that goes, and where it asks of anything new whether it may stand in the world.
 private const val EMPTYING = "chestVehicleRemoved"

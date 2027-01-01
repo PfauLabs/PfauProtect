@@ -188,7 +188,7 @@ internal class OtherHalves(
     fun at(log: BlockLog, spots: Set<WorldBlock>): Reading? {
         val (cut, whole) = spots.partition { spot -> past.any { undoneThere(log, spot, it) } }
         val read = listOf(whole to Within(window), cut to Within(runs, own = window)).filter { it.first.isNotEmpty() }
-            .map { (there, within) -> reader.at(there.first().world, there.toSet(), within, keeps) }
+            .map { (there, within) -> reader.at(there.first().world, there.toSet(), within, keeps, halves = true) }
         return read.firstOrNull { it is Refused } ?: read.filterIsInstance<Planned>().reduceOrNull(Planned::with)
     }
 
@@ -342,6 +342,9 @@ class Rollbacks(
     }
 
     fun runningSince(): Long? = slot.turn.runningSince()
+
+    /** Whether a rollback runs, or a purge: another purge has to wait. */
+    fun busy(): Boolean = slot.turn.busy()
 
     /** [work] with no rollback beside it; false, and nothing done, while one runs. */
     fun alone(work: () -> Unit): Boolean {
