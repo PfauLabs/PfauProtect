@@ -153,7 +153,7 @@ class ItemFormCodec(
         return w.toByteArray()
     }
 
-    @Suppress("UNCHECKED_CAST")
+    @Suppress("UNCHECKED_CAST") // The value is of the codec's own component type: both come from one patch entry.
     private fun encodeValue(codec: Codec<*>, value: Any): ByteArray {
         val tag = (codec as Codec<Any>).encodeStart(registryOps, value).getOrThrow()
         val out = ByteArrayOutputStream()
@@ -172,7 +172,7 @@ class ItemFormCodec(
         else -> tag
     }
 
-    @Suppress("UNCHECKED_CAST")
+    @Suppress("UNCHECKED_CAST") // The codec is the component type's own, so what it parses is what the type holds.
     private fun setDecoded(builder: DataComponentPatch.Builder, type: DataComponentType<*>, codec: Codec<*>, value: ByteArray) {
         val tag = NbtIo.readAnyTag(DataInputStream(ByteArrayInputStream(value)), NbtAccounter.defaultQuota())
         builder.set(type as DataComponentType<Any>, (codec as Codec<Any>).parse(registryOps, tag).getOrThrow())

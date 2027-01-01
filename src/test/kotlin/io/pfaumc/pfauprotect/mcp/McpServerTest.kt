@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
 import java.net.Socket
 import java.net.URI
@@ -47,6 +48,8 @@ import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
 @ExtendWith(Vanilla::class)
+// A wait for another thread that never comes fails the test rather than hangs the run.
+@Timeout(120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class McpServerTest : BothPlanes() {
     private lateinit var chat: ChatLog
     private lateinit var tokens: Tokens

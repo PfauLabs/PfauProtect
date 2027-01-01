@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -53,6 +54,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
 
+// A wait for another thread that never comes fails the test rather than hangs the run.
+@Timeout(120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 internal class ApiTest : ApiFixture() {
     @Test
     fun `a lookup row says who did what to which thing where`() {
@@ -605,12 +608,24 @@ internal class ApiTest : ApiFixture() {
         try {
             val blind = api(ask = { _, permission -> permission != "pfauprotect.coordinates" }).apply { worldIdOf = { world } }
             val told = blind.chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer().lines.single().text
-            assertFalse("11" in told, told)
+            assertTrue(listOf("11", "64", "12").none { it in told }, told)
             val seen = api(ask = { _, _ -> true }).chatAs(ChatRequest(words = "u:Alice #all"), Access(alice)).answer()
             assertEquals("/pp tp 11 64 12 world", seen.lines.single().text)
         } finally {
             Settings.hideCoordinates = before
         }
+    }
+
+    // A plugin built against the jar before these got their last field makes them without it.
+    @Test
+    fun `what the api hands out can be made as before its newest fields`() {
+        val int = Int::class.java
+        val yes = Boolean::class.java
+        val list = List::class.java
+        LookupPage::class.java.getConstructor(list, int, yes, yes, list)
+        ChatPage::class.java.getConstructor(list, int, yes)
+        PreviewBlocks::class.java.getConstructor(int, int, int)
+        PreviewEntities::class.java.getConstructor(int, int, int, int)
     }
 
     // An online player whose own thread runs what is given to it at once.

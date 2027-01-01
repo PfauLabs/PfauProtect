@@ -34,6 +34,7 @@ object Texts {
     val chatFailed
         get() = tr("The chat lookup failed; the server log has the details.", "Поиск по чату не удался; подробности в логе сервера.")
     val page get() = tr("page", "стр.")
+    val close get() = tr("Close", "Закрыть")
 
     fun slot(slot: Int) = tr("slot $slot", "слот $slot")
 
