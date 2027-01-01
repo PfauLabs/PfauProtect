@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "io.pfaumc.pfauprotect"
-version = "1.4.0"
+version = "1.5.0"
 
 // Canvas publishes the dev bundle to maven and the matching server jar to Jenkins under the same
 // CI number.
