@@ -229,7 +229,10 @@ internal class ApiTest : ApiFixture() {
             ),
         )
         row(EntityKind.CREATED, cart, alice)
-        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) }))
+        val his = bytesOf(CompoundTag().apply { store("Owner", UUIDUtil.CODEC, bob) })
+        row(EntityKind.CHANGED, donkey, bob, bytesOf(CompoundTag()), his)
+        // He closed it since: his before and after.
+        row(EntityKind.CHANGED, donkey, bob, his, his)
         log.drain()
         fun taken(from: UUID, by: UUID, qty: Int) = shared.submit(
             Transfer(

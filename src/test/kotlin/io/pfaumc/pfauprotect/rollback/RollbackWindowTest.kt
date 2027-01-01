@@ -36,6 +36,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.entity.DispenserBlockEntity
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -442,7 +443,7 @@ class DispenserRollbackTest : PlannedRollbacks() {
 
         val back = T0 + 1000
         val given = GivenBack()
-        for ((z, _) in stands) refills(z, rollbackFilter(bob)).forEach { given.add(it, landed = true) }
+        for ((z, _) in stands) refills(z, rollbackFilter(bob)).forEach { given.add(it, landed = it.qty) }
         val state = Blocks.DISPENSER.defaultBlockState()
         val difference = rollbackDifference(world, alice, back).apply {
             val two = ItemKey(diamond, null) to 2
@@ -500,7 +501,7 @@ class DispenserRollbackTest : PlannedRollbacks() {
 
         fun roll(from: Long, to: Long, kind: EntityKind, was: Standing, now: Standing) {
             val given = GivenBack()
-            for (z in carts.keys) refills(z, from).forEach { given.add(it, landed = true) }
+            for (z in carts.keys) refills(z, from).forEach { given.add(it, landed = it.qty) }
             val difference = rollbackDifference(world, alice, to).apply { add(BlockPos(5, 64, 5), was, now) }
             given.apart(difference).forEach(shared::submit)
             assertEquals(emptyList<Transfer>(), givenBackRows(difference, given, alice))
@@ -516,6 +517,49 @@ class DispenserRollbackTest : PlannedRollbacks() {
         assertEquals(emptyList<Refill>(), refills(6, T0 + 9000))
     }
 
+    // An older build put both items back as one movement. Whichever cart is brought back first takes both out, and the other then
+    // none: one alone is an item short, never one over, and with both back it is even.
+    @Test
+    fun `two carts an older build took away as one are even again once both are back`() {
+        val box = Container(world, 5, 64, 5, 0)
+        val carts = listOf(6, 7).associateWith { UUID.randomUUID() }
+        fun told(z: Int, kind: EntityKind, cause: Cause, at: Long) = log.submit(
+            listOf(
+                EntityChange(
+                    5, 64, z, kind, cause, "minecraft:minecart", carts.getValue(z), at,
+                    actor = alice, before = bytesOf(CompoundTag()),
+                ),
+            ),
+        )
+        for ((z, cart) in carts) {
+            told(z, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, T0)
+            shared.submit(Transfer(Cause.DISPENSER_EJECT, box, EntitySlot(cart, 16), diamond, null, 1, T0, actor = alice))
+            told(z, EntityKind.REMOVED, Cause.ROLLBACK, T0 + 1000)
+        }
+        shared.drain()
+        val out = shared.holderPage(box, 0, Long.MAX_VALUE).entries.map { it.ref }
+        shared.submit(Transfer(Cause.ROLLBACK, Void, box, diamond, null, 2, T0 + 1000, actor = alice, reverts = out))
+        fun refill(z: Int): Refill? {
+            log.drain()
+            shared.drain()
+            val keeps = rollbackFilter(alice, causes = setOf(Cause.ROLLBACK))
+            val read = RollbackReader(shared, logs).at(world, setOf(WorldBlock(world, 5, 64, z)), Within(T0 + 1000..T0 + 1010), keeps)
+            return positions(read as Planned).flatMap { it.refills }.singleOrNull { it.qty != 0 }
+        }
+        val first = checkNotNull(refill(6))
+        assertEquals(-2, first.qty)
+        // One of the two is gone from the slot by then: what is on record is what went out.
+        val one = ItemKey(diamond, null) to 1
+        val (was, now) = listOf(one, null).map { Standing(Blocks.DISPENSER.defaultBlockState(), null, listOf(it)) }
+        val difference = rollbackDifference(world, alice, T0 + 2000).apply { add(BlockPos(5, 64, 5), was, now) }
+        val given = GivenBack()
+        Tally().giveBack(first, slotsOf(DispenserBlockEntity(BlockPos(5, 64, 5), Blocks.DISPENSER.defaultBlockState())), null, given) { 1 }
+        val rows = given.apart(difference).single()
+        assertEquals(listOf(1), rows.map { it.qty })
+        shared.submit(rows)
+        assertEquals(null, refill(7))
+    }
+
     // A stand put in by hand went out of the slot as the dispensed one came back: nothing moved, and both are on record.
     @Test
     fun `what a dispenser got back is on record also where its slot stays as it was`() {
@@ -525,7 +569,7 @@ class DispenserRollbackTest : PlannedRollbacks() {
         fun refills(keeps: RowFilter) =
             positions(RollbackReader(shared, logs).at(world, spots, Within(0..Long.MAX_VALUE), keeps) as Planned).flatMap { it.refills }
         val given = GivenBack()
-        refills(rollbackFilter(bob)).forEach { given.add(it, landed = true) }
+        refills(rollbackFilter(bob)).forEach { given.add(it, landed = it.qty) }
         val back = T0 + 1000
         val full = Standing(Blocks.DISPENSER.defaultBlockState(), null, listOf(ItemKey(diamond, null) to 1))
         val difference = rollbackDifference(world, alice, back).apply { add(BlockPos(5, 64, 5), full, full) }

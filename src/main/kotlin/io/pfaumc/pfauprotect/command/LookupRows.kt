@@ -371,14 +371,17 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
     private fun ownOf(player: UUID): Own {
         val logs = blocks.worlds.map { blocks.get(it) }
         val since = HashMap<UUID, Long>()
+        // Theirs by then, and no telling since when: only where no row tells.
+        val already = HashSet<UUID>()
         var unread = false
         val reads = logs.mapNotNull { log ->
             log?.byActor(player, 0, Long.MAX_VALUE, 1, HOLDER_STEPS, { false }) { row ->
                 val from = if (broughtIn(row)) row.timestamp else ownedFrom(player, row) { unread = true }
-                if (from != null) since.merge(row.uuid, from, ::minOf)
+                if (from == 0L) already += row.uuid else if (from != null) since.merge(row.uuid, from, ::minOf)
                 false
             }
         }
+        already.forEach { since.putIfAbsent(it, 0) }
         return Own(since, !unread && reads.size == logs.size && reads.all { it.complete })
     }
 

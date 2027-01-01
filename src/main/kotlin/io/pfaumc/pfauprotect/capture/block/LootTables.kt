@@ -2,7 +2,10 @@ package io.pfaumc.pfauprotect.capture.block
 
 import com.destroystokyo.paper.loottable.PaperLootableInventoryData
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
+import io.pfaumc.pfauprotect.capture.item.containerHolders
 import io.pfaumc.pfauprotect.model.Transfer
+import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.rollback.slotsOf
 import io.pfaumc.pfauprotect.storage.ItemFormCodec
 import net.minecraft.core.HolderLookup
@@ -15,7 +18,9 @@ import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity
 import net.minecraft.world.level.storage.TagValueInput
 import org.bukkit.block.Block
 import org.bukkit.craftbukkit.block.CraftBlock
+import org.bukkit.inventory.Inventory
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.world.Container as NmsContainer
 
 // Where the server keeps when a chest was last filled, and what stands there before the first time.
@@ -80,12 +85,18 @@ internal class RolledAhead(
     private val held = rollLoot(chest).let { Standing(chest.blockState, null, contentsOf(chest, codec)) }
     private val rolled = chest.saveWithFullMetadata(registries)
     private val timestamp = System.currentTimeMillis()
+    private val at = chest.blockPos.let { WorldBlock(world, it.x, it.y, it.z) }
     private var over = false
+
+    init {
+        pending[at] = this
+    }
 
     /** Whether the chest, with [standing] in its place now, waits for its loot again. Asked once more, it is not. */
     fun shut(standing: BlockEntity?): Boolean {
         if (over) return false
         over = true
+        pending.remove(at, this)
         // Somebody looking into it sees the loot already.
         val unseen = standing === chest && (chest as? NmsContainer)?.viewers.isNullOrEmpty()
         // All of it, not only what it holds: a name or a lock it was given since would go with the loot.
@@ -96,6 +107,22 @@ internal class RolledAhead(
         chest.loadWithComponents(unopened)
         chest.setChanged()
         return true
+    }
+
+    companion object {
+        // What is rolled and not on record yet.
+        private val pending = ConcurrentHashMap<WorldBlock, RolledAhead>()
+
+        /** Somebody opens this: what is rolled there goes on record first, or what they take would be booked without it. */
+        fun file(opened: Inventory) {
+            if (pending.isEmpty()) return
+            val at = containerHolders(opened) ?: return
+            for (slot in 0 until opened.size) at(slot).block?.let(::file)
+        }
+
+        fun file(at: WorldBlock) {
+            pending[at]?.shut(standing = null)
+        }
     }
 }
 

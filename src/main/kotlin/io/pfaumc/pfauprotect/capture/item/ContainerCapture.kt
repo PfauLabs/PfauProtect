@@ -3,6 +3,7 @@ import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
 import io.pfaumc.pfauprotect.Metrics
 import io.pfaumc.pfauprotect.attribution.Attributed
+import io.pfaumc.pfauprotect.capture.block.RolledAhead
 import io.pfaumc.pfauprotect.capture.block.SpawnOrigins
 import io.pfaumc.pfauprotect.capture.block.shellOf
 import io.pfaumc.pfauprotect.capture.block.spotOf
@@ -724,6 +725,7 @@ class ContainerCaptureListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onOpen(event: InventoryOpenEvent) {
         val player = event.player as? Player ?: return
+        RolledAhead.file(event.inventory)
         recompute(player)
         rebaseline(player, event.view)
     }

@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.rollback
 
 import io.canvasmc.canvas.event.PlayerPostRespawnAsyncEvent
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask
 import io.pfaumc.pfauprotect.Phrase
 import io.pfaumc.pfauprotect.Places
 import io.pfaumc.pfauprotect.Ui
@@ -61,6 +62,7 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -91,9 +93,22 @@ class Confiscations(
     private val ledger = journal.ledger
     private val capture = captures.slots
     private val tools = Tools(plugin, ledger, codec, captures, sink = sink)
+
+    // Whom it is about to ask: a rollback may give one of the dead back their things one by one.
+    private val asked: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+
     private val giving = Giving(tools) { dead ->
         // Back to life before it was on the list, they were asked for nothing then. Still dead, they are asked as they come back.
-        if (plugin.isEnabled) dead.scheduler.run(plugin, { if (!dead.isDead) collect(dead, delay = 1) }, null)
+        val id = dead.uniqueId
+        val over = Runnable { asked -= id }
+        if (plugin.isEnabled && asked.add(id)) {
+            val ask = { _: ScheduledTask ->
+                // Before the list is read: whatever goes on it from now on asks anew.
+                over.run()
+                if (!dead.isDead) collect(dead, delay = 1)
+            }
+            dead.scheduler.runDelayed(plugin, ask, over, RESPAWN_DELAY_TICKS) ?: over.run()
+        }
     }
     internal val hands = HandWork(tools, giving)
     internal val words = Words(tools)

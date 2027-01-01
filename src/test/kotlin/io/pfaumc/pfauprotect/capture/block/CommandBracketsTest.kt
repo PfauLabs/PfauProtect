@@ -452,6 +452,14 @@ class CommandBracketsTest : BothPlanes() {
         named.setLootTable(BuiltInLootTables.IGLOO_CHEST)
         assertFalse(third.shut(named), "changed in something else")
         assertEquals(3, filed.size)
+
+        // Opened before the command is through: on record before anything is taken out, and once.
+        val opened = waiting()
+        val fourth = ahead(opened)
+        RolledAhead.file(WorldBlock(world, 1, 64, 1))
+        assertEquals(4, filed.size)
+        assertFalse(fourth.shut(opened))
+        assertEquals(4, filed.size)
     }
 
     // Three in a row are carried one to the east: a chest with diamonds, one nobody opened, and dirt, onto a chest with bones.
