@@ -604,7 +604,7 @@ internal class Dispensed(private val ledger: RocksItemLog, private val world: UU
         return read(box, came.timestamp..came.timestamp) { it.txId == came.txId && it.counterparty == item }.firstOrNull()
     }
 
-    // Each went back in by a transaction of its own, but for one whose slot gave as much up in the same rollback.
+    // Each went back in by a transaction of its own.
     private fun givenBack(out: LedgerEntry, taken: Set<PostingRef>): LedgerEntry? {
         val by = ledger.compensated(listOf(out.ref))[out.ref] ?: return null
         val back = read(out.holder, out.timestamp..Long.MAX_VALUE) {

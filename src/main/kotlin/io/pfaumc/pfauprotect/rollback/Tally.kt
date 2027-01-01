@@ -309,9 +309,10 @@ internal class GivenBack {
     private val dispensed = ArrayList<Refill>()
     var marker: ByteArray? = null
 
-    fun add(refill: Refill) {
+    /** [landed] where it went into a container, and not away with one. */
+    fun add(refill: Refill, landed: Boolean = false) {
         postings += refill.posting
-        if (refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
+        if (landed && refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
         marker = marker ?: refill.form
     }
 
@@ -319,11 +320,9 @@ internal class GivenBack {
      * What dispensers got back for what they had put down, out of the [difference] and each a transaction of its own: two
      * stands out of one slot come back to it as one movement, and the undoing of one would take the other's item too.
      */
-    fun apart(difference: Difference): List<List<Transfer>> = dispensed.mapNotNull { refill ->
-        difference.takeApart(refill.at, refill.form, refill.qty, refill.posting)?.let {
-            postings -= refill.posting
-            listOf(it)
-        }
+    fun apart(difference: Difference): List<List<Transfer>> = dispensed.map { refill ->
+        postings -= refill.posting
+        listOf(difference.takeApart(refill.at, ItemKey(refill.form, refill.damage), refill.qty, refill.posting))
     }
 }
 
@@ -375,7 +374,7 @@ internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Held
     if (moved > 0) {
         // What went in and came out again leaves the container as it was: nothing moves to carry
         // the mark on.
-        given.add(refill)
+        given.add(refill, landed = true)
         follow(refill, if (refill.qty > 0) moved else -moved)
     }
 }

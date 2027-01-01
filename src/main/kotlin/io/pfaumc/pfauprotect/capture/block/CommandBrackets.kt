@@ -347,13 +347,17 @@ internal class Difference(
 
     /**
      * Takes [qty] of what came into the block of [at] out of the movements, the one into that very slot first, as one that
-     * gives [reverts] back; null where so much did not come.
+     * gives [reverts] back. Where so much did not come, as much had left the slot at the same time, and that is added.
      */
-    fun takeApart(at: Container, form: ByteArray, qty: Int, reverts: PostingRef): Transfer? {
+    fun takeApart(at: Container, item: ItemKey, qty: Int, reverts: PostingRef): Transfer {
         val came = moves.filter {
-            it.from == Void && (it.to as? Container)?.copy(slot = at.slot) == at && it.qty >= qty && it.key.form.contentEquals(form)
+            it.from == Void && (it.to as? Container)?.copy(slot = at.slot) == at && it.qty >= qty && it.key.form.contentEquals(item.form)
         }
-        val move = came.firstOrNull { it.to == at } ?: came.firstOrNull() ?: return null
+        val move = came.firstOrNull { it.to == at } ?: came.firstOrNull()
+        if (move == null) {
+            moves += Move(at, Void, item, qty, emptied, Kind.TRANSFER)
+            return transfer(Move(Void, at, item, qty, filled, made), listOf(reverts))
+        }
         val rest = Move(move.from, move.to, move.key, move.qty - qty, move.cause, move.kind)
         if (rest.qty > 0) moves[moves.indexOf(move)] = rest else moves -= move
         return transfer(Move(move.from, move.to, move.key, qty, move.cause, move.kind), listOf(reverts))

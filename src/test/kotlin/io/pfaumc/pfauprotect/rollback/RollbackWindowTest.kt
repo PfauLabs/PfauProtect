@@ -442,7 +442,7 @@ class DispenserRollbackTest : PlannedRollbacks() {
 
         val back = T0 + 1000
         val given = GivenBack()
-        for ((z, _) in stands) refills(z, rollbackFilter(bob)).forEach(given::add)
+        for ((z, _) in stands) refills(z, rollbackFilter(bob)).forEach { given.add(it, landed = true) }
         val state = Blocks.DISPENSER.defaultBlockState()
         val difference = rollbackDifference(world, alice, back).apply {
             val two = ItemKey(diamond, null) to 2
@@ -468,6 +468,34 @@ class DispenserRollbackTest : PlannedRollbacks() {
         shared.drain()
         assertEquals(emptyList<Int>(), refills(6, undoing).map { it.qty }.filter { it != 0 })
         assertEquals(listOf(-1), refills(7, undoing).map { it.qty })
+    }
+
+    // A stand put in by hand went out of the slot as the dispensed one came back: nothing moved, and both are on record.
+    @Test
+    fun `what a dispenser got back is on record also where its slot stays as it was`() {
+        val cart = cartPutDown()
+        val box = Container(world, 5, 64, 5, 0)
+        val spots = setOf(WorldBlock(world, 5, 64, 6))
+        fun refills(keeps: RowFilter) =
+            positions(RollbackReader(shared, logs).at(world, spots, Within(0..Long.MAX_VALUE), keeps) as Planned).flatMap { it.refills }
+        val given = GivenBack()
+        refills(rollbackFilter(bob)).forEach { given.add(it, landed = true) }
+        val back = T0 + 1000
+        val full = Standing(Blocks.DISPENSER.defaultBlockState(), null, listOf(ItemKey(diamond, null) to 1))
+        val difference = rollbackDifference(world, alice, back).apply { add(BlockPos(5, 64, 5), full, full) }
+        val apart = given.apart(difference)
+        val rows = givenBackRows(difference, given, alice)
+        assertEquals(listOf(box to Void), rows.map { it.from to it.to })
+        assertEquals(listOf(Void to box), apart.flatten().map { it.from to it.to })
+        shared.submit(rows)
+        apart.forEach(shared::submit)
+        val taken = EntityChange(
+            5, 64, 6, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:minecart", cart, back, actor = alice, before = bytesOf(CompoundTag()),
+        )
+        log.submit(listOf(taken))
+        log.drain()
+        shared.drain()
+        assertEquals(listOf(-1), refills(rollbackFilter(alice, causes = setOf(Cause.ROLLBACK))).map { it.qty })
     }
 
     // The cart must not go while what its dispenser gave up cannot be told.
