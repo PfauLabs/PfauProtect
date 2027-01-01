@@ -347,7 +347,8 @@ class ChunkRollback(
             } finally {
                 // Whatever went wrong on the way, the blocks have changed.
                 val difference = differenceOf(stamp, paired, doused)
-                val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
+                val apart = givenBack.apart(difference)
+                val moves = apart + listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
                 file(difference, moves, logs.get(world), placed, sink)
             }
         }

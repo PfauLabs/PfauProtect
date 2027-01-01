@@ -557,7 +557,7 @@ class RollbackReader(
 
     private fun planOf(read: Collected): Reading {
         if (read.unreadable > 0) return unreadable(read.unreadable)
-        val dispensed = Dispensed(ledger, read.asked.world, read.asked.toTs)
+        val dispensed = Dispensed(ledger, read.asked.world)
         read.addAlongside(dispensed.with(read.entityRows))
         return dispensed.refused ?: Planner(ledger, itemOf, formOf, read).plan(Neighbourhood(ledger, read))
     }

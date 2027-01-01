@@ -160,10 +160,10 @@ class EntityRollback(
 
         private fun undoAppearance(alive: Entity?, plan: EntityPlan) {
             if (alive != null) {
-                tally.goneAlong += EntitySlot(plan.uuid, ENTITY_ITEM_SLOT)
                 if (apply) {
                     tally.jobs += EntityJob(alive) { total -> takeAway(alive, plan, total) }
                 } else {
+                    tally.goneAlong += EntitySlot(plan.uuid, ENTITY_ITEM_SLOT)
                     tally.entitiesTaken++
                     tally.undid += plan.undid
                 }
@@ -214,6 +214,8 @@ class EntityRollback(
             hold.empty(entity, actor, now + 1, plan.slots.filter { it.cause == Cause.ROLLBACK })
             entity.remove()
             synchronized(total) {
+                // Only now: broken before its turn, it left its item to somebody.
+                total.goneAlong += EntitySlot(plan.uuid, ENTITY_ITEM_SLOT)
                 total.entitiesTaken++
                 total.undid += plan.undid
             }

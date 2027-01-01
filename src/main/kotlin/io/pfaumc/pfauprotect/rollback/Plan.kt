@@ -578,9 +578,10 @@ private fun written(key: String, value: Tag, tag: CompoundTag): Any = when (key)
 /**
  * What a dispenser put down is the item it gave up: taken away, that goes back in, and brought back by the undoing of a
  * rollback, it goes out again. The dispenser stands beside it, where no row of a player's or of the entity's event leads
- * and the words may leave its slots out, so it is found by where the entity's own item came from.
+ * and the words may leave its slots out, so it is found by where the entity's own item came from. Its rows are filed a tick
+ * after the entity's, so they are looked for past the window's end too.
  */
-internal class Dispensed(private val ledger: RocksItemLog, private val world: UUID, private val toTs: Long) {
+internal class Dispensed(private val ledger: RocksItemLog, private val world: UUID) {
     /** Why the dispensers' part cannot be told, and the entity must not go without it. */
     var refused: Refused? = null
         private set
@@ -598,15 +599,15 @@ internal class Dispensed(private val ledger: RocksItemLog, private val world: UU
 
     private fun givenUpFor(uuid: UUID): LedgerEntry? {
         val item = EntitySlot(uuid, ENTITY_ITEM_SLOT)
-        val came = read(item, 0..toTs) { it.cause == Cause.DISPENSER_EJECT && it.holder == item }.firstOrNull()
+        val came = read(item, 0..Long.MAX_VALUE) { it.cause == Cause.DISPENSER_EJECT && it.holder == item }.firstOrNull()
         val box = (came?.counterparty as? Container)?.takeIf { it.world == world } ?: return null
         return read(box, came.timestamp..came.timestamp) { it.txId == came.txId && it.counterparty == item }.firstOrNull()
     }
 
-    // Two carts out of one dispenser went back in by one transaction, each into its slot.
+    // Each went back in by a transaction of its own, but for one whose slot gave as much up in the same rollback.
     private fun givenBack(out: LedgerEntry, taken: Set<PostingRef>): LedgerEntry? {
         val by = ledger.compensated(listOf(out.ref))[out.ref] ?: return null
-        val back = read(out.holder, out.timestamp..toTs) {
+        val back = read(out.holder, out.timestamp..Long.MAX_VALUE) {
             it.txId == by && it.qty > 0 && it.itemFormId == out.itemFormId && it.ref !in taken
         }
         return back.firstOrNull { it.holder == out.holder } ?: back.firstOrNull()

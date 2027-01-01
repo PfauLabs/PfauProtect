@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.tableIn
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
@@ -303,11 +304,26 @@ internal fun Tally.follow(refill: Refill, moved: Int) {
 /** The postings a chunk gives back, and the form a bare mark of them is written under when no slot moves to carry it. */
 internal class GivenBack {
     val postings = ArrayList<PostingRef>()
+
+    // Those of them by which a dispenser gets back what it put down.
+    private val dispensed = ArrayList<Refill>()
     var marker: ByteArray? = null
 
     fun add(refill: Refill) {
         postings += refill.posting
+        if (refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
         marker = marker ?: refill.form
+    }
+
+    /**
+     * What dispensers got back for what they had put down, out of the [difference] and each a transaction of its own: two
+     * stands out of one slot come back to it as one movement, and the undoing of one would take the other's item too.
+     */
+    fun apart(difference: Difference): List<List<Transfer>> = dispensed.mapNotNull { refill ->
+        difference.takeApart(refill.at, refill.form, refill.qty, refill.posting)?.let {
+            postings -= refill.posting
+            listOf(it)
+        }
     }
 }
 
@@ -387,7 +403,7 @@ internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID
     val marker = given.marker
     return when {
         difference.moved -> difference.transfers(given.postings)
-        marker == null -> emptyList()
+        marker == null || given.postings.isEmpty() -> emptyList()
         // Containers taken away empty, the griefer's dispensers fired out: nothing moves, but the postings are
         // given back all the same, or every rollback after this one counts them again.
         else -> listOf(

@@ -10,6 +10,7 @@ import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.boxAround
+import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.command.Action
@@ -29,9 +30,12 @@ import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.storage.BlockChange
 import io.pfaumc.pfauprotect.storage.EntityChange
 import io.pfaumc.pfauprotect.storage.EntryCodec
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.storage.rawPut
+import net.minecraft.core.BlockPos
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.TagParser
+import net.minecraft.world.level.block.Blocks
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -401,6 +405,69 @@ class DispenserRollbackTest : PlannedRollbacks() {
         shared.submit(given)
         shared.drain()
         assertEquals(listOf(item.at to -1), refills(rollbackFilter(alice, causes = setOf(Cause.ROLLBACK))).map { it.at to it.qty })
+    }
+
+    // The dispenser's row is filed a tick after the cart's, and the window may close in between.
+    @Test
+    fun `a dispenser's row past the window's end is found by its cart`() {
+        val cart = UUID.randomUUID()
+        val put = EntityChange(5, 64, 6, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, "minecraft:minecart", cart, T0, actor = bob)
+        log.submit(listOf(put))
+        log.drain()
+        val box = Container(world, 5, 64, 5, 0)
+        shared.submit(Transfer(Cause.DISPENSER_EJECT, box, EntitySlot(cart, 16), diamond, null, 1, T0 + 50, actor = bob))
+        shared.drain()
+        val read = RollbackReader(shared, logs).at(world, setOf(WorldBlock(world, 5, 64, 6)), Within(0..T0 + 10), rollbackFilter(bob))
+        assertEquals(listOf(0), slotsRefilled(positions(read as Planned)))
+    }
+
+    // Two stands out of one slot, taken away by one rollback and brought back one by one: each takes its own item out again.
+    @Test
+    fun `two stands out of one slot are undone one by one`() {
+        val box = Container(world, 5, 64, 5, 0)
+        val stands = listOf(6, 7).map { z ->
+            val stand = UUID.randomUUID()
+            val put = EntityChange(5, 64, z, EntityKind.CREATED, Cause.PLACE_ENTITY_ITEM, "minecraft:armor_stand", stand, T0, actor = bob)
+            log.submit(listOf(put))
+            shared.submit(Transfer(Cause.DISPENSER_EJECT, box, EntitySlot(stand, 16), diamond, null, 1, T0, actor = bob))
+            z to stand
+        }
+        log.drain()
+        shared.drain()
+        fun refills(z: Int, keeps: RowFilter): List<Refill> {
+            val stand = setOf(WorldBlock(world, 5, 64, z))
+            val read = RollbackReader(shared, logs).at(world, stand, Within(0..Long.MAX_VALUE), keeps)
+            return positions(read as Planned).flatMap { it.refills }
+        }
+
+        val back = T0 + 1000
+        val given = GivenBack()
+        for ((z, _) in stands) refills(z, rollbackFilter(bob)).forEach(given::add)
+        val state = Blocks.DISPENSER.defaultBlockState()
+        val difference = rollbackDifference(world, alice, back).apply {
+            val two = ItemKey(diamond, null) to 2
+            add(BlockPos(5, 64, 5), Standing(state, null, listOf(null)), Standing(state, null, listOf(two)))
+        }
+        val filed = given.apart(difference) + listOf(givenBackRows(difference, given, alice))
+        assertEquals(listOf(listOf(1), listOf(1), emptyList()), filed.map { rows -> rows.map { it.qty } })
+        filed.filter { it.isNotEmpty() }.forEach(shared::submit)
+        val nbt = bytesOf(CompoundTag())
+        for ((z, stand) in stands) {
+            val taken = EntityChange(
+                5, 64, z, EntityKind.REMOVED, Cause.ROLLBACK, "minecraft:armor_stand", stand, back, actor = alice, before = nbt,
+            )
+            log.submit(listOf(taken))
+        }
+        log.drain()
+        shared.drain()
+
+        val undoing = rollbackFilter(alice, causes = setOf(Cause.ROLLBACK))
+        val first = refills(6, undoing).single()
+        assertEquals(-1, first.qty)
+        shared.submit(Transfer(Cause.ROLLBACK, box, Void, diamond, null, 1, back + 1000, actor = alice, reverts = listOf(first.posting)))
+        shared.drain()
+        assertEquals(emptyList<Int>(), refills(6, undoing).map { it.qty }.filter { it != 0 })
+        assertEquals(listOf(-1), refills(7, undoing).map { it.qty })
     }
 
     // The cart must not go while what its dispenser gave up cannot be told.

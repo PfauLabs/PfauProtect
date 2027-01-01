@@ -345,13 +345,28 @@ internal class Difference(
         }
     }
 
-    /** The slot movements as one transaction; `reverts` rides on it into the table of compensations. */
-    fun transfers(reverts: List<PostingRef> = emptyList()): List<Transfer> = moves.mapIndexed { i, move ->
-        Transfer(
-            move.cause, move.from, move.to, move.key.form, move.key.damage, move.qty, timestamp, move.kind,
-            actor = actor, reverts = if (i == 0) reverts else emptyList(),
-        )
+    /**
+     * Takes [qty] of what came into the block of [at] out of the movements, the one into that very slot first, as one that
+     * gives [reverts] back; null where so much did not come.
+     */
+    fun takeApart(at: Container, form: ByteArray, qty: Int, reverts: PostingRef): Transfer? {
+        val came = moves.filter {
+            it.from == Void && (it.to as? Container)?.copy(slot = at.slot) == at && it.qty >= qty && it.key.form.contentEquals(form)
+        }
+        val move = came.firstOrNull { it.to == at } ?: came.firstOrNull() ?: return null
+        val rest = Move(move.from, move.to, move.key, move.qty - qty, move.cause, move.kind)
+        if (rest.qty > 0) moves[moves.indexOf(move)] = rest else moves -= move
+        return transfer(Move(move.from, move.to, move.key, qty, move.cause, move.kind), listOf(reverts))
     }
+
+    /** The slot movements as one transaction; `reverts` rides on it into the table of compensations. */
+    fun transfers(reverts: List<PostingRef> = emptyList()): List<Transfer> =
+        moves.mapIndexed { i, move -> transfer(move, if (i == 0) reverts else emptyList()) }
+
+    private fun transfer(move: Move, reverts: List<PostingRef>) = Transfer(
+        move.cause, move.from, move.to, move.key.form, move.key.damage, move.qty, timestamp, move.kind,
+        actor = actor, reverts = reverts,
+    )
 
     // A block a player put down still holds the item it was made from; whatever replaced it took it away.
     fun writeOff(placed: PlacedForms) =
