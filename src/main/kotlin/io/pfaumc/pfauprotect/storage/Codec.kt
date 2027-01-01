@@ -336,6 +336,63 @@ object EntryCodec {
     }
 }
 
+/**
+ * The keys of postings where another row cites them, without what that row already says. Up to schema 9 both kinds of
+ * citation held the keys whole; those rows are never rewritten, so both are still read.
+ */
+internal object PostingKeys {
+    // A row of whole keys opens with how many there are, and with none of them it is this one byte alone.
+    private const val SHORT = 0
+
+    // A holder's type and, at the longest, a UUID. A whole key has the tail behind at least a type and a player's number.
+    private const val LONGEST_IDENTITY = 1 + UUID_SIZE
+
+    /**
+     * A transaction's postings: the earliest time of them, then for each its holder and how long after that it was.
+     * The transaction is the row's own key, and the ordinals are the places in the list.
+     */
+    fun pack(keys: List<ByteArray>): ByteArray {
+        val earliest = keys.minOfOrNull(::timeOf) ?: 0L
+        val w = ByteWriter(keys.sumOf { it.size } + Long.SIZE_BYTES + 2)
+        w.byte(SHORT).varInt(keys.size).longBE(earliest)
+        for (key in keys) {
+            val identity = identityOf(key)
+            w.varInt(identity.size).bytes(identity).varLong(timeOf(key) - earliest)
+        }
+        return w.toByteArray()
+    }
+
+    /** The whole keys of the postings of [txId]; null when there are more than [atMost]. */
+    fun unpack(txId: Long, packed: ByteArray, atMost: Int = Int.MAX_VALUE): List<ByteArray>? {
+        val r = ByteReader(packed)
+        val short = packed.size > 1 && packed[0].toInt() == SHORT
+        if (short) r.byte()
+        val count = r.varInt()
+        return when {
+            count > atMost -> null
+            short -> lengthened(r, count, txId)
+            else -> List(count) { r.bytes(r.varInt()) }
+        }
+    }
+
+    private fun lengthened(r: ByteReader, count: Int, txId: Long): List<ByteArray> {
+        val earliest = r.longBE()
+        return List(count) { ordinal ->
+            val identity = r.bytes(r.varInt())
+            ByteWriter(identity.size + ROW_TAIL_SIZE)
+                .bytes(identity).longBE(earliest + r.varLong()).longBE(txId).byte(ordinal).toByteArray()
+        }
+    }
+
+    /** What stands before the tail of [key]. */
+    fun identityOf(key: ByteArray): ByteArray = key.copyOf(key.size - ROW_TAIL_SIZE)
+
+    /** The whole key out of [cited], the value of an index entry whose own key has the same [tail]. */
+    fun whole(cited: ByteArray, tail: ByteArray): ByteArray = if (cited.size > LONGEST_IDENTITY) cited else cited + tail
+
+    private fun timeOf(key: ByteArray): Long = ByteReader(key.copyOfRange(key.size - ROW_TAIL_SIZE, key.size)).longBE()
+}
+
 // A holder as bytes. The key and the value write the same holder in the same layout; they differ only in the slot,
 // which the key leaves out because it lives in the value of the row it belongs to.
 private object HolderCodec {

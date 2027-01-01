@@ -1,9 +1,12 @@
 package io.pfaumc.pfauprotect.capture.block
+import io.papermc.paper.event.block.BlockPreDispenseEvent
 import io.pfaumc.pfauprotect.NoPlacedForms
 import io.pfaumc.pfauprotect.OneLedger
 import io.pfaumc.pfauprotect.Spawns
 import io.pfaumc.pfauprotect.Vanilla
 import io.pfaumc.pfauprotect.alice
+import io.pfaumc.pfauprotect.attribution.Attributed
+import io.pfaumc.pfauprotect.attribution.Energy
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.item.Stack
 import io.pfaumc.pfauprotect.key
@@ -25,10 +28,24 @@ import net.minecraft.world.SimpleContainer
 import net.minecraft.world.WorldlyContainer
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import org.bukkit.Bukkit
+import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.Server
 import org.bukkit.block.Block
+import org.bukkit.block.Dispenser
 import org.bukkit.block.Furnace
+import org.bukkit.entity.ArmorStand
+import org.bukkit.entity.Boat
+import org.bukkit.entity.Entity
+import org.bukkit.entity.Item
+import org.bukkit.entity.Minecart
 import org.bukkit.event.block.BlockCookEvent
+import org.bukkit.event.block.BlockDispenseEvent
+import org.bukkit.event.entity.EntitySpawnEvent
+import org.bukkit.event.vehicle.VehicleCreateEvent
+import org.bukkit.inventory.Inventory
+import org.bukkit.util.Vector
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -284,6 +301,91 @@ class MechanismTest : OneLedger() {
         assertArrayEquals(form(Items.IRON_INGOT), produced.form)
         assertEquals(Container(world, 7, 65, -12, 2), produced.to)
     }
+
+    // The item goes back into the dispenser, so a cart no row tells of would still stand there after a rollback.
+    @Test
+    fun `what a dispenser puts down is told once and on whoever set it going`() {
+        var tick = 5
+        val server = Bukkit::class.java.getDeclaredField("server").apply { isAccessible = true }
+        server.set(null, stub(Server::class.java, mapOf("getCurrentTick" to { _: Array<out Any?> -> tick })))
+        try {
+            val told = ArrayList<Pair<UUID, UUID?>>()
+            val energy = Energy()
+            val spawns = Spawns()
+            val listener = BlockMechanismListener(
+                codec,
+                spawns.coalescer,
+                spawns.origins,
+                NoPlacedForms,
+                sink = {},
+                energy,
+                owners = log,
+                intend = { _, _ -> },
+                later = { _, _ -> },
+                putDown = { entity, by -> told += entity.uniqueId to by?.actor },
+            )
+            fun fires(item: Material, from: Material = Material.DISPENSER) {
+                val stack = BukkitItemStack(item)
+                val block = dispenser(stack, from)
+                listener.onPreDispense(BlockPreDispenseEvent(block, stack, 0))
+                listener.onDispense(BlockDispenseEvent(block, stack, Vector()))
+            }
+
+            fires(Material.MINECART)
+            val cart = putDown(Minecart::class.java, Material.MINECART)
+            listener.onVehicle(VehicleCreateEvent(putDown(Boat::class.java, Material.OAK_BOAT)))
+            listener.onVehicle(VehicleCreateEvent(putDown(Minecart::class.java, Material.MINECART, x = 12.0)))
+            listener.onVehicle(VehicleCreateEvent(cart))
+            listener.onVehicle(VehicleCreateEvent(putDown(Minecart::class.java, Material.MINECART)))
+            assertEquals(listOf(cart.uniqueId to null), told, "the one it was loaded with, in front of it, and no second one")
+
+            energy.note(WorldBlock(world, 7, 65, -12), Attributed(alice, Confidence.FACT))
+            fires(Material.ARMOR_STAND)
+            val stand = putDown(ArmorStand::class.java, Material.ARMOR_STAND)
+            listener.onSpawn(EntitySpawnEvent(stand))
+            assertEquals(stand.uniqueId to alice, told.last())
+
+            fires(Material.MINECART)
+            tick += 2
+            listener.onVehicle(VehicleCreateEvent(putDown(Minecart::class.java, Material.MINECART)))
+            assertEquals(2, told.size, "one of a later tick is somebody else's")
+
+            // Thrown out as an item, it is not the cart another player puts down beside it.
+            fires(Material.MINECART, from = Material.DROPPER)
+            listener.onVehicle(VehicleCreateEvent(putDown(Minecart::class.java, Material.MINECART)))
+            fires(Material.MINECART)
+            listener.onSpawn(EntitySpawnEvent(putDown(Item::class.java, Material.MINECART)))
+            listener.onVehicle(VehicleCreateEvent(putDown(Minecart::class.java, Material.MINECART)))
+            assertEquals(2, told.size, "$told")
+        } finally {
+            server.set(null, null)
+        }
+    }
+
+    private fun dispenser(loaded: BukkitItemStack, type: Material): Block {
+        val inventory = stub(Inventory::class.java, mapOf("getSize" to 1, "getItem" to loaded))
+        return stub(
+            Block::class.java,
+            mapOf(
+                "getWorld" to worldStub(world),
+                "getX" to 7,
+                "getY" to 65,
+                "getZ" to -12,
+                "getType" to type,
+                "getLocation" to Location(worldStub(world), 7.0, 65.0, -12.0),
+                "getState" to stub(Dispenser::class.java, mapOf("getInventory" to inventory)),
+            ),
+        )
+    }
+
+    private fun <T : Entity> putDown(type: Class<T>, item: Material, x: Double = 8.5): T = stub(
+        type,
+        mapOf(
+            "getUniqueId" to UUID.randomUUID(),
+            "getPickItemStack" to BukkitItemStack(item),
+            "getLocation" to Location(worldStub(world), x, 65.0, -11.5),
+        ),
+    )
 
     @Test
     fun `a movement that is refused does not take the others of its tick with it`() {

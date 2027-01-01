@@ -41,7 +41,7 @@ player inv/equip/cursor/ender, menu slot (not addressable), container, entity sl
 A player's drop, pickup or throw has no positional holder, so a `Transfer` may carry a `spot` (a `WorldBlock`).
 Both postings store it in the entry value (record version 1: world number and `Zcode` position between the actor and
 the damage; rows without a spot stay version 0). The player's own posting also gets a `by_chunk` entry of the usual
-layout under `HolderType.SPOT_TAG` (0xF0), whose value is that posting's `entries` key, so `boxPage` finds it by radius;
+layout under `HolderType.SPOT_TAG` (0xF0), whose value is that posting's holder, so `boxPage` finds it by radius;
 the item entity's half is not indexed, which keeps one movement from showing twice. What a command makes or takes on
 the ground or on an entity (`/loot spawn`, `/summon item`, `/data`) carries a spot too: its other end is the void, so its
 one posting is the one indexed. What it did to a pile (`commanded`) is found by whoever ran it, in `by_actor`. Schema 8; rows written before it
@@ -52,6 +52,11 @@ end, which `u:` without a radius would otherwise never reach: a throw straight o
 deposits and withdrawals (`ACTOR_INDEXED`), and what a command did to a pile (`commanded`). Key:
 player number, time, the source posting's `entries` key; `actorPage` reads it newest first. Older rows have no such
 cause, so a widened base needs no rebuild.
+
+Schema 10 shortened two rows that cite postings by key (`PostingKeys` in `Codec.kt`): a `tx` row holds the earliest
+of their times and each one's holder and how long after it was, and a spot entry the holder alone, since the
+transaction, the ordinal and the time are in the row's own key. Rows from before it hold whole keys and are never
+rewritten, so both layouts are read: a `tx` row by its first byte, a spot entry by its length.
 
 **Block plane (`BlockStore.kt`, `BlockLogs`).** One RocksDB per world (`blocks/<uuid>`), opened and closed on
 world load and unload, with column families rows, meta, by_actor (every row that names an actor, keyed by the
@@ -157,7 +162,7 @@ several places is a getter in `Texts.kt`. A line made of parts (a lookup row, a 
 drawn as Adventure components through `Ui.kt` and put together in the language the same way; the game's own names
 go out as translatable components, in the client's language. `Verbs.kt` holds the
 words of every `Cause`, and the cause's code waits on the hover. `PPT_LANG=ru scripts/test-server.sh start` starts the
-test server in Russian for a live check. `ChatLog` is a base of its own (`chat/`): chat (global or local by `chat.global-prefix`, which a chat plugin takes off the message before anyone after it reads it, so `ChatCapture.onChatPrefix` notes it at LOWEST, the one capture handler not at MONITOR; `action:global`, `action:local`), commands, joins and quits, every hit of a player on another (`action:pvp` shows only those; no rollback reads them), and every edit and signing of a book (`action:book`: the pages that changed, as they were and became, under the book's mark `#xxxxxxxx`, which `ChatCapture` puts on the book at its first edit and `filter:` finds), no IP addresses.
+test server in Russian for a live check. `ChatLog` is a base of its own (`chat/`): chat (global or local by `chat.global-prefix`, which a chat plugin takes off the message before anyone after it reads it, so `ChatCapture.onChatPrefix` notes it at LOWEST, the one capture handler not at MONITOR; `action:global`, `action:local`), commands, joins and quits, every hit of a player on another (`action:pvp` shows only those; no rollback reads them), and every edit and signing of a book (`action:book`: the pages that changed, as they were and became, under the book's mark `#xxxxxxxx`, which `ChatCapture` puts on the book at its first edit and `filter:` finds), no IP addresses. A line cites players and worlds by numbers of the base's own `names` family, not the ledger's, so a ledger begun anew cannot put old lines in another player's mouth; lines of version 0 spell them out and still read. A build from before `names` cannot open the base, so going back takes the whole plugin folder out of a backup, `chat/` with the ledger; a purge takes the lines and leaves the names, as the ledger keeps its registry.
 `api/PfauProtectApi` is registered in the ServicesManager; `PfauProtectPreLogEvent` can veto a block-plane or
 entity-plane row before it is written (item-plane transfers are not vetoed) and is raised only while someone listens.
 The API reads what the commands read: `Lookups.find` returns a lookup's lines (`Found`) before `LookupView.answer` draws them (`RowView` draws a line, `Names` its names and places), and

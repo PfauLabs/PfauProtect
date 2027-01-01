@@ -94,12 +94,14 @@ private class PageFill(val limit: Int, private val keep: (LedgerEntry) -> Boolea
 // the record version in the value covers none of them, so without the bump an older database opens and
 // every key is parsed as something it never was. Version 4 moved menu numbers to a registry without
 // touching the layout; an ordinary entry's header byte is pinned to 0x00, so only this number can refuse
-// such a database. WIDENS_FROM differ only by families this build adds on open, and an older build then
-// refuses the result by the stamp. Version 7 added the chunk-time index, version 9 the actor index, which
-// stays empty for older rows: none of them has a cause it holds. The records of rollbacks in `meta` and the index entries of
-// what commands made raise nothing: an older build reads past them, and what its purge leaves of them leads to no row.
-private const val SCHEMA_VERSION = 9L
-private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L)
+// such a database. WIDENS_FROM differ only by families this build adds on open or by rows it reads in both their
+// layouts, and an older build then refuses the result by the stamp. Version 7 added the chunk-time index, version 9 the
+// actor index, which stays empty for older rows: none of them has a cause it holds. Version 10 shortened what `tx` and
+// the spot entries say of a posting's key ([PostingKeys]), and leaves the rows it finds as they are. The records of
+// rollbacks in `meta` and the index entries of what commands made raise nothing: an older build reads past them, and
+// what its purge leaves of them leads to no row.
+private const val SCHEMA_VERSION = 10L
+private val WIDENS_FROM = setOf(4L, 5L, 6L, 7L, 8L, 9L)
 
 // The widened schemas from before the chunk-time index, which is built from their rows on the first open.
 private val WITHOUT_CHUNK_INDEX = 4L..6L
@@ -661,9 +663,9 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             val query = BoxQuery(scope, box, fromTs..toTs, wanted, steps)
             val rows = BoxRows({ index ->
                 val tag = ChunkTime.tag(index)
-                // A spot entry carries its posting's key; the other tags are the key turned round.
+                // A spot entry says whose posting it is; the other tags are the key turned round.
                 val key = if (tag == HolderType.SPOT_TAG) {
-                    db.get(byChunkCf, index)
+                    db.get(byChunkCf, index)?.let { PostingKeys.whole(it, ChunkTime.tail(index, scope.size)) }
                 } else {
                     ChunkTime.rowKey(index, scope.size, byteArrayOf(tag.toByte()) + scope)
                 }
@@ -681,8 +683,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
     }
 
     // The chunk-time entry of a posting with a spot that has no position in its key: a player's, or what a command
-    // made or took on the ground or on an entity, whose other end is the void. Its value is the posting's key, as the
-    // entry cannot be turned back into it.
+    // made or took on the ground or on an entity, whose other end is the void. Its value is the posting's holder, which
+    // the entry does not name.
     private fun spotKey(key: ByteArray, entry: LedgerEntry, ids: IdResolver): ByteArray? {
         val spot = entry.spot ?: return null
         val commanded = entry.counterparty == Void && entry.cause != Cause.ROLLBACK
@@ -740,7 +742,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 // Only a version 1 value has a spot, so the others are not decoded.
                 if (value.isNotEmpty() && value[0].toInt() and EntryCodec.VERSION_MASK == EntryCodec.SPOT_VERSION) {
                     EntryCodec.decodeOrNull(key, value, registries)?.let { entry ->
-                        spotKey(key, entry, knownIds)?.let { batch.put(byChunkCf, it, key) }
+                        spotKey(key, entry, knownIds)?.let { batch.put(byChunkCf, it, PostingKeys.identityOf(key)) }
                     }
                 }
             }
@@ -829,8 +831,8 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // the same transaction a different extent depending on which of its own postings asked.
         val packed = db.get(txCf, longBytes(entry.txId))
         if (packed != null) {
-            if (ByteReader(packed).varInt() > atMost) return null
-            val found = unpackKeys(packed).mapNotNull { key ->
+            val keys = PostingKeys.unpack(entry.txId, packed, atMost) ?: return null
+            val found = keys.mapNotNull { key ->
                 db.get(entriesCf, key)?.let { EntryCodec.decodeOrNull(key, it, registries) }
             }
             return if (found.isEmpty()) listOf(entry) else found
@@ -1130,8 +1132,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         db.newIterator(txCf).use { iter ->
             // Imported numbers are negative and sort after every one the writer handed out.
             iter.seekToFirst()
-            while (iter.isValid && ByteReader(iter.key()).longBE() >= 0) {
-                val key = unpackKeys(iter.value()).firstOrNull()
+            while (iter.isValid) {
+                val txId = ByteReader(iter.key()).longBE()
+                if (txId < 0) break
+                val key = PostingKeys.unpack(txId, iter.value())?.firstOrNull()
                 val entry = key?.let { k -> db.get(entriesCf, k)?.let { EntryCodec.decodeOrNull(k, it, registries) } }
                 if (entry != null) return entry.timestamp
                 iter.next()
@@ -1163,7 +1167,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
                 val key = EntryCodec.key(entry.holder, entry.timestamp, txId, entry.ordinal, registries)
                 batch.put(entriesCf, key, EntryCodec.value(entry, registries))
                 chunkKey(key)?.let { batch.put(byChunkCf, it, NOTHING) }
-                spotKey(key, entry, registries)?.let { batch.put(byChunkCf, it, key) }
+                spotKey(key, entry, registries)?.let { batch.put(byChunkCf, it, PostingKeys.identityOf(key)) }
                 actorKey(key, entry, registries)?.let { batch.put(byActorCf, it, NOTHING) }
                 keys += key
             }
@@ -1172,7 +1176,7 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         // second is a point read away and an index row would be a second write for nothing. Anything
         // larger — a break that drops several stacks at once, both sides of a mutation facing the
         // Void — has no such handle on its remaining postings and could not be reassembled at all.
-        if (transaction.size > 1) batch.put(txCf, longBytes(txId), packKeys(keys))
+        if (transaction.size > 1) batch.put(txCf, longBytes(txId), PostingKeys.pack(keys))
         // In the batch that gives them back, so a crash cannot leave the items returned and the
         // postings still waiting to be returned a second time.
         givingBack(batch, transaction.flatMap { it.reverts }, txId)
@@ -1223,18 +1227,6 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
             }
         }
         given
-    }
-
-    private fun packKeys(keys: List<ByteArray>): ByteArray {
-        val w = ByteWriter(keys.sumOf { it.size + 2 } + 2)
-        w.varInt(keys.size)
-        for (key in keys) w.varInt(key.size).bytes(key)
-        return w.toByteArray()
-    }
-
-    private fun unpackKeys(packed: ByteArray): List<ByteArray> {
-        val r = ByteReader(packed)
-        return List(r.varInt()) { r.bytes(r.varInt()) }
     }
 
     // The two sides of a movement: what left its holder, then what arrived at the other one.

@@ -347,7 +347,9 @@ class ChunkRollback(
             } finally {
                 // Whatever went wrong on the way, the blocks have changed.
                 val difference = differenceOf(stamp, paired, doused)
-                val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor))
+                val apart = givenBack.apart(difference)
+                // The dispensers' last, so that undoing this takes their items out before anything goes in.
+                val moves = listOf(givenBackRows(difference, givenBack, actor), restocks.rows(stamp, actor)) + apart
                 file(difference, moves, logs.get(world), placed, sink)
             }
         }

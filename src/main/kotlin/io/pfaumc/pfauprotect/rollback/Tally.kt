@@ -7,6 +7,7 @@ import io.pfaumc.pfauprotect.attribution.quiet
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.lootWaitsIn
 import io.pfaumc.pfauprotect.capture.block.tableIn
+import io.pfaumc.pfauprotect.capture.item.ENTITY_ITEM_SLOT
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.EntitySlot
@@ -115,6 +116,9 @@ class Tally {
     // Those of them that go on holding what they hold: a chest put back over another in its place.
     val kept = HashSet<WorldBlock>()
     val traces = ArrayList<Trace>()
+
+    // The slots of what a dispenser put down that is taken away: the item it was goes with it, and nobody has it.
+    val goneAlong = HashSet<Holder>()
     val piles = ArrayList<Fell>()
     val breaks = ArrayList<LedgerEntry>()
 
@@ -191,6 +195,7 @@ class Tally {
         undone += other.undone
         kept += other.kept
         traces += other.traces
+        goneAlong += other.goneAlong
         piles += other.piles
         breaks += other.breaks
         undid += other.undid
@@ -299,11 +304,25 @@ internal fun Tally.follow(refill: Refill, moved: Int) {
 /** The postings a chunk gives back, and the form a bare mark of them is written under when no slot moves to carry it. */
 internal class GivenBack {
     val postings = ArrayList<PostingRef>()
+
+    // Those of them by which a dispenser gets back what it put down.
+    private val dispensed = ArrayList<Refill>()
     var marker: ByteArray? = null
 
-    fun add(refill: Refill) {
+    /** [landed] where it went into a container, and not away with one. */
+    fun add(refill: Refill, landed: Boolean = false) {
         postings += refill.posting
+        if (landed && refill.qty > 0 && (refill.lead as? EntitySlot)?.slot == ENTITY_ITEM_SLOT) dispensed += refill
         marker = marker ?: refill.form
+    }
+
+    /**
+     * What dispensers got back for what they had put down, out of the [difference] and each a transaction of its own: two
+     * stands out of one slot come back to it as one movement, and the undoing of one would take the other's item too.
+     */
+    fun apart(difference: Difference): List<List<Transfer>> = dispensed.map { refill ->
+        postings -= refill.posting
+        listOf(difference.takeApart(refill.at, ItemKey(refill.form, refill.damage), refill.qty, refill.posting))
     }
 }
 
@@ -355,7 +374,7 @@ internal fun Tally.giveBack(refill: Refill, container: Slots?, removedHere: Held
     if (moved > 0) {
         // What went in and came out again leaves the container as it was: nothing moves to carry
         // the mark on.
-        given.add(refill)
+        given.add(refill, landed = true)
         follow(refill, if (refill.qty > 0) moved else -moved)
     }
 }
@@ -383,7 +402,7 @@ internal fun givenBackRows(difference: Difference, given: GivenBack, actor: UUID
     val marker = given.marker
     return when {
         difference.moved -> difference.transfers(given.postings)
-        marker == null -> emptyList()
+        marker == null || given.postings.isEmpty() -> emptyList()
         // Containers taken away empty, the griefer's dispensers fired out: nothing moves, but the postings are
         // given back all the same, or every rollback after this one counts them again.
         else -> listOf(

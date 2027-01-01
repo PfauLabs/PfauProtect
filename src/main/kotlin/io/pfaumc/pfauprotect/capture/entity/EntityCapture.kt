@@ -926,6 +926,9 @@ class EntityCapture(
         created(event.entity, Cause.PLACE_ENTITY_ITEM, player.witnessed())
     }
 
+    /** The same out of a dispenser, which no event tells of; by nobody when nobody is known to have set it going. */
+    fun putDown(entity: Entity, by: Attributed?) = created(entity, Cause.PLACE_ENTITY_ITEM, by)
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onHang(event: HangingPlaceEvent) {
         val player = event.player ?: return

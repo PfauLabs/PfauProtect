@@ -49,6 +49,11 @@ import org.bukkit.block.data.Brushable
 import org.bukkit.block.data.Directional
 import org.bukkit.block.data.Levelled
 import org.bukkit.craftbukkit.inventory.CraftItemStack
+import org.bukkit.entity.ArmorStand
+import org.bukkit.entity.Boat
+import org.bukkit.entity.Entity
+import org.bukkit.entity.Item
+import org.bukkit.entity.Minecart
 import org.bukkit.entity.Player
 import org.bukkit.entity.Projectile
 import org.bukkit.event.EventHandler
@@ -64,6 +69,7 @@ import org.bukkit.event.entity.EntitySpawnEvent
 import org.bukkit.event.inventory.BrewEvent
 import org.bukkit.event.inventory.BrewingStandFuelEvent
 import org.bukkit.event.inventory.FurnaceBurnEvent
+import org.bukkit.event.vehicle.VehicleCreateEvent
 import org.bukkit.projectiles.BlockProjectileSource
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -457,6 +463,8 @@ class BlockMechanismListener(
     // Leaves a reason for the next pass over a player's slots, which are the pass's alone to write.
     private val intend: (Player, Intent) -> Unit,
     private val later: (Block, () -> Unit) -> Unit,
+    // Told of what a dispenser put down, and who set it going.
+    private val putDown: (Entity, Attributed?) -> Unit = { _, _ -> },
 ) : Listener {
 
     // A break and the drops it causes are one synchronous call on one thread. This is not a cache: it is
@@ -476,8 +484,11 @@ class BlockMechanismListener(
     private val loaded = ThreadLocal<Loaded?>()
 
     // Whoever set the dispenser going, for the entities its behaviour spawns inside the same call: an
-    // item thrown out, primed TNT, an arrow, a boat. None of them names anybody on its own.
-    private class Dispensing(val at: WorldBlock, val by: Attributed, val tick: Int)
+    // item thrown out, primed TNT, an arrow, a boat. None of them names anybody on its own. `loaded` is what the
+    // dispenser has let go of, until it is seen as an entity, one put down or the item itself.
+    private class Dispensing(val at: WorldBlock, val by: Attributed?, val tick: Int) {
+        var loaded: Material? = null
+    }
 
     private val dispensing = ThreadLocal<Dispensing?>()
 
@@ -489,22 +500,44 @@ class BlockMechanismListener(
         val by = energyAt(block, energy)
         by?.let { energy.note(at, it) }
         loaded.set(Loaded(at, event.slot, before, by.culprit()))
-        dispensing.set(by?.let { Dispensing(at, it, Bukkit.getCurrentTick()) })
+        dispensing.set(Dispensing(at, by, Bukkit.getCurrentTick()))
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSpawn(event: EntitySpawnEvent) {
-        val source = dispensing.get() ?: return
-        // Below zero in a region that began to count later than the dispenser's.
-        if (Bukkit.getCurrentTick() - source.tick !in 0..DISPENSE_TICKS) return dispensing.remove()
-        val at = source.at
-        if (!near(Spot(at.world, at.x + 0.5, at.y + 0.5, at.z + 0.5), spotOf(event.location), DISPENSE_REACH)) return
-        entities.appeared(event.entity.uniqueId, source.by.actor, source.by.confidence)
+        val entity = event.entity
+        val source = dispensingBeside(event.location) ?: return
+        if (entity is ArmorStand) stoodUp(entity, source) else if (entity is Item) source.loaded = null
+        val by = source.by ?: return
+        entities.appeared(entity.uniqueId, by.actor, by.confidence)
         // Kept on the entity only for the shot this dispenser fired, which the server names as its shooter
         // before the launch event: a skeleton's arrow in the same tick nearby would carry the guess for good.
-        val shot = event.entity as? Projectile ?: return
-        val from = (shot.shooter as? BlockProjectileSource)?.block ?: return
-        if (positionOf(from) == at) carryOrigin(shot, source.by)
+        val shot = entity as? Projectile
+        val from = (shot?.shooter as? BlockProjectileSource)?.block
+        if (shot != null && from != null && positionOf(from) == source.at) carryOrigin(shot, by)
+    }
+
+    // A boat or a minecart joins the world under an event of its own.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onVehicle(event: VehicleCreateEvent) {
+        val vehicle = event.vehicle
+        if (vehicle is Minecart || vehicle is Boat) dispensingBeside(vehicle.location)?.let { stoodUp(vehicle, it) }
+    }
+
+    // The item goes back into the dispenser by the item plane, so without a row of the entity a rollback has both of
+    // them. One a hand puts down beside it in the same tick has an event of its own, and is told apart by the item.
+    private fun stoodUp(entity: Entity, source: Dispensing) {
+        if (entity.pickItemStack.type != source.loaded) return
+        source.loaded = null
+        source.by?.let { entities.appeared(entity.uniqueId, it.actor, it.confidence) }
+        putDown(entity, source.by)
+    }
+
+    private fun dispensingBeside(location: Location): Dispensing? {
+        // Below zero in a region that began to count later than the dispenser's.
+        val source = dispensing.get()?.takeIf { Bukkit.getCurrentTick() - it.tick in 0..DISPENSE_TICKS }
+        if (source == null) dispensing.remove()
+        return source?.takeIf { near(Spot(it.at.world, it.at.x + 0.5, it.at.y + 0.5, it.at.z + 0.5), spotOf(location), DISPENSE_REACH) }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -513,6 +546,8 @@ class BlockMechanismListener(
         val item = event.item
         val key = key(item) ?: return
         val at = positionOf(block)
+        // As another plugin may have changed it. A dropper only ever throws.
+        if (block.type == Material.DISPENSER) dispensing.get()?.takeIf { it.at == at }?.loaded = item.type
         // A carved pumpkin and a skull raise the plain event first and then, from inside the same call,
         // the armour event when they end up on a head. The second takes over the dispense the first
         // began, and the first's reading of the dispenser a tick later stands down.

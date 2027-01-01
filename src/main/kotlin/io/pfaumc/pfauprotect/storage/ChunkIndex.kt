@@ -61,7 +61,8 @@ internal const val ROW_TAIL_SIZE = 8 + 8 + 1
  * where the rows themselves sort by position first, and a radius reads the newest of a chunk without stepping
  * through the history of every position in it. The value is empty, except under [HolderType.SPOT_TAG]: that
  * entry stands for a posting of a player's, or of a command's on a pile or an entity, that has a spot instead of a
- * position of its own, and its value is the key of that posting in the entries family.
+ * position of its own, and its value is the holder of that posting, whose key in the entries family is that and the tail
+ * (the whole key in entries from before schema 10).
  */
 internal object ChunkTime {
     private const val POSITION_REST = Zcode.SIZE - Zcode.CHUNK_PREFIX_SIZE
@@ -81,6 +82,10 @@ internal object ChunkTime {
     fun size(scopeSize: Int) = scopeSize + Zcode.SIZE + ROW_TAIL_SIZE + 1
 
     fun tag(index: ByteArray): Int = index[index.size - POSITION_REST - 1].toInt() and BYTE_MASK
+
+    /** The time, transaction or event, and ordinal of the row an index entry stands for, as they end its key. */
+    fun tail(index: ByteArray, scopeSize: Int): ByteArray =
+        (scopeSize + Zcode.CHUNK_PREFIX_SIZE).let { index.copyOfRange(it, it + ROW_TAIL_SIZE) }
 
     /** The row key an index entry stands for, [head] in front of it. */
     fun rowKey(index: ByteArray, scopeSize: Int, head: ByteArray): ByteArray {
