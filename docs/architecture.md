@@ -281,7 +281,9 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   alone is its whole day). Moments are kept as epoch millis (`fromMillis`/`untilMillis`) so the page buttons
   keep the same window while `asOf` moves. `page:` pages through the answer, `at:` pins the place, by a token where one can be made, as the reader may be in another world by the click (the page buttons add it). Runs of
   the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser, crafter or furnace), fold into one `×N` line;
-  a furnace's rows fold past each other too, input, output and fuel coming in turns, up to the next row of anything else; `#all` shows each. `action:steal`, `amount:`,
+  a furnace's rows fold past each other too, input, output and fuel coming in turns, up to the next row of anything else; `#all` shows each.
+  A hopper's, a hopper cart's or a `DROPPER_PUSH` row keeps who placed the machine as its actor (`user:` and a rollback go by it), but the line
+  leads with who put the item in and names the placer last: `Senders` walks the rows of a page's runs backwards, slot by slot, at read time. `action:steal`, `amount:`,
   `rolledback:`, `#count`/`#sum` narrow it. Pages are cut by folded runs, so a page is only as good as the lines
   above it: `user: r:global` (`byUsers`) ends its lines at the newest row where one of its reads stopped and reads
   deeper until the page is full, and derives drops and rollback marks for every row it read, not the page's alone.

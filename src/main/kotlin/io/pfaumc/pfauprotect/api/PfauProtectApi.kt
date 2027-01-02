@@ -125,7 +125,9 @@ data class HolderRef(
  * and the hover of a line use; [confidence] is fact, inferred (worked out), nearby (only stood near) or aggro (a
  * creeper went off at them). [repeats] is how many rows of the same thing, a minute apart (an hour for machines), it stands for,
  * [event] the token `event:` takes to roll back that one row. A caller who may not read coordinates gets [place],
- * a token `at:` takes, in place of world, x, y and z (here, in [HolderRef] and in [ChatEntry]).
+ * a token `at:` takes, in place of world, x, y and z (here, in [HolderRef] and in [ChatEntry]). Of what a hopper, a hopper
+ * minecart or a dropper moved into a container, [actor] is who put the hopper down, and [sentBy] who put the item in, as far
+ * as the rows before it say; null for any other row. [sentByComplete] false: some of it came from no player or was not traced.
  */
 data class LookupRow(
     val time: Long,
@@ -151,6 +153,8 @@ data class LookupRow(
     val repeats: Int,
     val event: String?,
     val place: String? = null,
+    val sentBy: List<PlayerRef>? = null,
+    val sentByComplete: Boolean? = null,
 )
 
 /**

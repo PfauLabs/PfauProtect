@@ -186,6 +186,7 @@ private fun legendLines(hide: Boolean, teleports: Boolean, rollbacks: Boolean): 
     tr("  Name? worked out, not seen", "  Имя? вычислено, не видели напрямую"),
     tr("  (Name) was only nearby", "  (Имя) был только рядом"),
     tr("  Name* a creeper went off at them", "  Имя* на нём взорвался крипер"),
+    tr("A hopper: first who put the item in, last who placed it", "Воронка: в начале кто положил предмет, в конце кто её поставил"),
     tr("+ added, - removed, ~ changed", "+ появилось, - убрано, ~ изменилось"),
     tr("then what was done and to what (hover: more)", "дальше что сделано и с чем (наведи: подробнее)"),
     tr("×5: that many times", "×5: столько раз"),
@@ -216,7 +217,7 @@ private fun footer(page: Int, back: String?, forward: String?, player: Boolean, 
 
 internal class BlockChange(val sign: String, val from: String, val to: String? = null)
 
-internal class LookupView(private val names: Names) {
+internal class LookupView(private val names: Names, private val senders: Senders) {
     // The place goes as a token whoever reads: a click lands in the chat log, which hidden readers see too.
     internal fun storyButton(world: UUID, row: EntityRow, rows: Int): Component? {
         val place = Places.text(world, row.x, row.y, row.z)
@@ -242,6 +243,7 @@ internal class LookupView(private val names: Names) {
         val stopped = stoppedWords(query, pages)
         if (page.runs.isEmpty()) return nothingFound(sender, found.complete, stopped, placed)
         val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }
+        senders.tell(page.runs)
         val drawn = page.runs.map { drawnRun(sender, query, target, it, here) }
         showPage(
             sender,
@@ -292,7 +294,7 @@ internal class LookupView(private val names: Names) {
 
     private fun drawnRun(sender: CommandSender, query: LookupQuery, target: LookupTarget, run: Folded, here: WorldBlock?): Component {
         val line = run.first
-        val out = struck(sender, run, line.draw(run.amount, run.rows, query.hide, run.twins))
+        val out = struck(sender, run, line.draw(run, query.hide))
         val mark = eventMark(sender, query, target, line.anchor.event?.takeIf { run.rows == 1 })
         val marked = if (mark != null) out.append(Ui.text("  ")).append(mark) else out
         // First on the line, where it is found in the same place on every line and a wrap cannot leave it alone
@@ -375,7 +377,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         listOf(Words.signWords(sign), cause.name.lowercase()) + more,
     )
 
-    internal fun drawMovement(entry: LedgerEntry, who: UUID?, amount: Int, hide: Boolean, folded: Boolean): Component {
+    internal fun drawMovement(entry: LedgerEntry, who: UUID?, run: Folded, hide: Boolean): Component {
         val gained = entry.qty > 0
         // Both halves of a mutation face the Void, so without this they read as an item destroyed and
         // an unrelated item created at the same instant, which is the very thing they exist to deny.
@@ -396,8 +398,10 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
         } else {
             Component.text().append(names.holder(from, hide)).append(Ui.text(" → ", Ui.FAINT)).append(names.holder(to, hide)).build()
         }
-        val thing = names.item(entry.itemFormId, amount, whole = !hide && !folded, entry.damage)
-        return row(Ui.ago(entry.timestamp), names.who(who, entry.confidence), act, thing, flow)
+        val thing = names.item(entry.itemFormId, run.amount, whole = !hide && run.rows == 1, entry.damage)
+        if (entry.cause !in CARRYING_CAUSES) return row(Ui.ago(entry.timestamp), names.who(who, entry.confidence), act, thing, flow)
+        // The row's actor put the machine down and may never have seen the item: first on the line, they read as who put it in.
+        return row(Ui.ago(entry.timestamp), names.sent(run.sent), act, thing, flow, entry.actor?.let(names::placer))
     }
 
     internal fun blockChange(row: BlockRow): BlockChange {
@@ -601,6 +605,26 @@ internal class Names(
         } else {
             Ui.hover(Ui.text(name, Ui.WHO), tr("who did it", "кто это сделал"))
         }
+    }
+
+    /** Whose items a hopper carried; see [Senders]. */
+    internal fun sent(sent: Sent?): Component {
+        if (sent == null || sent.players.isEmpty()) {
+            val why = tr("not traced to a player in the log", "по журналу не прослежено до игрока")
+            return Ui.hover(Ui.text(tr("unknown", "неизвестно"), Ui.FAINT), why)
+        }
+        val said = Ui.text(sent.players.joinToString { "${playerName(it)}?" } + if (sent.whole) "" else "…", Ui.WHO)
+        val how = tr(
+            "whose it was: put in, thrown, or dropped at death; worked out from the log",
+            "чей предмет: положил, бросил или выронил при смерти; вычислено по журналу",
+        )
+        val rest = tr("some of it came from elsewhere or was not traced", "часть пришла не от игроков или не прослежена")
+        return Ui.hover(said, listOfNotNull(how, rest.takeIf { !sent.whole }))
+    }
+
+    internal fun placer(player: UUID): Component {
+        val name = playerName(player)
+        return Ui.hover(Ui.text(tr("placed by $name", "поставил $name"), Ui.MUTED), tr("who placed the hopper", "кто поставил воронку"))
     }
 
     /**
