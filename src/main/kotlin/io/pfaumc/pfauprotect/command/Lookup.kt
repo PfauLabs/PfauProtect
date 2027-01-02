@@ -94,7 +94,7 @@ internal class Line(
     val who: UUID?,
     val fold: Fold,
     val anchor: Anchor,
-    val draw: (amount: Int, rows: Int, hide: Boolean, twins: List<LedgerEntry>) -> Component,
+    val draw: (run: Folded, hide: Boolean) -> Component,
 ) {
     /** Of a block row: the item rows of the same change, which its hover tells rather than lines of their own (`withTwins`). */
     val twins: MutableList<LedgerEntry> = ArrayList()
@@ -245,11 +245,12 @@ class Lookups(
     private val idOf: (String) -> UUID? = { word -> uuidOrNull(word)?.takeIf { knownName(it) != null } ?: idOfName(word) }
     private val nameView = Names(ledger, codec, ::knownName)
     private val rowView = RowView(ledger, nameView)
-    private val view = LookupView(nameView)
+    private val senders = Senders(ledger)
+    private val view = LookupView(nameView, senders)
     private val marks = Marks(ledger, blocks)
     private val mobMarks = MobMarks(ledger, blocks)
     private val thefts = Thefts(ledger, blocks) { knownName(it) != null }
-    internal val rows = LookupRows(ledger, nameView, rowView, ::knownName, ::entryLines)
+    internal val rows = LookupRows(ledger, nameView, rowView, senders, ::knownName, ::entryLines)
 
     fun run(sender: CommandSender, target: LookupTarget, query: LookupQuery) {
         val asked = query.askedBy(sender)
@@ -687,8 +688,8 @@ class Lookups(
             val same = "i ${entry.cause} $who ${entry.itemFormId} ${entry.qty > 0} $ends"
             val places = listOfNotNull(entry.holder.block, entry.counterparty.block, entry.spot)
             val fold = Fold(same, abs(entry.qty), entry.ref in given)
-            Line(entry.timestamp, entry.cause, who, fold, Anchor(places = places, source = entry)) { amount, rows, hide, _ ->
-                rowView.drawMovement(entry, who, amount, hide, folded = rows > 1)
+            Line(entry.timestamp, entry.cause, who, fold, Anchor(places = places, source = entry)) { run, hide ->
+                rowView.drawMovement(entry, who, run, hide)
             }
         }
     }
@@ -698,8 +699,8 @@ class Lookups(
         val same = "b ${row.cause} ${row.actor} ${row.confidence} ${change.sign} ${change.from} ${change.to}"
         val event = EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world)
         val anchor = Anchor(event, listOf(WorldBlock(world, row.x, row.y, row.z)), row, change.sign)
-        return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { _, rows, _, run ->
-            rowView.drawBlock(row, change, rows, run)
+        return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { run, _ ->
+            rowView.drawBlock(row, change, run.rows, run.twins)
         }
     }
 
@@ -707,9 +708,9 @@ class Lookups(
         val same = "e ${row.cause} ${row.actor} ${row.confidence} ${signOf(ledger, row)} ${row.kind} ${row.type}"
         val event = EventRef(row.eventId, row.x, row.y, row.z, row.timestamp, world)
         val anchor = Anchor(event, listOf(WorldBlock(world, row.x, row.y, row.z)), row)
-        return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { _, rows, _, _ ->
-            val line = rowView.drawEntity(row, rows)
-            view.storyButton(world, row, rows)?.let { line.append(Component.text("  ")).append(it) } ?: line
+        return Line(row.timestamp, row.cause, row.actor, Fold(same, 1, back), anchor) { run, _ ->
+            val line = rowView.drawEntity(row, run.rows)
+            view.storyButton(world, row, run.rows)?.let { line.append(Component.text("  ")).append(it) } ?: line
         }
     }
 

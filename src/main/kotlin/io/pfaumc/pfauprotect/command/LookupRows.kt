@@ -29,12 +29,14 @@ import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.rollback.spot
 import io.pfaumc.pfauprotect.rollback.writtenIn
 import io.pfaumc.pfauprotect.storage.BlockLogs
 import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
+import io.pfaumc.pfauprotect.storage.Steps
 import net.minecraft.core.UUIDUtil
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
@@ -48,12 +50,14 @@ internal class LookupRows(
     private val ledger: RocksItemLog,
     private val names: Names,
     private val rowView: RowView,
+    private val senders: Senders,
     private val knownName: (UUID) -> String?,
     private val entryLines: (List<LedgerEntry>, Long?) -> List<Line>,
 ) {
     /** A page of [found] as the API's rows, folded and cut as a player's page is. */
     fun pageOf(found: Found, query: LookupQuery): LookupPage {
         val page = paged(found, query.copy(reach = found.reach))
+        senders.tell(page.runs, query.asOf)
         // A caller reads rows, not hovers: what a block line took into its hover follows it as rows again.
         val rows = page.runs.flatMap { run ->
             val twins = entryLines(told(run.twins), query.asOf).map { Folded(it, 1, it.fold.amount, it.timestamp) }
@@ -65,7 +69,10 @@ internal class LookupRows(
     private fun rowOf(run: Folded, hide: Boolean): LookupRow {
         val row = baseRow(run, hide)
         return when (val source = run.first.anchor.source) {
-            is LedgerEntry -> itemRow(row, source, hide)
+            is LedgerEntry -> itemRow(row, source, hide).copy(
+                sentBy = run.sent?.players?.map(::playerRef),
+                sentByComplete = run.sent?.let { it.whole && it.proven },
+            )
             is BlockRow -> blockRow(row, source)
             is EntityRow -> entityRow(row, source)
             else -> row
@@ -438,6 +445,148 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
         BuiltInRegistries.BLOCK.getValue(Identifier.tryParse(stateName(ledger, row.stateBefore))) is EntityBlock
 }
 
+/**
+ * Of these causes the actor is who put the machine down, not who put the item in. A dropper's throw is not one: its actor is
+ * who set it off.
+ */
+internal val CARRYING_CAUSES = Action.HOPPER.causes - Cause.DROPPER_EJECT
+
+/**
+ * Whose items a run carried. Not [whole]: some of them came from no player, or were not followed to the end. Not [proven]: a slot
+ * on the way has more history than was read, and somebody's older stock may have lain in it all along.
+ */
+internal class Sent(val players: Set<UUID>, val whole: Boolean, val proven: Boolean)
+
+/**
+ * Who put in what a hopper carried, worked out backwards: whatever lay in the slot the item left, where that came from, and so
+ * on to a player's hands. Items of one form in one slot are the same item to the game, so everyone whose item could be the one is
+ * named. Nothing of it is stored: the rows say it, older ones too.
+ */
+internal class Senders(private val ledger: RocksItemLog) {
+    // What left one slot: the transactions that took it, the newest of them at [last].
+    private class Leg(val from: Holder, val form: Long, val moves: Set<Long>, val last: Long) {
+        operator fun plus(other: Leg) = Leg(from, form, moves + other.moves, maxOf(last, other.last))
+    }
+
+    // What the moves of a leg could have taken. Not [known]: one of them took what was there before the rows read.
+    private class Came(val rows: List<LedgerEntry>, val known: Boolean, val proven: Boolean)
+
+    /** Tells it on each of a page's [runs], by what was written before [asOf]. One busy farm's line cannot spend what the others need. */
+    fun tell(runs: List<Folded>, asOf: Long?) {
+        val page = Steps(SENDER_PAGE_STEPS)
+        val before = asOf ?: Long.MAX_VALUE
+        for (run in runs) if (run.carried.isNotEmpty()) run.sent = sentIn(run.carried, before, Steps(SENDER_STEPS, of = page))
+    }
+
+    private fun sentIn(moves: List<LedgerEntry>, asOf: Long, steps: Steps): Sent {
+        val players = LinkedHashSet<UUID>()
+        var whole = true
+        var proven = true
+        // By slot and form: the slots of a chest one pipe filled lead back to the same hopper, which is then read once for them all.
+        val ahead = LinkedHashMap<Pair<Holder, Long>, Leg>()
+        fun follow(rows: List<LedgerEntry>) = legsOf(rows).forEach { ahead.merge(it.from to it.form, it, Leg::plus) }
+        follow(moves)
+        var places = 0
+        while (ahead.isNotEmpty()) {
+            if (places++ == SENDER_PLACES) return Sent(players, whole = false, proven = false)
+            val came = arrivals(ahead.pollFirstEntry().value, asOf, steps)
+            val (given, rest) = came.rows.map { dispensed(it, steps) }.partition { giverOf(it) != null }
+            given.mapNotNullTo(players, ::giverOf)
+            val onward = rest.filter { it.counterparty is Container || it.counterparty is EntitySlot || it.counterparty is ItemEntityRef }
+            if (!came.known || onward.size < rest.size) whole = false
+            proven = proven && came.proven
+            follow(onward)
+        }
+        return Sent(players, whole && !steps.ranOut, proven)
+    }
+
+    // Both halves of a movement carry its transaction, so what came into one slot is found going out of the other by it.
+    private fun legsOf(moves: List<LedgerEntry>): List<Leg> =
+        moves.groupBy { (if (it.qty > 0) it.counterparty else it.holder) to it.itemFormId }.map { (left, rows) ->
+            Leg(left.first, left.second, rows.mapTo(HashSet()) { it.txId }, rows.maxOf { it.timestamp })
+        }
+
+    // A shulker box a dispenser put down unpacks under whoever set the dispenser off, who never held what is in it. Whose the box
+    // was is asked instead: the row of the box leaving the dispenser is written at the same moment. Where that does not read, nobody
+    // is named.
+    private fun dispensed(row: LedgerEntry, steps: Steps): LedgerEntry {
+        val box = row.holder.block.takeIf { row.cause == Cause.CONTAINER_PLACE_UNPACK } ?: return row
+        val page = ledger.holderPage(box, row.timestamp, row.timestamp, limit = 1, shared = steps, keep = {
+            it.cause == Cause.DISPENSER_BEHAVIOR && it.qty > 0
+        })
+        return page.entries.firstOrNull() ?: if (page.complete && page.unreadable == 0) row else row.copy(actor = null)
+    }
+
+    private fun giverOf(row: LedgerEntry): UUID? = playerOf(row.counterparty) ?: row.actor.takeIf { row.cause in GIVING }
+
+    // A click is written by the pass after it, which a hopper that took the item in the same tick may be written before. So is
+    // what a dispensed box held, a tick late, but not what was in one put down by hand: [boxes] tells whether to allow for it.
+    private fun momentOf(row: LedgerEntry, boxes: Boolean): Long {
+        val late = if (row.cause == Cause.CONTAINER_PLACE_UNPACK) boxes else giverOf(row) != null
+        return if (row.qty > 0 && late) row.timestamp - PASS_MILLIS else row.timestamp
+    }
+
+    private fun arrivals(leg: Leg, asOf: Long, steps: Steps): Came {
+        val until = minOf(leg.last + PASS_MILLIS, asOf - 1)
+        var limit = SENDER_READ
+        while (true) {
+            val page = ledger.holderPage(leg.from, 0, until, reverse = true, limit = limit, shared = steps, keep = {
+                it.holder == leg.from && it.itemFormId == leg.form
+            })
+            // A row that does not read may be one more player's.
+            val proven = page.complete && page.unreadable == 0
+            fun played(boxes: Boolean) =
+                replayed(page.entries.sortedWith(compareBy({ momentOf(it, boxes) }, LedgerEntry::txId)), leg.moves, proven)
+            // As written first: a box put down right after the slot ran empty is not where the item came from.
+            val came = played(boxes = false).takeIf { it.known } ?: played(boxes = true)
+            val readOut = page.complete || steps.ranOut || limit >= MAX_FETCH
+            if (came.known || readOut) return came
+            limit *= SENDER_DEEPER
+        }
+    }
+
+    // Plays a slot's [rows], oldest first: each of the [moves] could have taken whatever had come in since the slot was last empty.
+    // ponytail: the least the slot held within the read is taken for empty, so what lies in an item sorter for good is passed
+    // over and the answer not proven; its balance from the first row on would tell, at the cost of a container's whole history for
+    // a line.
+    private fun replayed(rows: List<LedgerEntry>, moves: Set<Long>, proven: Boolean): Came {
+        val came = ArrayList<LedgerEntry>()
+        // Came in since the slot was last empty, and not told of yet.
+        val fresh = ArrayList<LedgerEntry>()
+        var held = -rows.runningFold(0) { sum, row -> sum + row.qty }.min()
+        var earlier = held > 0
+        var found = 0
+        var known = true
+        for (row in rows) {
+            held += row.qty
+            if (row.qty > 0) fresh += row
+            if (row.qty < 0 && row.txId in moves) {
+                found++
+                came += fresh
+                fresh.clear()
+                if (earlier) known = false
+            }
+            if (held == 0) {
+                fresh.clear()
+                earlier = false
+            }
+        }
+        return Came(came, known && found >= moves.size, proven)
+    }
+}
+
+// What a player let go of whose row has the thing it was in for its other end.
+private val GIVING = setOf(Cause.CONTAINER_THROW, Cause.CONTAINER_PLACE_UNPACK, Cause.BUNDLE_DUMP, Cause.CP_CONTAINER_ADD)
+
+private const val PASS_MILLIS = 100L
+private const val SENDER_READ = 200
+private const val SENDER_DEEPER = 8
+
+// Of one line: a long pipe is a place a hopper, and two hoppers passing an item between them never end.
+private const val SENDER_PLACES = 128
+private const val SENDER_STEPS = 40_000
+private const val SENDER_PAGE_STEPS = 200_000
+
 internal const val FOLD_MILLIS = 60_000L
 
 // A farm's hopper, dispenser or crafter repeats the same move every minute or two for hours: at a minute's gap each was a line of its own.
@@ -453,7 +602,14 @@ private val MACHINE_CAUSES =
 
 internal class Folded(val first: Line, var rows: Int, var amount: Int, var oldest: Long) {
     val twins: MutableList<LedgerEntry> = ArrayList(first.twins)
+
+    /** Every row of it, where a machine carried the item and whose the item was is still to be told. */
+    val carried: MutableList<LedgerEntry> = listOfNotNull(carriedOn(first)).toMutableList()
+
+    var sent: Sent? = null
 }
+
+private fun carriedOn(line: Line) = (line.anchor.source as? LedgerEntry)?.takeIf { it.cause in CARRYING_CAUSES }
 
 internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
     val out = ArrayList<Folded>()
@@ -464,6 +620,7 @@ internal fun folded(lines: List<Line>, all: Boolean): List<Folded> {
             run.amount += line.fold.amount
             run.oldest = line.timestamp
             run.twins += line.twins
+            carriedOn(line)?.let { run.carried += it }
         } else {
             out += Folded(line, 1, line.fold.amount, line.timestamp)
         }
