@@ -3,6 +3,8 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.pagePayload
+import io.pfaumc.pfauprotect.capture.block.slotsPayload
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.storage.ItemKey
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -14,10 +16,12 @@ import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.ChestType
 import net.minecraft.world.level.storage.TagValueInput
+import kotlin.jvm.optionals.getOrNull
 import kotlin.math.abs
 import net.minecraft.world.Container as NmsContainer
 import net.minecraft.world.item.ItemStack as NmsItemStack
@@ -172,8 +176,36 @@ internal fun leftIn(entity: BlockEntity, tag: ByteArray?, plan: PositionPlan, co
     return if (plan.unrolls(tag, contents)) null else List(slots.size) { slots.get(it).copy() }
 }
 
-// A page turned back is written as a turn is, by its number: the whole tag would keep a copy of the book in the journal.
-internal fun Standing.byPage(): Standing = pageOf(payload)?.let { Standing(state, pagePayload(it), contents) } ?: this
+/**
+ * What a hand sets a block to that is in no posting and no state: the [page] a lectern lies open at, the slots a crafter
+ * has [disabled].
+ */
+internal data class Setting(val page: Int?, val disabled: List<Int>?) {
+    /** A slot of a crafter that holds something stays on, as it does under a player's hand. */
+    fun putOn(entity: BlockEntity?, registries: HolderLookup.Provider) = when (entity) {
+        is LecternBlockEntity -> page?.let { openAt(entity, it, registries) }
+        is CrafterBlockEntity -> disabled?.let { for (slot in 0 until entity.containerSize) entity.setSlotState(slot, slot !in it) }
+        else -> null
+    }
+
+    fun without(slots: Set<Int>) = if (slots.isEmpty()) this else copy(disabled = disabled.orEmpty() - slots)
+
+    companion object {
+        fun of(payload: ByteArray?): Setting? {
+            val tag = payload?.let(::nbtOf) ?: return null
+            val disabled = tag.getIntArray("disabled_slots").getOrNull()?.toList()
+            return Setting(pageOf(payload), disabled).takeUnless { it.page == null && disabled == null }
+        }
+    }
+}
+
+// Put back alone, a page is written as a turn is and a crafter's slots as a switch is: the whole tag would keep a copy of the
+// book or the items in the journal.
+internal fun Standing.bySetting(): Standing {
+    val tag = payload?.let(::nbtOf) ?: return this
+    val setting = Setting.of(payload) ?: return this
+    return Standing(state, setting.page?.let(::pagePayload) ?: slotsPayload(tag, setting.disabled.orEmpty()), contents)
+}
 
 // A turned page's tag names no book: loaded, it would take the one lying there. `openAt` turns the page.
 internal fun loads(entity: BlockEntity, tag: CompoundTag, replaced: Boolean): Boolean =

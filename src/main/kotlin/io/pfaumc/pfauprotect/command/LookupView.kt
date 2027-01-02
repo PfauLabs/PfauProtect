@@ -500,6 +500,7 @@ internal class RowView(private val ledger: RocksItemLog, private val names: Name
 
     // Of a folded run only what its newest row left: the others changed it from and to something else.
     private fun writtenOn(row: BlockRow, rows: Int): String? {
+        SwitchedSlots(ledger, row).told(rows)?.let { return it }
         val before = row.payloadBefore?.let(::textOf)
         val after = row.payloadAfter?.let(::textOf)
         return when {

@@ -3,6 +3,7 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.attribution.blockOf
+import io.pfaumc.pfauprotect.capture.block.CrafterCaptureListener
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.contentsOf
@@ -42,7 +43,7 @@ import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
 import net.minecraft.world.level.block.ShelfBlock
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
-import net.minecraft.world.level.block.entity.LecternBlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.ChestType
@@ -341,7 +342,7 @@ class ChunkRollback(
                 doused = douse(level, spots, codec)
                 for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
                 refill()
-                openPages()
+                putSettings()
                 // After the blocks, so a frame comes back to a wall that is there again.
                 undoEntities(apply = true)
             } finally {
@@ -354,10 +355,12 @@ class ChunkRollback(
             }
         }
 
-        // After the books: one put back on its lectern opens at the first page.
-        private fun openPages() = decisions.forEachIndexed { i, decision ->
-            val lectern = level.getBlockEntity(spots[i]) as? LecternBlockEntity
-            if (touched[i] && decision.page != null && lectern != null) openAt(lectern, decision.page, level.registryAccess())
+        // After the items: a book put back on its lectern opens at the first page, and what goes into a crafter's slot or is
+        // still to be taken out of it keeps it on.
+        private fun putSettings() = decisions.forEachIndexed { i, decision ->
+            val entity = level.getBlockEntity(spots[i])
+            if (touched[i]) decision.setting?.putOn(entity, level.registryAccess())
+            if (entity is CrafterBlockEntity) CrafterCaptureListener.seen(entity)
         }
 
         // What a source being taken away had run into goes with it, before anything is put back, and so does a
@@ -387,7 +390,7 @@ class ChunkRollback(
             // A block back where one stands again is what lets the drops of its break be taken back.
             val returnsBlock = state != null && !emptied(state)
             try {
-                put(i, state, back?.payloadBefore, plan)
+                put(i, state, back?.payloadBefore?.takeUnless { decisions[i].settingOnly }, plan)
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
             } catch (failure: Exception) {
                 failed[i] = true
@@ -473,12 +476,12 @@ class ChunkRollback(
             // A position of the plan that was only doused or paired is one row, written here with the rest of the plan.
             val beside = (paired + doused).mapTo(HashSet()) { it.first }
             positions.forEachIndexed { i, plan ->
-                val turned = decisions[i].page != null && !decisions[i].reshaped
+                val turned = decisions[i].settingOnly
                 val now = standingAt(level, spots[i], codec)
                 difference.add(
                     spots[i],
-                    if (turned) before[i].byPage() else before[i],
-                    if (turned) now.byPage() else now,
+                    if (turned) before[i].bySetting() else before[i],
+                    if (turned) now.bySetting() else now,
                     blockRow = touched[i] || spots[i] in beside,
                 )
             }

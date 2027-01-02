@@ -11,6 +11,7 @@ import io.pfaumc.pfauprotect.attribution.Attributed
 import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.moved
 import io.pfaumc.pfauprotect.capture.block.payloadOf
+import io.pfaumc.pfauprotect.capture.block.slotsPayload
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
 import io.pfaumc.pfauprotect.ledgerEntry
 import io.pfaumc.pfauprotect.lookupsOf
@@ -1574,6 +1575,30 @@ class LookupReadTest : BothPlanes() {
         val line = said(parseLookupQuery("action:interact radius:1")).single { "blk_lectern_page" in it }
 
         assertTrue("  page 1 → page 3  " in line && "with contents" !in line, line)
+    }
+
+    @Test
+    fun `slots of a crafter switched read out which, and a run of them which are off after it`() {
+        val crafter = "minecraft:crafter[crafting=false,orientation=north_up,triggered=false]"
+        fun switched(at: Long, from: List<Int>, to: List<Int>) = log.submit(
+            listOf(
+                BlockChange(
+                    10, 64, -3, crafter, crafter, Cause.BLK_CRAFTER_SLOT, at, actor = alice,
+                    payloadBefore = slotsPayload(CompoundTag(), from), payloadAfter = slotsPayload(CompoundTag(), to),
+                ),
+            ),
+        )
+        fun line(): String {
+            log.drain()
+            return said(parseLookupQuery("action:interact radius:1")).single { "blk_crafter_slot" in it }
+        }
+
+        switched(T0, listOf(3), listOf(5))
+        assertTrue(line().let { "slots off: 5; slots on: 3" in it && "with contents" !in it }, line())
+        switched(T0 + 1000, listOf(5), listOf(5, 6))
+        assertTrue("slots off: 5, 6" in line(), line())
+        switched(T0 + 2000, listOf(5, 6), emptyList())
+        assertTrue("all slots on" in line(), line())
     }
 
     // The text of a sign is what was kept for it, and an edit reads as what it said before and after.

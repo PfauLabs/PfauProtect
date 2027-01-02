@@ -50,6 +50,7 @@ private val AT_REST = mapOf(
     "shrieking" to "false",
     "occupied" to "false",
     "tilt" to "none",
+    "crafting" to "false",
 )
 private val AT_WORK = Regex("(?<=[\\[,])(${AT_REST.keys.joinToString("|")})=\\w+")
 

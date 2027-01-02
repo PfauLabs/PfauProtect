@@ -10,7 +10,9 @@ import io.pfaumc.pfauprotect.bob
 import io.pfaumc.pfauprotect.capture.block.contentsOf
 import io.pfaumc.pfauprotect.capture.block.lootIsFiled
 import io.pfaumc.pfauprotect.capture.block.refit
+import io.pfaumc.pfauprotect.capture.block.slotsPayload
 import io.pfaumc.pfauprotect.capture.entity.bytesOf
+import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.capture.item.Made
 import io.pfaumc.pfauprotect.capture.item.NestedItems
 import io.pfaumc.pfauprotect.capture.item.Restock
@@ -19,6 +21,7 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
@@ -36,6 +39,7 @@ import net.minecraft.world.item.component.WritableBookContent
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.ChestBlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.storage.TagValueInput
@@ -231,7 +235,7 @@ class RepairRulesTest {
         fun decided(live: Int) = decide(state, page(live), { true }, plan)
 
         val turned = decided(live = 2)
-        assertEquals(listOf(0, true, false), listOf(turned.page, turned.retagged, turned.reshaped))
+        assertEquals(listOf(0, true, false), listOf(turned.setting?.page, turned.retagged, turned.reshaped))
         assertFalse(decided(live = 0).let { it.retagged || it.settled.conflict }, "back already")
         assertTrue(decided(live = 1).let { it.settled.conflict && !it.retagged })
     }
@@ -249,15 +253,95 @@ class RepairRulesTest {
         }
 
         val returned = decided(book)
-        assertEquals(1, returned.page)
+        assertEquals(1, returned.setting?.page)
         assertTrue(returned.retagged && !returned.reshaped, "the book put back marks the lectern itself")
-        assertTrue(decided().let { it.settled.conflict && it.page == null }, "taken by somebody else, it stays taken")
+        assertTrue(decided().let { it.settled.conflict && it.setting == null }, "taken by somebody else, it stays taken")
         val broken = decide(AIR, null, { false }, planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2))))
-        assertEquals(1 to state, broken.page to broken.target)
+        assertEquals(1 to state, broken.setting?.page to broken.target)
         // Bob put a lectern and a book of his own where hers was broken.
         val hers = planOf(Step(state, AIR, page(2)), Step(state, state, page(1), payloadAfter = page(2)))
         val another = decide(state, page(3), { true }, hers)
-        assertTrue(another.page == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
+        assertTrue(another.setting == null && !another.retagged && !another.reshaped, "his book stays open where he left it")
+    }
+
+    private val crafterState = "minecraft:crafter[crafting=false,orientation=north_up,triggered=false]"
+
+    private fun off(vararg slots: Int, name: String? = null) =
+        slotsPayload(CompoundTag().apply { name?.let { putString("CustomName", it) } }, slots.toList())
+
+    @Test
+    fun `slots of a crafter switched go back, unless somebody switched them since`() {
+        val plan = planOf(Step(crafterState, crafterState, off(3), payloadAfter = off(3, 5)), origin = crafterState)
+        fun decided(live: ByteArray) = decide(crafterState, live, { true }, plan)
+
+        val switched = decided(off(3, 5))
+        assertEquals(listOf(3), switched.setting?.disabled)
+        assertTrue(switched.settingOnly && switched.retagged && !switched.reshaped)
+        assertFalse(decided(off(3)).let { it.retagged || it.settled.conflict }, "back already")
+        assertTrue(decided(off(6)).let { it.settled.conflict && !it.retagged })
+    }
+
+    @Test
+    fun `a crafter broken after its slots were switched goes back with them as they were and with its name`() {
+        val steps = arrayOf(
+            Step(crafterState, AIR, off(5, name = "farm")),
+            Step(crafterState, crafterState, off(3, name = "farm"), payloadAfter = off(5, name = "farm")),
+        )
+        val broken = decide(AIR, null, { false }, planOf(*steps))
+        assertEquals(listOf(listOf(3), crafterState, false), listOf(broken.setting?.disabled, broken.target, broken.settingOnly))
+        assertTrue("CustomName" in nbtOf(checkNotNull(broken.settled.back?.payloadBefore)))
+        // Bob put a crafter of his own where hers was broken.
+        val another = decide(crafterState, off(7, name = "farm"), { true }, planOf(*steps))
+        assertTrue(another.setting == null && !another.retagged && !another.reshaped, "his stays as he set it")
+    }
+
+    // Bob broke hers and put his own there, with other slots off: it is his own doing that goes, and nobody else's.
+    @Test
+    fun `a crafter put in place of another takes on the slots of the one broken`() {
+        val steps = arrayOf(
+            Step(crafterState, crafterState, off(), payloadAfter = off(5)),
+            Step(AIR, crafterState, null),
+            Step(crafterState, AIR, off(3)),
+        )
+        val own = decide(crafterState, off(5), { true }, planOf(*steps))
+        assertTrue(own.settingOnly && own.retagged)
+        assertEquals(listOf(3), own.setting?.disabled)
+        val later = decide(crafterState, off(6), { true }, planOf(*steps))
+        assertTrue(later.setting == null && !later.retagged, "another one put there since, or switched since")
+    }
+
+    // Seen crafting when its slot was switched, it would go back crafting for good: nothing counts it down.
+    @Test
+    fun `a crafter goes back with no craft under way`() {
+        val busy = crafterState.replace("crafting=false", "crafting=true")
+        val broken = decide(AIR, null, { false }, planOf(Step(crafterState, AIR, off(5)), Step(busy, busy, off(), payloadAfter = off(5))))
+        assertEquals(crafterState, broken.target)
+    }
+
+    @Test
+    fun `a slot that holds somebody else's item stays on and is told of as in the way`() {
+        val switched = Step(crafterState, crafterState, off(3), payloadAfter = off())
+        fun decided(vararg refills: Refill, held: Int = 1): Decision {
+            val plan = PositionPlan(WorldBlock(world, 1, 64, 1), listOf(switched), refills.toList())
+            return decide(crafterState, off(), { true }, plan, List(9) { slot -> (ItemKey(diamond, null) to held).takeIf { slot == 3 } })
+        }
+        assertTrue(decided().let { it.settled.conflict && !it.retagged })
+        val his = Refill(ledgerEntry(Container(world, 1, 64, 1, 3), PlayerInv(bob, 0)), diamond)
+        assertTrue(decided(his).let { !it.settled.conflict && it.retagged }, "taken out with the rest of his doing")
+        assertTrue(decided(his, held = 2).settled.conflict, "one more is left in it")
+    }
+
+    // What lies in a slot keeps it on, as under a player's hand.
+    @Test
+    fun `a crafter's slots are switched without touching what it holds`() {
+        val crafter = CrafterBlockEntity(BlockPos(1, 64, 1), Blocks.CRAFTER.defaultBlockState())
+        crafter.setItem(0, NmsItemStack(Items.DIAMOND, 4))
+        crafter.setSlotState(5, false)
+
+        Setting(page = null, disabled = listOf(0, 3)).putOn(crafter, ServerRegistries.access)
+
+        assertEquals(listOf(3), (0 until 9).filter(crafter::isSlotDisabled))
+        assertEquals(4, crafter.getItem(0).count)
     }
 
     private val chestState = "minecraft:chest[facing=north,type=single,waterlogged=false]"

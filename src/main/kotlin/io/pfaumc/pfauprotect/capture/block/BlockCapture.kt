@@ -137,6 +137,17 @@ internal fun payloadAt(block: Block): ByteArray? {
 
 internal fun pagePayload(page: Int): ByteArray = bytesOf(CompoundTag().apply { putInt("Page", page) })
 
+// What a crafter's tag holds besides its settings: items the slot postings speak of, and what runs on by itself.
+private val NO_SETTING = setOf("Items", "crafting_ticks_remaining", "triggered", "id", "x", "y", "z")
+
+/** A crafter with these slots off, its name and its lock along: where it was broken later, this is what it goes back from. */
+internal fun slotsPayload(tag: CompoundTag, disabled: List<Int>): ByteArray = bytesOf(
+    tag.copy().apply {
+        NO_SETTING.forEach(::remove)
+        putIntArray("disabled_slots", disabled.toIntArray())
+    },
+)
+
 // A block that no longer stands there leaves whatever it was standing in, which for anything dry
 // is air. This is `Level.removeBlock`'s own rule, the same one a break follows.
 internal fun leftBehind(state: NmsBlockState): NmsBlockState = state.fluidState.createLegacyBlock()

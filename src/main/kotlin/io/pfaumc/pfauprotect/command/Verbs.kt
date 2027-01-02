@@ -19,6 +19,7 @@ import io.pfaumc.pfauprotect.model.Cause.BLK_CP_OTHER
 import io.pfaumc.pfauprotect.model.Cause.BLK_CP_PISTON
 import io.pfaumc.pfauprotect.model.Cause.BLK_CP_PLACE
 import io.pfaumc.pfauprotect.model.Cause.BLK_CP_SIGN
+import io.pfaumc.pfauprotect.model.Cause.BLK_CRAFTER_SLOT
 import io.pfaumc.pfauprotect.model.Cause.BLK_CREATIVE_PLACE
 import io.pfaumc.pfauprotect.model.Cause.BLK_CREEPER
 import io.pfaumc.pfauprotect.model.Cause.BLK_DISPENSER
@@ -408,6 +409,7 @@ internal fun verb(cause: Cause): Component = when (cause) {
     BLK_COMMAND -> w("command", "команда")
     BLK_SIGN_EDIT -> w("sign edited", "правка таблички")
     BLK_LECTERN_PAGE -> w("page turned", "перелистывание")
+    BLK_CRAFTER_SLOT -> w("slots switched", "переключение слотов")
     // CoreProtect's rows say so, since they were never seen here and know less: no actor behind a blast.
     BLK_CP_PLACE -> w("placed (CP)", "установка (CP)")
     BLK_CP_BREAK -> w("broke (CP)", "поломка (CP)")

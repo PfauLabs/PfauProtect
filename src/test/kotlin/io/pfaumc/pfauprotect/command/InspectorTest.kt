@@ -17,6 +17,8 @@ class InspectorTest {
         assertEquals(Choice(false, Part.ALL), pick(true, false, HitKind.OTHER))
         assertEquals(Choice(false, Part.CONTENTS), pick(false, false, chest))
         assertEquals(Choice(false, Part.ALL), pick(false, true, chest))
+        assertEquals(Choice(false, Part.BLOCK), pick(true, false, HitKind.CRAFTER))
+        assertEquals(Choice(false, Part.ALL), pick(false, false, HitKind.CRAFTER), "its slots switched off are the block's rows")
         assertEquals(Choice(false, Part.ALL), pick(false, false, HitKind.INTERACTABLE))
         assertEquals(Choice(true, Part.ALL), pick(false, false, HitKind.OTHER))
         assertEquals(Choice(false, Part.ALL), pick(false, true, HitKind.OTHER))
