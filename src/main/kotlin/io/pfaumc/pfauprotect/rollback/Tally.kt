@@ -207,16 +207,32 @@ class Tally {
     }
 }
 
-/** What a rollback does at one position given what stands there: `target` is the state it puts back, `page` a lectern's. */
+/**
+ * What a rollback does at one position given what stands there: `target` is the state it puts back, `setting` what the block
+ * is set to beside that. `resets` where its tag goes back, and `differs` where it is set to something else now.
+ */
 internal class Decision(
     val settled: Settled,
     val target: String?,
     val reshaped: Boolean,
-    val retagged: Boolean,
-    val page: Int? = null,
+    private val resets: Boolean,
+    val setting: Setting? = null,
+    differs: Boolean = false,
 ) {
+    val retagged = !reshaped && (resets || differs)
+
+    /** At most the setting goes back: the tag, loaded whole, would take a lectern's book or cut short what a crafter makes. */
+    val settingOnly = setting != null && !reshaped && !resets
+
     /** The state to set; null where the block stays and at most its tag goes back. */
     val state: String? get() = target.takeIf { reshaped }
+
+    /** The same where the slots [held] are not empty once the items are back: they stay on, and that is a conflict. */
+    fun without(held: Set<Int>, payload: ByteArray?): Decision {
+        if (setting == null || held.isEmpty()) return this
+        val rest = setting.without(held)
+        return Decision(Settled(settled.back, conflict = true), target, reshaped, resets, rest, differs = rest != Setting.of(payload))
+    }
 }
 
 private const val LECTERN = "minecraft:lectern"
@@ -229,10 +245,11 @@ private fun writtenOn(payload: ByteArray, plan: PositionPlan): ByteArray {
     return if (turned != null && returns && pageOf(payload) == null) turned else payload
 }
 
-// On a lectern the states alone led back to, the book may be another player's, put there after theirs was broken.
-private fun pageBack(standing: String, target: String?, back: Step?, byWriting: Boolean): Int? {
-    val theirs = byWriting || blockOf(standing) != LECTERN
-    return back?.payloadBefore?.takeIf { theirs && blockOf(target ?: standing) == LECTERN }?.let(::pageOf)
+// What a block is set to goes back with it. On a lectern the states alone led back to, the book may be another player's, put
+// there after theirs was broken, and so may a crafter be, unless it is [asLeft].
+private fun setBack(standing: String, target: String?, back: Step?, asLeft: Boolean): Setting? {
+    val theirs = asLeft || blockOf(standing) != blockOf(target ?: standing)
+    return back?.payloadBefore?.takeIf { theirs }?.let(Setting::of)
 }
 
 private fun settled(standing: String, payload: ByteArray?, written: Settled?, plan: PositionPlan): Settled = when {
@@ -266,15 +283,17 @@ internal fun decide(
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && quiet(target) != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
-    // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting.
-    val page = pageBack(standing, target, settled.back, byWriting = written != null)
-    val retagged = !reshaped && if (page != null) page != pageOf(payload) else retags(settled.back, payload, hasSlots, plan)
+    // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting,
+    // and neither are a crafter's slots.
+    val setting = setBack(standing, target, settled.back, asLeft = written != null || plan.putThere(payload))
+    val resets = setting?.page == null && retags(settled.back, payload, hasSlots, plan)
+    val decision = Decision(settled, target, reshaped, resets, setting, differs = setting != null && setting != Setting.of(payload))
     // Where nothing would change, an earlier rollback has put the block back already, and nobody is in the way.
     if (settled.back != null && plan.inTheWay(standing, target, contents)) {
-        val stopped = Settled(null, conflict = reshaped || retagged || settled.conflict)
-        return Decision(stopped, target = null, reshaped = false, retagged = false)
+        val stopped = Settled(null, conflict = reshaped || decision.retagged || settled.conflict)
+        return Decision(stopped, target = null, reshaped = false, resets = false)
     }
-    return Decision(settled, target, reshaped, retagged, page)
+    return decision
 }
 
 /** Says whether the rollback changes anything there; where not, the position is counted already. */

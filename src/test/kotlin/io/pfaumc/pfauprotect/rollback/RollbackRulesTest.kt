@@ -39,6 +39,7 @@ import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.ChiseledBookShelfBlock
 import net.minecraft.world.level.block.entity.CampfireBlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.entity.LecternBlockEntity
 import net.minecraft.world.level.block.entity.SignBlockEntity
 import net.minecraft.world.level.block.state.BlockState
@@ -422,6 +423,21 @@ class RollbackRulesTest {
         assertEquals(0, putBack(chest, 1, diamonds, 55) { false }, "54 more fit, and a posting goes back whole or not at all")
         assertEquals(10, chest.get(2).count)
         assertEquals(54, putBack(chest, 1, diamonds, 54) { false })
+    }
+
+    // Filled, it could not go off any more.
+    @Test
+    fun `a slot of a crafter about to go off takes only what lay in it`() {
+        val crafter = CrafterBlockEntity(BlockPos(1, 64, 1), Blocks.CRAFTER.defaultBlockState())
+        val diamonds = NmsItemStack(Items.DIAMOND)
+        for (slot in 0 until 9) if (slot != 3 && slot != 8) crafter.setItem(slot, NmsItemStack(Items.DIRT, 64))
+
+        assertEquals(1, putBack(slotsOf(crafter, setOf(3))!!, 4, diamonds, 1) { false })
+        assertEquals(listOf(true, 1), listOf(crafter.getItem(3).isEmpty, crafter.getItem(8).count))
+        assertEquals(0, putBack(slotsOf(crafter, setOf(3, 8))!!, 4, diamonds, 1) { false }, "nor is it topped up")
+        crafter.setSlotState(3, false)
+        assertEquals(1, putBack(slotsOf(crafter, setOf(3))!!, 3, diamonds, 1) { false })
+        assertFalse(crafter.isSlotDisabled(3))
     }
 
     @Test

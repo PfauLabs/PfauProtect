@@ -161,6 +161,7 @@ private fun aimed(player: Player, left: Boolean, spectator: Boolean): Pair<Block
     val hit = sight(player)
     val block = hit?.hitBlock ?: return null
     val kind = when {
+        block.type == Material.CRAFTER -> HitKind.CRAFTER
         block.state is Container -> HitKind.CONTAINER
         answersRightClick(block.type) -> HitKind.INTERACTABLE
         else -> HitKind.OTHER
@@ -202,15 +203,16 @@ internal fun answersRightClick(type: Material): Boolean {
     return block.isInteractable && !block.isOccluding
 }
 
-enum class HitKind { CONTAINER, INTERACTABLE, OTHER }
+// A crafter's slots switched off are its block's rows: asked for its contents alone, it would say nothing of them.
+enum class HitKind { CONTAINER, CRAFTER, INTERACTABLE, OTHER }
 
 /** What a click asks about: the block hit or the place in front of its face, and which part of it. */
 data class Choice(val inFront: Boolean, val part: Part)
 
 fun choose(left: Boolean, spectator: Boolean, kind: HitKind): Choice = when {
-    left -> Choice(false, if (kind == HitKind.CONTAINER) Part.BLOCK else Part.ALL)
+    left -> Choice(false, if (kind == HitKind.CONTAINER || kind == HitKind.CRAFTER) Part.BLOCK else Part.ALL)
     spectator -> Choice(false, Part.ALL)
     kind == HitKind.CONTAINER -> Choice(false, Part.CONTENTS)
-    kind == HitKind.INTERACTABLE -> Choice(false, Part.ALL)
+    kind == HitKind.INTERACTABLE || kind == HitKind.CRAFTER -> Choice(false, Part.ALL)
     else -> Choice(true, Part.ALL)
 }

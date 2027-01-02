@@ -193,6 +193,11 @@ internal class Area(
 
     fun contains(level: ServerLevel, x: Int, y: Int, z: Int) = level === this.level && x in minX..maxX && y in minY..maxY && z in minZ..maxZ
 
+    fun holds(entity: BlockEntity): Boolean {
+        val at = entity.blockPos
+        return (entity.level as? ServerLevel)?.let { contains(it, at.x, at.y, at.z) } == true
+    }
+
     /** The place of a position in the order [forEachPosition] goes in. */
     fun indexOf(x: Int, y: Int, z: Int) = ((x - minX) * (maxY - minY + 1) + y - minY) * (maxZ - minZ + 1) + z - minZ
 
@@ -877,6 +882,7 @@ class CommandBrackets(
 
     private fun settle(before: Before, by: By) {
         val area = before.area
+        CrafterCaptureListener.seen(area::holds)
         val kind = by.kind
         val after = read(area)
         val world = area.level.world.uid

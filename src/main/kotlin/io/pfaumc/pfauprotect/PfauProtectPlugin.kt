@@ -26,6 +26,7 @@ import io.pfaumc.pfauprotect.capture.block.BlockCaptureListener
 import io.pfaumc.pfauprotect.capture.block.BlockDestructionListener
 import io.pfaumc.pfauprotect.capture.block.BlockMechanismListener
 import io.pfaumc.pfauprotect.capture.block.CommandBrackets
+import io.pfaumc.pfauprotect.capture.block.CrafterCaptureListener
 import io.pfaumc.pfauprotect.capture.block.HandTouches
 import io.pfaumc.pfauprotect.capture.block.LecternCaptureListener
 import io.pfaumc.pfauprotect.capture.block.MechanismCaptureListener
@@ -521,6 +522,7 @@ class PfauProtectPlugin : JavaPlugin() {
             // priority the order is free: nothing it reads is written by any of them.
             BlockCaptureListener(blocks, attribution, touches, ::onBlock, ::restricted),
             LecternCaptureListener(blocks),
+            CrafterCaptureListener(blocks),
             destruction,
             EntityOriginListener(attribution, entities),
             RedstoneListener(energy, blocks, entities, nudges, attribution),

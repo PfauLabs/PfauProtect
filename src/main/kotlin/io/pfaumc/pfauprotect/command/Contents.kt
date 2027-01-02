@@ -12,7 +12,9 @@ import io.pfaumc.pfauprotect.capture.entity.nbtOf
 import io.pfaumc.pfauprotect.contentsLink
 import io.pfaumc.pfauprotect.model.Cause
 import io.pfaumc.pfauprotect.model.EntityKind
+import io.pfaumc.pfauprotect.rollback.Setting
 import io.pfaumc.pfauprotect.say
+import io.pfaumc.pfauprotect.storage.BlockRow
 import io.pfaumc.pfauprotect.storage.EntityRow
 import io.pfaumc.pfauprotect.storage.RocksItemLog
 import io.pfaumc.pfauprotect.tr
@@ -189,6 +191,28 @@ internal class Framed(private val ledger: RocksItemLog, private val row: EntityR
     private fun held(payload: Long?): String? = payload?.let(ledger::payload)?.let { bytes ->
         val tag = runCatching { nbtOf(bytes) }.getOrNull()
         if (tag == null || "Item" in tag) tag?.getCompoundOrEmpty("Item")?.getStringOr("id", "?") else ""
+    }
+}
+
+/** The slots of a crafter a row of its own switched. */
+internal class SwitchedSlots(private val ledger: RocksItemLog, private val row: BlockRow) {
+    /** Which went off and on, and of a folded run of [rows] which are off after it; null for any other row. */
+    fun told(rows: Int): String? {
+        val before = off(row.payloadBefore) ?: return null
+        val after = off(row.payloadAfter) ?: return null
+        if (rows > 1 && after.isEmpty()) return tr("all slots on", "все слоты включены")
+        val off = (if (rows > 1) after else after - before.toSet()).joinToString()
+        val on = (if (rows > 1) emptyList() else before - after.toSet()).joinToString()
+        return listOfNotNull(
+            tr("slots off: $off", "слоты выкл.: $off").takeIf { off.isNotEmpty() },
+            tr("slots on: $on", "слоты вкл.: $on").takeIf { on.isNotEmpty() },
+        ).joinToString("; ").ifEmpty { null }
+    }
+
+    // The tag of a whole crafter names its block too: that is a crafter broken or put down, not its slots switched. One
+    // another game version wrote may not read.
+    private fun off(payload: Long?): List<Int>? = payload?.let(ledger::payload)?.let { bytes ->
+        runCatching { Setting.of(bytes)?.disabled.takeUnless { "id" in nbtOf(bytes) } }.getOrNull()
     }
 }
 

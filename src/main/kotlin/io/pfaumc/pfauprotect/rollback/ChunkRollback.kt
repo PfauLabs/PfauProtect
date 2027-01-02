@@ -3,9 +3,11 @@ package io.pfaumc.pfauprotect.rollback
 import io.pfaumc.pfauprotect.CreativeMarks
 import io.pfaumc.pfauprotect.attribution.blockNameOf
 import io.pfaumc.pfauprotect.attribution.blockOf
+import io.pfaumc.pfauprotect.capture.block.CrafterCaptureListener
 import io.pfaumc.pfauprotect.capture.block.Difference
 import io.pfaumc.pfauprotect.capture.block.Standing
 import io.pfaumc.pfauprotect.capture.block.contentsOf
+import io.pfaumc.pfauprotect.capture.block.disabledIn
 import io.pfaumc.pfauprotect.capture.block.lootWaits
 import io.pfaumc.pfauprotect.capture.block.ranFrom
 import io.pfaumc.pfauprotect.capture.block.refit
@@ -42,7 +44,7 @@ import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.ObserverBlock
 import net.minecraft.world.level.block.ShelfBlock
 import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity
-import net.minecraft.world.level.block.entity.LecternBlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import net.minecraft.world.level.block.state.properties.ChestType
@@ -198,9 +200,16 @@ class ChunkRollback(
         protected val spots = positions.map { BlockPos(it.at.x, it.at.y, it.at.z) }
         protected val before = spots.map { standingAt(level, it, codec) }
         protected val states = before.map { it.state.asBlockData().asString }
-        protected val decisions = positions.mapIndexed { i, plan ->
+        private val wanted = positions.mapIndexed { i, plan ->
             decide(states[i], before[i].payload, { slotsOf(level.getBlockEntity(spots[i])) != null }, plan, before[i].contents)
         }
+
+        // A crafter's slots that go off, or are off and stay so: nothing that lay elsewhere goes into them.
+        protected val shut = wanted.mapIndexed { i, decision ->
+            val standing = level.getBlockEntity(spots[i]) as? CrafterBlockEntity
+            (decision.setting?.disabled ?: standing?.let(::disabledIn)).orEmpty().toSet()
+        }
+        protected val decisions = wanted.mapIndexed { i, decision -> decision.without(heldIn(i, decision), before[i].payload) }
 
         abstract fun run()
 
@@ -239,6 +248,40 @@ class ChunkRollback(
             val template = refill.made?.stack ?: codec.decode(refill.form, 1, refill.damage)
             return putBack(slots, refill.at.slot, template, refill.qty) { codec.encode(it).form.contentEquals(refill.form) }
         }
+
+        // The slots to go off in a crafter, standing or put back, which the items, once back, leave something in.
+        private fun heldIn(i: Int, decision: Decision): Set<Int> {
+            val off = decision.setting?.disabled.orEmpty()
+            if (off.isEmpty()) return emptySet()
+            val items = contentsAfter(i, decision, shown = null, HashMap())?.items.orEmpty()
+            return off.filterTo(HashSet()) { items.getOrNull(it)?.isEmpty == false }
+        }
+
+        /**
+         * What a container will hold once the rollback is through, for the preview and to tell which slots cannot go off: what
+         * it holds now, or nothing where the block goes back anew, and then the slot postings given back, on a copy that no
+         * world knows. [shown] is the block the preview draws there, a chest's half paired. [moved] is told how much of each got
+         * there, below zero out of there: what there is no room for is asked of nobody, and what is not there any more is no
+         * payment.
+         */
+        protected fun contentsAfter(i: Int, decision: Decision, shown: BlockState?, moved: MutableMap<Refill, Int>): Contents? {
+            val (pos, plan) = spots[i] to positions[i]
+            val target = decision.state
+            val standing = level.getBlockState(pos)
+            val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
+            val copy = slotsOf((state.block as? EntityBlock)?.newBlockEntity(pos, state), shut[i]) ?: return null
+            // Loot nobody has rolled yet stays so: a preview changes nothing.
+            val now = slotsOf(level.getBlockEntity(pos)?.takeUnless(::lootWaits))
+            val tag = decision.settled.back?.payloadBefore
+            val kept = standing.block == state.block
+            // A chest that goes back with its loot not rolled yet has nothing in it, and what came and went since is not
+            // given back.
+            val changed = decision.reshaped || decision.retagged
+            val unrolled = changed && plan.unrolls(tag, if (kept) contentsOf(level.getBlockEntity(pos), codec) else null)
+            if (now != null && kept && !unrolled) for (slot in 0 until minOf(now.size, copy.size)) copy.set(slot, now.get(slot).copy())
+            if (!unrolled) for (refill in plan.refills) moved[refill] = move(refill, copy) * refill.qty.sign
+            return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
+        }
     }
 
     private inner class Preview(level: ServerLevel, chunk: ChunkPlan, actor: UUID?, planned: Set<WorldBlock>) :
@@ -258,7 +301,7 @@ class ChunkRollback(
                 val held = Held(before[i].contents)
                 if (plan.refills.isEmpty()) return@forEachIndexed
                 val moved = HashMap<Refill, Int>()
-                val contents = contentsAfter(spots[i], plan, decisions[i], shown[spots[i]], moved)
+                val contents = contentsAfter(i, decisions[i], shown[spots[i]], moved)
                 if (contents != null) tally.contents[plan.at.copy(world = world)] = contents
                 // Nothing goes back where somebody else's block stands now, and nobody is asked for it.
                 val changes = decisions[i].reshaped || decisions[i].retagged
@@ -281,36 +324,6 @@ class ChunkRollback(
                 for ((pos, state) in fixes) tally.ghosts += Ghost(WorldBlock(world, pos.x, pos.y, pos.z), state.asBlockData())
             }
             return shown + fixes
-        }
-
-        /**
-         * What a container will hold once the rollback is through, for the preview: what it holds now, or nothing
-         * where the block goes back anew, and then the slot postings given back, on a copy that no world knows. [shown] is the
-         * block the preview draws there, a chest's half paired. [moved] is told how much of each got there, below zero out of
-         * there: what there is no room for is asked of nobody, and what is not there any more is no payment.
-         */
-        private fun contentsAfter(
-            pos: BlockPos,
-            plan: PositionPlan,
-            decision: Decision,
-            shown: BlockState?,
-            moved: MutableMap<Refill, Int>,
-        ): Contents? {
-            val target = decision.state
-            val standing = level.getBlockState(pos)
-            val state = target?.let { (Bukkit.createBlockData(it) as CraftBlockData).state } ?: standing
-            val copy = slotsOf((state.block as? EntityBlock)?.newBlockEntity(pos, state)) ?: return null
-            // Loot nobody has rolled yet stays so: a preview changes nothing.
-            val now = slotsOf(level.getBlockEntity(pos)?.takeUnless(::lootWaits))
-            val tag = decision.settled.back?.payloadBefore
-            val kept = standing.block == state.block
-            // A chest that goes back with its loot not rolled yet has nothing in it, and what came and went since is not
-            // given back.
-            val changed = decision.reshaped || decision.retagged
-            val unrolled = changed && plan.unrolls(tag, if (kept) contentsOf(level.getBlockEntity(pos), codec) else null)
-            if (now != null && kept && !unrolled) for (i in 0 until minOf(now.size, copy.size)) copy.set(i, now.get(i).copy())
-            if (!unrolled) for (refill in plan.refills) moved[refill] = move(refill, copy) * refill.qty.sign
-            return Contents((shown ?: state).asBlockData(), (0 until copy.size).map { CraftItemStack.asBukkitCopy(copy.get(it)) })
         }
     }
 
@@ -340,8 +353,10 @@ class ChunkRollback(
                 lift(level, spots.filterIndexed { i, _ -> touched[i] })
                 doused = douse(level, spots, codec)
                 for ((pos, was) in doused) chunk.changed.putIfAbsent(pos, was.state)
+                // Ahead of the items as well: a slot that goes on again takes them as any other.
+                putSettings()
                 refill()
-                openPages()
+                putSettings()
                 // After the blocks, so a frame comes back to a wall that is there again.
                 undoEntities(apply = true)
             } finally {
@@ -354,10 +369,12 @@ class ChunkRollback(
             }
         }
 
-        // After the books: one put back on its lectern opens at the first page.
-        private fun openPages() = decisions.forEachIndexed { i, decision ->
-            val lectern = level.getBlockEntity(spots[i]) as? LecternBlockEntity
-            if (touched[i] && decision.page != null && lectern != null) openAt(lectern, decision.page, level.registryAccess())
+        // After the items: a book put back on its lectern opens at the first page, and what goes into a crafter's slot or is
+        // still to be taken out of it keeps it on.
+        private fun putSettings() = decisions.forEachIndexed { i, decision ->
+            val entity = level.getBlockEntity(spots[i])
+            if (touched[i]) decision.setting?.putOn(entity, level.registryAccess())
+            if (entity is CrafterBlockEntity) CrafterCaptureListener.seen(entity)
         }
 
         // What a source being taken away had run into goes with it, before anything is put back, and so does a
@@ -387,7 +404,7 @@ class ChunkRollback(
             // A block back where one stands again is what lets the drops of its break be taken back.
             val returnsBlock = state != null && !emptied(state)
             try {
-                put(i, state, back?.payloadBefore, plan)
+                put(i, state, back?.payloadBefore?.takeUnless { decisions[i].settingOnly }, plan)
                 if (state != null) moveMark(plan.at, back?.takeIf { returnsBlock }, stamp)
             } catch (failure: Exception) {
                 failed[i] = true
@@ -461,7 +478,7 @@ class ChunkRollback(
                 tally.slots++
                 // Put back with its loot not rolled yet, a chest had nothing else in it: what came and went since is only
                 // taken back from whoever has it.
-                val container = slotsOf(level.getBlockEntity(spots[i])?.takeUnless { touched[i] && lootWaits(it) })
+                val container = slotsOf(level.getBlockEntity(spots[i])?.takeUnless { touched[i] && lootWaits(it) }, shut[i])
                 tally.giveBack(refill, container, removed, givenBack) { slots ->
                     move(refill, slots).also { if (it > 0) restocks.moved(refill) }
                 }
@@ -473,12 +490,12 @@ class ChunkRollback(
             // A position of the plan that was only doused or paired is one row, written here with the rest of the plan.
             val beside = (paired + doused).mapTo(HashSet()) { it.first }
             positions.forEachIndexed { i, plan ->
-                val turned = decisions[i].page != null && !decisions[i].reshaped
+                val turned = decisions[i].settingOnly
                 val now = standingAt(level, spots[i], codec)
                 difference.add(
                     spots[i],
-                    if (turned) before[i].byPage() else before[i],
-                    if (turned) now.byPage() else now,
+                    if (turned) before[i].bySetting() else before[i],
+                    if (turned) now.bySetting() else now,
                     blockRow = touched[i] || spots[i] in beside,
                 )
             }

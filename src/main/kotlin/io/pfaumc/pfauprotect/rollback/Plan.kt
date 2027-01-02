@@ -344,6 +344,13 @@ class PositionPlan(
         val left = steps.firstOrNull { it.payloadAfter != null || nameOf(it.before) != nameOf(it.after) }?.payloadAfter
         return tableIn(payload)?.let { it == tableIn(left) } == true
     }
+
+    /** Whether the crafter standing there is one the steps put down themselves in place of another: its slots are as they left them. */
+    internal fun putThere(payload: ByteArray?): Boolean {
+        val put = steps.indexOfFirst { nameOf(it.before) != nameOf(it.after) }
+        if (put < 0 || nameOf(steps[put].after) != "minecraft:crafter") return false
+        return Setting.of(payload)?.disabled == steps.take(put).firstNotNullOfOrNull { Setting.of(it.payloadAfter)?.disabled }.orEmpty()
+    }
 }
 
 // ponytail: a bigger circuit than this is followed no further, and a bulb past it may stay turned over.
@@ -563,7 +570,7 @@ internal val LABELS = setOf("CustomName", "lock")
 // a spawner's countdown or a command block's last output, and other plugins keep their data there.
 private val WRITTEN = listOf(
     "front_text", "back_text", "is_waxed", "SpawnPotentials", "normal_config", "ominous_config",
-    "Command", "auto", "profile", "patterns", "Page",
+    "Command", "auto", "profile", "patterns", "Page", "disabled_slots",
 ) + LABELS
 
 /** The page a lectern's tag, or a turned page's, stands open at; null with no book on it. */
