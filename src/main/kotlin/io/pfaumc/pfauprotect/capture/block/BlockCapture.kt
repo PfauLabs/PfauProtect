@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.GameMasterBlock
 import net.minecraft.world.level.block.IceBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.entity.CrafterBlockEntity
 import net.minecraft.world.level.block.state.properties.ChestType
 import org.bukkit.Bukkit
 import org.bukkit.Material
@@ -126,8 +127,11 @@ internal fun brokenRefused(event: BlockBreakEvent): Boolean {
 // The whole tag, byte for byte. An edit to a sign has to be reproducible from what was kept, and a
 // display serialisation keeps the letters while losing the styling, the dye, the glow and everything
 // a plugin left in the container underneath them.
-internal fun payloadOf(entity: BlockEntity?, registries: HolderLookup.Provider): ByteArray? =
-    entity?.saveWithFullMetadata(registries)?.let(::bytesOf)
+internal fun payloadOf(entity: BlockEntity?, registries: HolderLookup.Provider): ByteArray? {
+    // Every break, explosion, command and rollback reads it here first: a slot switched just before is on record ahead of them.
+    if (entity is CrafterBlockEntity) CrafterCaptureListener.told(entity)
+    return entity?.saveWithFullMetadata(registries)?.let(::bytesOf)
+}
 
 internal fun payloadAt(block: Block): ByteArray? {
     // Every block on a running server is the server's own; a test's stub block has no block entity to read.

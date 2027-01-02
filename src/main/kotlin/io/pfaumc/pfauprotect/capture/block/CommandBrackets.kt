@@ -857,7 +857,6 @@ class CommandBrackets(
     }
 
     private fun read(area: Area): Array<Standing> {
-        CrafterCaptureListener.told(area::holds)
         val cursor = BlockPos.MutableBlockPos()
         val out = ArrayList<Standing>(area.volume.toInt())
         area.forEachPosition { x, y, z -> out += standingAt(area.level, cursor.set(x, y, z), codec) }

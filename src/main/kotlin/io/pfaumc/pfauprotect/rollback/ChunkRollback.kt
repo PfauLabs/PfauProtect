@@ -249,10 +249,10 @@ class ChunkRollback(
             return putBack(slots, refill.at.slot, template, refill.qty) { codec.encode(it).form.contentEquals(refill.form) }
         }
 
-        // The slots to go off in the crafter standing there which the items, once back, leave something in.
+        // The slots to go off in a crafter, standing or put back, which the items, once back, leave something in.
         private fun heldIn(i: Int, decision: Decision): Set<Int> {
             val off = decision.setting?.disabled.orEmpty()
-            if (off.isEmpty() || level.getBlockEntity(spots[i]) !is CrafterBlockEntity) return emptySet()
+            if (off.isEmpty()) return emptySet()
             val items = contentsAfter(i, decision, shown = null, HashMap())?.items.orEmpty()
             return off.filterTo(HashSet()) { items.getOrNull(it)?.isEmpty == false }
         }
@@ -337,7 +337,6 @@ class ChunkRollback(
 
         /** Each step stands on the one before it: what is put back or filed too early sets off the rest. */
         override fun run() {
-            CrafterCaptureListener.told { it.level === level && it.blockPos in spots }
             drain()
             // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
             // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and

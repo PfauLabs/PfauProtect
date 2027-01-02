@@ -147,10 +147,10 @@ class CrafterCaptureTest : BothPlanes() {
     }
 
     @Test
-    fun `a slot switched in the tick of a command, ahead of it, is its viewer's`() {
+    fun `a slot switched in the tick of a break or a command, ahead of it, is its viewer's`() {
         val window = open(bob)
         crafter.setSlotState(5, false)
-        CrafterCaptureListener.told { it.blockPos == crafter.blockPos }
+        payloadOf(crafter, ServerRegistries.access)
         crafter.setSlotState(6, false)
         CrafterCaptureListener.seen { it.blockPos == crafter.blockPos }
         window.broadcastChanges()

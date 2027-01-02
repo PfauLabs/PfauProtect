@@ -109,12 +109,9 @@ class CrafterCaptureListener(
         /** The same of every open crafter that is [there], all this thread's own: a command has a row of its own for its switches. */
         internal fun seen(there: (CrafterBlockEntity) -> Boolean) = opened.keys.filter(there).forEach(::seen)
 
-        /**
-         * Files what the viewers of every open crafter that is [there] switched and no window has told of yet: ahead of a command
-         * or a rollback, whose own switches are taken for [seen] after it.
-         */
-        internal fun told(there: (CrafterBlockEntity) -> Boolean) {
-            for ((crafter, seen) in opened) if (there(crafter)) seen.look(crafter)
+        /** Files what its viewers switched and no window has told of yet: ahead of whatever its tag is read for. */
+        internal fun told(crafter: CrafterBlockEntity) {
+            opened[crafter]?.look?.invoke(crafter)
         }
     }
 }
