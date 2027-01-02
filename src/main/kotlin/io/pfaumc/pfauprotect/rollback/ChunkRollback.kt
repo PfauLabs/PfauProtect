@@ -337,6 +337,7 @@ class ChunkRollback(
 
         /** Each step stands on the one before it: what is put back or filed too early sets off the rest. */
         override fun run() {
+            CrafterCaptureListener.told { it.level === level && it.blockPos in spots }
             drain()
             // One moment for the marks moved and the rows written, so undoing this rollback reads the marks as they stood.
             // Not before the newest row the base holds, or the base would file the rows later than the marks moved, and

@@ -36,8 +36,8 @@ class CrafterCaptureListener(
         at.level?.let { Bukkit.isOwnedByCurrentRegion(it.world, at.blockPos.x shr CHUNK_SHIFT, at.blockPos.z shr CHUNK_SHIFT) } == true
     },
 ) : Listener {
-    // A crafter somebody looks into: which slots were off when last seen, and who has it open.
-    private class Opened(val world: UUID, @Volatile var disabled: List<Int>) {
+    // A crafter somebody looks into: which slots were off when last seen, who files a switch of them, and who has it open.
+    private class Opened(val world: UUID, @Volatile var disabled: List<Int>, val look: (CrafterBlockEntity) -> Unit) {
         val viewers: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
     }
 
@@ -66,7 +66,7 @@ class CrafterCaptureListener(
         // What the one before switched in this very tick is theirs, and told of before there are two.
         look(crafter)
         // In one step: with no viewer yet, a window shut in another region meanwhile would take it off the list.
-        opened.compute(crafter) { _, seen -> (seen ?: Opened(world, disabledIn(crafter))).also { it.viewers += viewer } }
+        opened.compute(crafter) { _, seen -> (seen ?: Opened(world, disabledIn(crafter), ::look)).also { it.viewers += viewer } }
         menu.addSlotListener(watch)
     }
 
@@ -107,8 +107,15 @@ class CrafterCaptureListener(
         }
 
         /** The same of every open crafter that is [there], all this thread's own: a command has a row of its own for its switches. */
-        // ponytail: what a viewer switches in the very tick of the command, ahead of it, is not filed.
         internal fun seen(there: (CrafterBlockEntity) -> Boolean) = opened.keys.filter(there).forEach(::seen)
+
+        /**
+         * Files what the viewers of every open crafter that is [there] switched and no window has told of yet: ahead of a command
+         * or a rollback, whose own switches are taken for [seen] after it.
+         */
+        internal fun told(there: (CrafterBlockEntity) -> Boolean) {
+            for ((crafter, seen) in opened) if (there(crafter)) seen.look(crafter)
+        }
     }
 }
 
