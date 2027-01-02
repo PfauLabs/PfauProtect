@@ -29,6 +29,7 @@ import io.pfaumc.pfauprotect.model.PlayerEquip
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Void
 import io.pfaumc.pfauprotect.model.WorldBlock
+import io.pfaumc.pfauprotect.model.block
 import io.pfaumc.pfauprotect.rollback.spot
 import io.pfaumc.pfauprotect.rollback.writtenIn
 import io.pfaumc.pfauprotect.storage.BlockLogs
@@ -489,7 +490,7 @@ internal class Senders(private val ledger: RocksItemLog) {
         while (ahead.isNotEmpty()) {
             if (places++ == SENDER_PLACES) return Sent(players, whole = false, proven = false)
             val came = arrivals(ahead.pollFirstEntry().value, asOf, steps)
-            val (given, rest) = came.rows.partition { giverOf(it) != null }
+            val (given, rest) = came.rows.map { dispensed(it, steps) ?: it }.partition { giverOf(it) != null }
             given.mapNotNullTo(players, ::giverOf)
             val onward = rest.filter { it.counterparty is Container || it.counterparty is EntitySlot || it.counterparty is ItemEntityRef }
             if (!came.known || onward.size < rest.size) whole = false
@@ -505,6 +506,15 @@ internal class Senders(private val ledger: RocksItemLog) {
             Leg(left.first, left.second, rows.mapTo(HashSet()) { it.txId }, rows.maxOf { it.timestamp })
         }
 
+    // A shulker box a dispenser put down unpacks under whoever set the dispenser off, who never held what is in it. Whose the box
+    // was is asked instead: the row of the box leaving the dispenser is written at the same moment.
+    private fun dispensed(row: LedgerEntry, steps: Steps): LedgerEntry? {
+        val box = row.holder.block.takeIf { row.cause == Cause.CONTAINER_PLACE_UNPACK } ?: return null
+        return ledger.holderPage(box, row.timestamp, row.timestamp, limit = 1, shared = steps, keep = {
+            it.cause == Cause.DISPENSER_BEHAVIOR && it.qty > 0
+        }).entries.firstOrNull()
+    }
+
     private fun giverOf(row: LedgerEntry): UUID? = playerOf(row.counterparty) ?: row.actor.takeIf { row.cause in GIVING }
 
     // A click is written by the pass after it, which a hopper that took the item in the same tick may be written before.
@@ -517,7 +527,9 @@ internal class Senders(private val ledger: RocksItemLog) {
             val page = ledger.holderPage(leg.from, 0, until, reverse = true, limit = limit, shared = steps, keep = {
                 it.holder == leg.from && it.itemFormId == leg.form
             })
-            val came = replayed(page.entries.sortedWith(compareBy(::momentOf, LedgerEntry::txId)), leg.moves, page.complete)
+            // A row that does not read may be one more player's.
+            val proven = page.complete && page.unreadable == 0
+            val came = replayed(page.entries.sortedWith(compareBy(::momentOf, LedgerEntry::txId)), leg.moves, proven)
             val readOut = page.complete || steps.ranOut || limit >= MAX_FETCH
             if (came.known || readOut) return came
             limit *= SENDER_DEEPER

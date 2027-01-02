@@ -12,10 +12,14 @@ import io.pfaumc.pfauprotect.model.Confidence
 import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Holder
 import io.pfaumc.pfauprotect.model.ItemEntityRef
+import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.Transfer
 import io.pfaumc.pfauprotect.model.Void
+import io.pfaumc.pfauprotect.model.WorldBlock
 import io.pfaumc.pfauprotect.senderInto
+import io.pfaumc.pfauprotect.storage.EntryCodec
+import io.pfaumc.pfauprotect.storage.rawPut
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.command.CommandSender
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -133,6 +137,44 @@ class SendersTest : BothPlanes() {
         val (mixed, farmed) = rowsAt(last.x, LookupQuery(all = true))
         assertEquals(listOf("Alice") to false, mixed.senders() to mixed.sentByComplete)
         assertEquals(emptyList<String>() to false, farmed.senders() to farmed.sentByComplete)
+    }
+
+    // Bob's lever sets the dispenser off; he never held the box, nor what is in it. Out of a player's own hand it is theirs.
+    @Test
+    fun `what a dispensed shulker box held is told by whose the box was`() {
+        val box = byteArrayOf(4)
+        val dispenser = at(30)
+        fun unpacked(x: Int, from: Holder, ts: Long) {
+            shared.submit(Transfer(Cause.DISPENSER_BEHAVIOR, from, WorldBlock(world, x, 64, 0), box, null, 1, T0 + ts, actor = bob))
+            shared.submit(Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(UUID(8, 8), 0), at(x), stone, null, 1, T0 + ts, actor = bob))
+            carried(at(x), last, ts + 400)
+        }
+        shared.submit(Transfer(Cause.CRAFTER_EMIT, Void, dispenser, box, null, 1, T0))
+        unpacked(1, dispenser, 1_000)
+        shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), dispenser, box, null, 1, T0 + 10_000))
+        unpacked(2, dispenser, 11_000)
+        shared.submit(Transfer(Cause.BLOCK_PLACE, PlayerInv(bob, 0), WorldBlock(world, 3, 64, 0), box, null, 1, T0 + 20_000))
+        shared.submit(Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(UUID(8, 8), 0), at(3), stone, null, 1, T0 + 20_000, actor = bob))
+        carried(at(3), last, 20_400)
+
+        val told = rowsAt(last.x, LookupQuery(all = true)).map { it.senders() to it.sentByComplete }
+        assertEquals(listOf(listOf("Bob") to true, listOf("Alice") to true, emptyList<String>() to false), told)
+    }
+
+    @Test
+    fun `a row that does not read may be one more player's`() {
+        moved(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, 0)
+        moved(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chest, 100)
+        carried(chest, last, 400)
+        shared.drain()
+        val spoiled = shared.holderEntries(chest, T0 + 100, T0 + 100).single()
+        val key = EntryCodec.key(spoiled.holder, spoiled.timestamp, spoiled.txId, spoiled.ordinal, shared.registries)
+        closeAll()
+        rawPut(dir.resolve("items"), "entries", key, byteArrayOf(0x07))
+        openPlanes()
+
+        val row = rowsAt(last.x).single()
+        assertEquals(listOf("Alice") to false, row.senders() to row.sentByComplete)
     }
 
     // Every slot of the chest leads back through the same twelve hoppers: followed a slot at a time, they are more places
