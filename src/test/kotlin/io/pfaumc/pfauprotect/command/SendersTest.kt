@@ -151,6 +151,19 @@ class SendersTest : BothPlanes() {
         assertEquals(listOf("Alice") to true, row.senders() to row.sentByComplete)
     }
 
+    // An item sorter keeps a stock in its slot for good, put in long before what is read for a line.
+    @Test
+    fun `a slot with more history than is read does not rule others out`() {
+        moved(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, 0, qty = 32)
+        repeat(150) {
+            moved(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chest, 10_000L + it * 1_000)
+            carried(chest, last, 10_400L + it * 1_000)
+        }
+
+        val newest = rowsAt(last.x, LookupQuery(all = true, rows = 1)).single()
+        assertEquals(listOf("Bob") to false, newest.senders() to newest.sentByComplete)
+    }
+
     // Two hoppers facing each other pass an item to and fro without end.
     @Test
     fun `a loop of hoppers ends, and says it was not followed through`() {

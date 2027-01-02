@@ -127,7 +127,8 @@ data class HolderRef(
  * [event] the token `event:` takes to roll back that one row. A caller who may not read coordinates gets [place],
  * a token `at:` takes, in place of world, x, y and z (here, in [HolderRef] and in [ChatEntry]). Of what a hopper, a hopper
  * minecart or a dropper moved into a container, [actor] is who put the hopper down, and [sentBy] who put the item in, as far
- * as the rows before it say; null for any other row. [sentByComplete] false: some of it came from no player or was not traced.
+ * as the rows before it say; null for any other row. [sentByComplete] false: some of it came from no player or was not
+ * traced, or a slot on the way has older history that was not read.
  */
 data class LookupRow(
     val time: Long,

@@ -14,9 +14,10 @@ moderator in the game applies it.
   - `nearby`: the actor only stood near when a mechanism fired. This is never proof on its own.
   - `aggro`: a creeper went off at that player, who did not light it. Marked `*` in the game. A creeper
     hole marked aggro is not that player's griefing.
-- A hopper's, hopper minecart's or dropper's row: `actor` only placed the hopper. Whose the item was (put in, thrown, or
+- A `hopper_*` or `dropper_push` row: `actor` only placed the hopper. Whose the item was (put in, thrown, or
   dropped at death) is `sent_by`, worked out from earlier rows and never proof on its own: like items in one slot cannot
-  be told apart, and a stock that lies in a slot for good is passed over; `sent_by_complete` false means some of it came from no player or was not traced. Neither says
+  be told apart, and a stock that lies in a slot for good is passed over; `sent_by_complete` false means some of it came from no player or was not traced, or older history
+  of a busy slot was not read: others are not ruled out. Neither says
   who took the item out at the other end.
 - `repeats` > 1: the row stands for that many rows of the same thing, each within a minute of the next (an hour for a hopper, dropper, dispenser, crafter or furnace). A furnace's input, output and fuel runs overlap in time. Pass `all` to see each.
 - `rolled_back`: a rollback has already put the row back.

@@ -56,7 +56,7 @@ internal class LookupRows(
     /** A page of [found] as the API's rows, folded and cut as a player's page is. */
     fun pageOf(found: Found, query: LookupQuery): LookupPage {
         val page = paged(found, query.copy(reach = found.reach))
-        senders.tell(page.runs)
+        senders.tell(page.runs, query.asOf)
         // A caller reads rows, not hovers: what a block line took into its hover follows it as rows again.
         val rows = page.runs.flatMap { run ->
             val twins = entryLines(told(run.twins), query.asOf).map { Folded(it, 1, it.fold.amount, it.timestamp) }
@@ -70,7 +70,7 @@ internal class LookupRows(
         return when (val source = run.first.anchor.source) {
             is LedgerEntry -> itemRow(row, source, hide).copy(
                 sentBy = run.sent?.players?.map(::playerRef),
-                sentByComplete = run.sent?.whole,
+                sentByComplete = run.sent?.let { it.whole && it.proven },
             )
             is BlockRow -> blockRow(row, source)
             is EntityRow -> entityRow(row, source)
@@ -450,8 +450,11 @@ internal class Thefts(private val ledger: RocksItemLog, private val blocks: Bloc
  */
 internal val CARRYING_CAUSES = Action.HOPPER.causes - Cause.DROPPER_EJECT
 
-/** Whose items a run carried. Not [whole]: some of them came from no player, or were not followed to the end. */
-internal class Sent(val players: Set<UUID>, val whole: Boolean)
+/**
+ * Whose items a run carried. Not [whole]: some of them came from no player, or were not followed to the end. Not [proven]: a slot
+ * on the way has more history than was read, and somebody's older stock may have lain in it all along.
+ */
+internal class Sent(val players: Set<UUID>, val whole: Boolean, val proven: Boolean)
 
 /**
  * Who put in what a hopper carried, worked out backwards: whatever lay in the slot the item left, where that came from, and so
@@ -465,32 +468,35 @@ internal class Senders(private val ledger: RocksItemLog) {
     }
 
     // What the moves of a leg could have taken. Not [known]: one of them took what was there before the rows read.
-    private class Came(val rows: List<LedgerEntry>, val known: Boolean)
+    private class Came(val rows: List<LedgerEntry>, val known: Boolean, val proven: Boolean)
 
-    /** Tells it on each of a page's [runs]. One busy farm's line cannot spend what the others need. */
-    fun tell(runs: List<Folded>) {
+    /** Tells it on each of a page's [runs], by what was written before [asOf]. One busy farm's line cannot spend what the others need. */
+    fun tell(runs: List<Folded>, asOf: Long?) {
         val page = Steps(SENDER_PAGE_STEPS)
-        for (run in runs) if (run.carried.isNotEmpty()) run.sent = sentIn(run.carried, Steps(SENDER_STEPS, of = page))
+        val before = asOf ?: Long.MAX_VALUE
+        for (run in runs) if (run.carried.isNotEmpty()) run.sent = sentIn(run.carried, before, Steps(SENDER_STEPS, of = page))
     }
 
-    private fun sentIn(moves: List<LedgerEntry>, steps: Steps): Sent {
+    private fun sentIn(moves: List<LedgerEntry>, asOf: Long, steps: Steps): Sent {
         val players = LinkedHashSet<UUID>()
         var whole = true
+        var proven = true
         // By slot and form: the slots of a chest one pipe filled lead back to the same hopper, which is then read once for them all.
         val ahead = LinkedHashMap<Pair<Holder, Long>, Leg>()
         fun follow(rows: List<LedgerEntry>) = legsOf(rows).forEach { ahead.merge(it.from to it.form, it, Leg::plus) }
         follow(moves)
         var places = 0
         while (ahead.isNotEmpty()) {
-            if (places++ == SENDER_PLACES) return Sent(players, false)
-            val came = arrivals(ahead.pollFirstEntry().value, steps)
+            if (places++ == SENDER_PLACES) return Sent(players, whole = false, proven = false)
+            val came = arrivals(ahead.pollFirstEntry().value, asOf, steps)
             val (given, rest) = came.rows.partition { giverOf(it) != null }
             given.mapNotNullTo(players, ::giverOf)
             val onward = rest.filter { it.counterparty is Container || it.counterparty is EntitySlot || it.counterparty is ItemEntityRef }
             if (!came.known || onward.size < rest.size) whole = false
+            proven = proven && came.proven
             follow(onward)
         }
-        return Sent(players, whole && !steps.ranOut)
+        return Sent(players, whole && !steps.ranOut, proven)
     }
 
     // Both halves of a movement carry its transaction, so what came into one slot is found going out of the other by it.
@@ -504,13 +510,14 @@ internal class Senders(private val ledger: RocksItemLog) {
     // A click is written by the pass after it, which a hopper that took the item in the same tick may be written before.
     private fun momentOf(row: LedgerEntry) = if (row.qty > 0 && giverOf(row) != null) row.timestamp - PASS_MILLIS else row.timestamp
 
-    private fun arrivals(leg: Leg, steps: Steps): Came {
+    private fun arrivals(leg: Leg, asOf: Long, steps: Steps): Came {
+        val until = minOf(leg.last + PASS_MILLIS, asOf - 1)
         var limit = SENDER_READ
         while (true) {
-            val page = ledger.holderPage(leg.from, 0, leg.last + PASS_MILLIS, reverse = true, limit = limit, shared = steps, keep = {
+            val page = ledger.holderPage(leg.from, 0, until, reverse = true, limit = limit, shared = steps, keep = {
                 it.holder == leg.from && it.itemFormId == leg.form
             })
-            val came = replayed(page.entries.sortedWith(compareBy(::momentOf, LedgerEntry::txId)), leg.moves)
+            val came = replayed(page.entries.sortedWith(compareBy(::momentOf, LedgerEntry::txId)), leg.moves, page.complete)
             val readOut = page.complete || steps.ranOut || limit >= MAX_FETCH
             if (came.known || readOut) return came
             limit *= SENDER_DEEPER
@@ -518,9 +525,10 @@ internal class Senders(private val ledger: RocksItemLog) {
     }
 
     // Plays a slot's [rows], oldest first: each of the [moves] could have taken whatever had come in since the slot was last empty.
-    // ponytail: the least the slot held within the read is taken for empty, so what lies in an item sorter for good is passed over;
-    // its balance from the first row on would tell, at the cost of a container's whole history for a line.
-    private fun replayed(rows: List<LedgerEntry>, moves: Set<Long>): Came {
+    // ponytail: the least the slot held within the read is taken for empty, so what lies in an item sorter for good is passed
+    // over and the answer not proven; its balance from the first row on would tell, at the cost of a container's whole history for
+    // a line.
+    private fun replayed(rows: List<LedgerEntry>, moves: Set<Long>, proven: Boolean): Came {
         val came = ArrayList<LedgerEntry>()
         // Came in since the slot was last empty, and not told of yet.
         val fresh = ArrayList<LedgerEntry>()
@@ -542,7 +550,7 @@ internal class Senders(private val ledger: RocksItemLog) {
                 earlier = false
             }
         }
-        return Came(came, known && found >= moves.size)
+        return Came(came, known && found >= moves.size, proven)
     }
 }
 

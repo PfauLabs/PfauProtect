@@ -243,7 +243,7 @@ internal class LookupView(private val names: Names, private val senders: Senders
         val stopped = stoppedWords(query, pages)
         if (page.runs.isEmpty()) return nothingFound(sender, found.complete, stopped, placed)
         val here = WorldBlock(target.world, target.x, target.y, target.z).takeIf { place != null && (query.radius ?: 0) == 0 }
-        senders.tell(page.runs)
+        senders.tell(page.runs, query.asOf)
         val drawn = page.runs.map { drawnRun(sender, query, target, it, here) }
         showPage(
             sender,
@@ -619,7 +619,8 @@ internal class Names(
             "чей предмет: положил, бросил или выронил при смерти; вычислено по журналу",
         )
         val rest = tr("some of it came from elsewhere or was not traced", "часть пришла не от игроков или не прослежена")
-        return Ui.hover(said, listOfNotNull(how, rest.takeIf { !sent.whole }))
+        val older = tr("somebody's older stock may have lain in there too", "там мог лежать и чей-то более старый запас")
+        return Ui.hover(said, listOfNotNull(how, rest.takeIf { !sent.whole }, older.takeIf { !sent.proven }))
     }
 
     internal fun placer(player: UUID): Component {
