@@ -215,6 +215,9 @@ fun interface IdResolver {
 
 fun interface IdLookup {
     fun uuid(ns: RegistryNamespace, id: Int): UUID?
+
+    /** The number an item form goes by: two of an older game can be one item on this one. */
+    fun form(id: Long): Long = id
 }
 
 object EntryCodec {
@@ -310,7 +313,7 @@ object EntryCodec {
         val cause = Cause.byId(causeId) ?: Cause.UNKNOWN
         val slot = v.varInt()
         val counterparty = HolderCodec.readHolder(v, names, null)
-        val itemFormId = v.varLong()
+        val itemFormId = names.form(v.varLong())
         val qty = v.zigZagInt()
         val actor = if (header and ACTOR_FLAG != 0) names.uuid(RegistryNamespace.PLAYER, v.varInt()) else null
         val spot = if (version == SPOT_VERSION) readPosition(v, names) else null

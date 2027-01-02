@@ -148,7 +148,7 @@ private class DebtCodec(private val registries: Registries) {
 
     fun read(bytes: ByteArray): Debt {
         val value = ByteReader(bytes)
-        val formId = value.varLong()
+        val formId = registries.form(value.varLong())
         val qty = value.varInt()
         val actor = if (value.byte() == 1) value.uuid() else null
         val since = if (value.remaining > 0) value.varLong() else 0
@@ -160,9 +160,9 @@ private class DebtCodec(private val registries: Registries) {
 
     private fun answerIn(value: ByteReader): Answer {
         val run = value.varLong()
-        val formId = value.varLong()
+        val formId = registries.form(value.varLong())
         val shares = List(value.varInt()) { Share(value.holder(registries), value.zigZagInt(), value.ref()) }
-        return Answer(run, formId, shares, value.swap())
+        return Answer(run, formId, shares, value.swap(registries))
     }
 }
 
@@ -359,12 +359,12 @@ private fun settlement(key: ByteArray, value: ByteReader, registries: Registries
     val at = ByteReader(key.copyOfRange(SETTLED.size, key.size))
     val run = at.longBE()
     val place = at.holder(registries)
-    val formId = value.varLong()
+    val formId = registries.form(value.varLong())
     val qty = value.zigZagInt()
     val who = value.holder(registries)
     val since = value.varLong()
     val asItWas = value.varLong()
-    val swap = value.swap()
+    val swap = value.swap(registries)
     val got = value.ref()
     // The void and the transaction 0 stand for none, where something is written behind them.
     val source = if (value.remaining > 0) value.holder(registries).takeIf { it != Void } else null
@@ -580,4 +580,5 @@ private fun ByteWriter.ref(ref: PostingRef?): ByteWriter = if (ref == null) byte
 
 private fun ByteReader.ref(): PostingRef? = if (byte() == 0) null else PostingRef(longBE(), byte())
 
-private fun ByteReader.swap(): Swap? = if (byte() == 0) null else Swap(varLong(), varInt(), varLong(), varInt(), varLong())
+private fun ByteReader.swap(names: IdLookup): Swap? =
+    if (byte() == 0) null else Swap(names.form(varLong()), varInt(), names.form(varLong()), varInt(), varLong())

@@ -32,6 +32,9 @@ interface PlacedForms {
     fun writeOff(positions: List<WorldBlock>, some: Boolean = false, row: (WorldBlock, ByteArray) -> Transfer?)
 
     fun takeFormAt(at: WorldBlock): ByteArray? = formAt(at).also { clearFormAt(at) }
+
+    /** [form], kept outside the ledger since an older game, as its item is written now. */
+    fun current(form: ByteArray): ByteArray = form
 }
 
 private const val FORMS = 0

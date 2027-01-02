@@ -1,6 +1,7 @@
 package io.pfaumc.pfauprotect.storage
 import com.mojang.serialization.Codec
 import io.pfaumc.pfauprotect.capture.item.NestedItems
+import io.pfaumc.pfauprotect.storage.versions.GameFixes
 import net.minecraft.core.Holder
 import net.minecraft.core.RegistryAccess
 import net.minecraft.core.component.DataComponentPatch
@@ -174,8 +175,7 @@ class ItemFormCodec(
 
     @Suppress("UNCHECKED_CAST") // The codec is the component type's own, so what it parses is what the type holds.
     private fun setDecoded(builder: DataComponentPatch.Builder, type: DataComponentType<*>, codec: Codec<*>, value: ByteArray) {
-        val tag = NbtIo.readAnyTag(DataInputStream(ByteArrayInputStream(value)), NbtAccounter.defaultQuota())
-        builder.set(type as DataComponentType<Any>, (codec as Codec<Any>).parse(registryOps, tag).getOrThrow())
+        builder.set(type as DataComponentType<Any>, (codec as Codec<Any>).parse(registryOps, anyTagOf(value)).getOrThrow())
     }
 
     private fun itemTypeId(item: Item): Int = itemTypeIds[item]
@@ -199,4 +199,42 @@ class ItemFormCodec(
     private fun componentTypeOf(componentTypeId: Int): DataComponentType<*>? =
         registries.keyOf(RegistryNamespace.DATA_COMPONENT_TYPE, componentTypeId)
             ?.let { BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(Identifier.parse(it)) }
+}
+
+private fun anyTagOf(value: ByteArray): Tag = NbtIo.readAnyTag(DataInputStream(ByteArrayInputStream(value)), NbtAccounter.defaultQuota())
+
+/** No form is empty: the item type leads every one. */
+internal val UNREAD_FORM = ByteArray(0)
+
+/** Item forms an older game wrote, as the same items are written now. */
+internal class OldForms(private val registries: Registries, private val codec: ItemFormCodec, private val fixes: GameFixes) {
+    /** Why the last form that could not be read was not. */
+    @Volatile
+    var failure: Throwable? = null
+        private set
+
+    /** [form] written on data version [from]; [UNREAD_FORM] when this game reads no item in it. */
+    fun renewed(form: ByteArray, from: Int): ByteArray = runCatching {
+        codec.encode(ItemStack.CODEC.parse(codec.registryOps, fixes.itemStack(tagOf(form), from)).getOrThrow()).form
+    }.onFailure { failure = it }.getOrDefault(UNREAD_FORM)
+
+    /** Whether this game writes [form] so: one it only reads in part lost a component this game no longer has. */
+    fun isCurrent(form: ByteArray): Boolean =
+        runCatching { codec.encode(codec.decode(form, 1, null)).form.contentEquals(form) }.getOrDefault(false)
+
+    // The stack as the game keeps it in a world, without decoding anything: the names and the values may not exist any more.
+    private fun tagOf(form: ByteArray): CompoundTag {
+        val r = ByteReader(form)
+        val tag = CompoundTag().apply {
+            putString("id", name(RegistryNamespace.ITEM_TYPE, r.varInt()))
+            putInt("count", 1)
+        }
+        val (added, removed) = r.varInt() to r.varInt()
+        val components = CompoundTag()
+        repeat(added) { components.put(name(RegistryNamespace.DATA_COMPONENT_TYPE, r.varInt()), anyTagOf(r.bytes(r.varInt()))) }
+        repeat(removed) { components.put("!${name(RegistryNamespace.DATA_COMPONENT_TYPE, r.varInt())}", CompoundTag()) }
+        return tag.apply { if (!components.isEmpty) put("components", components) }
+    }
+
+    private fun name(ns: RegistryNamespace, id: Int) = checkNotNull(registries.keyOf(ns, id)) { "unknown $ns number $id" }
 }

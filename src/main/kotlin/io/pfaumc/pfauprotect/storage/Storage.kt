@@ -32,6 +32,10 @@ import io.pfaumc.pfauprotect.storage.rocks.seekKey
 import io.pfaumc.pfauprotect.storage.rocks.startsWith
 import io.pfaumc.pfauprotect.storage.rocks.storedStamp
 import io.pfaumc.pfauprotect.storage.rocks.tableIn
+import io.pfaumc.pfauprotect.storage.versions.GameFixes
+import io.pfaumc.pfauprotect.storage.versions.GameVersions
+import io.pfaumc.pfauprotect.storage.versions.UNMARKED_VERSION
+import io.pfaumc.pfauprotect.storage.versions.WrittenOn
 import org.rocksdb.BloomFilter
 import org.rocksdb.ColumnFamilyDescriptor
 import org.rocksdb.ColumnFamilyHandle
@@ -182,6 +186,12 @@ private val META_SCHEMA = "schema".toByteArray()
 private val META_TX_ID = "tx_id".toByteArray()
 private val META_ITEM_FORM_ID = "item_form_id".toByteArray()
 private val META_BLOCK_PAYLOAD_ID = "block_payload_id".toByteArray()
+private val META_GAME_VERSIONS = "game_versions".toByteArray()
+
+// The item forms of older games by number and by the data version they were made for, as that one writes them; empty where
+// it reads no item. And the version they were last made for.
+private val META_RENEWED_ON = "renewed_on".toByteArray()
+private val META_RENEWED_FORM = "renewed_form/".toByteArray()
 
 internal val LOGGER: Logger = Logger.getLogger("PfauProtect")
 
@@ -594,6 +604,85 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         }
     }
 
+    // Null until [playedOn]: read as it is.
+    @Volatile
+    private var payloadFix: ((Long, ByteArray) -> ByteArray)? = null
+
+    @Volatile
+    private var unnamedForm: ((ByteArray) -> ByteArray)? = null
+
+    /**
+     * Says this run is on a game of data version [version], before anything is captured. What older versions left here is
+     * read from then on as this one writes it, and an item keeps its number across the update: known by its bytes, it
+     * would otherwise be another item after one. The disk keeps what was written; only where each version began is marked.
+     */
+    fun playedOn(version: Int, codec: ItemFormCodec) {
+        val marks = gate.reading({ null }) { db.get(metaCf, META_GAME_VERSIONS) }?.let(GameVersions::decode)
+            ?: listOf(WrittenOn(if (storedAtOpen == null) version else UNMARKED_VERSION))
+        val begins = WrittenOn(
+            version,
+            db.readCounter(metaCf, META_ITEM_FORM_ID),
+            db.readCounter(metaCf, META_BLOCK_PAYLOAD_ID),
+            db.readCounter(metaCf, registryCounterKey(RegistryNamespace.BLOCK_STATE)),
+            db.readCounter(metaCf, registryCounterKey(RegistryNamespace.ENTITY_TYPE)),
+        )
+        val versions = GameVersions(if (marks.last().version == version) marks else marks + begins)
+        writeSynced { it.put(metaCf, META_GAME_VERSIONS, versions.encode()) }
+        if (versions.marks.size == 1) return
+
+        val fixes = GameFixes(version)
+        registries.rename(RegistryNamespace.BLOCK_STATE) { id, state ->
+            versions.older(id.toLong(), WrittenOn::states)?.let { fixes.blockState(state, it) }
+        }
+        registries.rename(RegistryNamespace.ENTITY_TYPE) { id, type ->
+            versions.older(id.toLong(), WrittenOn::entities)?.let { fixes.entityType(type, it) }
+        }
+        val old = OldForms(registries, codec, fixes)
+        renewForms(version, old) { id -> versions.older(id, WrittenOn::forms) }
+        // A block placed in creative is noted with no row of its item: a form no row names is today's if this game writes it
+        // so, and otherwise of the newest older game it can be read from.
+        val before = versions.marks.map { it.version }.filter { it < version }.distinct().sortedDescending()
+        unnamedForm = { form ->
+            val asked = if (old.isCurrent(form)) emptyList() else before
+            asked.firstNotNullOfOrNull { from -> old.renewed(form, from).takeIf { it.isNotEmpty() } } ?: form
+        }
+        payloadFix = { id, bytes -> versions.older(id, WrittenOn::payloads)?.let { fixes.payload(bytes, it) } ?: bytes }
+    }
+
+    // The fixers take a third of a millisecond a form, so they run once per update and what they made is kept. What an earlier
+    // update made is kept too: a block placed since then is noted with that.
+    private fun renewForms(version: Int, old: OldForms, writtenOn: (Long) -> Int?) {
+        val made = HashMap<Long, ByteArray>()
+        val earlier = ArrayList<Pair<Long, ByteArray>>()
+        db.forEachUnder(metaCf, META_RENEWED_FORM, reverse = false) { key, form ->
+            val of = ByteReader(key.copyOfRange(META_RENEWED_FORM.size, key.size))
+            val id = of.longBE()
+            if (of.intBE() == version) made[id] = form else if (form.isNotEmpty()) earlier += id to form
+            true
+        }
+        // One this game could not read is tried again: what it needs, a datapack's enchantment say, may be back.
+        val done = db.readCounter(metaCf, META_RENEWED_ON) == version.toLong()
+        val asked = if (done) made.filterValues { it.isEmpty() }.keys else forms.all.keys
+        val fresh = ConcurrentHashMap<Long, ByteArray>()
+        asked.parallelStream().forEach { id ->
+            val form = forms.valueOf(id)
+            val now = if (form == null) null else writtenOn(id)?.let { old.renewed(form, it) }
+            if (now != null && (done || !now.contentEquals(form))) fresh[id] = now
+        }
+        made += fresh
+        writeSynced { batch ->
+            for ((id, form) in fresh) {
+                val key = ByteWriter().bytes(META_RENEWED_FORM).longBE(id).intBE(version).toByteArray()
+                batch.put(metaCf, key, form)
+            }
+            batch.put(metaCf, META_RENEWED_ON, longBytes(version.toLong()))
+        }
+        val unread = made.count { it.value.isEmpty() }
+        if (!done) LOGGER.info("the game was updated: ${made.size - unread} kinds of items are read in its new format")
+        if (unread > 0) LOGGER.log(Level.WARNING, "$unread kinds of items of an older game cannot be read on this one", old.failure)
+        registries.mergedForms = forms.renew(made.filterValues { it.isNotEmpty() }, earlier)
+    }
+
     private inline fun <T> failClosed(body: () -> T): T = cleaningUpOnFailure({ closeNatives() }, body)
 
     fun submit(transfer: Transfer) = submit(listOf(transfer))
@@ -849,7 +938,10 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     fun form(itemFormId: Long): ByteArray? = forms.valueOf(itemFormId)
 
-    fun payload(payloadId: Long): ByteArray? = gate.reading({ null }) { payloads.valueOf(payloadId) }
+    fun payload(payloadId: Long): ByteArray? {
+        val kept = gate.reading({ null }) { payloads.valueOf(payloadId) }
+        return if (kept == null) null else payloadFix?.invoke(payloadId, kept) ?: kept
+    }
 
     /**
      * What the ledger books to every slot under these holders, by form, counting only rows written up
@@ -943,16 +1035,24 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
 
     fun clearOwnerAt(world: UUID, x: Int, y: Int, z: Int) = notes.clearOwnerAt(world, x, y, z)
 
-    override fun formAt(at: WorldBlock): ByteArray? = notes.formAt(at)
+    override fun current(form: ByteArray): ByteArray {
+        val fix = unnamedForm ?: return form
+        val key = FormKey(form)
+        return forms.renewals[key] ?: if (forms.lookup(form) != null) form else forms.renewals.getOrPut(key) { fix(form) }
+    }
+
+    // A block placed on an older game was noted with the form of its item there.
+    override fun formAt(at: WorldBlock): ByteArray? = notes.formAt(at)?.let(::current)
 
     override fun setFormAt(at: WorldBlock, form: ByteArray) = notes.setFormAt(at, form)
 
     override fun clearFormAt(at: WorldBlock) = notes.clearFormAt(at)
 
-    override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> = notes.takeFormsAt(positions)
+    override fun takeFormsAt(positions: List<WorldBlock>): Map<WorldBlock, ByteArray> =
+        notes.takeFormsAt(positions).mapValues { current(it.value) }
 
     override fun writeOff(positions: List<WorldBlock>, some: Boolean, row: (WorldBlock, ByteArray) -> Transfer?) =
-        notes.writeOff(positions, some, row)
+        notes.writeOff(positions, some) { at, form -> row(at, current(form)) }
 
     override fun close() {
         intake.withLock { running = false }
@@ -1324,6 +1424,33 @@ class RocksItemLog(dir: Path) : AutoCloseable, RegistryStore, PlacedForms {
         fun valueOf(id: Long): ByteArray? = valueById[id]
 
         fun any(): ByteArray? = valueById.values.firstOrNull()
+
+        val all: Map<Long, ByteArray> get() = valueById
+
+        /** What [renew] put in place of older values, by those. */
+        val renewals = ConcurrentHashMap<FormKey, ByteArray>()
+
+        /**
+         * Reads each number in [renewed] as the value given for it from now on. The old bytes, and those an [earlier] update
+         * gave, still find the number: a note on a block holds them. Returns the numbers that came to one value with another,
+         * and that other, which stands for both.
+         */
+        fun renew(renewed: Map<Long, ByteArray>, earlier: List<Pair<Long, ByteArray>>): Map<Long, Long> {
+            val before = renewed.keys.mapNotNull { id -> valueById[id]?.let { id to it } } + earlier
+            valueById += renewed
+            val merged = HashMap<Long, Long>()
+            for ((id, now) in renewed.toSortedMap()) {
+                val standing = idByValue[FormKey(now)]?.takeIf { valueById[it].contentEquals(now) } ?: id
+                idByValue[FormKey(now)] = standing
+                if (standing != id) merged[id] = standing
+            }
+            for ((id, was) in before) {
+                val now = valueById[id]?.takeUnless { it.contentEquals(was) } ?: continue
+                renewals[FormKey(was)] = now
+                idByValue.putIfAbsent(FormKey(was), id)
+            }
+            return merged
+        }
 
         // The ids this thread mints from `recording()` on, so the writer can forget the ones whose rows a
         // rolled-back transaction took with it. Other threads stage into batches of their own.
