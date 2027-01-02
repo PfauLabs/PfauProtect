@@ -519,8 +519,12 @@ internal class Senders(private val ledger: RocksItemLog) {
 
     private fun giverOf(row: LedgerEntry): UUID? = playerOf(row.counterparty) ?: row.actor.takeIf { row.cause in GIVING }
 
-    // A click is written by the pass after it, which a hopper that took the item in the same tick may be written before.
-    private fun momentOf(row: LedgerEntry) = if (row.qty > 0 && giverOf(row) != null) row.timestamp - PASS_MILLIS else row.timestamp
+    // A click is written by the pass after it, which a hopper that took the item in the same tick may be written before. So is
+    // what a dispensed box held, a tick late, but not what was in one put down by hand: [boxes] tells whether to allow for it.
+    private fun momentOf(row: LedgerEntry, boxes: Boolean): Long {
+        val late = if (row.cause == Cause.CONTAINER_PLACE_UNPACK) boxes else giverOf(row) != null
+        return if (row.qty > 0 && late) row.timestamp - PASS_MILLIS else row.timestamp
+    }
 
     private fun arrivals(leg: Leg, asOf: Long, steps: Steps): Came {
         val until = minOf(leg.last + PASS_MILLIS, asOf - 1)
@@ -531,7 +535,10 @@ internal class Senders(private val ledger: RocksItemLog) {
             })
             // A row that does not read may be one more player's.
             val proven = page.complete && page.unreadable == 0
-            val came = replayed(page.entries.sortedWith(compareBy(::momentOf, LedgerEntry::txId)), leg.moves, proven)
+            fun played(boxes: Boolean) =
+                replayed(page.entries.sortedWith(compareBy({ momentOf(it, boxes) }, LedgerEntry::txId)), leg.moves, proven)
+            // As written first: a box put down right after the slot ran empty is not where the item came from.
+            val came = played(boxes = false).takeIf { it.known } ?: played(boxes = true)
             val readOut = page.complete || steps.ranOut || limit >= MAX_FETCH
             if (came.known || readOut) return came
             limit *= SENDER_DEEPER

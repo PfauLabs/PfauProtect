@@ -170,6 +170,32 @@ class SendersTest : BothPlanes() {
         assertEquals(listOf(listOf("Bob") to true, listOf("Alice") to true, emptyList<String>() to false), told)
     }
 
+    // Nobody set it off, and the hopper under it took the first item in the tick the box came, which is written a tick later.
+    @Test
+    fun `an item taken out of a dispensed box before its contents are written is told`() {
+        val (dispenser, box) = at(30) to byteArrayOf(4)
+        shared.submit(Transfer(Cause.CONTAINER_ADD, PlayerInv(alice, 0), dispenser, box, null, 1, T0))
+        carried(at(1), last, 960, Cause.HOPPER_PULL_CONTAINER)
+        shared.submit(Transfer(Cause.DISPENSER_BEHAVIOR, dispenser, WorldBlock(world, 1, 64, 0), box, null, 1, T0 + 1_000))
+        moved(Cause.CONTAINER_PLACE_UNPACK, Nested(UUID(8, 8), 0), at(1), 1_000)
+
+        val row = rowsAt(last.x).single()
+        assertEquals(listOf("Alice") to true, row.senders() to row.sentByComplete)
+    }
+
+    @Test
+    fun `a box put down where the hopper had just emptied another is not where its item came from`() {
+        for ((player, ts) in listOf(alice to 0L, bob to 450L)) {
+            shared.submit(
+                Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(UUID(8, ts), 0), chest, stone, null, 1, T0 + ts, actor = player),
+            )
+        }
+        carried(chest, last, 400, Cause.HOPPER_PULL_CONTAINER)
+
+        val row = rowsAt(last.x).single()
+        assertEquals(listOf("Alice") to true, row.senders() to row.sentByComplete)
+    }
+
     // Whether a dispenser put the box down is not known then, and Bob may only have pulled its lever.
     @Test
     fun `a dispensed box whose own row does not read names nobody`() {
