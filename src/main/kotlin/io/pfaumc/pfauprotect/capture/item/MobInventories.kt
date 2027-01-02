@@ -213,12 +213,13 @@ internal fun encodePockets(pockets: List<Pocket>): ByteArray {
     return w.toByteArray()
 }
 
-internal fun decodePockets(bytes: ByteArray?): List<Pocket> {
+/** With [current] the items of a mob saved on an older game are as this one writes them. */
+internal fun decodePockets(bytes: ByteArray?, current: (ByteArray) -> ByteArray = { it }): List<Pocket> {
     if (bytes == null) return emptyList()
     val r = ByteReader(bytes)
     return List(r.varInt()) {
         val slot = r.varInt()
-        val form = r.bytes(r.varInt())
+        val form = current(r.bytes(r.varInt()))
         val count = r.varInt()
         val stored = r.varInt()
         // The damage is kept one up, so that no damage is a zero.
@@ -246,7 +247,7 @@ class MobInventories(
     internal fun booked(mob: Entity): List<Pocket> = if (!carriesInventory(mob)) {
         emptyList()
     } else {
-        decodePockets(mob.persistentDataContainer.get(POCKET_KEY, PersistentDataType.BYTE_ARRAY))
+        decodePockets(mob.persistentDataContainer.get(POCKET_KEY, PersistentDataType.BYTE_ARRAY), placed::current)
     }
 
     private fun book(mob: Entity, pockets: List<Pocket>) {
@@ -373,6 +374,7 @@ class MobInventories(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onLoad(event: EntityAddToWorldEvent) {
         val mob = event.entity
+        renewHeld(mob, placed::current)
         if (!carriesInventory(mob)) return
         later(mob) { packed(mob) }
     }

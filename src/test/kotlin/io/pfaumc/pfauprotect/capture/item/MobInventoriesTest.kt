@@ -62,6 +62,15 @@ class MobInventoriesTest {
         assertEquals(listOf(null, 12, 0), back.map { it.key.damage })
     }
 
+    @Test
+    fun `a pocket saved on an older game keeps its slots, counts and wear with the items of this one`() {
+        val saved = encodePockets(listOf(Pocket(0, wheat, 64), Pocket(7, hoe, 1)))
+        val back = decodePockets(saved) { if (it.contentEquals(hoe.form)) wheat.form else it }
+        assertEquals(listOf(0 to 64, 7 to 1), back.map { it.slot to it.count })
+        assertArrayEquals(wheat.form, back[1].key.form)
+        assertEquals(hoe.damage, back[1].key.damage)
+    }
+
     // A villager whose second slot emptied comes back from its chunk with everything after it one slot
     // lower; the same stacks are moves. One that ate its first slot empty just before it was saved comes
     // back with the rest moved down and the food gone.

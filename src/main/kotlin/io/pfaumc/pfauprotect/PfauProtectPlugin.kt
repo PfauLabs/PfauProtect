@@ -112,6 +112,7 @@ import io.pfaumc.pfauprotect.storage.fillTypeRegistries
 import io.pfaumc.pfauprotect.storage.rocks.cleaningUpOnFailure
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
+import net.minecraft.SharedConstants
 import net.minecraft.server.MinecraftServer
 import org.bukkit.GameMode
 import org.bukkit.Location
@@ -386,6 +387,7 @@ class PfauProtectPlugin : JavaPlugin() {
         val attribution = Attribution(ledger.registries, blocks)
         val uncovered = Uncovered(ledger)
         val codec = ItemFormCodec(ledger.registries, MinecraftServer.getServer().registryAccess())
+            .also { ledger.playedOn(SharedConstants.getCurrentVersion().dataVersion().version(), it) }
         val mechanisms = TickCoalescer(uncovered::submit)
         val origins = SpawnOrigins(mechanisms)
         val capture = ContainerCaptureListener(

@@ -125,6 +125,11 @@ internal fun heldBy(entity: Entity): Map<Int, ByteArray> {
         .toMap()
 }
 
+/** What an entity saved on an older game was booked with is compared with the items of this one. */
+internal fun renewHeld(entity: Entity, current: (ByteArray) -> ByteArray) {
+    for ((slot, form) in heldBy(entity)) current(form).let { if (!it.contentEquals(form)) bookHeld(entity, slot, it) }
+}
+
 internal fun unbookHeld(entity: Entity, slot: Int) {
     entity.persistentDataContainer.remove(HELD_KEYS[slot])
 }

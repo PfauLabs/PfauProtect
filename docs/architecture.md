@@ -68,6 +68,17 @@ where nobody is near). Block-state ids and block-entity payloads are interned in
 data is written first so a block row never points at nothing. New payloads (`PayloadTable`) are fsynced once per
 batch of block rows, just before it, and are read from disk rather than kept in memory.
 
+**Game updates (`storage/versions/GameVersions.kt`).** What the ledger keeps is in the format of the game that wrote
+it. `RocksItemLog.playedOn`, called before anything is captured, marks in `meta` from which form, payload and
+block-state number each data version wrote (`game_versions`, entity types too), and brings older ones to today's
+format with the game's own DataFixer. Payloads are converted when read. Forms and state names are converted in memory
+at start, under the numbers they have: an item is known by the bytes of its form, so after an update it must encode to
+the same number or the ledger would take it for another item. The converted forms are kept in `meta`
+(`renewed_form/`), since the fixers are slow, and made again when the version changes; those of earlier updates stay,
+because notes on blocks and marks on mobs hold their bytes (`RocksItemLog.current`). Forms that became one item are
+read as one number (`Registries.mergedForms`). The original rows are never rewritten. A ledger from before the marks
+counts as written on 26.4.1.
+
 **Write path.**
 - Block and entity capture (`BlockCaptureListener`, `EntityCapture`) write through `BlockLogs` directly. Mechanism
   and item listeners feed `TickCoalescer`, which merges changes within a tick, and `Uncovered`, which counts

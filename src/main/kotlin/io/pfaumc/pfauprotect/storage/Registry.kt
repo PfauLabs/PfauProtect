@@ -80,11 +80,20 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
     fun keyOf(ns: RegistryNamespace, id: Int): String? = keys.getValue(ns)[id]
 
     // A walk of every number handed out, for the few a name stands for: every state of one block.
-    fun idsWhere(ns: RegistryNamespace, keep: (String) -> Boolean): List<Int> = ids.getValue(ns).filterKeys(keep).values.toList()
+    fun idsWhere(ns: RegistryNamespace, keep: (String) -> Boolean): List<Int> = keys.getValue(ns).filterValues(keep).keys.toList()
+
+    /** Knows each name as what [renamed] makes of it, under the number it has; the old name still finds it. */
+    fun rename(ns: RegistryNamespace, renamed: (Int, String) -> String?) {
+        for ((id, was) in keys.getValue(ns).toSortedMap()) {
+            val now = renamed(id, was)?.takeUnless { it == was } ?: continue
+            ids.getValue(ns).putIfAbsent(now, id)
+            keys.getValue(ns)[id] = now
+        }
+    }
 
     fun lookupUuid(ns: RegistryNamespace, uuid: UUID): Int? = idsByUuid[ns]?.get(uuid)
 
-    fun size(ns: RegistryNamespace): Int = ids.getValue(ns).size
+    fun size(ns: RegistryNamespace): Int = keys.getValue(ns).size
 
     fun fillWarnings(): List<String> = fillPhrases().map { it.en }
 
@@ -106,6 +115,12 @@ class Registries(private val store: RegistryStore) : IdResolver, IdLookup {
     override fun id(ns: RegistryNamespace, uuid: UUID) = idsByUuid[ns]?.get(uuid) ?: idForKey(ns, uuid.toString())
 
     override fun uuid(ns: RegistryNamespace, id: Int): UUID? = uuidsById[ns]?.get(id)
+
+    /** Item forms that became the same item as another with a game update, and the number of that one. */
+    @Volatile
+    internal var mergedForms: Map<Long, Long> = emptyMap()
+
+    override fun form(id: Long): Long = mergedForms[id] ?: id
 
     // The numbers handed out and not yet written, seen only by the thread holding the lock: every other
     // thread misses them in `ids` and waits in `assign` until they are on disk.
