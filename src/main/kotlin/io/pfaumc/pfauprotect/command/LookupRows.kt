@@ -490,7 +490,7 @@ internal class Senders(private val ledger: RocksItemLog) {
         while (ahead.isNotEmpty()) {
             if (places++ == SENDER_PLACES) return Sent(players, whole = false, proven = false)
             val came = arrivals(ahead.pollFirstEntry().value, asOf, steps)
-            val (given, rest) = came.rows.map { dispensed(it, steps) ?: it }.partition { giverOf(it) != null }
+            val (given, rest) = came.rows.map { dispensed(it, steps) }.partition { giverOf(it) != null }
             given.mapNotNullTo(players, ::giverOf)
             val onward = rest.filter { it.counterparty is Container || it.counterparty is EntitySlot || it.counterparty is ItemEntityRef }
             if (!came.known || onward.size < rest.size) whole = false
@@ -507,12 +507,14 @@ internal class Senders(private val ledger: RocksItemLog) {
         }
 
     // A shulker box a dispenser put down unpacks under whoever set the dispenser off, who never held what is in it. Whose the box
-    // was is asked instead: the row of the box leaving the dispenser is written at the same moment.
-    private fun dispensed(row: LedgerEntry, steps: Steps): LedgerEntry? {
-        val box = row.holder.block.takeIf { row.cause == Cause.CONTAINER_PLACE_UNPACK } ?: return null
-        return ledger.holderPage(box, row.timestamp, row.timestamp, limit = 1, shared = steps, keep = {
+    // was is asked instead: the row of the box leaving the dispenser is written at the same moment. Where that does not read, nobody
+    // is named.
+    private fun dispensed(row: LedgerEntry, steps: Steps): LedgerEntry {
+        val box = row.holder.block.takeIf { row.cause == Cause.CONTAINER_PLACE_UNPACK } ?: return row
+        val page = ledger.holderPage(box, row.timestamp, row.timestamp, limit = 1, shared = steps, keep = {
             it.cause == Cause.DISPENSER_BEHAVIOR && it.qty > 0
-        }).entries.firstOrNull()
+        })
+        return page.entries.firstOrNull() ?: if (page.complete && page.unreadable == 0) row else row.copy(actor = null)
     }
 
     private fun giverOf(row: LedgerEntry): UUID? = playerOf(row.counterparty) ?: row.actor.takeIf { row.cause in GIVING }

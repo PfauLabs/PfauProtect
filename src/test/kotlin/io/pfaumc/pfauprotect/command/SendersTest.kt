@@ -52,6 +52,15 @@ class SendersTest : BothPlanes() {
         return lookups.rows.pageOf(lookups.find(LookupTarget(world, x, 64, 0, "here"), query), query).rows
     }
 
+    private fun spoil(holder: Holder, ts: Long) {
+        shared.drain()
+        val row = shared.holderEntries(holder, T0 + ts, T0 + ts).single()
+        val key = EntryCodec.key(row.holder, row.timestamp, row.txId, row.ordinal, shared.registries)
+        closeAll()
+        rawPut(dir.resolve("items"), "entries", key, byteArrayOf(0x07))
+        openPlanes()
+    }
+
     private fun LookupRow.senders() = sentBy?.map { it.name }
 
     @Test
@@ -161,17 +170,25 @@ class SendersTest : BothPlanes() {
         assertEquals(listOf(listOf("Bob") to true, listOf("Alice") to true, emptyList<String>() to false), told)
     }
 
+    // Whether a dispenser put the box down is not known then, and Bob may only have pulled its lever.
+    @Test
+    fun `a dispensed box whose own row does not read names nobody`() {
+        val box = WorldBlock(world, 1, 64, 0)
+        shared.submit(Transfer(Cause.DISPENSER_BEHAVIOR, at(30), box, byteArrayOf(4), null, 1, T0, actor = bob))
+        shared.submit(Transfer(Cause.CONTAINER_PLACE_UNPACK, Nested(UUID(8, 8), 0), at(1), stone, null, 1, T0, actor = bob))
+        carried(at(1), last, 400)
+        spoil(box, 0)
+
+        val row = rowsAt(last.x).single()
+        assertEquals(emptyList<String>() to false, row.senders() to row.sentByComplete)
+    }
+
     @Test
     fun `a row that does not read may be one more player's`() {
         moved(Cause.CONTAINER_ADD, PlayerInv(alice, 0), chest, 0)
         moved(Cause.CONTAINER_ADD, PlayerInv(bob, 0), chest, 100)
         carried(chest, last, 400)
-        shared.drain()
-        val spoiled = shared.holderEntries(chest, T0 + 100, T0 + 100).single()
-        val key = EntryCodec.key(spoiled.holder, spoiled.timestamp, spoiled.txId, spoiled.ordinal, shared.registries)
-        closeAll()
-        rawPut(dir.resolve("items"), "entries", key, byteArrayOf(0x07))
-        openPlanes()
+        spoil(chest, 100)
 
         val row = rowsAt(last.x).single()
         assertEquals(listOf("Alice") to false, row.senders() to row.sentByComplete)
