@@ -134,6 +134,19 @@ class CrafterCaptureTest : BothPlanes() {
     }
 
     @Test
+    fun `a slot a command switched in an open window is not its viewer's`() {
+        val window = open(bob)
+        crafter.setSlotState(5, false)
+        CrafterCaptureListener.seen { it.blockPos == crafter.blockPos }
+        window.broadcastChanges()
+        crafter.setSlotState(6, false)
+        CrafterCaptureListener.seen { it.blockPos == BlockPos.ZERO }
+        window.broadcastChanges()
+
+        assertEquals(listOf(Triple(bob, listOf(5), listOf(5, 6))), told())
+    }
+
+    @Test
     fun `items moving through an open crafter are no switch`() {
         val window = open(bob)
         crafter.setItem(0, ItemStack(Items.DIAMOND))

@@ -21,7 +21,6 @@ import io.pfaumc.pfauprotect.model.Container
 import io.pfaumc.pfauprotect.model.Nested
 import io.pfaumc.pfauprotect.model.PlayerInv
 import io.pfaumc.pfauprotect.model.WorldBlock
-import io.pfaumc.pfauprotect.storage.ItemKey
 import io.pfaumc.pfauprotect.testCodec
 import io.pfaumc.pfauprotect.world
 import net.minecraft.core.BlockPos
@@ -48,6 +47,7 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -319,16 +319,15 @@ class RepairRulesTest {
     }
 
     @Test
-    fun `a slot that holds somebody else's item stays on and is told of as in the way`() {
-        val switched = Step(crafterState, crafterState, off(3), payloadAfter = off())
-        fun decided(vararg refills: Refill, held: Int = 1): Decision {
-            val plan = PositionPlan(WorldBlock(world, 1, 64, 1), listOf(switched), refills.toList())
-            return decide(crafterState, off(), { true }, plan, List(9) { slot -> (ItemKey(diamond, null) to held).takeIf { slot == 3 } })
-        }
-        assertTrue(decided().let { it.settled.conflict && !it.retagged })
-        val his = Refill(ledgerEntry(Container(world, 1, 64, 1, 3), PlayerInv(bob, 0)), diamond)
-        assertTrue(decided(his).let { !it.settled.conflict && it.retagged }, "taken out with the rest of his doing")
-        assertTrue(decided(his, held = 2).settled.conflict, "one more is left in it")
+    fun `a slot that still holds something stays on and is told of as in the way`() {
+        val plan = planOf(Step(crafterState, crafterState, off(3, 4), payloadAfter = off()), origin = crafterState)
+        val decision = decide(crafterState, off(), { true }, plan)
+
+        assertSame(decision, decision.without(emptySet(), off()))
+        val one = decision.without(setOf(3), off())
+        assertTrue(one.settled.conflict && one.retagged && one.settingOnly)
+        assertEquals(listOf(4), one.setting?.disabled, "the other goes off all the same")
+        assertTrue(decision.without(setOf(3, 4), off()).let { it.settled.conflict && !it.retagged })
     }
 
     // What lies in a slot keeps it on, as under a player's hand.

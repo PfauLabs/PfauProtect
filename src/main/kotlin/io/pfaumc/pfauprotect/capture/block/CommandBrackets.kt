@@ -877,6 +877,9 @@ class CommandBrackets(
 
     private fun settle(before: Before, by: By) {
         val area = before.area
+        CrafterCaptureListener.seen { crafter ->
+            (crafter.level as? ServerLevel)?.let { area.contains(it, crafter.blockPos.x, crafter.blockPos.y, crafter.blockPos.z) } == true
+        }
         val kind = by.kind
         val after = read(area)
         val world = area.level.world.uid

@@ -351,13 +351,6 @@ class PositionPlan(
         if (put < 0 || nameOf(steps[put].after) != "minecraft:crafter") return false
         return Setting.of(payload)?.disabled == steps.take(put).firstNotNullOfOrNull { Setting.of(it.payloadAfter)?.disabled }.orEmpty()
     }
-
-    /** The slots to go off in the crafter standing there which hold what this rollback does not take out: they stay on. */
-    internal fun heldOn(setting: Setting?, payload: ByteArray?, contents: List<Pair<ItemKey, Int>?>?): Set<Int> {
-        if (setting?.disabled == null || Setting.of(payload)?.disabled == null) return emptySet()
-        val taken = refills.filter { it.qty < 0 }.groupingBy { it.at.slot }.fold(0) { n, refill -> n - refill.qty }
-        return setting.disabled.filterTo(HashSet()) { slot -> (contents?.getOrNull(slot)?.second ?: 0) > (taken[slot] ?: 0) }
-    }
 }
 
 // ponytail: a bigger circuit than this is followed no further, and a bulb past it may stay turned over.

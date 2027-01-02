@@ -105,6 +105,10 @@ class CrafterCaptureListener(
         internal fun seen(crafter: CrafterBlockEntity) {
             opened[crafter]?.disabled = disabledIn(crafter)
         }
+
+        /** The same of every open crafter that is [there], all this thread's own: a command has a row of its own for its switches. */
+        // ponytail: what a viewer switches in the very tick of the command, ahead of it, is not filed.
+        internal fun seen(there: (CrafterBlockEntity) -> Boolean) = opened.keys.filter(there).forEach(::seen)
     }
 }
 
@@ -112,4 +116,4 @@ private fun menuOf(view: InventoryView): AbstractContainerMenu? = (view as? Craf
 
 private fun crafterOf(menu: AbstractContainerMenu): CrafterBlockEntity? = (menu as? CrafterMenu)?.container as? CrafterBlockEntity
 
-private fun disabledIn(crafter: CrafterBlockEntity): List<Int> = (0 until crafter.containerSize).filter(crafter::isSlotDisabled)
+internal fun disabledIn(crafter: CrafterBlockEntity): List<Int> = (0 until crafter.containerSize).filter(crafter::isSlotDisabled)

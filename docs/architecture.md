@@ -356,10 +356,11 @@ them as destroyed; `no-drops` empties them to air after the capture instead.
   event for it, so `CrafterCaptureListener` hears it from the open window (`ContainerListener.dataChanged`): on whoever
   has the crafter open, on nobody while several do. The payloads hold the crafter without its items (`slotsPayload`): the
   slots that are off, its name and its lock, so one switched and then broken goes back named. A rollback switches the
-  slots last (`putSettings`), after the items: one that holds something cannot be off, and where what it holds is not the
-  rollback's to take out, the place counts as a conflict (`heldOn`). What it switched in an open window is not put on the
-  viewer (`CrafterCaptureListener.seen`). The inspector's right click on a
-  crafter asks for everything there, not for its contents alone, since these rows are the block's.
+  slots last (`putSettings`), after the items: one that holds something cannot be off. So nothing that lay elsewhere goes into a
+  slot to go off (`Slots.shut`), and one that holds something once the items are back, tried on a copy beforehand
+  (`contentsAfter`), stays on and the place counts as a conflict. What a rollback or a command switched in an open window
+  is not put on the viewer (`CrafterCaptureListener.seen`). The inspector's right click on a crafter asks for everything
+  there, not for its contents alone, since these rows are the block's.
 - A container's contents without a radius (the inspector, `part:contents`) are read from both halves of a double
   chest: each slot is filed under the half it belongs to. The other half (`LookupTarget.twin`) is what stands there
   when asked; the API asks the chest's region for any radius-less read but `part:block`, and for a chunk not in

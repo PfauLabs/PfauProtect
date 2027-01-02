@@ -215,7 +215,7 @@ internal class Decision(
     val settled: Settled,
     val target: String?,
     val reshaped: Boolean,
-    resets: Boolean,
+    private val resets: Boolean,
     val setting: Setting? = null,
     differs: Boolean = false,
 ) {
@@ -226,6 +226,13 @@ internal class Decision(
 
     /** The state to set; null where the block stays and at most its tag goes back. */
     val state: String? get() = target.takeIf { reshaped }
+
+    /** The same where the slots [held] are not empty once the items are back: they stay on, and that is a conflict. */
+    fun without(held: Set<Int>, payload: ByteArray?): Decision {
+        if (setting == null || held.isEmpty()) return this
+        val rest = setting.without(held)
+        return Decision(Settled(settled.back, conflict = true), target, reshaped, resets, rest, differs = rest != Setting.of(payload))
+    }
 }
 
 private const val LECTERN = "minecraft:lectern"
@@ -271,17 +278,14 @@ internal fun decide(
 ): Decision {
     val sameBlock = plan.steps.firstOrNull()?.let { blockOf(it.after) == blockOf(standing) } == true
     val written = payload.takeIf { sameBlock }?.let { settleText(standing, writtenOn(it, plan), plan.steps) }
-    val found = settled(standing, payload, written, plan)
-    val target = found.back?.before?.let { if (backAsAir(it)) "minecraft:air" else atRest(it) }
+    val settled = settled(standing, payload, written, plan)
+    val target = settled.back?.before?.let { if (backAsAir(it)) "minecraft:air" else atRest(it) }
     // A signal is the neighbours' to set, not the rollback's to put back or to count as a difference.
     val reshaped = target != null && quiet(target) != quiet(standing)
     // A container standing where it stood keeps what it holds: its contents are the slot
     // postings' business, and its tag would hand back what they already give back. A lectern's page is in no posting,
     // and neither are a crafter's slots.
-    val wanted = setBack(standing, target, found.back, asLeft = written != null || plan.putThere(payload))
-    val held = plan.heldOn(wanted, payload, contents)
-    val setting = wanted?.without(held)
-    val settled = if (held.isEmpty()) found else Settled(found.back, conflict = true)
+    val setting = setBack(standing, target, settled.back, asLeft = written != null || plan.putThere(payload))
     val resets = setting?.page == null && retags(settled.back, payload, hasSlots, plan)
     val decision = Decision(settled, target, reshaped, resets, setting, differs = setting != null && setting != Setting.of(payload))
     // Where nothing would change, an earlier rollback has put the block back already, and nobody is in the way.

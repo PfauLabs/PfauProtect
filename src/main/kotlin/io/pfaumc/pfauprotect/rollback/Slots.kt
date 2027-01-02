@@ -37,6 +37,9 @@ private const val CAMPFIRE_COOK_TICKS = 600
  */
 internal interface Slots {
     val size: Int
+
+    /** Those only what lay in them goes back to: a crafter's that go off. */
+    val shut: Set<Int> get() = emptySet()
     fun get(slot: Int): NmsItemStack
     fun set(slot: Int, stack: NmsItemStack)
     fun canPlace(slot: Int, stack: NmsItemStack): Boolean
@@ -45,13 +48,14 @@ internal interface Slots {
 
     /** How many more of the [stack] a slot takes. The [own] one held it once; any other has to take it. */
     fun roomIn(slot: Int, stack: NmsItemStack, own: Boolean): Int {
+        if (!own && slot in shut) return 0
         val here = get(slot)
         val fits = if (here.isEmpty) own || canPlace(slot, stack) else NmsItemStack.isSameItemSameComponents(here, stack)
         return if (fits) maxOf(room(stack) - here.count, 0) else 0
     }
 }
 
-internal class ContainerSlots(private val container: NmsContainer) : Slots {
+internal class ContainerSlots(private val container: NmsContainer, override val shut: Set<Int> = emptySet()) : Slots {
     override val size: Int get() = container.containerSize
     override fun get(slot: Int): NmsItemStack = container.getItem(slot)
     override fun set(slot: Int, stack: NmsItemStack) = container.setItem(slot, stack)
@@ -76,8 +80,8 @@ internal class CampfireSlots(private val campfire: CampfireBlockEntity) : Slots 
     }
 }
 
-internal fun slotsOf(entity: BlockEntity?): Slots? = when (entity) {
-    is NmsContainer -> ContainerSlots(entity)
+internal fun slotsOf(entity: BlockEntity?, shut: Set<Int> = emptySet()): Slots? = when (entity) {
+    is NmsContainer -> ContainerSlots(entity, shut)
     is LecternBlockEntity -> ContainerSlots(entity.bookAccess)
     is CampfireBlockEntity -> CampfireSlots(entity)
     else -> null
